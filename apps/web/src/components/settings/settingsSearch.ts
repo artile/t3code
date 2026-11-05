@@ -1008,6 +1008,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("command menu dollar $ slash /")],
   },
   {
+    id: "chat-auto-scroll",
+    title: msg("Automatic scrolling"),
+    to: "/settings/chat",
+    searchTerms: [msg("scroll reading position follow messages bottom end")],
+  },
+  {
     id: "composer-rich-text",
     title: msg("Rich text composer"),
     to: "/settings/chat",
@@ -1850,6 +1856,7 @@ const SETTINGS_SUBSECTIONS = {
     ],
   },
   display: { title: msg("Display"), rows: ["usage-limits-show-used", "language", "time-format"] },
+  reading: { title: msg("Reading"), rows: ["chat-auto-scroll"] },
   composer: {
     title: msg("Composer"),
     rows: [
