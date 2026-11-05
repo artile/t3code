@@ -71,6 +71,11 @@ export const ACP_REGISTRY_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(ACP_R
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
 export interface AcpRegistryAdapterOptions {
+  readonly driverKind?: ProviderDriverKind;
+  readonly nativeFlavor?: Partial<AcpAdapterFlavor>;
+  readonly settingsForRuntimePolicy?: (
+    policy: AcpAdapterRuntimeInput["runtimePolicy"],
+  ) => AcpRegistrySettings;
   readonly instanceId: Parameters<typeof makeAcpAdapter>[0]["instanceId"];
   readonly settings: AcpRegistrySettings;
   readonly environment: NodeJS.ProcessEnv;
@@ -264,7 +269,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
   const useHttpMcpServers =
     copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
   const flavor: AcpAdapterFlavor = {
-    driver: ACP_REGISTRY_PROVIDER,
+    driver: options.driverKind ?? ACP_REGISTRY_PROVIDER,
     // Cancelling a Copilot prompt also kills the background agents it started.
     capabilities: isCopilot
       ? {
@@ -347,7 +352,17 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
           alwaysSetModel: true,
         }),
     mcpOverHttp: useHttpMcpServers,
-    makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog),
+    makeRuntime:
+      options.makeRuntime ??
+      ((input) =>
+        makeAcpRegistryRuntime(
+          {
+            ...runtimeOptions,
+            settings:
+              options.settingsForRuntimePolicy?.(input.runtimePolicy) ?? runtimeOptions.settings,
+          },
+          catalog,
+        )(input)),
     ...(runtimeCoordinator === undefined
       ? {}
       : {
@@ -427,6 +442,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
             runtimeCoordinator.withForegroundStartup(startupKey, effect),
         }),
     ...(options.assertComplete === undefined ? {} : { assertComplete: options.assertComplete }),
+    ...options.nativeFlavor,
   };
   return yield* makeAcpAdapter({
     instanceId: options.instanceId,
