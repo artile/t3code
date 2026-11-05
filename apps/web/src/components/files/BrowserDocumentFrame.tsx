@@ -388,6 +388,9 @@ export function HtmlRenderDocument(props: {
   readonly containScroll?: boolean | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
+  /** Called when the page has loaded. */
+  readonly onLoad?: () => void;
+  readonly selectionBridge?: boolean;
 }) {
   const theme = useHtmlRenderTheme();
   const [selection, setSelection] = useState<ReturnType<typeof readHtmlRenderSelection>>(null);
@@ -407,10 +410,17 @@ export function HtmlRenderDocument(props: {
     });
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
   const frameRef = props.frameRef ?? internalFrameRef;
-  const [src] = useState(
-    () =>
-      `${props.src.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}${HTML_RENDER_INERT_LINKS_FRAGMENT}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}`,
-  );
+  const [src] = useState(() => {
+    let base = props.src;
+    if (props.selectionBridge) {
+      const url = new URL(props.src, window.location.href);
+      if (url.protocol === "http:" || url.protocol === "https:") {
+        url.searchParams.set("t3-html-selection", "1");
+        base = url.href;
+      }
+    }
+    return `${base.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}${HTML_RENDER_INERT_LINKS_FRAGMENT}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}`;
+  });
   const [loaded, setLoaded] = useState(false);
   const reveal = useHtmlRenderReveal(frameRef, props.awaitingHeight !== true || loaded);
   const progress = useRef({ hasHeight: false, hasLoaded: false });
@@ -592,12 +602,13 @@ export function HtmlRenderDocument(props: {
       <iframe
         ref={frameRef}
         src={src}
+        data-html-selection-bridge={props.selectionBridge || undefined}
         title={props.title}
         // Never allow-same-origin: the opaque origin keeps the page out of the app's session.
         sandbox="allow-scripts allow-forms"
         // Lets a page's video or image viewer take the screen.
         allow="fullscreen"
-        loading={props.onUnhandledEscape === undefined ? "lazy" : "eager"}
+        loading={props.onUnhandledEscape === undefined && !props.selectionBridge ? "lazy" : "eager"}
         onLoad={(event) => {
           setLoaded(true);
           setSelection(null);
@@ -613,6 +624,13 @@ export function HtmlRenderDocument(props: {
           // Covers a theme change that landed while the page was loading.
           postTheme();
           postShortcuts();
+          props.onLoad?.();
+          if (props.selectionBridge) {
+            frameRef.current?.setAttribute("data-html-selection-ready", "true");
+            frameRef.current?.dispatchEvent(
+              new Event("t3-html-selection-ready", { bubbles: true }),
+            );
+          }
         }}
         // Match the blank document's scheme to avoid dark-mode white flashes, then follow the app after load.
         className={cn("border-0 scheme-light", reveal, props.className)}

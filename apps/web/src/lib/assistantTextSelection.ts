@@ -14,13 +14,20 @@ import {
 } from "@t3tools/shared/assistantCitations";
 export type { AssistantTextSelector } from "@t3tools/shared/assistantCitations";
 
+/** Live DOM state for an open comment, never part of a saved citation. */
 export type AssistantCitationSourceAnchor = {
   source: HTMLElement;
-  range: Range;
   viewport: HTMLElement;
   /** Where Cite was clicked, relative to `source`. */
   clickedAt?: { x: number; y: number };
-};
+} & (
+  | { range: Range; htmlRender?: undefined }
+  | {
+      range: Pick<Range, "getClientRects" | "getBoundingClientRect">;
+      htmlRender: HTMLIFrameElement;
+      updateRange: (rect: { left: number; top: number; width: number; height: number }) => boolean;
+    }
+);
 
 export function findAssistantCitationSourceAnchor(
   document: Document,

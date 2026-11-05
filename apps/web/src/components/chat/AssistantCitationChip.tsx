@@ -323,6 +323,12 @@ export function AssistantCitationChip({
       anchor: source,
       citation,
       onUnavailable: () => setPencil({ ...fallback, source: null }),
+      // Bridge range updates keep the same HTML preview anchor; a new anchor object
+      // makes the popup reposition.
+      onPositionChange: () => {
+        if (source === sourceAnchor) setScrolledSource({ ...source });
+        else updatePosition();
+      },
     });
     // Base UI tracks the pencil's scroll parents. The quote moves independently in the timeline.
     let previous = range.getBoundingClientRect();
