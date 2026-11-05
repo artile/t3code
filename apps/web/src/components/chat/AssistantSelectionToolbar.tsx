@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   MessageId,
@@ -120,6 +121,19 @@ export function AssistantSelectionToolbar({
     event.stopPropagation();
     action.focus({ preventScroll: true });
   });
+  const offerSelection = useStableCallback((next: NonNullable<typeof selection>) => {
+    if (
+      !backgroundThread &&
+      !next.tooLong &&
+      next.citation.text.length <= ASSISTANT_CITATION_MAX_TEXT_LENGTH &&
+      onCite?.(next.citation, next.sourceAnchor) === true
+    ) {
+      if (next.sourceAnchor.htmlRender) htmlSelectionCommand(next.sourceAnchor.htmlRender, "clear");
+      else view.getSelection()?.removeAllRanges();
+      actionsRef.current?.cancel();
+      setSelection(null);
+    } else setSelection(next);
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the toolbar DOM node and places it beside the selection before paint; its size follows the actions shown
   useLayoutEffect(() => {
@@ -209,7 +223,7 @@ export function AssistantSelectionToolbar({
         clear();
         return;
       }
-      setSelection({
+      offerSelection({
         sourceAnchor: { source: captured.source, range: captured.range, viewport },
         citation: {
           version: 1,
@@ -283,7 +297,7 @@ export function AssistantSelectionToolbar({
       const selector = captured?.selector ?? { text: "", start: 0, end: 1, prefix: "", suffix: "" };
       let currentRect = localRect;
       const sourceRect = () => htmlSelectionClientRect(frame, currentRect);
-      setSelection({
+      offerSelection({
         tooLong: params.tooLong === true,
         citation: { version: 1, ...threadRef, messageId: MessageId.make(messageId), ...selector },
         sourceAnchor: {
@@ -320,7 +334,7 @@ export function AssistantSelectionToolbar({
       actions.dispose();
       actionsRef.current = null;
     };
-  }, [hiddenThread, threadRef, view, viewport]);
+  }, [hiddenThread, threadRef, view, viewport, offerSelection]);
 
   if (!selection) return null;
   const tooLong =

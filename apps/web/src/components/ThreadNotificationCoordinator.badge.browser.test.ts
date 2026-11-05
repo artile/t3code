@@ -329,6 +329,40 @@ it.each(["hasPendingApprovals"] as const)(
   },
 );
 
+it("presents completion notifications and sound as soon as the shell completes", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  app.start();
+  state.shells.set(
+    "one",
+    shell({
+      latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" },
+    }),
+  );
+  expect(TestNotification.sent.map((sent) => sent.title)).toEqual(["Thread completed"]);
+  expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
+  // Fork: clicking the notification opens the thread at the notified reply.
+  const completed = TestNotification.sent[0]!;
+  state.shells.set(
+    "one",
+    shell({ latestTurn: { turnId: "later-turn", state: "running", completedAt: null } }),
+  );
+  completed.dispatchEvent(new Event("click"));
+  expect(state.navigate).toHaveBeenLastCalledWith({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: "one", threadId: "thread" },
+    resetScroll: false,
+    state: {
+      notifiedReply: {
+        environmentId: "one",
+        threadId: "thread",
+        runId: "turn",
+        key: expect.any(String),
+      },
+    },
+  });
+});
+
 it.each([false])(
   "presents one completion when a monitor ends with a final wake (disconnected: %s)",
   async (disconnect) => {
