@@ -10,6 +10,7 @@ import { FxDriver, type FxDriverEnv } from "@t3tools/provider-fx/server";
 import { OpenCodeDriver, type OpenCodeDriverEnv } from "@t3tools/provider-opencode/server";
 import { MuseDriver, type MuseDriverEnv } from "@t3tools/provider-muse/server";
 import { PiDriver, type PiDriverEnv } from "@t3tools/provider-pi/server";
+import { OmpDriver, type OmpDriverEnv } from "@t3tools/provider-omp/server";
 import type {
   AnyProviderDriver,
   ProviderUsageReaderEnv,
@@ -25,6 +26,7 @@ export type BuiltInDriversEnv =
   | FxDriverEnv
   | KiroDriverEnv
   | OpenCodeDriverEnv
+  | OmpDriverEnv
   | PiDriverEnv
   | MuseDriverEnv;
 
@@ -37,6 +39,7 @@ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv
   AntigravityDriver,
   KiroDriver,
   PiDriver,
+  OmpDriver,
   MuseDriver,
   AcpRegistryDriver,
 ];
