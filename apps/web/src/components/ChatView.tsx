@@ -791,6 +791,11 @@ export default function ChatView(props: ChatViewProps) {
   const citationActivation = poppedOut
     ? (popoutCitation?.activation ?? "")
     : (routeCitationKey ?? routeCitationHref ?? "");
+  const notifiedReply = useLocation({ select: (location) => location.state.notifiedReply });
+  const replyReadingRequest =
+    notifiedReply?.environmentId === environmentId && notifiedReply.threadId === threadId
+      ? notifiedReply
+      : null;
   const citationRequest = (
     locationCitation &&
     locationCitation.environmentId === environmentId &&
@@ -3342,6 +3347,7 @@ export default function ChatView(props: ChatViewProps) {
         routeKind !== "draft" &&
         composerRef.current?.isCaretAtStart() === true &&
         queuedRunsControlRef.current?.editLatest(event.repeat) === true,
+      "thread.scrollToEnd": () => scrollToEnd(false),
       "thread.stop": ({ event }) => {
         if (!canInterruptRunningThread) return false;
         // Leave Escape to dictation while it runs.
@@ -4163,6 +4169,7 @@ export default function ChatView(props: ChatViewProps) {
                   activeThreadKey={activeThreadKey}
                   syncing={threadSyncPhase !== null}
                   detailLoading={threadDetailLoading}
+                  replyReadingRequest={replyReadingRequest}
                   citationRequest={citationRequest}
                   citationHistory={citationHistory}
                   onCiteAssistantText={citeAssistantTextStable}

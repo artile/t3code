@@ -588,7 +588,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         streaming: false,
       },
     ]);
-    scrollToEnd();
+    if (getClientSettings().chatAutoScrollEnabled) scrollToEnd();
     // Commands settle into a result, so this always runs.
     const settingsResult = await persistThreadSettingsForNextTurn({
       threadId,
