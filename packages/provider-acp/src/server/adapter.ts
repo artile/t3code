@@ -779,6 +779,9 @@ export interface AcpAdapterFlavor {
   readonly extractSubagentSessionEvent?: (
     notification: EffectAcpSchema.SessionNotification,
   ) => AcpSubagentSessionEvent | undefined;
+  readonly extractSubagentUpdates?: (
+    toolCall: AcpToolCallState,
+  ) => ReadonlyArray<AcpAdapterSubagentUpdate>;
   readonly extractSubagentUpdate?: (
     toolCall: AcpToolCallState,
   ) => AcpAdapterSubagentUpdate | undefined;
@@ -7020,12 +7023,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ) {
               yield* closeTextStreamsForNewTool(context);
             }
-            yield* emitSubagent(
-              context,
-              stoppedStatus === "interrupted" && subagentUpdate.status === "failed"
-                ? { ...subagentUpdate, status: "interrupted" }
-                : subagentUpdate,
-            );
+            const updates = flavor.extractSubagentUpdates?.(toolCall) ?? [subagentUpdate];
+            for (const update of updates)
+              yield* emitSubagent(
+                context,
+                stoppedStatus === "interrupted" && update.status === "failed"
+                  ? { ...update, status: "interrupted" }
+                  : update,
+              );
             if (followsAgentWorkState) yield* syncNativeChildren(context);
             if (subagentUpdate.suppressNormalTool !== false) {
               yield* rearmDeferredFinalize(context);
