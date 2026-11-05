@@ -221,6 +221,7 @@ export function AssistantCitationChip({
   const commentOpen = commentEditor?.open ?? false;
   const sourceAnchor = commentEditor?.sourceAnchor;
   const activeSourceAnchor = sourceAnchor === unavailableSourceAnchor ? undefined : sourceAnchor;
+  const [sourcePositionRevision, setSourcePositionRevision] = useState(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops the uncommitted comment draft held in a ref once the parent closes the comment editor
   useEffect(() => {
     if (!commentOpen) draftCommentRef.current = null;
@@ -260,6 +261,7 @@ export function AssistantCitationChip({
       anchor,
       citation,
       onUnavailable: onSourceUnavailable,
+      onPositionChange: () => setSourcePositionRevision((revision) => revision + 1),
     });
     if (!sourceAnchor) return stopObserving;
     // Base UI hides the popup once its anchor scrolls out of view, leaving focus in an unseen editor.
@@ -280,6 +282,9 @@ export function AssistantCitationChip({
   const popupAnchor = activeSourceAnchor
     ? {
         contextElement: activeSourceAnchor.source,
+        // Bridge range updates keep the same source anchor; the revision makes the
+        // compiler hand the popup a new virtual anchor so it repositions.
+        positionRevision: sourcePositionRevision,
         getBoundingClientRect: () => {
           const rects = activeSourceAnchor.range.getClientRects();
           const rect =
