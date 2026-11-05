@@ -515,6 +515,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.htmlPreviewWidth !== DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth
       ? [gt("HTML preview width")]
       : []),
+    ...(settings.chatAutoScrollEnabled !== DEFAULT_UNIFIED_SETTINGS.chatAutoScrollEnabled
+      ? [gt("Automatic scrolling")]
+      : []),
     ...(settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay
       ? [gt("Effort display")]
       : []),
@@ -711,6 +714,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     updateSettings({
       appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
       diffColorScheme: DEFAULT_UNIFIED_SETTINGS.diffColorScheme,
+      chatAutoScrollEnabled: DEFAULT_UNIFIED_SETTINGS.chatAutoScrollEnabled,
       chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth,
       htmlPreviewWidth: DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth,
       effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
@@ -1247,6 +1251,23 @@ export function ChatSettingsPanel() {
 
   return (
     <SettingsPageContainer>
+      <SettingsSection id="reading" title={gt("Reading")}>
+        <SettingsRow
+          {...setting("chat-auto-scroll")}
+          description={gt(
+            "Follow new messages and move to prompts when you send. Turn off to keep your reading position; use Command/Ctrl+Down to jump to the end.",
+          )}
+          control={
+            <Switch
+              checked={settings.chatAutoScrollEnabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ chatAutoScrollEnabled: Boolean(checked) })
+              }
+              aria-label={gt("Automatic scrolling")}
+            />
+          }
+        />
+      </SettingsSection>
       <SettingsSection id="composer" title={gt("Composer")}>
         <SettingsRow
           {...setting("composer-rich-text")}

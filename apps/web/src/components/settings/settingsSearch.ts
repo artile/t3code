@@ -827,6 +827,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("command menu dollar $ slash /")],
   },
   {
+    id: "chat-auto-scroll",
+    title: msg("Automatic scrolling"),
+    to: "/settings/chat",
+    searchTerms: [msg("scroll reading position follow messages bottom end")],
+  },
+  {
     id: "composer-rich-text",
     title: msg("Rich text composer"),
     to: "/settings/chat",

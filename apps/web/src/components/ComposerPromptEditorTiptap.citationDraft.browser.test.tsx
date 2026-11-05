@@ -1,5 +1,6 @@
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import {
+  collectAssistantCitations,
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
@@ -9,6 +10,8 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { findAssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
+import { AssistantSelectionToolbar } from "./chat/AssistantSelectionToolbar";
+import { formatAssistantCitationForComposer } from "../composer-logic";
 import { act, render } from "../../test/render";
 import {
   ComposerPromptEditorTiptap as ComposerPromptEditor,
@@ -34,24 +37,45 @@ function Composer({
   disabled = false,
   send = "clears",
   initialPrompt = promptBefore,
+  selectionQuote = false,
 }: {
+  selectionQuote?: boolean;
   question: boolean;
   editorRef: React.RefObject<ComposerPromptEditorHandle | null>;
   disabled?: boolean;
   send?: "clears" | "blocked" | "refusedLater";
   initialPrompt?: string;
 }) {
-  const [prompt, setPrompt] = useState(initialPrompt);
+  const [prompt, setPrompt] = useState(selectionQuote ? "" : initialPrompt);
+  const [viewport, setViewport] = useState<HTMLElement | null>(null);
   const [answer, setAnswer] = useState("");
   return (
     <>
-      <div data-assistant-citation-viewport="">
+      <div ref={setViewport} data-assistant-citation-viewport="">
+        {selectionQuote ? (
+          <AssistantSelectionToolbar
+            viewport={viewport}
+            threadRef={citation}
+            onCite={(quote, anchor) => {
+              const value = formatAssistantCitationForComposer(quote);
+              setPrompt(value);
+              editorRef.current?.requestCitationComment({
+                previousValue: prompt,
+                value,
+                citationStart: 0,
+                sourceAnchor: anchor,
+                insertedSpaces: { before: false, after: false },
+              });
+              return true;
+            }}
+          />
+        ) : null}
         <p
           data-assistant-citation-source={citation.messageId}
           data-assistant-citation-environment={citation.environmentId}
           data-assistant-citation-thread={citation.threadId}
         >
-          hello world
+          <span>hello</span> world
         </p>
       </div>
       <output data-prompt={prompt} data-answer={answer} />
@@ -233,4 +257,22 @@ it("cancels a new citation while dictation makes the composer read-only", async 
 
   await expect.element(page.getByLabelText("Comment on selected text")).not.toBeInTheDocument();
   expect(screen.container.querySelector("output")?.dataset.prompt).toBe("See ");
+});
+
+it("selects text, focuses the comment, and saves with Enter without extra clicks", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  await using screen = await render(
+    <Composer question={false} selectionQuote editorRef={editorRef} />,
+  );
+  await userEvent.dblClick(screen.getByText("hello", { exact: true }));
+  const comment = page.getByLabelText("Comment on selected text");
+  await expect.element(comment).toBeVisible();
+  expect(document.activeElement).toBe(comment.element());
+  await userEvent.keyboard("Перевір це{Enter}");
+  await expect.element(comment).not.toBeInTheDocument();
+  expect(
+    collectAssistantCitations(screen.container.querySelector("output")?.dataset.prompt ?? "")[0]
+      ?.citation.comment,
+  ).toBe("Перевір це");
+  await expect.element(page.getByLabelText("Edit citation comment")).toBeInTheDocument();
 });
