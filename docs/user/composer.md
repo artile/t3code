@@ -7,6 +7,15 @@ Use the composer to send prompts, attach files, reference threads or pull reques
 - **Message length**: Up to 120,000 characters.
 - **Large pastes**: Pasting 32 KiB+ of text (or any paste that would exceed the message limit) turns it into a text-file attachment so it doesn't bloat the prompt. Use `Cmd+Shift+V` (Apple) or `Ctrl+Shift+V` (Windows/Linux) to paste inline instead.
 
+## Keep your reading position
+
+Web and desktop keep the chat in place when you send a prompt or the agent writes.
+Use `Cmd+Down` on macOS or `Ctrl+Down` elsewhere to jump to the end once.
+To follow new text, turn on **Settings → Chat → Automatic scrolling**.
+
+A completion notification opens the start of that turn's final answer. An arrow
+marks it until you send another prompt. The marker survives a reload.
+
 ## Formatting
 
 The composer renders Markdown live as you type and reveals raw markers when your cursor enters styled text. The agent receives the exact Markdown you typed.
@@ -74,7 +83,7 @@ Mobile keeps local copies of draft attachments so you can preview them and queue
 
 ## Quote an assistant response
 
-- **Web and desktop**: Select text in an assistant message or an expanded proposed plan and click **Cite** in the toolbar next to the selection. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source. Text inside an inline HTML render can be quoted the same way, except in saved pages larger than 5 MiB.
+- **Web and desktop**: Select text in an assistant message or an expanded proposed plan. The comment field opens and takes focus. Type a comment and press Enter to save it in the composer; Escape cancels. Click the pencil on the chip to edit the comment; click the chip to jump back to the source. Text inside an inline HTML render works the same way, except in saved pages larger than 5 MiB.
 - **Mobile**: Long-press an assistant response or proposed plan, select text, and tap **Cite**. Tap a quote chip to edit its comment, remove it, or jump to the source.
 
 Quoted text and comments count toward the message length limit and are preserved across copy/paste and [stashed prompts](#prompt-stash).
