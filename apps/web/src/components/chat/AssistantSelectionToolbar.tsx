@@ -24,6 +24,13 @@ import {
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { Button } from "../ui/button";
+import {
+  htmlSelectionClientRect,
+  htmlSelectionCommand,
+  htmlSelectionParams,
+  readHtmlSelection,
+  readHtmlSelectionRect,
+} from "~/lib/htmlRenderSelection";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 
@@ -54,6 +61,7 @@ export function AssistantSelectionToolbar({
       "bounds" | "selection" | "anchorLeft"
     >;
     sourceAnchor: AssistantCitationSourceAnchor;
+    tooLong?: boolean;
   } | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const citeButtonRef = useRef<HTMLButtonElement>(null);
@@ -212,7 +220,83 @@ export function AssistantSelectionToolbar({
     // Cite belongs to whichever visible timeline owns the selection; Tab stays foreground-only.
     if (!hiddenThread) view.document.addEventListener("keydown", handleKeyDown, true);
     view.document.addEventListener("selectionchange", actions.selectionChanged);
+    const htmlSelection = (event: MessageEvent) => {
+      const params = htmlSelectionParams(event.data);
+      if (params === undefined) return;
+      const frame = [
+        ...viewport.querySelectorAll<HTMLIFrameElement>("iframe[data-html-selection-bridge]"),
+      ].find((frame) => frame.contentWindow === event.source);
+      const source = frame?.closest<HTMLElement>("[data-assistant-citation-source]");
+      const messageId = source?.dataset.assistantCitationSource;
+      if (!frame || !source || !messageId) return;
+      if (params === null) {
+        setSelection((previous) =>
+          view.document.activeElement === frame || previous?.sourceAnchor.htmlRender === frame
+            ? null
+            : previous,
+        );
+        return;
+      }
+      if (params.focus === true) {
+        if (view.document.activeElement === frame) toolbarRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      if ("target" in params) return;
+      if (view.document.activeElement !== frame) return;
+      const captured = readHtmlSelection(event.data);
+      const localRect =
+        captured?.rect ?? (params.tooLong === true ? readHtmlSelectionRect(params.rect) : null);
+      if (!localRect) {
+        clear();
+        return;
+      }
+      const rect = htmlSelectionClientRect(frame, localRect);
+      const bounds = viewport.getBoundingClientRect();
+      const frameBounds = frame.getBoundingClientRect();
+      if (
+        rect.bottom < bounds.top ||
+        rect.top > bounds.bottom ||
+        rect.bottom < frameBounds.top ||
+        rect.top > frameBounds.bottom
+      ) {
+        clear();
+        return;
+      }
+      const selector = captured?.selector ?? { text: "", start: 0, end: 1, prefix: "", suffix: "" };
+      let currentRect = localRect;
+      const sourceRect = () => htmlSelectionClientRect(frame, currentRect);
+      setSelection({
+        tooLong: params.tooLong === true,
+        citation: { version: 1, ...threadRef, messageId: MessageId.make(messageId), ...selector },
+        sourceAnchor: {
+          source,
+          viewport,
+          htmlRender: frame,
+          updateRange: (next) => {
+            const changed = (["left", "top", "width", "height"] as const).some(
+              (key) => next[key] !== currentRect[key],
+            );
+            currentRect = next;
+            return changed;
+          },
+          range: {
+            getBoundingClientRect: sourceRect,
+            getClientRects: () =>
+              Object.assign([sourceRect()], {
+                item: (index: number) => (index === 0 ? sourceRect() : null),
+              }),
+          },
+        },
+        placement: {
+          bounds,
+          selection: rect,
+          anchorLeft: source.getBoundingClientRect().left,
+        },
+      });
+    };
+    view.addEventListener("message", htmlSelection);
     return () => {
+      view.removeEventListener("message", htmlSelection);
       view.document.removeEventListener("keydown", handleKeyDown, true);
       view.document.removeEventListener("selectionchange", actions.selectionChanged);
       actions.dispose();
@@ -221,24 +305,32 @@ export function AssistantSelectionToolbar({
   }, [hiddenThread, threadRef, view, viewport]);
 
   if (!selection) return null;
-  const tooLong = selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
+  const tooLong =
+    selection.tooLong || selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
   const dismiss = () => {
     actionsRef.current?.cancel();
     setSelection(null);
   };
+  const clearSelection = () => {
+    if (selection.sourceAnchor.htmlRender) {
+      htmlSelectionCommand(selection.sourceAnchor.htmlRender, "clear");
+    } else view.getSelection()?.removeAllRanges();
+  };
   const cite = () => {
     if (tooLong || !onCite?.(selection.citation, selection.sourceAnchor)) return false;
-    view.getSelection()?.removeAllRanges();
+    clearSelection();
     dismiss();
     return true;
   };
   const askInSideChat = () => {
     if (tooLong || !onAskInSideChat?.(selection.citation)) return;
-    view.getSelection()?.removeAllRanges();
+    clearSelection();
     dismiss();
   };
   const { messageId } = selection.citation;
-  const readable = readFromHere?.canRead(messageId) === true;
+  // An inline HTML render has no DOM range in this document to read from.
+  const readable =
+    !selection.sourceAnchor.htmlRender && readFromHere?.canRead(messageId) === true;
   const read = () => {
     const { range } = selection.sourceAnchor;
     readFromHere?.read(messageId, range.startContainer, range.startOffset);
@@ -257,6 +349,8 @@ export function AssistantSelectionToolbar({
         event.stopPropagation();
         if (event.key === "Escape" && !event.nativeEvent.isComposing) {
           event.preventDefault();
+          if (selection.sourceAnchor.htmlRender)
+            htmlSelectionCommand(selection.sourceAnchor.htmlRender, "dismiss");
           dismiss();
         }
       }}
