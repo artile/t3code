@@ -19,6 +19,7 @@ import {
 import {
   useReplyReading,
   ReplyReadingMarkerContext,
+  replyAnchorRowId,
   type ReplyReadingRequest,
 } from "./useReplyReading";
 import { threadEnvironment } from "../../state/threads";
@@ -988,16 +989,20 @@ const ConversationTimeline = memo(function ConversationTimeline({
       onAnchorSizeChanged(anchorMessageId, size);
     }
   };
-  const anchoredEndSpaceConfig = resolveChatListAnchoredEndSpace(
+  // Fork: a notified reply pins its first rendered page, not its final message, to the top.
+  const replyAnchorRow =
+    anchorMessageId === null ? replyAnchorRowId(rows, replyReading.anchorMessageId) : null;
+  const anchoredEndSpaceConfig = resolveChatListAnchoredEndSpace<MessagesTimelineRow, string>(
     rows,
-    anchorMessageId ?? replyReading.anchorMessageId,
+    anchorMessageId ?? replyAnchorRow,
     (row) =>
-      row.kind === "message" &&
-      (anchorMessageId !== null
-        ? row.message.role === "user"
-        : row.message.id === replyReading.anchorMessageId)
-        ? row.message.id
-        : null,
+      anchorMessageId !== null
+        ? row.kind === "message" && row.message.role === "user"
+          ? row.message.id
+          : null
+        : row.id === replyAnchorRow
+          ? row.id
+          : null,
     { anchorOffset: CHAT_TIMELINE_ANCHOR_OFFSET },
   );
   const anchoredEndSpace = anchoredEndSpaceConfig
