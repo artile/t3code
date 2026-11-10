@@ -13,7 +13,7 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { T, useGT, Var } from "gt-react";
 import { Maximize2Icon } from "lucide-react";
-import { type ComponentProps, useEffect, useState } from "react";
+import { type ComponentProps, useEffect, useRef, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
@@ -55,6 +55,10 @@ function ExpandedHtmlRender(
   );
 }
 
+// Fork: a page reports its height many times while it draws. Each report moved the
+// timeline. Apply a known page's new height only once it holds still.
+const HEIGHT_SETTLE_MS = 600;
+
 export function HtmlRenderFrame(props: {
   readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
   readonly onCite?: ((text: string) => boolean) | undefined;
@@ -77,6 +81,9 @@ export function HtmlRenderFrame(props: {
   const knownHeight =
     contentHeight ?? remembered.get(renderHeightKey(props.environmentId, attachmentId, width));
   const height = htmlRenderFitHeight(props.htmlRender, width, knownHeight);
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops a pending height report when the frame unmounts
+  useEffect(() => () => clearTimeout(settleTimer.current), []);
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,
@@ -127,7 +134,13 @@ export function HtmlRenderFrame(props: {
                 renderHeightKey(props.environmentId, attachmentId, measured.width ?? width),
                 held ? HTML_RENDER_MAX_FIT_HEIGHT : measured.height,
               );
-              setContentHeight(displayHeight);
+              clearTimeout(settleTimer.current);
+              if (knownHeight === undefined) setContentHeight(displayHeight);
+              else
+                settleTimer.current = setTimeout(
+                  () => setContentHeight(displayHeight),
+                  HEIGHT_SETTLE_MS,
+                );
             }}
             onFullscreenChange={onFullscreenChange}
             selectionBridge
