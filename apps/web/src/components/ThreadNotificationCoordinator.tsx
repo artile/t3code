@@ -1,5 +1,6 @@
 import { getMessages, msg, mSource } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
+import { isThreadWorking, WORKING_EXIT_GRACE_MS } from "@t3tools/client-runtime/state/thread-inbox";
 import { randomUUID } from "../lib/utils";
 import {
   type EnvironmentThreadShell,
@@ -416,9 +417,23 @@ export function startThreadNotifications(
         void getMessages().then((m) => {
           if (watched.get(environmentId) !== entry) return;
           const current = entry.previous.get(threadId);
-          if (current && visitedAtMs(current.thread) <= visitedAtMs(state.thread)) {
+          if (!current || visitedAtMs(current.thread) > visitedAtMs(state.thread)) return;
+          if (kind !== "completion") {
             present(environmentId, state, kind, m);
+            return;
           }
+          // Fork: the sidebar keeps a finished thread under Working for the exit grace.
+          // Play the completion only when it really leaves Working, and drop it when a
+          // continuation run starts inside the grace, so sound and Done stay in step.
+          const completedAt = state.completedAt;
+          setTimeout(() => {
+            if (watched.get(environmentId) !== entry) return;
+            const latest = entry.previous.get(threadId);
+            if (!latest || !latest.settled || latest.completedAt !== completedAt) return;
+            if (visitedAtMs(latest.thread) > visitedAtMs(state.thread)) return;
+            if (isThreadWorking(latest.thread)) return;
+            present(environmentId, latest, kind, m);
+          }, WORKING_EXIT_GRACE_MS);
         });
       }),
     };
