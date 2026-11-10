@@ -7,7 +7,7 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { T, useGT, Var } from "gt-react";
 import { Maximize2Icon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
@@ -34,6 +34,28 @@ function rememberContentHeight(attachmentId: string, height: number) {
   }
 }
 
+// Fork: a page reports its height many times while it draws. Each report moved the
+// timeline. Apply a height only once it holds still, and remember the last one so a
+// revisit starts at the final size.
+const HEIGHT_SETTLE_MS = 600;
+const heightKey = (attachmentId: string, width: number) =>
+  `t3:html-render-height:${attachmentId}:${Math.round(width)}`;
+function readHeight(attachmentId: string, width: number): number | undefined {
+  try {
+    const value = Number(localStorage.getItem(heightKey(attachmentId, width)));
+    return value > 0 ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function writeHeight(attachmentId: string, width: number, height: number) {
+  try {
+    localStorage.setItem(heightKey(attachmentId, width), String(Math.ceil(height)));
+  } catch {
+    /* Storage can be disabled by the browser. */
+  }
+}
+
 export function HtmlRenderFrame(props: {
   readonly environmentId: EnvironmentId;
   readonly htmlRender: HtmlRenderReference;
@@ -50,9 +72,22 @@ export function HtmlRenderFrame(props: {
     });
   };
   // Client fonts can exceed the server-measured height and cause nested scrolling.
-  const [contentHeight, setContentHeight] = useState(() =>
-    measuredContentHeights.get(attachmentId),
-  );
+  const [reported, setReported] = useState<{ width: number; height: number }>();
+  const contentHeight =
+    reported !== undefined && Math.round(reported.width) === Math.round(width)
+      ? reported.height
+      : (readHeight(attachmentId, width) ?? measuredContentHeights.get(attachmentId));
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const onContentHeight = (next: number) => {
+    clearTimeout(settleTimer.current);
+    settleTimer.current = setTimeout(() => {
+      rememberContentHeight(attachmentId, next);
+      setReported({ width, height: next });
+      writeHeight(attachmentId, width, next);
+    }, HEIGHT_SETTLE_MS);
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops a pending height report when the frame unmounts
+  useEffect(() => () => clearTimeout(settleTimer.current), []);
   const height = htmlRenderFrameHeight(props.htmlRender, width, contentHeight);
   const fileName = htmlRenderFileName(title);
   const resource = {
@@ -93,10 +128,7 @@ export function HtmlRenderFrame(props: {
             threadRef={props.threadRef}
             className="block size-full"
             containScroll
-            onContentHeight={(height) => {
-              rememberContentHeight(attachmentId, height);
-              setContentHeight(height);
-            }}
+            onContentHeight={onContentHeight}
             onFullscreenChange={onFullscreenChange}
             selectionBridge
           />
