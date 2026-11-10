@@ -30,6 +30,10 @@ install)
   ;;
 switch)
   launchctl bootout "$DOMAIN/com.artile.t3code-fork-main" 2>/dev/null || true
+  # The desktop app refuses ~/.t3 while another service is set up for it.
+  OLD="$HOME/Library/LaunchAgents/com.artile.t3code-fork-main.plist"
+  [ -f "$OLD" ] && mv "$OLD" "$OLD.disabled" || true
+  pkill -f "$DEST/Contents/MacOS" 2>/dev/null || true
   osascript -e "tell application \"$OFFICIAL\" to quit" >/dev/null 2>&1 || true
   wait_free
   open "$DEST"
