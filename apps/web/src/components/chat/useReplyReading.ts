@@ -48,12 +48,43 @@ function finalReplyRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
   );
 }
 
-/** The first row after the user message that started the run: the top of the reply. */
+/**
+ * The top of the final answer: the final assistant message plus the rendered pages
+ * (html_render, MCP apps) right above it. Falls back to the first row of the run.
+ */
 function replyStartRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
-  const start = rows.findIndex(
-    (row) => row.kind === "message" && row.message.role === "user" && row.message.runId === runId,
+  const end = rows.findLastIndex(
+    (row) =>
+      row.kind === "message" && row.message.role === "assistant" && row.message.runId === runId,
   );
-  return start >= 0 ? rows[start + 1] : undefined;
+  if (end < 0) return undefined;
+  let start = end;
+  while (
+    start > 0 &&
+    (rows[start - 1]!.kind === "html-render" || rows[start - 1]!.kind === "mcp-app")
+  )
+    start -= 1;
+  if (start < end) return rows[start];
+  const user = rows.findLastIndex(
+    (row, index) => index < end && row.kind === "message" && row.message.role === "user",
+  );
+  return user >= 0 ? rows[user + 1] : undefined;
+}
+
+/** Fork: the row the reply anchor pins to the top: the first rendered page above the message. */
+export function replyAnchorRowId(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+  messageId: MessageId | null,
+): string | null {
+  if (messageId === null) return null;
+  let index = rows.findIndex((row) => row.kind === "message" && row.message.id === messageId);
+  if (index < 0) return null;
+  while (
+    index > 0 &&
+    (rows[index - 1]!.kind === "html-render" || rows[index - 1]!.kind === "mcp-app")
+  )
+    index -= 1;
+  return rows[index]!.id;
 }
 
 export function useReplyReading({
