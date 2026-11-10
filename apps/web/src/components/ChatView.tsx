@@ -1,5 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
+import type { ReplyReadingRequest } from "./chat/useReplyReading";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -792,10 +793,15 @@ export default function ChatView(props: ChatViewProps) {
     ? (popoutCitation?.activation ?? "")
     : (routeCitationKey ?? routeCitationHref ?? "");
   const notifiedReply = useLocation({ select: (location) => location.state.notifiedReply });
+  // Fork: when a run finishes while this thread is open, open its reply at the top.
+  const [autoReply, setAutoReply] = useState<ReplyReadingRequest | null>(null);
+  const runningRunRef = useRef<string | null>(null);
   const replyReadingRequest =
     notifiedReply?.environmentId === environmentId && notifiedReply.threadId === threadId
       ? notifiedReply
-      : null;
+      : autoReply?.environmentId === environmentId && autoReply.threadId === threadId
+        ? autoReply
+        : null;
   const citationRequest = (
     locationCitation &&
     locationCitation.environmentId === environmentId &&
@@ -1403,6 +1409,24 @@ export default function ChatView(props: ChatViewProps) {
   const [chatCanvasStore] = useState(createChatCanvasStore);
 
   const latestRunSettled = isLatestRunSettled(activeLatestRun, activeRuntime);
+  const autoRunId = activeLatestRun?.runId ?? null;
+  const autoRunStatus = activeLatestRun?.status ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a run that finishes while the thread is open opens its reply at the top
+  useEffect(() => {
+    if (autoRunId === null) return;
+    if (autoRunStatus !== "completed") {
+      runningRunRef.current = autoRunId;
+      return;
+    }
+    if (runningRunRef.current !== autoRunId) return;
+    runningRunRef.current = null;
+    setAutoReply({
+      environmentId,
+      threadId,
+      runId: autoRunId,
+      key: `auto:${autoRunId}`,
+    } as ReplyReadingRequest);
+  }, [autoRunId, autoRunStatus, environmentId, threadId]);
   const activeThreadEnvironmentId = activeThread?.environmentId;
   const activeThreadProjectId = activeThread?.projectId;
   const activeProjectRef =
