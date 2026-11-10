@@ -20,6 +20,7 @@ import {
 import {
   useReplyReading,
   ReplyReadingMarkerContext,
+  replyAnchorRowId,
   type ReplyReadingRequest,
 } from "./useReplyReading";
 import { threadEnvironment } from "../../state/threads";
@@ -1085,16 +1086,20 @@ const ConversationTimeline = memo(function ConversationTimeline({
     setFollowUpAnchorId(anchorMessageId);
   }
   const sendAnchorId = anchorIsFollowUp ? null : anchorMessageId;
-  const anchoredEndSpaceConfig = resolveChatListAnchoredEndSpace(
+  // Fork: a notified reply pins its first rendered page, not its final message, to the top.
+  const replyAnchorRow =
+    sendAnchorId === null ? replyAnchorRowId(rows, replyReading.anchorMessageId) : null;
+  const anchoredEndSpaceConfig = resolveChatListAnchoredEndSpace<MessagesTimelineRow, string>(
     rows,
-    sendAnchorId ?? replyReading.anchorMessageId,
+    sendAnchorId ?? replyAnchorRow,
     (row) =>
-      row.kind === "message" &&
-      (sendAnchorId !== null
-        ? row.message.role === "user"
-        : row.message.id === replyReading.anchorMessageId)
-        ? row.message.id
-        : null,
+      sendAnchorId !== null
+        ? row.kind === "message" && row.message.role === "user"
+          ? row.message.id
+          : null
+        : row.id === replyAnchorRow
+          ? row.id
+          : null,
     { anchorOffset: CHAT_TIMELINE_ANCHOR_OFFSET },
   );
   const anchoredEndSpace = anchoredEndSpaceConfig
