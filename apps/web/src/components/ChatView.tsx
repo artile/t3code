@@ -1233,20 +1233,21 @@ export default function ChatView(props: ChatViewProps) {
   const latestRunSettled = isLatestRunSettled(activeLatestRun, activeRuntime);
   const autoRunId = activeLatestRun?.runId ?? null;
   const autoRunStatus = activeLatestRun?.status ?? null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a run that finishes while the thread is open opens its reply at the top
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an opened or just finished thread shows its last reply from the top
   useEffect(() => {
     if (autoRunId === null) return;
     if (autoRunStatus !== "completed") {
       runningRunRef.current = autoRunId;
       return;
     }
-    if (runningRunRef.current !== autoRunId) return;
+    // A run seen running here opens on finish; a finished run opens once per tab session.
+    const live = runningRunRef.current === autoRunId;
     runningRunRef.current = null;
     setAutoReply({
       environmentId,
       threadId,
       runId: autoRunId,
-      key: `auto:${autoRunId}`,
+      key: live ? `auto:${autoRunId}` : `open:${autoRunId}`,
     } as ReplyReadingRequest);
   }, [autoRunId, autoRunStatus, environmentId, threadId]);
   const activeThreadEnvironmentId = activeThread?.environmentId;

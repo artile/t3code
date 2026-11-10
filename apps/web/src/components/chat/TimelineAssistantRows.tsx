@@ -43,20 +43,12 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     <>
       <div className="relative min-w-0 px-1 py-0.5">
         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+        {/* Fork: mark the notified reply without a visible arrow; the scroll position is enough. */}
         <div
           data-thread-find-text="true"
-          className={cn("relative", readingMarker === row.message.id && "ms-4")}
+          data-reply-reading-marker={readingMarker === row.message.id ? "true" : undefined}
+          className="relative"
         >
-          {readingMarker === row.message.id ? (
-            <span
-              data-reply-reading-marker="true"
-              role="img"
-              aria-label="Start of notified reply"
-              className="absolute -left-4 top-0 text-primary"
-            >
-              →
-            </span>
-          ) : null}
           <AssistantCitationSource
             messageId={row.message.id}
             {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
