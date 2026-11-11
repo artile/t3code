@@ -3,6 +3,7 @@
 #   omp-fork-app.sh install   copy release-fork app to /Applications/T3 Code Fork.app (auto-update off)
 #   omp-fork-app.sh switch    stop the fork-main server and the official app, open the fork app
 #   omp-fork-app.sh back      quit the fork app, open the official app
+#   switch and back first copy settings to ~/.t3/settings-backups (last 10 kept)
 # Only one T3 server may own ~/.t3 at a time.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -13,6 +14,16 @@ DOMAIN="gui/$(id -u)"
 
 port_busy() { lsof -iTCP:3773 -sTCP:LISTEN -P >/dev/null 2>&1; }
 wait_free() { i=0; while port_busy && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done; }
+# Copy settings and keybindings before a switch: a new version may rewrite them. Keep the last 10 copies.
+backup_settings() {
+  U="$HOME/.t3/userdata"; B="$HOME/.t3/settings-backups/$(date +%Y%m%d-%H%M%S)-$1"
+  mkdir -p "$B"
+  for f in settings.json keybindings.json client-settings.json desktop-settings.json; do
+    [ -f "$U/$f" ] && cp -p "$U/$f" "$B/"
+  done
+  ls -1d "$HOME/.t3/settings-backups"/*/ 2>/dev/null | sort -r | tail -n +11 | while read -r d; do rm -rf "$d"; done
+  echo "Settings copied to $B"
+}
 
 case "${1:-}" in
 install)
@@ -29,6 +40,7 @@ install)
   echo "Installed: $DEST"
   ;;
 switch)
+  backup_settings switch
   launchctl bootout "$DOMAIN/com.artile.t3code-fork-main" 2>/dev/null || true
   # The desktop app refuses ~/.t3 while another service is set up for it.
   OLD="$HOME/Library/LaunchAgents/com.artile.t3code-fork-main.plist"
@@ -39,6 +51,7 @@ switch)
   open "$DEST"
   ;;
 back)
+  backup_settings back
   osascript -e "tell application id \"$(defaults read "$DEST/Contents/Info" CFBundleIdentifier)\" to quit" >/dev/null 2>&1 || true
   pkill -f "$DEST/Contents/MacOS" 2>/dev/null || true
   wait_free
