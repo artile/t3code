@@ -3130,7 +3130,10 @@ it.each(["short", "long"])(
     );
     const viewport = base.listRef.current!.getScrollableNode()!;
     await vi.waitFor(() => {
-      const row = screen.container.querySelector('[data-timeline-row-id="entry-final-answer"]')!;
+      // Fork: the reply opens at its start (the run's first row after the question), not its last message.
+      const row = screen.container.querySelector(
+        '[data-timeline-row-id="turn-fold:notified-run"]',
+      )!;
       expect(viewport.style.visibility).not.toBe("hidden");
       expect(screen.container.querySelector("[data-reply-reading-marker]")).not.toBeNull();
       expect(

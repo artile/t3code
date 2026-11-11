@@ -1588,7 +1588,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
               // Keyboard scrolling only moves the focused element; F6 and clicks land here.
               tabIndex={-1}
               data-workspace-focus-default
-              style={replyReading.positioning ? { visibility: "hidden" } : {}}
+              // Fork: keep the list hidden until it stands where it opens, so the reader
+              // sees one position instead of the restore's intermediate frames.
+              style={
+                replyReading.positioning || (restoreReady && !findActive)
+                  ? { visibility: "hidden" }
+                  : {}
+              }
               className={cn(
                 "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
                 topFadeEnabled && "topbar-scroll-fade",
