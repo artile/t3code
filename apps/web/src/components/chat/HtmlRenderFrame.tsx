@@ -119,6 +119,23 @@ export function HtmlRenderFrame(props: {
     return () => onFullscreenChange?.(false);
   }, [expanded, onFullscreenChange]);
 
+  const openFullscreen = async () => {
+    const url =
+      loaded !== null && loaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
+        ? src
+        : await refresh().catch(() => null);
+    if (url !== null) {
+      const fullscreenUrl = new URL(url, window.location.href);
+      fullscreenUrl.searchParams.set(HTML_RENDER_FULLSCREEN_PARAM, "");
+      setExpandedSrc(fullscreenUrl.href);
+    } else
+      toastManager.add({
+        type: "error",
+        title: gt`Page unavailable`,
+        description: gt`Reconnect to the environment and try again.`,
+      });
+  };
+
   return (
     <div ref={observeBox} className="group/html-render relative" style={{ height }}>
       {src !== null ? (
@@ -131,6 +148,7 @@ export function HtmlRenderFrame(props: {
             containScroll
             onContentHeight={onContentHeight}
             onFullscreenChange={onFullscreenChange}
+            onToggleFullscreen={() => void openFullscreen()}
             selectionBridge
           />
           <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
@@ -140,22 +158,7 @@ export function HtmlRenderFrame(props: {
                   aria-label={gt`Open full screen`}
                   size="icon-xs"
                   variant="glass"
-                  onClick={async () => {
-                    const url =
-                      loaded !== null && loaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
-                        ? src
-                        : await refresh().catch(() => null);
-                    if (url !== null) {
-                      const fullscreenUrl = new URL(url, window.location.href);
-                      fullscreenUrl.searchParams.set(HTML_RENDER_FULLSCREEN_PARAM, "");
-                      setExpandedSrc(fullscreenUrl.href);
-                    } else
-                      toastManager.add({
-                        type: "error",
-                        title: gt`Page unavailable`,
-                        description: gt`Reconnect to the environment and try again.`,
-                      });
-                  }}
+                  onClick={openFullscreen}
                 />
               }
               label={
