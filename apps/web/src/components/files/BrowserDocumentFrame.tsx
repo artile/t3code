@@ -18,6 +18,7 @@ import {
   htmlRenderThemeMessage,
   htmlRenderResult,
   readHtmlRenderContentHeight,
+  readHtmlRenderFullscreenToggle,
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
@@ -313,6 +314,8 @@ export function HtmlRenderDocument(props: {
   /** Called when the page has loaded. */
   readonly onLoad?: () => void;
   readonly selectionBridge?: boolean;
+  /** Fork: the page asked to open or close its full-screen view. */
+  readonly onToggleFullscreen?: (() => void) | undefined;
 }) {
   const theme = useHtmlRenderTheme();
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -439,6 +442,10 @@ export function HtmlRenderDocument(props: {
           new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true }),
         );
       }
+      return;
+    }
+    if (readHtmlRenderFullscreenToggle(event.data)) {
+      props.onToggleFullscreen?.();
       return;
     }
     const imageRequest = readHtmlRenderImageRequest(event.data);
