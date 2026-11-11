@@ -2005,7 +2005,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
               data-workspace-focus-default
               // LegendList defaults this to true and writes inline overflowX: "auto", overriding overflow-x-hidden.
               showsHorizontalScrollIndicator={false}
-              style={replyReading.positioning ? { visibility: "hidden" } : {}}
+              // Fork: keep the list hidden until it stands where it opens, so the reader
+              // sees one position instead of the restore's intermediate frames.
+              style={
+                replyReading.positioning || (restoreReady && !findActive)
+                  ? { visibility: "hidden" }
+                  : {}
+              }
               className={cn(
                 "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
                 topFadeEnabled && "topbar-scroll-fade",
