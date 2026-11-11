@@ -71,20 +71,16 @@ function replyStartRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
   return user >= 0 ? rows[user + 1] : undefined;
 }
 
-/** Fork: the row the reply anchor pins to the top: the first rendered page above the message. */
+/** Fork: the row the reply anchor pins to the top: the same row the reading scroll targets. */
 export function replyAnchorRowId(
   rows: ReadonlyArray<MessagesTimelineRow>,
   messageId: MessageId | null,
 ): string | null {
   if (messageId === null) return null;
-  let index = rows.findIndex((row) => row.kind === "message" && row.message.id === messageId);
-  if (index < 0) return null;
-  while (
-    index > 0 &&
-    (rows[index - 1]!.kind === "html-render" || rows[index - 1]!.kind === "mcp-app")
-  )
-    index -= 1;
-  return rows[index]!.id;
+  const final = rows.find((row) => row.kind === "message" && row.message.id === messageId);
+  if (final?.kind !== "message") return null;
+  const runId = final.message.runId;
+  return (runId ? replyStartRow(rows, runId)?.id : undefined) ?? final.id;
 }
 
 export function useReplyReading({
