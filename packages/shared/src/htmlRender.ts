@@ -294,6 +294,15 @@ export const HTML_RENDER_LAYOUT_GUIDE = [
   "Let content set height; vh or height:100% on html/body is rejected or loops.",
 ].join(" ");
 
+// Fork: a page asks the host to open or close its full-screen view (OUI pages send it on double click).
+const TOGGLE_FULLSCREEN_METHOD = "t3/notifications/toggle-fullscreen";
+
+export function readHtmlRenderFullscreenToggle(data: unknown): boolean {
+  if (typeof data !== "object" || data === null) return false;
+  const { jsonrpc, method } = data as Record<string, unknown>;
+  return jsonrpc === "2.0" && method === TOGGLE_FULLSCREEN_METHOD;
+}
+
 export const HTML_RENDER_FULLSCREEN_PARAM = "t3-fullscreen";
 
 // Served with the fullscreen document so previously published pages get the bridge too.
