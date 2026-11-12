@@ -669,6 +669,25 @@ export const setWindowButtonsVisible = DesktopIpc.makeIpcMethod({
   }),
 });
 
+export const zoomMainWindow = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.ZOOM_MAIN_WINDOW_CHANNEL,
+  payload: Schema.Literals(["in", "out", "reset"]),
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.zoomMainWindow")(function* (direction, event) {
+    const electronWindow = yield* ElectronWindow.ElectronWindow;
+    const window = yield* electronWindow.main;
+    if (
+      event === undefined ||
+      Option.isNone(window) ||
+      window.value.isDestroyed() ||
+      window.value.webContents.id !== event.sender.id
+    ) {
+      return;
+    }
+    yield* (yield* DesktopWindow.DesktopWindow).zoomMain(direction);
+  }),
+});
+
 const htmlFullscreenStates = new WeakMap<
   Electron.BrowserWindow,
   { owned: boolean; leaving: boolean }
