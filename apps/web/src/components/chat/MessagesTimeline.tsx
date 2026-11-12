@@ -1962,7 +1962,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
               renderItem={renderItem}
               estimatedItemSize={90}
               initialScrollAtEnd={
-                (settlingListIdentity === listIdentityKey || openingContent?.data === rows) &&
+                (liveFollowEnabled ||
+                  settlingListIdentity === listIdentityKey ||
+                  openingContent?.data === rows) &&
                 !findActive &&
                 citationRequest === null &&
                 !replyReading.positioning &&

@@ -570,7 +570,7 @@ function SourceWindowRow({
   const { left, displayed, timeLeft, tone } = limitReading(window, now, showUsed);
   return (
     <UsageRow
-      label={label}
+      label={label ?? window.label}
       fill={displayed}
       tone={tone}
       tick={timeLeft === null ? null : usageLimitDisplayPercent(timeLeft, showUsed)}
