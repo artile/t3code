@@ -20,7 +20,6 @@ import type { ChatFileAttachment } from "~/types";
 
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "./MessagesTimeline";
-import { ScrollToEndButton } from "./TimelineOverlays";
 import type { TimelineRow, TurnItemSource } from "./timelineRowContext";
 import { useTimelineFollow } from "./useTimelineFollow";
 
@@ -132,13 +131,6 @@ export function ReadOnlyThreadTimeline(props: {
             footer={props.renderFooter?.(items) ?? null}
           />
         </SideThreadsOpenContext>
-        {follow.showScrollToBottom ? (
-          <ScrollToEndButton
-            summary={null}
-            bottom={4}
-            onScrollToEnd={() => follow.scrollToEnd(true)}
-          />
-        ) : null}
       </div>
       {props.children({ scrollToEnd: () => follow.scrollToEnd(true) })}
     </>

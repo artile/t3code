@@ -2734,16 +2734,37 @@ code {
   outline: none;
 }
 
-/* Fork: focus mode (view.focusMode, Mod+D). Only the conversation stays. */
+/* Do not disturb (Mod+D) keeps the conversation and prompt. */
 html[data-focus-mode] [data-slot="sidebar"],
 html[data-focus-mode] [data-slot="sidebar-rail"],
 html[data-focus-mode] [data-chat-header],
-html[data-focus-mode] [data-chat-composer-overlay],
 html[data-focus-mode] [data-thread-details-panel],
 html[data-focus-mode] [data-sidebar-control],
 html[data-focus-mode] [data-testid="timeline-minimap"],
 html[data-focus-mode] div:has(> [data-chat-column]) > :not([data-chat-column]) {
   display: none !important;
+}
+html[data-focus-mode] [data-chat-composer-overlay] {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 0 0 1rem;
+}
+html[data-focus-mode] [data-chat-composer-stack] > :not(:has([data-slot="composer-shell"])),
+html[data-focus-mode] [data-slot="composer-shell"] > :not([data-slot="composer-host"]),
+html[data-focus-mode] [data-chat-composer-footer],
+html[data-focus-mode] [data-chat-composer-resting-row],
+html[data-focus-mode] [data-chat-composer-form] > [data-slot="composer-banner-attachment"],
+html[data-focus-mode]
+  [data-chat-composer-body]
+  > :not([data-chat-composer-prompt]):not([role="status"]) {
+  display: none !important;
+}
+html[data-focus-mode] [data-chat-composer-body] {
+  display: block;
+  padding: 0.625rem 1rem;
+}
+html[data-focus-mode] [data-chat-composer-prompt] [data-testid="composer-editor"] {
+  min-height: 1lh;
 }
 html[data-focus-mode] [data-chat-column] {
   flex: 1 1 auto !important;
