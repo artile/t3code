@@ -209,9 +209,14 @@ export function RecentThreadSwitcher() {
           : [];
       });
     };
+    // Clear the ref at once: a key-up right after Esc must not reopen the closed switcher.
+    const close = () => {
+      cycleRef.current = null;
+      setCycle(null);
+    };
     const commit = () => {
       const active = cycleRef.current;
-      setCycle(null);
+      close();
       const target = active?.entries[active.index];
       if (!active || !target || active.index === 0) return;
       void router.navigate({
@@ -230,13 +235,15 @@ export function RecentThreadSwitcher() {
           event.stopPropagation();
           const step = event.shiftKey ? -1 : 1;
           const count = active.entries.length;
-          setCycle({ ...active, index: (active.index + step + count) % count });
+          const next = { ...active, index: (active.index + step + count) % count };
+          cycleRef.current = next;
+          setCycle(next);
           return;
         }
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          setCycle(null);
+          close();
           return;
         }
         if (event.key === "Enter") {
@@ -253,14 +260,16 @@ export function RecentThreadSwitcher() {
       const entries = buildEntries();
       const modifier = heldModifier(event);
       if (entries.length < 2 || modifier === null) return;
-      setCycle({ entries, index: 1, modifier });
+      const opened = { entries, index: 1, modifier };
+      cycleRef.current = opened;
+      setCycle(opened);
     };
     const onKeyUp = (event: KeyboardEvent) => {
       const active = cycleRef.current;
       if (active !== null && (event.key === active.modifier || !isHeld(event, active.modifier)))
         commit();
     };
-    const onBlur = () => setCycle(null);
+    const onBlur = () => close();
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("blur", onBlur);
