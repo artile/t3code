@@ -1,24 +1,29 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useState } from "react";
 
-import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
+import { isElectron } from "../env";
+import { resolveShortcutCommand } from "../keybindings";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { primaryServerKeybindingsAtom } from "../state/server";
 
 /**
  * Fork: focus mode. Its shortcut (Mod+D by default) hides the sidebar, the thread header,
- * the composer and the right panel, so only the conversation stays. The same shortcut or
- * Esc shows them again. The CSS in index.css reads `html[data-focus-mode]`.
+ * the composer, the right panel, the turn rail and the macOS window buttons, and narrows the
+ * conversation to about two thirds of the window. The same shortcut or Esc shows them again.
+ * The CSS in index.css reads `html[data-focus-mode]`.
  */
 export function FocusModeControl() {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const [active, setActive] = useState(false);
-  const label = shortcutLabelForCommand(keybindings, "view.focusMode") ?? "⌘D";
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors focus mode on the root element so CSS can hide the shell
   useEffect(() => {
     document.documentElement.toggleAttribute("data-focus-mode", active);
-    return () => document.documentElement.removeAttribute("data-focus-mode");
+    void window.desktopBridge?.setWindowButtonsVisible?.(!active);
+    return () => {
+      document.documentElement.removeAttribute("data-focus-mode");
+      if (active) void window.desktopBridge?.setWindowButtonsVisible?.(true);
+    };
   }, [active]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener for the focus mode shortcut
@@ -48,13 +53,6 @@ export function FocusModeControl() {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [keybindings]);
 
-  if (!active) return null;
-  return (
-    <div
-      aria-live="polite"
-      className="focus-mode-hint pointer-events-none fixed top-3 right-3 z-50 rounded-full border border-border bg-popover px-3 py-1 text-muted-foreground text-xs shadow-sm"
-    >
-      Режим фокусу · {label} або Esc — вийти
-    </div>
-  );
+  if (!active || !isElectron) return null;
+  return <div aria-hidden className="focus-mode-drag-strip drag-region fixed inset-x-0 top-0 z-30" />;
 }

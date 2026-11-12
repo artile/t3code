@@ -2740,6 +2740,8 @@ html[data-focus-mode] [data-slot="sidebar-rail"],
 html[data-focus-mode] [data-chat-header],
 html[data-focus-mode] [data-chat-composer-overlay],
 html[data-focus-mode] [data-thread-details-panel],
+html[data-focus-mode] [data-sidebar-control],
+html[data-focus-mode] [data-testid="timeline-minimap"],
 html[data-focus-mode] div:has(> [data-chat-column]) > :not([data-chat-column]) {
   display: none !important;
 }
@@ -2752,10 +2754,12 @@ html[data-focus-mode] [data-slot="sidebar-inset"] {
   border-radius: 0 !important;
   border: 0 !important;
 }
-.focus-mode-hint {
-  animation: focus-mode-hint 2.4s ease forwards;
+/* Zen width: the conversation takes about two thirds of the window, centred. Declared after
+   the chat width setting, so it wins over wide and full. */
+:root[data-focus-mode] {
+  --chat-content-max-width: max(46rem, 66.667%);
 }
-@keyframes focus-mode-hint {
-  0%, 70% { opacity: 1; }
-  100% { opacity: 0; }
+/* With the header gone, this strip keeps the Electron window draggable. */
+.focus-mode-drag-strip {
+  height: 28px;
 }
