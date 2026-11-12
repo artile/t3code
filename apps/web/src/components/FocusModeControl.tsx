@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { isElectron } from "../env";
 import { resolveShortcutCommand } from "../keybindings";
@@ -15,6 +15,7 @@ import { primaryServerKeybindingsAtom } from "../state/server";
 export function FocusModeControl() {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const [active, setActive] = useState(false);
+  const mounted = useRef(false);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors focus mode on the root element so CSS can hide the shell
   useEffect(() => {
@@ -24,6 +25,27 @@ export function FocusModeControl() {
       document.documentElement.removeAttribute("data-focus-mode");
       if (active) void window.desktopBridge?.setWindowButtonsVisible?.(true);
     };
+  }, [active]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves DOM focus after the shell shows or hides
+  useEffect(() => {
+    // Hiding the composer drops focus onto the conversation area, which then draws the
+    // keyboard-focus ring. Clear that mark; on leaving, give the composer its caret back.
+    if (!mounted.current) {
+      mounted.current = true;
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      document
+        .querySelectorAll("[data-workspace-keyboard-focus]")
+        .forEach((element) => element.removeAttribute("data-workspace-keyboard-focus"));
+      if (!active) {
+        document
+          .querySelector<HTMLElement>('[data-chat-composer-overlay] [contenteditable="true"]')
+          ?.focus({ preventScroll: true });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
   }, [active]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener for the focus mode shortcut
