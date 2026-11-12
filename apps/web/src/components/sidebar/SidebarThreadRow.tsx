@@ -1588,10 +1588,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         }
       >
         <div
-          className={cn(
-            "relative z-10 h-[4.875rem] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
-            metaLineEmpty && "h-auto",
-          )}
+          className="relative z-10 h-auto px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)"
         >
           <div className="flex h-5 min-w-0 items-center gap-1.5">
             {draftIndicator}
@@ -1601,15 +1598,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             {/* Left of the status slot, the pin would slide when hover swaps the
                 label for the wider row controls. */}
             {pinIndicator}
-            {props.projectDisplayName ? (
-              <span
-                className={cn("min-w-0 flex-1 truncate font-normal text-secondary-label text-xs")}
-              >
-                {props.projectDisplayName}
-              </span>
-            ) : (
-              <span className="flex-1" />
-            )}
+            {/* Fork: two-line card. The project name and the branch line are gone; the
+              favicon names the project and the details tooltip keeps the branch. */}
+            <span className="flex-1" />
             {sortable?.isDragging ? (
               dragDestination
             ) : (
@@ -1760,9 +1751,15 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                 <T>Regenerating title</T>
               </span>
             ) : null}
-            {titleLineIcons}
+            {terminalStatusIcon}
+            {prBadge}
+            <span aria-hidden className="inline-flex shrink-0 items-center gap-1">
+              <SidebarProviderStack
+                thread={thread}
+                providerEntryByInstanceId={props.providerEntryByInstanceId}
+              />
+            </span>
           </div>
-          {metaLine}
         </div>
       </ThreadHoverCardTrigger>
     </li>
