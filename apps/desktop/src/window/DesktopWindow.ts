@@ -863,6 +863,9 @@ export const make = Effect.gen(function* () {
         window.webContents.send(TRACKPAD_SCROLL_END_CHANNEL);
       }
     });
+    // Fork: a trackpad pinch zooms smoothly like a browser (visual zoom, no relayout).
+    // Electron turns pinch off by default; Cmd+0 / View > Actual Size do not undo it, a pinch back does.
+    void window.webContents.setVisualZoomLevelLimits(1, 4);
     // Ctrl+wheel bypasses menus; guest contents emit their own zoom-changed event.
     window.webContents.on("zoom-changed", (_event, direction) => {
       if (window.isDestroyed()) return;

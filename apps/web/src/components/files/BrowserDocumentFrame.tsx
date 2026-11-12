@@ -19,7 +19,6 @@ import {
   htmlRenderResult,
   readHtmlRenderContentHeight,
   readHtmlRenderFullscreenToggle,
-  readHtmlRenderPinchZoom,
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
@@ -51,7 +50,6 @@ import { shortcutConflictKey } from "~/keybindings";
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { readLocalApi } from "~/localApi";
-import { pinchZoom } from "~/lib/pinchZoom";
 import { cn } from "~/lib/utils";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 
@@ -442,12 +440,6 @@ export function HtmlRenderDocument(props: {
     const height = readHtmlRenderContentHeight(event.data);
     if (height !== undefined) {
       props.onContentHeight?.(height);
-      return;
-    }
-    // Fork: a pinch carries no user activation, so it is read before the focus gate.
-    const pinch = readHtmlRenderPinchZoom(event.data);
-    if (pinch !== undefined) {
-      pinchZoom(pinch);
       return;
     }
     if (document.activeElement !== frame || navigator.userActivation?.isActive === false) return;

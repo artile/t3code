@@ -41,7 +41,6 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { FocusModeControl } from "./FocusModeControl";
-import { PinchZoomControl } from "./PinchZoomControl";
 import { RecentThreadSwitcher } from "./RecentThreadSwitcher";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import ThreadSidebar from "./Sidebar";
@@ -506,7 +505,6 @@ export function AppSidebarLayout({
         <BackgroundThreadAnnouncer />
         <SidebarControl showSidebar={showSidebar} />
         <FocusModeControl />
-        <PinchZoomControl />
         <RecentThreadSwitcher />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
