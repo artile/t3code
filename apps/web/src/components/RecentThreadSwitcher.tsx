@@ -3,9 +3,23 @@ import { useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 
+import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import {
+  AlarmClockIcon,
+  CircleAlertIcon,
+  CircleDashedIcon,
+  CircleDotDashedIcon,
+  MessageCircleQuestionIcon,
+  ShieldQuestionIcon,
+  UserRoundIcon,
+} from "lucide-react";
+
 import { resolveShortcutCommand } from "../keybindings";
+import { resolveSidebarThreadStatus } from "./Sidebar.logic";
+import { ProjectFavicon } from "./ProjectFavicon";
 import { cn } from "../lib/utils";
-import { useThreadShells } from "../state/entities";
+import { useProjects, useThreadShells } from "../state/entities";
 import { primaryServerKeybindingsAtom } from "../state/server";
 
 /**
@@ -22,7 +36,9 @@ type RecentKey = `${string}|${string}`;
 function readRecent(): RecentKey[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
-    return Array.isArray(value) ? value.filter((key): key is RecentKey => typeof key === "string") : [];
+    return Array.isArray(value)
+      ? value.filter((key): key is RecentKey => typeof key === "string")
+      : [];
   } catch {
     return [];
   }
@@ -39,9 +55,16 @@ function writeRecent(keys: readonly RecentKey[]) {
 function currentThreadKey(router: ReturnType<typeof useRouter>): RecentKey | null {
   for (const match of [...router.state.matches].reverse()) {
     const params = match.params as { environmentId?: string; threadId?: string };
-    if (params.environmentId && params.threadId) return `${params.environmentId}|${params.threadId}`;
+    if (params.environmentId && params.threadId)
+      return `${params.environmentId}|${params.threadId}`;
   }
   return null;
+}
+
+interface EntryStatus {
+  readonly label: string;
+  readonly icon: typeof CircleDashedIcon;
+  readonly className: string;
 }
 
 interface Entry {
@@ -49,6 +72,47 @@ interface Entry {
   readonly environmentId: string;
   readonly threadId: string;
   readonly title: string;
+  readonly project: EnvironmentProject | null;
+  readonly status: EntryStatus | null;
+}
+
+/** The sidebar's run status in the switcher's words; a thread at rest shows none. */
+function entryStatus(
+  shell: Parameters<typeof resolveSidebarThreadStatus>[0] & Parameters<typeof effectiveSnoozed>[0],
+): EntryStatus | null {
+  const status = resolveSidebarThreadStatus(shell);
+  switch (status) {
+    case "preparing":
+    case "working":
+      return {
+        label: status === "preparing" ? "Setting up" : "Working",
+        icon: CircleDashedIcon,
+        className: "text-info-foreground",
+      };
+    case "waiting":
+      return { label: "Waiting", icon: CircleDotDashedIcon, className: "text-muted-foreground" };
+    case "approval":
+      return { label: "Approval", icon: ShieldQuestionIcon, className: "text-warning-foreground" };
+    case "input":
+      return {
+        label: "Input",
+        icon: MessageCircleQuestionIcon,
+        className: "text-warning-foreground",
+      };
+    case "request":
+      return { label: "Request", icon: UserRoundIcon, className: "text-warning-foreground" };
+    case "failed":
+    case "limited":
+      return {
+        label: status === "failed" ? "Failed" : "Limited",
+        icon: CircleAlertIcon,
+        className: "text-destructive-foreground",
+      };
+    default:
+      return effectiveSnoozed(shell, { now: new Date().toISOString() })
+        ? { label: "Snoozed", icon: AlarmClockIcon, className: "text-muted-foreground" }
+        : null;
+  }
 }
 
 type Modifier = "Alt" | "Control" | "Meta";
@@ -75,6 +139,9 @@ export function RecentThreadSwitcher() {
   const router = useRouter();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const shells = useThreadShells();
+  const projects = useProjects();
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   const recentRef = useRef<RecentKey[]>(readRecent());
   const [cycle, setCycle] = useState<Cycle | null>(null);
   const cycleRef = useRef<Cycle | null>(null);
@@ -100,23 +167,45 @@ export function RecentThreadSwitcher() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window key listeners for the Alt+Tab thread switcher
   useEffect(() => {
     const buildEntries = (): Entry[] => {
-      const live = shellsRef.current.filter((shell) => shell.archivedAt === null);
-      const byKey = new Map(live.map((shell) => [`${shell.environmentId}|${shell.id}`, shell]));
+      // Settled threads stay out: the switcher holds only open, working and snoozed ones.
       const current = currentThreadKey(router);
+      const live = shellsRef.current.filter(
+        (shell) =>
+          shell.archivedAt === null &&
+          (shell.settledOverride !== "settled" || `${shell.environmentId}|${shell.id}` === current),
+      );
+      const byKey = new Map(live.map((shell) => [`${shell.environmentId}|${shell.id}`, shell]));
+      const projectByKey = new Map(
+        projectsRef.current.map((project) => [`${project.environmentId}|${project.id}`, project]),
+      );
       const ordered: RecentKey[] = [];
       if (current !== null) ordered.push(current);
-      for (const key of recentRef.current) if (byKey.has(key) && !ordered.includes(key)) ordered.push(key);
+      for (const key of recentRef.current)
+        if (byKey.has(key) && !ordered.includes(key)) ordered.push(key);
       const rest = live
         .filter((shell) => !ordered.includes(`${shell.environmentId}|${shell.id}`))
         .toSorted((a, b) =>
-          (b.latestUserMessageAt ?? b.updatedAt).localeCompare(a.latestUserMessageAt ?? a.updatedAt),
+          (b.latestUserMessageAt ?? b.updatedAt).localeCompare(
+            a.latestUserMessageAt ?? a.updatedAt,
+          ),
         );
       for (const shell of rest) ordered.push(`${shell.environmentId}|${shell.id}`);
       return ordered.slice(0, MAX_RECENT).flatMap((key) => {
         const [environmentId = "", threadId = ""] = key.split("|");
         const shell = byKey.get(key);
         return environmentId && threadId
-          ? [{ key, environmentId, threadId, title: shell?.title ?? "Цей тред" }]
+          ? [
+              {
+                key,
+                environmentId,
+                threadId,
+                title: shell?.title ?? "Цей тред",
+                project: shell
+                  ? (projectByKey.get(`${shell.environmentId}|${shell.projectId}`) ?? null)
+                  : null,
+                status: shell ? entryStatus(shell) : null,
+              },
+            ]
           : [];
       });
     };
@@ -204,17 +293,39 @@ export function RecentThreadSwitcher() {
               role="option"
               aria-selected={index === cycle.index}
               className={cn(
-                "truncate rounded-lg px-3 py-1.5 text-sm",
-                index === cycle.index ? "bg-accent text-accent-foreground" : "text-muted-foreground",
+                "flex min-w-0 items-center gap-2 rounded-lg px-3 py-1.5 text-sm",
+                index === cycle.index
+                  ? "bg-accent text-accent-foreground"
+                  : "text-muted-foreground",
               )}
             >
-              {entry.title}
-              {index === 0 ? <span className="ml-2 text-xs opacity-60">зараз</span> : null}
+              <span className="flex size-4 shrink-0 items-center justify-center">
+                {entry.project ? (
+                  <ProjectFavicon project={entry.project} className="size-4 shrink-0" />
+                ) : null}
+              </span>
+              <span className="min-w-0 flex-1 truncate">
+                {entry.title}
+                {index === 0 ? <span className="ml-2 text-xs opacity-60">зараз</span> : null}
+              </span>
+              {entry.status ? (
+                <span
+                  className={cn(
+                    "inline-flex shrink-0 items-center gap-1 text-xs font-medium",
+                    entry.status.className,
+                  )}
+                >
+                  <entry.status.icon aria-hidden className="size-3.5 shrink-0" />
+                  {entry.status.label}
+                </span>
+              ) : null}
             </div>
           );
         })}
         <div className="px-3 pt-1 pb-0.5 text-[11px] text-muted-foreground">
-          Tab — далі · Shift+Tab — назад · відпустіть {cycle.modifier === "Control" ? "Ctrl" : cycle.modifier === "Alt" ? "⌥" : "⌘"} — відкрити · Esc — скасувати
+          Tab — далі · Shift+Tab — назад · відпустіть{" "}
+          {cycle.modifier === "Control" ? "Ctrl" : cycle.modifier === "Alt" ? "⌥" : "⌘"} — відкрити
+          · Esc — скасувати
         </div>
       </div>
     </div>
