@@ -71,7 +71,6 @@ export function HtmlRenderDialog(props: {
                   className="block size-full outline-none"
                   onContentHeight={setContentHeight}
                   onUnhandledEscape={props.onClose}
-                  onToggleFullscreen={props.onClose}
                 />
               </div>
             </div>
