@@ -2583,6 +2583,70 @@ it("renders lone in-progress tools on settled failed turns in WorkGroupSection",
   });
 });
 
+it("keeps the visible turn's work open when it completes and another turn starts", async () => {
+  setup();
+  const base = baseProps();
+  const runId = RunId.make("reading-current-run");
+  const entries = [
+    message("Inspect this file", { runId }, "reading-question"),
+    work("reading-tool", {
+      kind: "tool",
+      label: "Inspect current source",
+      detail: "Inspect current source",
+      status: "completed",
+      runId,
+    }),
+    message(
+      "Working on the answer",
+      { role: "assistant", runId, streaming: true },
+      "reading-answer",
+    ),
+  ];
+  const running = {
+    runId,
+    status: "running" as const,
+    startedAt: CREATED_AT,
+    completedAt: null,
+    turnEnded: false,
+  };
+  await using screen = await renderElement(
+    <MessagesTimeline
+      {...base}
+      timelineEntries={entries}
+      latestRun={running}
+      isWorking
+      liveFollowEnabled={false}
+    />,
+  );
+  await vi.waitFor(() => expect(screen.text()).toContain("Inspect current source"));
+  const settled = [
+    ...entries.slice(0, 2),
+    message("Done", { role: "assistant", runId }, "reading-answer"),
+  ];
+  await screen.rerender(
+    <MessagesTimeline
+      {...base}
+      timelineEntries={settled}
+      latestRun={{ ...running, status: "completed", completedAt: CREATED_AT, turnEnded: true }}
+      liveFollowEnabled={false}
+    />,
+  );
+  await vi.waitFor(() => expect(screen.text()).toContain("Inspect current source"));
+  await screen.rerender(
+    <MessagesTimeline
+      {...base}
+      timelineEntries={[
+        ...settled,
+        message("Next prompt", { runId: RunId.make("next-run") }, "next-question"),
+      ]}
+      latestRun={{ ...running, runId: RunId.make("next-run") }}
+      isWorking
+      liveFollowEnabled={false}
+    />,
+  );
+  await vi.waitFor(() => expect(screen.text()).toContain("Inspect current source"));
+});
+
 function ReadingTimeline({
   base,
   entries,
@@ -2645,7 +2709,12 @@ it.each(["end", "history"])(
     );
     await using screen = await renderElement(<ReadingTimeline base={base} entries={entries} />);
     const viewport = base.listRef.current!.getScrollableNode()!;
-    await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(500));
+    await vi.waitFor(() => {
+      expect(viewport.scrollTop).toBeGreaterThan(500);
+      expect(
+        Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop),
+      ).toBeLessThanOrEqual(2);
+    });
     if (start === "history")
       await act(() => base.listRef.current!.scrollToIndex({ index: 8, animated: false }));
     const before = viewport.scrollTop;
