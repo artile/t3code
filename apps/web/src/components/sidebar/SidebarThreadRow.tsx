@@ -1600,7 +1600,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             {pinIndicator}
             {/* Fork: two-line card. The project name and the branch line are gone; the
               favicon names the project and the details tooltip keeps the branch.
-              Line 1: icons, title, time. Line 2: run status, terminal, PR. */}
+              Line 1: icons, title, time. Line 2: run status only. */}
             <span className="flex min-w-0 flex-1 items-center">
               {title}
               {isRegeneratingTitle ? (
@@ -1700,7 +1700,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             )}
             {props.sweepAction !== null ? dragDestination : null}
           </div>
-          {topStatus || terminalStatusIcon || prBadge ? (
+          {topStatus ? (
             <div className="mt-1 flex h-5 min-w-0 items-center gap-1.5 text-xs">
               {topStatus ? (
                   isWokeStatus ? (
@@ -1755,9 +1755,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                     </span>
                   )
               ) : null}
-              <span className="flex-1" />
-              {terminalStatusIcon}
-              {prBadge}
             </div>
           ) : null}
         </div>
