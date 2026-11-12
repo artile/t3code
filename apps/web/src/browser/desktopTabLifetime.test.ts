@@ -1,5 +1,4 @@
 import {
-  DEFAULT_PREVIEW_APPEARANCE,
   DEFAULT_PREVIEW_ZOOM_FACTOR,
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
@@ -26,7 +25,7 @@ import { __setClientSettingsForTests } from "~/hooks/useSettings";
 
 const DEFAULT_TAB_STATE = {
   zoomFactor: DEFAULT_PREVIEW_ZOOM_FACTOR,
-  colorScheme: DEFAULT_PREVIEW_APPEARANCE,
+  colorScheme: "dark",
 };
 import { previewRuntimeTabId } from "./previewRuntimeTabId";
 

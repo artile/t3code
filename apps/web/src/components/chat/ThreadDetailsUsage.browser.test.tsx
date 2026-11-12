@@ -93,7 +93,7 @@ it.each(["codex", "claudeAgent"])(
   },
 );
 
-it("keeps a signed-out proxy account visible without quota bars", async () => {
+it("keeps an unreadable proxy account visible without quota bars", async () => {
   const selected = provider("codex");
   await using screen = await render(
     <ThreadDetailsUsage
@@ -109,7 +109,7 @@ it("keeps a signed-out proxy account visible without quota bars", async () => {
             windows: [],
             unavailable: {
               reason: "probeFailed",
-              message: "Account authorization expired. Sign in again in CLIProxyAPI.",
+              message: "The hub could not read this account's usage.",
             },
           },
         },
@@ -123,7 +123,7 @@ it("keeps a signed-out proxy account visible without quota bars", async () => {
     />,
   );
   await expect.element(screen.getByText("lost", { exact: true })).toBeVisible();
-  await expect.element(screen.getByText("Sign in required")).toBeVisible();
+  await expect.element(screen.getByText("Unavailable", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("healthy", { exact: true })).toBeVisible();
   expect(screen.container.querySelectorAll('[aria-label="Weekly: 65% left"]')).toHaveLength(1);
 });
