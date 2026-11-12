@@ -41,6 +41,7 @@ const THREAD_KEYBINDING_COMMANDS = [
   "thread.scrollToEnd",
   "thread.previous",
   "thread.next",
+  "thread.switchRecent",
   "thread.copyReference",
   "thread.settle",
   "thread.pin",

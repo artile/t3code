@@ -17,7 +17,7 @@ import {
 import { createServerEnvironmentAtoms } from "@t3tools/client-runtime/state/server";
 import { createOutdatedServerUpdateCommand } from "@t3tools/client-runtime/state/outdatedServerUpdate";
 import { createEnvironmentServerConfigsAtom } from "@t3tools/client-runtime/state/shell";
-import { mergeWithDefaultKeybindings, withFocusModeKeybinding } from "@t3tools/shared/keybindings";
+import { mergeWithDefaultKeybindings, withForkKeybindings } from "@t3tools/shared/keybindings";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
@@ -139,7 +139,7 @@ export function createShortcutKeybindingsAtom(input: {
     return environments.find(isConnectedWithConfig)?.serverConfig?.keybindings ?? null;
   });
   return Atom.make((get): ServerConfig["keybindings"] =>
-    withFocusModeKeybinding(mergeWithDefaultKeybindings(get(customAtom) ?? [])),
+    withForkKeybindings(mergeWithDefaultKeybindings(get(customAtom) ?? [])),
   );
 }
 

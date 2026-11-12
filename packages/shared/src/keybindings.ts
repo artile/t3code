@@ -398,22 +398,24 @@ export function compileResolvedKeybindingsConfig(
 export const DEFAULT_RESOLVED_KEYBINDINGS = compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS);
 
 /**
- * Fork: Mod+D hides the whole shell and keeps only the conversation. It is added
- * after the custom rules, so it wins over an older Mod+D rule (diff.toggle), and only
- * when no rule for the command exists, so a rebinding in keybindings.json stays.
+ * Fork rules. Each is added after the custom rules, so it wins over an older rule on the
+ * same key (Mod+D was diff.toggle), and only when no rule for its command exists, so a
+ * rebinding in keybindings.json stays.
+ * - view.focusMode: hides the whole shell and keeps only the conversation.
+ * - thread.switchRecent: Alt+Tab steps back through recently opened threads while Alt is held.
  */
-export const FOCUS_MODE_KEYBINDING: KeybindingRule = {
-  key: "mod+d",
-  command: "view.focusMode",
-  when: "!terminalFocus",
-};
+export const FORK_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
+  { key: "mod+d", command: "view.focusMode", when: "!terminalFocus" },
+  { key: "alt+tab", command: "thread.switchRecent" },
+];
 
-export function withFocusModeKeybinding(
-  config: ResolvedKeybindingsConfig,
-): ResolvedKeybindingsConfig {
-  if (config.some((binding) => binding.command === FOCUS_MODE_KEYBINDING.command)) return config;
-  const rule = compileResolvedKeybindingRule(FOCUS_MODE_KEYBINDING);
-  return rule === null ? config : [...config, rule];
+export function withForkKeybindings(config: ResolvedKeybindingsConfig): ResolvedKeybindingsConfig {
+  const commands = new Set(config.map((binding) => binding.command));
+  const added = FORK_KEYBINDINGS.filter((rule) => !commands.has(rule.command)).flatMap((rule) => {
+    const compiled = compileResolvedKeybindingRule(rule);
+    return compiled === null ? [] : [compiled];
+  });
+  return added.length === 0 ? config : [...config, ...added];
 }
 
 export function mergeWithDefaultKeybindings(
