@@ -645,24 +645,43 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
   };
 
+  // A turn ending in this visit must not fold away the work the reader can see.
   const [observedLatestRun, setObservedLatestRun] = useState({
     identity: listIdentityKey,
     runId: latestRun?.runId,
     status: latestRun?.status,
+    turnEnded: latestRun?.turnEnded,
   });
   if (
     observedLatestRun.identity !== listIdentityKey ||
     observedLatestRun.runId !== latestRun?.runId ||
-    observedLatestRun.status !== latestRun?.status
+    observedLatestRun.status !== latestRun?.status ||
+    observedLatestRun.turnEnded !== latestRun?.turnEnded
   ) {
     setObservedLatestRun({
       identity: listIdentityKey,
       runId: latestRun?.runId,
       status: latestRun?.status,
+      turnEnded: latestRun?.turnEnded,
     });
     const { runId, status } = observedLatestRun;
     if (observedLatestRun.identity === listIdentityKey && latestRun && runId && status) {
       setRunFolds((folds) => runFoldsAfterLatestRunChange(folds, { runId, status }, latestRun));
+    }
+    // Fork: keep the run the reader watched open when its turn ends.
+    if (
+      observedLatestRun.identity === listIdentityKey &&
+      runId !== undefined &&
+      observedLatestRun.turnEnded !== true &&
+      (status === "running" || status === "starting" || status === "waiting") &&
+      latestRun &&
+      (latestRun.runId !== runId ||
+        latestRun.turnEnded === true ||
+        latestRun.status === "completed" ||
+        latestRun.status === "failed" ||
+        latestRun.status === "interrupted")
+    ) {
+      setRunFolds((folds) => expandRunFold(folds, runId));
     }
   }
 
@@ -709,7 +728,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const [replyExpandedFor, setReplyExpandedFor] = useState<string | null>(null);
   if (replyReadingRequest && replyExpandedFor !== replyReadingRequest.key) {
     setReplyExpandedFor(replyReadingRequest.key);
-    setExpandedRunIds((previous) => new Set(previous).add(replyReadingRequest.runId));
+    setRunFolds((folds) => expandRunFold(folds, replyReadingRequest.runId));
   }
   const [citationExpandedFor, setCitationExpandedFor] = useState<string | null>(null);
   // Back/Forward can restore an earlier activation key, so the marker clears
@@ -2014,6 +2033,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               renderItem={renderItem}
               estimatedItemSize={90}
               initialScrollAtEnd={
+                settlingListIdentity === listIdentityKey &&
                 !findActive &&
                 citationRequest === null &&
                 !replyReading.positioning &&

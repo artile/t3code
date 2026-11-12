@@ -42,6 +42,9 @@ const AuthFile = Schema.Struct({
   provider: Schema.String,
   email: Schema.optional(Schema.String),
   disabled: Schema.optional(Schema.Boolean),
+  status: Schema.optional(Schema.String),
+  status_message: Schema.optional(Schema.String),
+  project_id: Schema.optional(Schema.String),
   id_token: Schema.optional(
     Schema.Struct({
       chatgpt_account_id: Schema.optional(Schema.String),
@@ -199,7 +202,9 @@ const describeManagementFailure = (error: unknown) => {
   if (HttpClientError.isHttpClientError(error)) {
     const reason = error.reason;
     if (reason._tag === "StatusCodeError") {
-      return `The hub answered with HTTP ${reason.response.status}.`;
+      return reason.response.status === 401
+        ? "CLIProxyAPI authorization failed (HTTP 401). Update the management key."
+        : `The hub answered with HTTP ${reason.response.status}.`;
     }
     const code = transportErrorCode(error);
     if (code !== undefined && UNTRUSTED_CERTIFICATE_CODES.has(code)) {
@@ -496,6 +501,8 @@ export const makeCliproxyApi = Effect.gen(function* () {
         detail:
           response.status_code === 429
             ? rateLimitDetail
+            : response.status_code === 401
+              ? "Account authorization expired. Sign in again in CLIProxyAPI."
             : `The provider refused the hub request (HTTP ${response.status_code}).`,
       });
     }
@@ -517,7 +524,20 @@ export const makeCliproxyApi = Effect.gen(function* () {
         "The provider is rate-limiting usage checks for this account. T3 Code retries on the next refresh.",
         data,
       );
-    const reading = yield* provider.read({ account, call, checkedAt }).pipe(
+    const authorizationLost =
+      account.status === "error" &&
+      /(?:\b401\b|invalid_grant|refresh_token_reused|token_revoked|unauthori[sz]ed|authentication)/i.test(
+        account.status_message ?? "",
+      );
+    const reading = yield* (
+      authorizationLost
+        ? Effect.fail(
+            new UsageLimitSourceError({
+              detail: "Account authorization expired. Sign in again in CLIProxyAPI.",
+            }),
+          )
+        : provider.read({ account, call, checkedAt })
+    ).pipe(
       Effect.catch((error) =>
         Effect.succeed({
           ...listedIdentity(account),

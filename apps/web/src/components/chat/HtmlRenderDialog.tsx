@@ -80,7 +80,6 @@ export function HtmlRenderDialog(props: {
                   onAskInSideChat={props.onAskInSideChat}
                   onSelectionHandled={props.onClose}
                   onUnhandledEscape={props.onClose}
-                  onToggleFullscreen={props.onClose}
                 />
               </div>
             </div>

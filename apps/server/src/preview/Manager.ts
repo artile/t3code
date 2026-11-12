@@ -11,6 +11,7 @@ import {
   type PreviewSessionSnapshot,
   PreviewInvalidUrlError,
   FILL_PREVIEW_VIEWPORT,
+  DEFAULT_PREVIEW_APPEARANCE,
   PreviewSessionLookupError,
   PreviewControlRequiredError,
 } from "@t3tools/contracts/preview";
@@ -188,6 +189,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         canGoBack: false,
         canGoForward: false,
         viewport: input.viewport ?? FILL_PREVIEW_VIEWPORT,
+        colorScheme: DEFAULT_PREVIEW_APPEARANCE,
         ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
         ...(runtime === undefined ? {} : { runtime }),
         ...(input.colorScheme === undefined ? {} : { colorScheme: input.colorScheme }),
