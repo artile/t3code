@@ -89,6 +89,7 @@ import {
   type LegendListRef,
   type MaintainScrollAtEndOptions,
 } from "@legendapp/list/react";
+import { useReplyStepShortcut } from "./useReplyStepShortcut";
 import { type PendingApproval, type TimelineEntry } from "../../session-logic";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
@@ -937,6 +938,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     listReady: findListReady,
   });
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
+  useReplyStepShortcut({ rows, listRef, onNavigate: navigateTimeline });
   const restoreReady = restoringThreadPosition && rows.length > 0;
   const reportLeftEnd = useStableCallback(() => onIsAtEndChange(false));
   const [heldOpeningTarget, setHeldOpeningTarget] = useState<{
