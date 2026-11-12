@@ -294,7 +294,7 @@ function LimitRow({
   window,
   now,
   accountLabel,
-  label = window.label,
+  label,
 }: {
   readonly window: ServerProviderUsageWindow;
   readonly now: number;
@@ -310,7 +310,7 @@ function LimitRow({
   const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
   return (
     <UsageRow
-      label={label}
+      label={label ?? window.label}
       fill={left}
       tone={limitTone(left)}
       tick={timeLeft}

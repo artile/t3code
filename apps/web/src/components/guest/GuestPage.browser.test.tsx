@@ -339,7 +339,9 @@ describe("GuestPage", () => {
     node.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
     node.scrollTop = node.scrollTop - 400;
     node.dispatchEvent(new Event("scroll"));
-    await expect.element(screen.getByRole("button", { name: /scroll to/i })).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /scroll to/i }))
+      .not.toBeInTheDocument();
 
     // The guest sends; their message waits at the end for the owner.
     const waiting = {

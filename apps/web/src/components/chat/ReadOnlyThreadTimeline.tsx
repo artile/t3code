@@ -76,6 +76,7 @@ export function ReadOnlyThreadTimeline(props: {
     deriveActiveWorkStartedAt(activityRun, runtime, null) ?? runlessWorkStartedAt;
   const runningRunId = runtime?.activeRunId ?? null;
   const follow = useTimelineFollow({
+    autoScrollEnabled: true,
     legendListRef: listRef,
     composerTimelineInset: 0,
     routeThreadKey: threadKey,

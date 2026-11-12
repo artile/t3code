@@ -652,6 +652,12 @@ describe("MessagesTimeline messages", () => {
       expect(headings().at(-1)).toBe(headingFor("Last turn"));
     });
 
+    await vi.waitFor(() => {
+      expect(
+        Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop),
+      ).toBeLessThanOrEqual(2);
+      expect(props.listRef.current!.getState().scroll).toBe(viewport.scrollTop);
+    });
     await expectHeadingInView("First turn", "Turn 1:");
     expect(headingFor("Last turn")).toBeDefined();
     await expectHeadingInView("Last turn", "Turn 118:");

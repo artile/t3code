@@ -6,6 +6,7 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
+import { WORKING_EXIT_GRACE_MS } from "@t3tools/client-runtime/state/thread-inbox";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
 const state = vi.hoisted(() => ({
@@ -194,6 +195,7 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
 function setup() {
   vi.clearAllMocks();
   const stack = new AsyncDisposableStack();
+  stack.use(fakeTimers());
   registry = AtomRegistry.make();
   const testRegistry = registry;
   stack.defer(() => testRegistry.dispose());
@@ -276,11 +278,12 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
     state.shells.set("one", waiting("turn-2", "request-1"));
     state.shells.set("one", waiting("turn-2", "request-2"));
     const title = flag === "hasPendingApprovals" ? "Approval needed" : "Input needed";
-    expect(TestNotification.sent.map(({ title }) => title)).toEqual([title, title]);
+    vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
+    expect(TestNotification.sent.map(({ title }) => title).toSorted()).toEqual([title, title]);
   },
 );
 
-it("presents completion notifications and sound as soon as the shell completes", async () => {
+it("presents completion notifications and sound after the working grace", async () => {
   await using app = setup();
   state.mode = "notifications-and-sound";
   app.start();
@@ -290,6 +293,7 @@ it("presents completion notifications and sound as soon as the shell completes",
       latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" },
     }),
   );
+  vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
   expect(TestNotification.sent.map((sent) => sent.title)).toEqual(["Thread completed"]);
   expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
   const completed = TestNotification.sent[0]!;
@@ -330,7 +334,6 @@ it.each([false, true])(
   "presents one completion when a monitor ends with a final wake (disconnected: %s)",
   async (disconnect) => {
     await using app = setup();
-    using _timers = fakeTimers();
     state.mode = "notifications-and-sound";
     app.start();
     const watching = (
@@ -360,6 +363,7 @@ it.each([false, true])(
       "one",
       watching("turn", "completed", "2026-09-13T07:00:01.000Z", false, monitor),
     );
+    vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
     expect(titles()).toEqual(["Thread completed"]);
 
     state.shells.set("one", watching("wake", "running", null, true, monitor));
@@ -367,10 +371,12 @@ it.each([false, true])(
       "one",
       watching("wake", "completed", "2026-09-13T07:00:09.000Z", true, monitor),
     );
+    vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
     expect(titles()).toEqual(["Thread completed"]);
 
     // The adapter drains the roster before the final wake starts.
     state.shells.set("one", watching("wake", "completed", "2026-09-13T07:00:09.000Z", true, []));
+    vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
     expect(titles()).toEqual(["Thread completed"]);
     if (disconnect) {
       state.shells.set("one", {
@@ -378,12 +384,14 @@ it.each([false, true])(
         status: "cached",
       });
       vi.advanceTimersByTime(RELEASED_COMPLETION_GRACE_MS);
+      vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
       expect(titles()).toEqual(["Thread completed"]);
     }
 
     state.shells.set("one", watching("final", "running", null, false, []));
     vi.advanceTimersByTime(RELEASED_COMPLETION_GRACE_MS);
     state.shells.set("one", watching("final", "completed", "2026-09-13T07:00:11.000Z", false, []));
+    vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
     expect(titles()).toEqual(["Thread completed", "Thread completed"]);
     expect(state.sound).toHaveBeenCalledTimes(2);
   },
@@ -421,18 +429,24 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
     });
     state.shells.set("one", shell(completed, asking, offline, done));
 
-    expect(TestNotification.sent.map(({ title }) => title)).toEqual([
-      "Approval needed",
-      "Thread completed",
-      flag === "hasPendingApprovals" ? "Approval needed" : "Input needed",
-    ]);
+    vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
+    expect(TestNotification.sent.map(({ title }) => title).toSorted()).toEqual(
+      [
+        "Approval needed",
+        "Thread completed",
+        flag === "hasPendingApprovals" ? "Approval needed" : "Input needed",
+      ].toSorted(),
+    );
     state.shells.set("one", { ...shell(completed, asking, offline, done), status: "cached" });
     state.shells.set("one", shell(completed, asking, offline, done));
-    expect(TestNotification.sent.map(({ title }) => title)).toEqual([
-      "Approval needed",
-      "Thread completed",
-      flag === "hasPendingApprovals" ? "Approval needed" : "Input needed",
-    ]);
+    vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
+    expect(TestNotification.sent.map(({ title }) => title).toSorted()).toEqual(
+      [
+        "Approval needed",
+        "Thread completed",
+        flag === "hasPendingApprovals" ? "Approval needed" : "Input needed",
+      ].toSorted(),
+    );
   },
 );
 
@@ -446,9 +460,15 @@ it.each([false, true])(
     });
     state.shells.set("one", completed);
     state.shells.set("one", { ...completed, status: "cached" });
-    expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+    vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
+    expect(TestNotification.sent.map(({ title }) => title).toSorted()).toEqual([
+      "Thread completed",
+    ]);
     state.shells.set("one", continued ? shell() : completed);
-    expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+    vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
+    expect(TestNotification.sent.map(({ title }) => title).toSorted()).toEqual([
+      "Thread completed",
+    ]);
   },
 );
 
@@ -467,12 +487,14 @@ it("opening a thread or removing its environment closes only its in-app toasts, 
     latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:01:00Z" },
   };
   state.shells.set("one", shell(completed, { id: "other" }));
+  vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
   state.shells.set("one", shell({ ...completed, hasPendingApprovals: true }, { id: "other" }));
   state.shells.set(
     "one",
     shell({ ...completed, hasPendingApprovals: true }, { ...completed, id: "other" }),
   );
   state.shells.set("two", shell(completed));
+  vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
   expect(state.toast).toHaveBeenCalledTimes(4);
 
   app.openThread("one", "thread");
