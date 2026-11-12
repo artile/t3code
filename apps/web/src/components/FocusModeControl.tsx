@@ -6,12 +6,7 @@ import { resolveShortcutCommand } from "../keybindings";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { primaryServerKeybindingsAtom } from "../state/server";
 
-/**
- * Fork: focus mode. Its shortcut (Mod+D by default) hides the sidebar, the thread header,
- * the composer, the right panel, the turn rail and the macOS window buttons, and narrows the
- * conversation to about two thirds of the window. The same shortcut or Esc shows them again.
- * The CSS in index.css reads `html[data-focus-mode]`.
- */
+/** Mod+D keeps the conversation and a compact prompt; Escape restores the shell. */
 export function FocusModeControl() {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const [active, setActive] = useState(false);
@@ -29,8 +24,7 @@ export function FocusModeControl() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves DOM focus after the shell shows or hides
   useEffect(() => {
-    // Hiding the composer drops focus onto the conversation area, which then draws the
-    // keyboard-focus ring. Clear that mark; on leaving, give the composer its caret back.
+    // Keep the caret in the same editor as its surrounding controls change.
     if (!mounted.current) {
       mounted.current = true;
       return;
@@ -39,11 +33,10 @@ export function FocusModeControl() {
       document
         .querySelectorAll("[data-workspace-keyboard-focus]")
         .forEach((element) => element.removeAttribute("data-workspace-keyboard-focus"));
-      if (!active) {
-        document
-          .querySelector<HTMLElement>('[data-chat-composer-overlay] [contenteditable="true"]')
-          ?.focus({ preventScroll: true });
-      }
+      const editor = document.querySelector<HTMLElement>(
+        '[data-chat-composer-overlay] [contenteditable="true"]',
+      );
+      if (active || document.activeElement !== editor) editor?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [active]);
@@ -76,5 +69,7 @@ export function FocusModeControl() {
   }, [keybindings]);
 
   if (!active || !isElectron) return null;
-  return <div aria-hidden className="focus-mode-drag-strip drag-region fixed inset-x-0 top-0 z-30" />;
+  return (
+    <div aria-hidden className="focus-mode-drag-strip drag-region fixed inset-x-0 top-0 z-30" />
+  );
 }
