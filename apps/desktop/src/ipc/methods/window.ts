@@ -46,6 +46,7 @@ import * as ElectronMenu from "../../electron/ElectronMenu.ts";
 import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronTheme from "../../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
+import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 import * as MacPermissions from "../../permissions/MacPermissions.ts";
@@ -536,6 +537,25 @@ export const setWindowButtonsVisible = DesktopIpc.makeIpcMethod({
       return;
     }
     window.value.setWindowButtonVisibility(visible);
+  }),
+});
+
+export const zoomMainWindow = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.ZOOM_MAIN_WINDOW_CHANNEL,
+  payload: Schema.Literals(["in", "out", "reset"]),
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.zoomMainWindow")(function* (direction, event) {
+    const electronWindow = yield* ElectronWindow.ElectronWindow;
+    const window = yield* electronWindow.main;
+    if (
+      event === undefined ||
+      Option.isNone(window) ||
+      window.value.isDestroyed() ||
+      window.value.webContents.id !== event.sender.id
+    ) {
+      return;
+    }
+    yield* (yield* DesktopWindow.DesktopWindow).zoomMain(direction);
   }),
 });
 

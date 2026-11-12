@@ -19,6 +19,7 @@ import {
   htmlRenderResult,
   readHtmlRenderContentHeight,
   readHtmlRenderFullscreenToggle,
+  readHtmlRenderPinchZoom,
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
@@ -50,6 +51,7 @@ import { shortcutConflictKey } from "~/keybindings";
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { readLocalApi } from "~/localApi";
+import { pinchZoom } from "~/lib/pinchZoom";
 import { cn } from "~/lib/utils";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 
@@ -67,6 +69,8 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "rightPanel.toggle",
   "rightPanel.toggleMaximized",
   "view.focusMode",
+  "thread.previousReply",
+  "thread.nextReply",
   "threadPanel.toggle",
   "terminal.toggle",
   "preview.toggle",
@@ -352,8 +356,19 @@ export function HtmlRenderDocument(props: {
     shiftKey: shortcut.shiftKey,
     altKey: shortcut.altKey,
   });
+  // Fork: a key an allowed command now owns (Mod+D over the older diff.toggle rule) is not
+  // blocked by that older rule.
+  const allowedKeys = new Set(
+    keybindings
+      .filter((binding) => HTML_RENDER_SHORTCUT_COMMANDS.has(binding.command))
+      .map((binding) => shortcutConflictKey(binding.shortcut)),
+  );
   const blocked = [...keybindings, ...(environmentKeybindings ?? [])]
-    .filter((binding) => !HTML_RENDER_SHORTCUT_COMMANDS.has(binding.command))
+    .filter(
+      (binding) =>
+        !HTML_RENDER_SHORTCUT_COMMANDS.has(binding.command) &&
+        !allowedKeys.has(shortcutConflictKey(binding.shortcut)),
+    )
     .map((binding) => resolve(binding.shortcut));
   const shortcutsByKey = new Map<string, HtmlRenderShortcut>();
   for (const { command, shortcut } of keybindings) {
@@ -427,6 +442,12 @@ export function HtmlRenderDocument(props: {
     const height = readHtmlRenderContentHeight(event.data);
     if (height !== undefined) {
       props.onContentHeight?.(height);
+      return;
+    }
+    // Fork: a pinch carries no user activation, so it is read before the focus gate.
+    const pinch = readHtmlRenderPinchZoom(event.data);
+    if (pinch !== undefined) {
+      pinchZoom(pinch);
       return;
     }
     if (document.activeElement !== frame || navigator.userActivation?.isActive === false) return;

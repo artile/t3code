@@ -255,6 +255,20 @@ export function readHtmlRenderFullscreenToggle(data: unknown): boolean {
   return jsonrpc === "2.0" && method === TOGGLE_FULLSCREEN_METHOD;
 }
 
+const PINCH_ZOOM_METHOD = "t3/notifications/pinch-zoom";
+
+/** Fork: a page reports a trackpad pinch (wheel with ctrlKey) as its deltaY. */
+export function readHtmlRenderPinchZoom(data: unknown): number | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== PINCH_ZOOM_METHOD) return undefined;
+  const deltaY =
+    typeof params === "object" && params !== null
+      ? (params as Record<string, unknown>).deltaY
+      : undefined;
+  return typeof deltaY === "number" && Number.isFinite(deltaY) ? deltaY : undefined;
+}
+
 export function readHtmlRenderContentHeight(data: unknown): number | undefined {
   if (typeof data !== "object" || data === null) return undefined;
   const { jsonrpc, method, params } = data as Record<string, unknown>;

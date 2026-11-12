@@ -1128,6 +1128,8 @@ export interface DesktopBridge {
   revealWindow: () => Promise<void>;
   /** Fork: shows or hides the macOS traffic lights (focus mode hides them). No-op elsewhere. */
   setWindowButtonsVisible?: (visible: boolean) => Promise<void>;
+  /** Fork: app zoom from a trackpad pinch, the same step as View > Zoom In / Out. */
+  zoomMainWindow?: (direction: "in" | "out" | "reset") => Promise<void>;
   /**
    * The OS locale as a BCP-47 tag, which the renderer cannot read for itself:
    * the packaged app ships only the `en-US` Chromium locale pak, so
