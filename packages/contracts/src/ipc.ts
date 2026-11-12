@@ -1150,6 +1150,8 @@ export interface DesktopBridge {
   revealWindow: () => Promise<void>;
   /** Fork: shows or hides the macOS traffic lights (focus mode hides them). No-op elsewhere. */
   setWindowButtonsVisible?: (visible: boolean) => Promise<void>;
+  /** Fork: app zoom from a trackpad pinch, the same step as View > Zoom In / Out. */
+  zoomMainWindow?: (direction: "in" | "out" | "reset") => Promise<void>;
   /**
    * A thread pop-out is an empty window this page draws into. The main process refuses
    * `window.open`, so this lets the next `window.open("about:blank", name)` through.
