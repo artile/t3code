@@ -37,7 +37,7 @@ const toBrowserDefaults = (settings: {
   return {
     viewport: settings.browserDefaultViewport,
     zoomFactor: settings.browserDefaultZoomFactor,
-    appearance: settings.browserDefaultAppearance,
+    appearance: settings.browserDefaultAppearance === "light" ? "light" : "dark",
     autoShowFloatingPreview: settings.browserAutoShowFloatingPreview,
     profiles,
     profileId:

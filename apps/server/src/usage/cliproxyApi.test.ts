@@ -54,6 +54,8 @@ function fixture(
       provider: string;
       email?: string;
       disabled?: boolean;
+      status?: string;
+      status_message?: string;
       project_id?: string;
       id_token?: { chatgpt_account_id: string; plan_type?: string; chatgpt_plan_type?: string };
     }>;
@@ -358,12 +360,32 @@ describe("CLIProxyAPI built-in management API", () => {
       });
       const api = yield* test.api;
       const { accounts: result } = yield* api.readAccounts(config);
-      expect(result[0]?.usageLimits.unavailable).toEqual({
-        reason: "probeFailed",
-        message: "The provider refused the hub request (HTTP 401).",
-      });
+      expect(result[0]?.usageLimits.unavailable?.reason).toBe("probeFailed");
+      expect(result[0]?.usageLimits.unavailable?.message).toBe(
+        "Account authorization expired. Sign in again in CLIProxyAPI.",
+      );
+      expect(result[0]?.usageLimits.windows).toEqual([]);
       expect(result[1]?.usageLimits.windows[0]?.usedPercent).toBe(12);
       expect(encodeJson(result)).not.toContain("do-not-publish");
+    }),
+  );
+
+  it.effect("reports a revoked login from the hub without exposing its status body", () =>
+    Effect.gen(function* () {
+      const test = fixture({
+        accounts: [
+          {
+            ...accounts[0]!,
+            status: "error",
+            status_message: "refresh_token_reused do-not-publish",
+          },
+        ],
+      });
+      const result = yield* (yield* test.api).readAccounts(config);
+      expect(result[0]?.usageLimits.unavailable?.message).toContain("authorization expired");
+      expect(result[0]?.email).toBe("first@example.com");
+      expect(encodeJson(result)).not.toContain("do-not-publish");
+      expect(test.requests).toHaveLength(1);
     }),
   );
 

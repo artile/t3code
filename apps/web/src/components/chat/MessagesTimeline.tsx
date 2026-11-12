@@ -630,40 +630,43 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
   };
 
-  // An interrupted run opens its fold; a newer run closes the previous run's.
+  // A turn ending in this visit must not fold away the work the reader can see.
   const [observedLatestRun, setObservedLatestRun] = useState({
     identity: listIdentityKey,
     runId: latestRun?.runId,
     status: latestRun?.status,
+    turnEnded: latestRun?.turnEnded,
   });
   if (
     observedLatestRun.identity !== listIdentityKey ||
     observedLatestRun.runId !== latestRun?.runId ||
-    observedLatestRun.status !== latestRun?.status
+    observedLatestRun.status !== latestRun?.status ||
+    observedLatestRun.turnEnded !== latestRun?.turnEnded
   ) {
     setObservedLatestRun({
       identity: listIdentityKey,
       runId: latestRun?.runId,
       status: latestRun?.status,
+      turnEnded: latestRun?.turnEnded,
     });
     const previousRunId = observedLatestRun.runId;
     if (
       observedLatestRun.identity === listIdentityKey &&
+      previousRunId !== undefined &&
+      observedLatestRun.turnEnded !== true &&
+      (observedLatestRun.status === "running" ||
+        observedLatestRun.status === "starting" ||
+        observedLatestRun.status === "waiting") &&
       latestRun &&
-      previousRunId !== undefined
+      (latestRun.runId !== previousRunId ||
+        latestRun.turnEnded === true ||
+        latestRun.status === "completed" ||
+        latestRun.status === "failed" ||
+        latestRun.status === "interrupted")
     ) {
-      if (latestRun.runId === previousRunId) {
-        if (observedLatestRun.status === "running" && latestRun.status === "interrupted") {
-          setExpandedRunIds((existing) => new Set(existing).add(latestRun.runId));
-        }
-      } else {
-        setExpandedRunIds((existing) => {
-          if (!existing.has(previousRunId)) return existing;
-          const next = new Set(existing);
-          next.delete(previousRunId);
-          return next;
-        });
-      }
+      setExpandedRunIds((existing) =>
+        existing.has(previousRunId) ? existing : new Set(existing).add(previousRunId),
+      );
     }
   }
 
@@ -1550,6 +1553,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               renderItem={renderItem}
               estimatedItemSize={90}
               initialScrollAtEnd={
+                settlingListIdentity === listIdentityKey &&
                 !findActive &&
                 citationRequest === null &&
                 !replyReading.positioning &&

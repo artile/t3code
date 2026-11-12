@@ -397,28 +397,16 @@ export function compileResolvedKeybindingsConfig(
 
 export const DEFAULT_RESOLVED_KEYBINDINGS = compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS);
 
-/**
- * Fork rules. Each is added after the custom rules, so it wins over an older rule on the
- * same key (Mod+D was diff.toggle), and only when no rule for its command exists, so a
- * rebinding in keybindings.json stays.
- * - view.focusMode: hides the whole shell and keeps only the conversation.
- * - thread.switchRecent: Ctrl+Tab steps back through recently opened threads while Ctrl is held.
- * - thread.previousReply / thread.nextReply: Mod+Up / Mod+Down scroll to the start of the
- *   previous / next agent reply (Mod+Down was thread.scrollToEnd).
- */
-export const FORK_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
+/** Append fork defaults after older rules, but keep commands the user has rebound. */
+const FORK_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+d", command: "view.focusMode", when: "!terminalFocus" },
   { key: "ctrl+tab", command: "thread.switchRecent" },
   { key: "mod+arrowup", command: "thread.previousReply", when: "!terminalFocus && !previewFocus" },
   { key: "mod+arrowdown", command: "thread.nextReply", when: "!terminalFocus && !previewFocus" },
 ];
 
-/**
- * Fork: extra keys for commands that already have one; always added, so the old key stays too.
- * - thread.previous / thread.next: Mod+Shift+Up / Mod+Shift+Down step through the sidebar list.
- * - rightPanel.toggle: Mod+R (the desktop menu's Reload lost its Mod+R accelerator).
- */
-export const FORK_EXTRA_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
+/** Extra fork shortcuts keep each command's existing keys. */
+const FORK_EXTRA_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+arrowup", command: "thread.previous", when: "!terminalFocus" },
   { key: "mod+shift+arrowdown", command: "thread.next", when: "!terminalFocus" },
   // Mod+R toggles the right panel; in a focused preview it still refreshes the page.

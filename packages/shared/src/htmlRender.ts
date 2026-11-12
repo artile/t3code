@@ -246,14 +246,6 @@ const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";
 const SHORTCUTS_METHOD = "t3/notifications/shortcuts";
 const KEY_DOWN_METHOD = "t3/notifications/keydown";
 const OPEN_IMAGE_METHOD = "t3/notifications/open-image";
-// Fork: a page asks the host to open or close its full-screen view (OUI pages send it on double click).
-const TOGGLE_FULLSCREEN_METHOD = "t3/notifications/toggle-fullscreen";
-
-export function readHtmlRenderFullscreenToggle(data: unknown): boolean {
-  if (typeof data !== "object" || data === null) return false;
-  const { jsonrpc, method } = data as Record<string, unknown>;
-  return jsonrpc === "2.0" && method === TOGGLE_FULLSCREEN_METHOD;
-}
 
 export function readHtmlRenderContentHeight(data: unknown): number | undefined {
   if (typeof data !== "object" || data === null) return undefined;

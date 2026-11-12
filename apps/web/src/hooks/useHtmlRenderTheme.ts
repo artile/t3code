@@ -28,7 +28,8 @@ function resolveActiveThemeColors(
 }
 
 export function useHtmlRenderTheme() {
-  const { theme, resolvedTheme, themeHalves } = useTheme();
+  const { theme, themeHalves } = useTheme();
+  const resolvedTheme = "dark";
   // Custom and published palettes can be edited in place, under an unchanged preference.
   const colors = useSyncExternalStore(
     subscribeToCustomThemes,

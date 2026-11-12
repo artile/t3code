@@ -68,7 +68,6 @@ export function HtmlRenderDialog(props: {
                   threadRef={props.threadRef}
                   className="block size-full"
                   onContentHeight={setContentHeight}
-                  onToggleFullscreen={props.onClose}
                 />
               </div>
             </div>

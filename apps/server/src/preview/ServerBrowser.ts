@@ -1131,10 +1131,10 @@ const make = Effect.gen(function* () {
   };
 
   const applyRendering = async (tab: ServerTab, snapshot: PreviewSessionSnapshot) => {
-    const colorScheme = snapshot.colorScheme ?? "system";
+    const colorScheme = snapshot.colorScheme === "light" ? "light" : "dark";
     if (colorScheme !== tab.colorScheme) {
       tab.colorScheme = colorScheme;
-      await tab.page.emulateMedia({ colorScheme: colorScheme === "system" ? null : colorScheme });
+      await tab.page.emulateMedia({ colorScheme });
     }
     const zoomFactor = snapshot.zoomFactor ?? 1;
     if (zoomFactor !== tab.zoomFactor && !tab.desktop) {

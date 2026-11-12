@@ -1,0 +1,142 @@
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  UsageLimitSourceId,
+  type ServerProvider,
+  type UsageLimitSourceAccount,
+  type UsageLimitSourceSnapshots,
+} from "@t3tools/contracts";
+import { expect, it, vi } from "vite-plus/test";
+import { render } from "../../../test/render";
+import { ThreadDetailsUsage } from "./ThreadDetailsUsage";
+
+vi.mock("../../hooks/useNowMinute", () => ({ useNowMinute: () => "2026-11-12T12:00" }));
+vi.mock("../../hooks/useSettings", () => ({ usePrimarySettings: () => "24h" }));
+
+const checkedAt = "2026-11-12T12:00:00Z";
+const weekly = {
+  id: "weekly",
+  kind: "weekly",
+  label: "Weekly",
+  usedPercent: 35,
+  resetsAt: "2026-11-14T00:00:00Z",
+} as const;
+
+function provider(driver: string): ServerProvider {
+  return {
+    instanceId: ProviderInstanceId.make(driver),
+    driver: ProviderDriverKind.make(driver),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt,
+    models: [],
+    slashCommands: [],
+    skills: [],
+  };
+}
+
+function sources(
+  accounts: readonly UsageLimitSourceAccount[],
+  error?: string,
+): UsageLimitSourceSnapshots {
+  return [
+    {
+      id: UsageLimitSourceId.make("proxy"),
+      kind: "cliproxy",
+      label: "CLIProxyAPI",
+      checkedAt,
+      accounts,
+      ...(error ? { error } : {}),
+    },
+  ];
+}
+
+it.each(["codex", "claudeAgent"])(
+  "shows both %s proxy accounts and their reset beside each name",
+  async (driver) => {
+    const selected = provider(driver);
+    const secondWindow =
+      driver === "codex"
+        ? { ...weekly, id: "session", kind: "session" as const, label: "Session", usedPercent: 12 }
+        : { ...weekly, id: "fable", label: "Weekly · Fable", usedPercent: 12 };
+    await using screen = await render(
+      <ThreadDetailsUsage
+        providerInstanceId={selected.instanceId}
+        providers={[selected]}
+        sources={sources(
+          ["first", "second"].map((name) => ({
+            id: `${name}.json`,
+            driver: selected.driver,
+            email: `${name}@example.com`,
+            usageLimits: { checkedAt, windows: [weekly, secondWindow] },
+          })),
+        )}
+      />,
+    );
+    await expect.element(screen.getByText("first", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("second", { exact: true })).toBeVisible();
+    expect(
+      screen.container.querySelector('[aria-label="first@example.com"]')?.textContent,
+    ).toContain("1.5d");
+    expect(
+      screen.container.querySelector('[aria-label="second@example.com"]')?.textContent,
+    ).toContain("1.5d");
+    expect(screen.container.querySelectorAll('[aria-label="Weekly: 65% left"]')).toHaveLength(2);
+    expect(
+      screen.container.querySelectorAll(
+        `[aria-label="${driver === "codex" ? "Session" : "Fable"}: 88% left"]`,
+      ),
+    ).toHaveLength(2);
+  },
+);
+
+it("keeps a signed-out proxy account visible without quota bars", async () => {
+  const selected = provider("codex");
+  await using screen = await render(
+    <ThreadDetailsUsage
+      providerInstanceId={selected.instanceId}
+      providers={[selected]}
+      sources={sources([
+        {
+          id: "signed-out.json",
+          driver: selected.driver,
+          email: "lost@example.com",
+          usageLimits: {
+            checkedAt,
+            windows: [],
+            unavailable: {
+              reason: "probeFailed",
+              message: "Account authorization expired. Sign in again in CLIProxyAPI.",
+            },
+          },
+        },
+        {
+          id: "healthy.json",
+          driver: selected.driver,
+          email: "healthy@example.com",
+          usageLimits: { checkedAt, windows: [weekly] },
+        },
+      ])}
+    />,
+  );
+  await expect.element(screen.getByText("lost", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Sign in required")).toBeVisible();
+  await expect.element(screen.getByText("healthy", { exact: true })).toBeVisible();
+  expect(screen.container.querySelectorAll('[aria-label="Weekly: 65% left"]')).toHaveLength(1);
+});
+
+it("shows a hub failure even when it returns no accounts", async () => {
+  const selected = provider("codex");
+  await using screen = await render(
+    <ThreadDetailsUsage
+      providerInstanceId={selected.instanceId}
+      providers={[selected]}
+      sources={sources([], "CLIProxyAPI authorization failed. Update the management key.")}
+    />,
+  );
+  await expect.element(screen.getByText("CLIProxyAPI", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Unavailable", { exact: true })).toBeVisible();
+});

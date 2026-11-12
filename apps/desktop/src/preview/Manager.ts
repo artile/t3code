@@ -5,6 +5,7 @@ import {
   DesktopPreviewAnnotationVoiceEventSchema,
   DesktopPreviewRecordingInputSchema,
   DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER,
+  DEFAULT_PREVIEW_APPEARANCE,
 } from "@t3tools/contracts";
 import type {
   DesktopPreviewAnnotationTheme,
@@ -1780,7 +1781,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           canGoForward: false,
           zoomFactor: normalizeZoomFactor(defaults?.zoomFactor),
           pictureInPicture: false,
-          colorScheme: defaults?.colorScheme ?? "system",
+          colorScheme: defaults?.colorScheme === "light" ? "light" : DEFAULT_PREVIEW_APPEARANCE,
           ...(defaults?.serverTab === undefined ? {} : { serverTab: defaults.serverTab }),
           audioMuted: false,
           audible: false,
@@ -1859,7 +1860,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       canGoForward: false,
       zoomFactor: DEFAULT_ZOOM_FACTOR,
       pictureInPicture: false,
-      colorScheme: "system",
+      colorScheme: DEFAULT_PREVIEW_APPEARANCE,
       audioMuted: false,
       audible: false,
       controller: "none",
@@ -2172,7 +2173,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         canGoForward: current?.canGoForward ?? false,
         zoomFactor: current?.zoomFactor ?? DEFAULT_ZOOM_FACTOR,
         pictureInPicture: current?.pictureInPicture ?? false,
-        colorScheme: current?.colorScheme ?? "system",
+        colorScheme: current?.colorScheme ?? DEFAULT_PREVIEW_APPEARANCE,
         // Keep audibility until Chromium replaces the document; clearing it here can lose the final transition.
         audioMuted: current?.audioMuted ?? false,
         audible: current?.audible ?? false,
@@ -2562,7 +2563,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         features: [
           {
             name: "prefers-color-scheme",
-            value: colorScheme === "system" ? "" : colorScheme,
+            value: colorScheme === "system" ? "dark" : colorScheme,
           },
         ],
       }),
@@ -2599,18 +2600,16 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           });
         }
       }
-      if (afterAttach.colorScheme !== "system") {
-        yield* attemptPromise({ operation: "applyColorScheme", tabId, webContentsId: wc.id }, () =>
-          control.debugger.sendCommand("Emulation.setEmulatedMedia", {
-            features: [
-              {
-                name: "prefers-color-scheme",
-                value: afterAttach.colorScheme,
-              },
-            ],
-          }),
-        );
-      }
+      yield* attemptPromise({ operation: "applyColorScheme", tabId, webContentsId: wc.id }, () =>
+        control.debugger.sendCommand("Emulation.setEmulatedMedia", {
+          features: [
+            {
+              name: "prefers-color-scheme",
+              value: afterAttach.colorScheme === "system" ? "dark" : afterAttach.colorScheme,
+            },
+          ],
+        }),
+      );
     },
     (effect, _tabId, _wc) => effect.pipe(Effect.ignore),
   );
