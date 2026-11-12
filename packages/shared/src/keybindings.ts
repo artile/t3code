@@ -416,10 +416,13 @@ export const FORK_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
 /**
  * Fork: extra keys for commands that already have one; always added, so the old key stays too.
  * - thread.previous / thread.next: Mod+Shift+Up / Mod+Shift+Down step through the sidebar list.
+ * - rightPanel.toggle: Mod+R (the desktop menu's Reload lost its Mod+R accelerator).
  */
 export const FORK_EXTRA_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+arrowup", command: "thread.previous", when: "!terminalFocus" },
   { key: "mod+shift+arrowdown", command: "thread.next", when: "!terminalFocus" },
+  // Mod+R toggles the right panel; in a focused preview it still refreshes the page.
+  { key: "mod+r", command: "rightPanel.toggle", when: "!terminalFocus && !previewFocus" },
 ];
 
 export function withForkKeybindings(config: ResolvedKeybindingsConfig): ResolvedKeybindingsConfig {
