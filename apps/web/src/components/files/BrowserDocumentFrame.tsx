@@ -29,7 +29,6 @@ import {
   htmlRenderResult,
   readHtmlRenderContentSize,
   readHtmlRenderFullscreenToggle,
-  readHtmlRenderPinchZoom,
   readHtmlRenderImageRequest,
   readHtmlRenderSelection,
   readHtmlRenderKeyDown,
@@ -67,7 +66,6 @@ import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readLocalApi } from "~/localApi";
-import { pinchZoom } from "~/lib/pinchZoom";
 import { cn } from "~/lib/utils";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 
@@ -552,12 +550,6 @@ export function HtmlRenderDocument(props: {
         // A paused height can land after the frame is gone, and must not be saved for its next mount.
         if (frame.isConnected) props.onContentHeight?.(height, size);
       });
-      return;
-    }
-    // Fork: a pinch carries no user activation, so it is read before the focus gate.
-    const pinch = readHtmlRenderPinchZoom(event.data);
-    if (pinch !== undefined) {
-      pinchZoom(pinch);
       return;
     }
     const active = frame.ownerDocument.activeElement;
