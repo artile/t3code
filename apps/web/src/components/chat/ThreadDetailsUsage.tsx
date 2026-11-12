@@ -368,7 +368,7 @@ function LimitRow({
   window,
   now,
   accountLabel,
-  label = window.label,
+  label,
 }: {
   readonly window: ServerProviderUsageWindow;
   readonly now: number;
@@ -395,7 +395,7 @@ function LimitRow({
   ].filter((detail) => detail !== null);
   return (
     <UsageRow
-      label={label}
+      label={label ?? window.label}
       fill={displayed}
       tone={limitTone(left)}
       tick={timeLeft === null ? null : usageLimitDisplayPercent(timeLeft, showUsed)}
