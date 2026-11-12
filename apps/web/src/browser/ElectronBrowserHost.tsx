@@ -157,7 +157,7 @@ export function ElectronBrowserHost() {
             {...(snapshot.runtime === "server"
               ? {
                   serverRendering: {
-                    colorScheme: snapshot.colorScheme ?? "system",
+                    colorScheme: snapshot.colorScheme === "light" ? "light" : "dark",
                     zoomFactor: snapshot.zoomFactor ?? 1,
                   },
                 }
