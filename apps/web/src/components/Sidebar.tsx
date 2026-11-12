@@ -3036,8 +3036,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (jumpIndex === null) return;
       navigateToRowKey(orderedRowKeys[jumpIndex] ?? null);
     };
-    window.addEventListener("keydown", onWindowKeyDown);
-    return () => window.removeEventListener("keydown", onWindowKeyDown);
+    // Fork: capture phase, so a focused composer (which keeps Mod+Shift+Up/Down for text
+    // selection) cannot stop the thread step keys before they arrive.
+    window.addEventListener("keydown", onWindowKeyDown, true);
+    return () => window.removeEventListener("keydown", onWindowKeyDown, true);
   }, [
     draftIdByRowKey,
     keybindings,

@@ -413,9 +413,21 @@ export const FORK_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+arrowdown", command: "thread.nextReply", when: "!terminalFocus && !previewFocus" },
 ];
 
+/**
+ * Fork: extra keys for commands that already have one; always added, so the old key stays too.
+ * - thread.previous / thread.next: Mod+Shift+Up / Mod+Shift+Down step through the sidebar list.
+ */
+export const FORK_EXTRA_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
+  { key: "mod+shift+arrowup", command: "thread.previous", when: "!terminalFocus" },
+  { key: "mod+shift+arrowdown", command: "thread.next", when: "!terminalFocus" },
+];
+
 export function withForkKeybindings(config: ResolvedKeybindingsConfig): ResolvedKeybindingsConfig {
   const commands = new Set(config.map((binding) => binding.command));
-  const added = FORK_KEYBINDINGS.filter((rule) => !commands.has(rule.command)).flatMap((rule) => {
+  const added = [
+    ...FORK_KEYBINDINGS.filter((rule) => !commands.has(rule.command)),
+    ...FORK_EXTRA_KEYBINDINGS,
+  ].flatMap((rule) => {
     const compiled = compileResolvedKeybindingRule(rule);
     return compiled === null ? [] : [compiled];
   });
