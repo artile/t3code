@@ -402,11 +402,11 @@ export const DEFAULT_RESOLVED_KEYBINDINGS = compileResolvedKeybindingsConfig(DEF
  * same key (Mod+D was diff.toggle), and only when no rule for its command exists, so a
  * rebinding in keybindings.json stays.
  * - view.focusMode: hides the whole shell and keeps only the conversation.
- * - thread.switchRecent: Alt+Tab steps back through recently opened threads while Alt is held.
+ * - thread.switchRecent: Ctrl+Tab steps back through recently opened threads while Ctrl is held.
  */
 export const FORK_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+d", command: "view.focusMode", when: "!terminalFocus" },
-  { key: "alt+tab", command: "thread.switchRecent" },
+  { key: "ctrl+tab", command: "thread.switchRecent" },
 ];
 
 export function withForkKeybindings(config: ResolvedKeybindingsConfig): ResolvedKeybindingsConfig {

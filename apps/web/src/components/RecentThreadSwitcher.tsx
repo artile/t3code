@@ -9,9 +9,9 @@ import { useThreadShells } from "../state/entities";
 import { primaryServerKeybindingsAtom } from "../state/server";
 
 /**
- * Fork: Alt+Tab between threads, like the system app switcher. Hold Alt and press Tab to
- * step back through recently opened threads (Shift+Tab steps forward); release Alt to open
- * the picked thread, Esc to cancel. Threads never opened in this browser follow, newest first.
+ * Fork: Ctrl+Tab between threads, like the system app switcher. Hold the shortcut's modifier
+ * (Ctrl by default) and press Tab to step back through recently opened threads (Shift+Tab
+ * steps forward); release the modifier to open the picked thread, Esc to cancel. Threads never opened in this browser follow, newest first.
  */
 const STORAGE_KEY = "t3code:fork:recent-threads";
 const MAX_RECENT = 40;
@@ -51,9 +51,24 @@ interface Entry {
   readonly title: string;
 }
 
+type Modifier = "Alt" | "Control" | "Meta";
+
 interface Cycle {
   readonly entries: readonly Entry[];
   readonly index: number;
+  /** The modifier held to open the switcher; releasing it opens the picked thread. */
+  readonly modifier: Modifier;
+}
+
+function heldModifier(event: KeyboardEvent): Modifier | null {
+  if (event.ctrlKey) return "Control";
+  if (event.altKey) return "Alt";
+  if (event.metaKey) return "Meta";
+  return null;
+}
+
+function isHeld(event: KeyboardEvent, modifier: Modifier): boolean {
+  return modifier === "Control" ? event.ctrlKey : modifier === "Alt" ? event.altKey : event.metaKey;
 }
 
 export function RecentThreadSwitcher() {
@@ -121,7 +136,7 @@ export function RecentThreadSwitcher() {
     const onKeyDown = (event: KeyboardEvent) => {
       const active = cycleRef.current;
       if (active !== null) {
-        if (event.key === "Tab" && event.altKey) {
+        if (event.key === "Tab" && isHeld(event, active.modifier)) {
           event.preventDefault();
           event.stopPropagation();
           const step = event.shiftKey ? -1 : 1;
@@ -147,11 +162,14 @@ export function RecentThreadSwitcher() {
       event.preventDefault();
       event.stopPropagation();
       const entries = buildEntries();
-      if (entries.length < 2) return;
-      setCycle({ entries, index: 1 });
+      const modifier = heldModifier(event);
+      if (entries.length < 2 || modifier === null) return;
+      setCycle({ entries, index: 1, modifier });
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (cycleRef.current !== null && (event.key === "Alt" || !event.altKey)) commit();
+      const active = cycleRef.current;
+      if (active !== null && (event.key === active.modifier || !isHeld(event, active.modifier)))
+        commit();
     };
     const onBlur = () => setCycle(null);
     window.addEventListener("keydown", onKeyDown, true);
@@ -196,7 +214,7 @@ export function RecentThreadSwitcher() {
           );
         })}
         <div className="px-3 pt-1 pb-0.5 text-[11px] text-muted-foreground">
-          Tab — далі · Shift+Tab — назад · відпустіть ⌥ — відкрити · Esc — скасувати
+          Tab — далі · Shift+Tab — назад · відпустіть {cycle.modifier === "Control" ? "Ctrl" : cycle.modifier === "Alt" ? "⌥" : "⌘"} — відкрити · Esc — скасувати
         </div>
       </div>
     </div>
