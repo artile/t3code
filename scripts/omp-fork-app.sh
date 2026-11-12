@@ -50,7 +50,7 @@ write_server_plist() {
 <plist version="1.0"><dict>
 <key>Label</key><string>$SERVER_LABEL</string>
 <key>ProgramArguments</key><array>
-<string>$HOME/.local/share/mise/shims/node</string><string>$ROOT/apps/server/dist/bin.mjs</string><string>serve</string>
+<string>/opt/homebrew/bin/node</string><string>$ROOT/apps/server/dist/bin.mjs</string><string>serve</string>
 <string>--base-dir</string><string>$HOME/.t3</string>
 <string>--port</string><string>3773</string>
 <string>--host</string><string>0.0.0.0</string>
