@@ -3,17 +3,69 @@
 #   omp-fork-app.sh install   copy release-fork app to /Applications/T3 Code Fork.app (auto-update off)
 #   omp-fork-app.sh switch    stop the fork-main server and the official app, open the fork app
 #   omp-fork-app.sh back      quit the fork app, open the official app
-#   switch and back first copy settings to ~/.t3/settings-backups (last 10 kept)
+#   omp-fork-app.sh server    run the fork server alone under launchd (com.artile.t3code-server),
+#                             turn off the app's own server, open the fork app as a client
+#   omp-fork-app.sh update    client mode: quit the fork app, install the new build, open it;
+#                             the server and its agents keep running
+#   switch, back and server first copy settings to ~/.t3/settings-backups (last 10 kept)
 # Only one T3 server may own ~/.t3 at a time.
+# install signs with $SIGN_IDENTITY (default "Tinycast Self-Signed") when the keychain has it:
+# a stable signature keeps macOS keychain grants across rebuilds, so no password prompt.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC="$ROOT/release-fork/mac-arm64/T3 Code (Nightly).app"
 DEST="/Applications/T3 Code Fork.app"
 OFFICIAL="T3 Code (Nightly)"
 DOMAIN="gui/$(id -u)"
+SIGN_IDENTITY="${SIGN_IDENTITY:-Tinycast Self-Signed}"
+SERVER_LABEL="com.artile.t3code-server"
+SERVER_PLIST="$HOME/Library/LaunchAgents/$SERVER_LABEL.plist"
+DESKTOP_SETTINGS="$HOME/.t3/userdata/desktop-settings.json"
 
 port_busy() { lsof -iTCP:3773 -sTCP:LISTEN -P >/dev/null 2>&1; }
 wait_free() { i=0; while port_busy && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done; }
+# Turn the desktop app's own server on or off (desktop-settings.json, shared with the official app).
+set_local_environment() {
+  /usr/bin/python3 - "$DESKTOP_SETTINGS" "$1" <<'PY'
+import json, sys, os
+path, enabled = sys.argv[1], sys.argv[2] == "on"
+data = json.load(open(path)) if os.path.exists(path) else {}
+if enabled:
+    data.pop("localEnvironmentEnabled", None)
+else:
+    data["localEnvironmentEnabled"] = False
+json.dump(data, open(path, "w"))
+PY
+}
+quit_apps() {
+  osascript -e "tell application id \"$(defaults read "$DEST/Contents/Info" CFBundleIdentifier)\" to quit" >/dev/null 2>&1 || true
+  i=0; while pgrep -f "$DEST/Contents/MacOS" >/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+  pkill -f "$DEST/Contents/MacOS" 2>/dev/null || true
+}
+write_server_plist() {
+  mkdir -p "$ROOT/.t3/service-server"
+  cat > "$SERVER_PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$SERVER_LABEL</string>
+<key>ProgramArguments</key><array>
+<string>$HOME/.local/share/mise/shims/node</string><string>$ROOT/apps/server/dist/bin.mjs</string><string>serve</string>
+<string>--base-dir</string><string>$HOME/.t3</string>
+<string>--port</string><string>3773</string>
+<string>--host</string><string>0.0.0.0</string>
+<string>--no-browser</string>
+</array>
+<key>WorkingDirectory</key><string>$ROOT</string>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>$PATH</string><key>HOME</key><string>$HOME</string><key>LANG</key><string>en_US.UTF-8</string></dict>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>StandardOutPath</key><string>$ROOT/.t3/service-server/stdout.log</string>
+<key>StandardErrorPath</key><string>$ROOT/.t3/service-server/stderr.log</string>
+</dict></plist>
+PL
+}
+
 # Copy settings and keybindings before a switch: a new version may rewrite them. Keep the last 10 copies.
 backup_settings() {
   U="$HOME/.t3/userdata"; B="$HOME/.t3/settings-backups/$(date +%Y%m%d-%H%M%S)-$1"
@@ -34,7 +86,12 @@ install)
   /usr/libexec/PlistBuddy -c "Delete :LSEnvironment" "$DEST/Contents/Info.plist" 2>/dev/null || true
   /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" \
     -c "Add :LSEnvironment:T3CODE_DISABLE_AUTO_UPDATE string 1" "$DEST/Contents/Info.plist"
-  codesign --force --deep --sign - "$DEST" 2>/dev/null
+  if security find-identity -v -p codesigning | grep -q "\"$SIGN_IDENTITY\""; then
+    codesign --force --deep --sign "$SIGN_IDENTITY" "$DEST"
+  else
+    echo "No signing identity \"$SIGN_IDENTITY\"; ad-hoc signature (keychain may ask again)." >&2
+    codesign --force --deep --sign - "$DEST" 2>/dev/null
+  fi
   xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST"
   echo "Installed: $DEST"
@@ -50,12 +107,34 @@ switch)
   wait_free
   open "$DEST"
   ;;
+server)
+  backup_settings server
+  [ -f "$ROOT/apps/server/dist/bin.mjs" ] || { echo "Build the server first (apps/server: vp pack)." >&2; exit 1; }
+  quit_apps
+  osascript -e "tell application \"$OFFICIAL\" to quit" >/dev/null 2>&1 || true
+  wait_free
+  set_local_environment off
+  write_server_plist
+  launchctl bootout "$DOMAIN/$SERVER_LABEL" 2>/dev/null || true
+  launchctl bootstrap "$DOMAIN" "$SERVER_PLIST"
+  i=0; until port_busy || [ $i -ge 90 ]; do sleep 1; i=$((i + 1)); done
+  port_busy && echo "Server is up on :3773" || echo "Server did not start; see $ROOT/.t3/service-server/stderr.log" >&2
+  open "$DEST"
+  ;;
+update)
+  [ -d "$SRC" ] || { echo "No build at $SRC" >&2; exit 1; }
+  quit_apps
+  sh "$0" install
+  open "$DEST"
+  ;;
 back)
   backup_settings back
+  launchctl bootout "$DOMAIN/$SERVER_LABEL" 2>/dev/null || true
+  set_local_environment on
   osascript -e "tell application id \"$(defaults read "$DEST/Contents/Info" CFBundleIdentifier)\" to quit" >/dev/null 2>&1 || true
   pkill -f "$DEST/Contents/MacOS" 2>/dev/null || true
   wait_free
   open -a "/Applications/$OFFICIAL.app"
   ;;
-*) echo "Use install, switch or back." >&2; exit 2 ;;
+*) echo "Use install, switch, server, update or back." >&2; exit 2 ;;
 esac
