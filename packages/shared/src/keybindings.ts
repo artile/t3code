@@ -561,6 +561,25 @@ const DEFAULT_KEYBINDINGS_BY_COMMAND: ReadonlyMap<
   ReadonlyArray<ResolvedKeybindingRule>
 > = groupByCommand(DEFAULT_RESOLVED_KEYBINDINGS);
 
+/**
+ * Fork: Mod+D hides the whole shell and keeps only the conversation. It is added
+ * after the custom rules, so it wins over an older Mod+D rule (diff.toggle), and only
+ * when no rule for the command exists, so a rebinding in keybindings.json stays.
+ */
+export const FOCUS_MODE_KEYBINDING: KeybindingRule = {
+  key: "mod+d",
+  command: "view.focusMode",
+  when: "!terminalFocus",
+};
+
+export function withFocusModeKeybinding(
+  config: ResolvedKeybindingsConfig,
+): ResolvedKeybindingsConfig {
+  if (config.some((binding) => binding.command === FOCUS_MODE_KEYBINDING.command)) return config;
+  const rule = compileResolvedKeybindingRule(FOCUS_MODE_KEYBINDING);
+  return rule === null ? config : [...config, rule];
+}
+
 export function mergeWithDefaultKeybindings(
   custom: ResolvedKeybindingsConfig,
 ): ResolvedKeybindingsConfig {
