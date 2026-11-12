@@ -442,6 +442,18 @@ export function HtmlRenderDocument(props: {
       props.onContentHeight?.(height);
       return;
     }
+    // Fork: keyboard choice on OUI pages (see OuiNavControl). Read before the focus gate:
+    // the composer keeps focus while the reader picks an option on the page.
+    if (typeof event.data === "object" && event.data !== null) {
+      const { jsonrpc, method, params } = event.data as Record<string, unknown>;
+      if (jsonrpc === "2.0" && typeof method === "string" && method.startsWith("oui/nav-")) {
+        if (method === "oui/nav-ready") frame.dataset.ouiNav = "true";
+        window.dispatchEvent(
+          new CustomEvent("t3-fork:oui-nav", { detail: { frame, method, params } }),
+        );
+        return;
+      }
+    }
     if (document.activeElement !== frame || navigator.userActivation?.isActive === false) return;
     const linkRequest = readHtmlRenderLinkRequest(event.data);
     if (linkRequest !== undefined) {
