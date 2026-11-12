@@ -2733,3 +2733,29 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+/* Fork: focus mode (view.focusMode, Mod+D). Only the conversation stays. */
+html[data-focus-mode] [data-slot="sidebar"],
+html[data-focus-mode] [data-slot="sidebar-rail"],
+html[data-focus-mode] [data-chat-header],
+html[data-focus-mode] [data-chat-composer-overlay],
+html[data-focus-mode] [data-thread-details-panel],
+html[data-focus-mode] div:has(> [data-chat-column]) > :not([data-chat-column]) {
+  display: none !important;
+}
+html[data-focus-mode] [data-chat-column] {
+  flex: 1 1 auto !important;
+  width: auto !important;
+}
+html[data-focus-mode] [data-slot="sidebar-inset"] {
+  margin: 0 !important;
+  border-radius: 0 !important;
+  border: 0 !important;
+}
+.focus-mode-hint {
+  animation: focus-mode-hint 2.4s ease forwards;
+}
+@keyframes focus-mode-hint {
+  0%, 70% { opacity: 1; }
+  100% { opacity: 0; }
+}
