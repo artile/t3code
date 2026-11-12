@@ -43,6 +43,7 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { FocusModeControl } from "./FocusModeControl";
+import { RecentThreadSwitcher } from "./RecentThreadSwitcher";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
@@ -525,6 +526,7 @@ export function AppSidebarLayout({
         <RecentThreadSwitcher />
         <SidebarControl showSidebar={showSidebar} />
         <FocusModeControl />
+        <RecentThreadSwitcher />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>
