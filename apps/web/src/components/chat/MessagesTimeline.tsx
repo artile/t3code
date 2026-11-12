@@ -540,6 +540,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const [alignedThreadKey, setAlignedThreadKey] = useState<string | null>(null);
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [settlingListIdentity, setSettlingListIdentity] = useState<string | null>(listIdentityKey);
+  const [openingContent, setOpeningContent] = useState<{ identity: string; data: unknown } | null>(
+    null,
+  );
   const [playingAudioRows, setPlayingAudioRows] = useState<ReadonlyMap<HTMLAudioElement, string>>(
     () => new Map(),
   );
@@ -1394,6 +1397,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
     // The first laid-out content of a newly shown thread ends its settling; a
     // frame the previous thread scheduled laid out the previous thread's rows.
     if (laidOutData === rows) {
+      setOpeningContent((current) =>
+        current?.identity === listIdentityKey
+          ? current
+          : { identity: listIdentityKey, data: laidOutData },
+      );
       setSettlingListIdentity((current) => (current === listIdentityKey ? null : current));
       if (historyAutoLoadRef.current.phase === "settling") {
         cancelAutoLoadSettleFrame();
@@ -1954,7 +1962,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               renderItem={renderItem}
               estimatedItemSize={90}
               initialScrollAtEnd={
-                settlingListIdentity === listIdentityKey &&
+                (settlingListIdentity === listIdentityKey || openingContent?.data === rows) &&
                 !findActive &&
                 citationRequest === null &&
                 !replyReading.positioning &&

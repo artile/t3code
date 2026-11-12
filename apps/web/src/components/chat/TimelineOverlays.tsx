@@ -1,7 +1,5 @@
 import { T } from "gt-react";
-import { ChevronDownIcon, PaperclipIcon } from "lucide-react";
-
-import { Button } from "../ui/button";
+import { PaperclipIcon } from "lucide-react";
 
 export function WorkspaceFileDropOverlay() {
   return (
@@ -16,41 +14,6 @@ export function WorkspaceFileDropOverlay() {
         <PaperclipIcon className="size-4 text-primary" aria-hidden="true" />
         <T>Drop files to attach</T>
       </div>
-    </div>
-  );
-}
-
-/**
- * Sits `bottom` pixels up, clear of the composer and its attached banners. The summary names
- * what waits at the end of the timeline, which is out of view while it shows.
- */
-export function ScrollToEndButton(props: {
-  readonly bottom: number;
-  readonly summary: string | null;
-  readonly onScrollToEnd: () => void;
-}) {
-  return (
-    <div
-      className="chat-scroll-to-bottom pointer-events-none absolute z-30 flex justify-center py-1.5"
-      style={{ bottom: props.bottom }}
-    >
-      <Button
-        data-scroll-to-end="true"
-        onPointerDown={(event) => event.preventDefault()}
-        onClick={props.onScrollToEnd}
-        className="pointer-events-auto"
-        size="xs"
-        variant="glass"
-      >
-        <ChevronDownIcon className="size-3.5" />
-        <T>Scroll to end</T>
-        {props.summary === null ? null : (
-          <span className="text-muted-foreground">
-            <span aria-hidden>· </span>
-            {props.summary}
-          </span>
-        )}
-      </Button>
     </div>
   );
 }
