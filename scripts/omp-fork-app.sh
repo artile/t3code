@@ -9,15 +9,18 @@
 #                             the server and its agents keep running
 #   switch, back and server first copy settings to ~/.t3/settings-backups (last 10 kept)
 # Only one T3 server may own ~/.t3 at a time.
-# install signs with $SIGN_IDENTITY (default "Tinycast Self-Signed") when the keychain has it:
-# a stable signature keeps macOS keychain grants across rebuilds, so no password prompt.
+# install signs with $SIGN_IDENTITY: the first "Apple Development" certificate when the keychain
+# has one (its TeamID keeps "Always Allow" valid across rebuilds), else "Tinycast Self-Signed"
+# (keychain asks once per build), else ad-hoc.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC="$ROOT/release-fork/mac-arm64/T3 Code (Nightly).app"
 DEST="/Applications/T3 Code Fork.app"
 OFFICIAL="T3 Code (Nightly)"
 DOMAIN="gui/$(id -u)"
-SIGN_IDENTITY="${SIGN_IDENTITY:-Tinycast Self-Signed}"
+# An Apple Development certificate carries a TeamID, so keychain grants survive rebuilds.
+APPLE_DEV_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)
+SIGN_IDENTITY="${SIGN_IDENTITY:-${APPLE_DEV_IDENTITY:-Tinycast Self-Signed}}"
 SERVER_LABEL="com.artile.t3code-server"
 SERVER_PLIST="$HOME/Library/LaunchAgents/$SERVER_LABEL.plist"
 DESKTOP_SETTINGS="$HOME/.t3/userdata/desktop-settings.json"
