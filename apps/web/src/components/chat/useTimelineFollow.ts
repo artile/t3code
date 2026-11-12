@@ -149,6 +149,7 @@ function sameRunObservation(
 }
 
 interface TimelineFollowInput {
+  readonly autoScrollEnabled?: boolean;
   readonly legendListRef: RefObject<LegendListRef | null>;
   readonly loadOldestHistory?: ((signal: AbortSignal) => Promise<unknown> | undefined) | undefined;
   readonly composerTimelineInset: number;
@@ -208,7 +209,8 @@ async function scrollToTimelineBoundary(
  * ChatView unless the follow mode flips.
  */
 export function useTimelineFollow(input: TimelineFollowInput) {
-  const autoScroll = useClientSettings((settings) => settings.chatAutoScrollEnabled);
+  const configuredAutoScroll = useClientSettings((settings) => settings.chatAutoScrollEnabled);
+  const autoScroll = input.autoScrollEnabled ?? configuredAutoScroll;
   const {
     legendListRef,
     loadOldestHistory,
