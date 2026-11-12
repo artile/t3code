@@ -1,6 +1,6 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
@@ -140,14 +140,10 @@ export function RecentThreadSwitcher() {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const shells = useThreadShells();
   const projects = useProjects();
-  const projectsRef = useRef(projects);
-  projectsRef.current = projects;
+  const readEntries = useEffectEvent(() => ({ projects, shells }));
   const recentRef = useRef<RecentKey[]>(readRecent());
   const [cycle, setCycle] = useState<Cycle | null>(null);
   const cycleRef = useRef<Cycle | null>(null);
-  cycleRef.current = cycle;
-  const shellsRef = useRef(shells);
-  shellsRef.current = shells;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records each opened thread at the top of the recent list
   useEffect(() => {
@@ -167,16 +163,17 @@ export function RecentThreadSwitcher() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window key listeners for the Alt+Tab thread switcher
   useEffect(() => {
     const buildEntries = (): Entry[] => {
+      const { projects, shells } = readEntries();
       // Settled threads stay out: the switcher holds only open, working and snoozed ones.
       const current = currentThreadKey(router);
-      const live = shellsRef.current.filter(
+      const live = shells.filter(
         (shell) =>
           shell.archivedAt === null &&
           (shell.settledOverride !== "settled" || `${shell.environmentId}|${shell.id}` === current),
       );
       const byKey = new Map(live.map((shell) => [`${shell.environmentId}|${shell.id}`, shell]));
       const projectByKey = new Map(
-        projectsRef.current.map((project) => [`${project.environmentId}|${project.id}`, project]),
+        projects.map((project) => [`${project.environmentId}|${project.id}`, project]),
       );
       const ordered: RecentKey[] = [];
       if (current !== null) ordered.push(current);
@@ -331,10 +328,10 @@ export function RecentThreadSwitcher() {
             </div>
           );
         })}
-        <div className="px-3 pt-1 pb-0.5 text-[11px] text-muted-foreground">
-          Tab — далі · Shift+Tab — назад · відпустіть{" "}
-          {cycle.modifier === "Control" ? "Ctrl" : cycle.modifier === "Alt" ? "⌥" : "⌘"} — відкрити
-          · Esc — скасувати
+        <div className="px-3 pt-1 pb-0.5 text-2xs text-muted-foreground">
+          Tab: далі · Shift+Tab: назад · відпустіть{" "}
+          {cycle.modifier === "Control" ? "Ctrl" : cycle.modifier === "Alt" ? "⌥" : "⌘"}: відкрити ·
+          Esc: скасувати
         </div>
       </div>
     </div>
