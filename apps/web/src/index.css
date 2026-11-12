@@ -2754,6 +2754,12 @@ html[data-focus-mode] [data-slot="sidebar-inset"] {
   border-radius: 0 !important;
   border: 0 !important;
 }
+/* No keyboard-focus ring around the conversation in focus mode. */
+html[data-focus-mode] [data-workspace-area],
+html[data-focus-mode] [data-workspace-area]:focus,
+html[data-focus-mode] [data-workspace-area]:focus-visible {
+  outline: none !important;
+}
 /* Zen width: the conversation takes about two thirds of the window, centred. Declared after
    the chat width setting, so it wins over wide and full. */
 :root[data-focus-mode] {
