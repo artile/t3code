@@ -9,6 +9,8 @@ import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { replyStartIndices } from "./useReplyReading";
 
 const SLACK_PX = 40;
+/** scrollToIndex puts a reply start this far below the top; positions are read from this line. */
+const VIEW_OFFSET_PX = 24;
 
 function scrollParent(element: HTMLElement): HTMLElement | null {
   for (let node = element.parentElement; node; node = node.parentElement) {
@@ -53,16 +55,17 @@ export function useReplyStepShortcut(input: {
       const first = rendered[0];
       const scroller = first ? scrollParent(first) : null;
       if (!scroller || starts.length === 0) return;
-      const top = scroller.getBoundingClientRect().top;
+      const top = scroller.getBoundingClientRect().top + VIEW_OFFSET_PX;
       const indexById = new Map(rows.map((row, index) => [row.id, index]));
-      // Rows above the fold sit at or below `top`; the first row that reaches past it is current.
-      let current = 0;
+      // The current row is the first one that reaches below the reading line (the top plus
+      // the scroll offset), so a reply start that was just scrolled to counts as current.
+      let current = -1;
       let currentTop = 0;
       for (const element of rendered) {
         const rect = element.getBoundingClientRect();
         const index = indexById.get(element.dataset.timelineRowId ?? "");
-        if (index === undefined || rect.bottom <= top + 1) continue;
-        if (current === 0 || index < current) {
+        if (index === undefined || rect.bottom <= top + 8) continue;
+        if (current === -1 || index < current) {
           current = index;
           currentTop = rect.top - top;
         }
@@ -78,7 +81,7 @@ export function useReplyStepShortcut(input: {
       void listRef.current?.scrollToIndex({
         index: target,
         animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-        viewOffset: 24,
+        viewOffset: VIEW_OFFSET_PX,
       });
     };
     window.addEventListener("keydown", onKeyDown, true);
