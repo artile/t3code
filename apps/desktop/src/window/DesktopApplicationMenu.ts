@@ -368,9 +368,9 @@ export const make = Effect.gen(function* () {
         label: m(msg({ context: "menu bar title" })`View`),
         submenu: [
           /* Native reload/DevTools/zoom roles target focused guests; these commands must target the app. */
+          // Fork: Cmd+R toggles the right panel (keybinding rightPanel.toggle); Reload keeps the menu item only.
           {
             label: m(msg("Reload")),
-            accelerator: "CmdOrCtrl+R",
             click: mainContentsClick("reload"),
           },
           {
