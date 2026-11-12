@@ -83,6 +83,7 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "sidebar.toggle",
   "rightPanel.toggle",
   "rightPanel.toggleMaximized",
+  "view.focusMode",
   "threadPanel.toggle",
   "terminal.toggle",
   "preview.toggle",
