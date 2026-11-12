@@ -71,6 +71,29 @@ function replyStartRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
   return user >= 0 ? rows[user + 1] : undefined;
 }
 
+/**
+ * Fork: indices of the rows where each agent reply starts (one per run, plus assistant
+ * messages without a run), in timeline order. Cmd+Up/Down steps between them.
+ */
+export function replyStartIndices(rows: ReadonlyArray<MessagesTimelineRow>): number[] {
+  const starts = new Set<number>();
+  const seenRuns = new Set<RunId>();
+  rows.forEach((row, index) => {
+    if (row.kind !== "message" || row.message.role !== "assistant") return;
+    const runId = row.message.runId;
+    if (!runId) {
+      starts.add(index);
+      return;
+    }
+    if (seenRuns.has(runId)) return;
+    seenRuns.add(runId);
+    const start = replyStartRow(rows, runId);
+    const startIndex = start ? rows.indexOf(start) : -1;
+    starts.add(startIndex >= 0 ? startIndex : index);
+  });
+  return [...starts].toSorted((a, b) => a - b);
+}
+
 /** Fork: the row the reply anchor pins to the top: the same row the reading scroll targets. */
 export function replyAnchorRowId(
   rows: ReadonlyArray<MessagesTimelineRow>,
