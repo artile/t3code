@@ -21,6 +21,44 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
+let audio: AudioContext | null = null;
+
+/** A short low "bonk", like the system alert: the step had nowhere to go. */
+function playEdgeSound() {
+  try {
+    audio ??= new AudioContext();
+    const now = audio.currentTime;
+    const gain = audio.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.18, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    gain.connect(audio.destination);
+    const tone = audio.createOscillator();
+    tone.type = "triangle";
+    tone.frequency.setValueAtTime(220, now);
+    tone.frequency.exponentialRampToValueAtTime(140, now + 0.15);
+    tone.connect(gain);
+    tone.start(now);
+    tone.stop(now + 0.17);
+  } catch {
+    // No audio output: the bounce alone still shows the edge.
+  }
+}
+
+/** The list pushes a few pixels the way the reader tried to go and springs back. */
+function bounce(element: HTMLElement, direction: 1 | -1) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const offset = `${direction * -14}px`;
+  element.animate(
+    [
+      { transform: "translateY(0)" },
+      { transform: `translateY(${offset})`, offset: 0.35 },
+      { transform: "translateY(0)" },
+    ],
+    { duration: 260, easing: "cubic-bezier(0.2, 0.8, 0.3, 1)" },
+  );
+}
+
 function hasTypedText(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)
@@ -70,13 +108,31 @@ export function useReplyStepShortcut(input: {
           currentTop = rect.top - top;
         }
       }
-      const target =
-        command === "thread.nextReply"
-          ? starts.find((s) => s > current || (s === current && currentTop > SLACK_PX))
-          : starts.findLast((s) => s < current || (s === current && currentTop < -SLACK_PX));
+      const down = command === "thread.nextReply";
+      const atEdge = down
+        ? scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4
+        : scroller.scrollTop <= 4;
+      let target = down
+        ? starts.find((s) => s > current || (s === current && currentTop > SLACK_PX))
+        : starts.findLast((s) => s < current || (s === current && currentTop < -SLACK_PX));
+      // At the very end the last reply can sit on screen below the reading line: the list
+      // cannot move to it, so that counts as no step.
+      if (target !== undefined && atEdge) target = undefined;
       event.preventDefault();
       event.stopPropagation();
-      if (target === undefined) return;
+      if (target === undefined) {
+        if (!atEdge) {
+          // No reply further that way, but the list still moves: go to its end first.
+          onNavigate();
+          const animated = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          if (down) void listRef.current?.scrollToEnd({ animated });
+          else void listRef.current?.scrollToOffset({ offset: 0, animated });
+          return;
+        }
+        playEdgeSound();
+        bounce(scroller, down ? 1 : -1);
+        return;
+      }
       onNavigate();
       void listRef.current?.scrollToIndex({
         index: target,
