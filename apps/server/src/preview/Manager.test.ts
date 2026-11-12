@@ -45,6 +45,7 @@ it.layer(layer)("PreviewManager", (it) => {
 
       const snapshot = yield* manager.open({ threadId, url: "localhost:5173" });
       expect(snapshot.tabId.startsWith("tab_")).toBe(true);
+      expect(snapshot.colorScheme).toBe("dark");
       expect(snapshot.navStatus._tag).toBe("Loading");
       if (snapshot.navStatus._tag === "Loading") {
         expect(snapshot.navStatus.url).toBe("http://localhost:5173/");

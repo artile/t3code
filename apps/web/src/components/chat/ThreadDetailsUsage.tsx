@@ -5,6 +5,7 @@ import {
   type ServerProvider,
   type ServerProviderUsageLimits,
   type ServerProviderUsageWindow,
+  type UsageLimitSourceAccount,
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import {
@@ -74,6 +75,45 @@ export function ThreadDetailsUsage({
   const gt = useGT();
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
+  // Fork: a proxy hub lists every account it holds; show one block of rows per account.
+  const driver = providers.find((provider) => provider.instanceId === providerInstanceId)?.driver;
+  const sourceAccounts = sources.flatMap((source) =>
+    source.accounts
+      .filter((account) => account.driver === driver)
+      .map((account) => ({ key: `${source.id}:${account.id}`, account })),
+  );
+  const sourceErrors = sources.filter(
+    (source) =>
+      driver !== undefined &&
+      source.error &&
+      (source.accounts.length === 0 ||
+        source.accounts.some((account) => account.driver === driver)),
+  );
+  if (sourceAccounts.length > 0 || sourceErrors.length > 0) {
+    return (
+      <ThreadDetailsSection
+        headingId="thread-details-usage-heading"
+        title={gt("Usage limits")}
+        showHeading={false}
+      >
+        <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
+          {sourceAccounts.map(({ key, account }) => (
+            <SourceAccountRows key={key} account={account} now={now} />
+          ))}
+          {sourceErrors.map((source) => (
+            <UsageRow
+              key={source.id}
+              label={source.label}
+              fill={null}
+              tone="error"
+              value={gt("Unavailable")}
+              tooltip={<span>{source.error}</span>}
+            />
+          ))}
+        </div>
+      </ThreadDetailsSection>
+    );
+  }
   const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
   const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
   if (!resolved && quotas.length === 0) return null;
@@ -256,14 +296,84 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
   );
 }
 
+/** "info@myremotely.ai" → "myremotely": the domain names the account when every login is info@. */
+function accountName(account: UsageLimitSourceAccount): string {
+  const email = account.email ?? account.id;
+  const [local, domain] = email.split("@");
+  return (local === "info" && domain ? domain.split(".")[0] : local) || email;
+}
+
+function SourceAccountRows({
+  account,
+  now,
+}: {
+  readonly account: UsageLimitSourceAccount;
+  readonly now: number;
+}) {
+  const notice = limitsNotice(account.usageLimits);
+  const windows = account.usageLimits.windows.filter(
+    (window) => account.driver !== "claudeAgent" || window.kind === "weekly",
+  );
+  const weekly = windows.filter((window) => window.kind === "weekly");
+  const resets = weekly
+    .map((window) => (window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN))
+    .filter((at) => Number.isFinite(at) && at > now);
+  const days = resets.length > 0 ? (Math.min(...resets) - now) / 86_400_000 : null;
+  return (
+    <>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <div
+              className="col-span-3 mt-1.5 flex items-center gap-1.5 px-2.5 text-2xs text-muted-foreground first:mt-0"
+              aria-label={account.email ?? account.id}
+            />
+          }
+        >
+          <span className="truncate">{accountName(account)}</span>
+          {notice === null && days !== null ? (
+            <span className="shrink-0 tabular-nums">
+              <span aria-hidden className="font-mono">
+                ↻
+              </span>{" "}
+              {days < 0.1 ? "<0.1" : days.toFixed(1)}d
+            </span>
+          ) : null}
+        </TooltipTrigger>
+        <TooltipPopup side="left">{account.email ?? account.id}</TooltipPopup>
+      </Tooltip>
+      {notice ? (
+        <UsageRow
+          label="CLI Proxy"
+          fill={null}
+          tone="error"
+          value={notice.includes("authorization") ? "Sign in required" : "Unavailable"}
+          tooltip={<span>{notice}</span>}
+        />
+      ) : (
+        windows.map((window) => (
+          <LimitRow
+            key={window.id}
+            window={window}
+            now={now}
+            label={window.label.replace(/^Weekly · /, "")}
+          />
+        ))
+      )}
+    </>
+  );
+}
+
 function LimitRow({
   window,
   now,
   accountLabel,
+  label = window.label,
 }: {
   readonly window: ServerProviderUsageWindow;
   readonly now: number;
   readonly accountLabel?: string;
+  readonly label?: string;
 }) {
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const gt = useGT();
@@ -285,7 +395,7 @@ function LimitRow({
   ].filter((detail) => detail !== null);
   return (
     <UsageRow
-      label={window.label}
+      label={label}
       fill={displayed}
       tone={limitTone(left)}
       tick={timeLeft === null ? null : usageLimitDisplayPercent(timeLeft, showUsed)}
