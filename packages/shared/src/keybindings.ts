@@ -403,10 +403,14 @@ export const DEFAULT_RESOLVED_KEYBINDINGS = compileResolvedKeybindingsConfig(DEF
  * rebinding in keybindings.json stays.
  * - view.focusMode: hides the whole shell and keeps only the conversation.
  * - thread.switchRecent: Ctrl+Tab steps back through recently opened threads while Ctrl is held.
+ * - thread.previousReply / thread.nextReply: Mod+Up / Mod+Down scroll to the start of the
+ *   previous / next agent reply (Mod+Down was thread.scrollToEnd).
  */
 export const FORK_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+d", command: "view.focusMode", when: "!terminalFocus" },
   { key: "ctrl+tab", command: "thread.switchRecent" },
+  { key: "mod+arrowup", command: "thread.previousReply", when: "!terminalFocus && !previewFocus" },
+  { key: "mod+arrowdown", command: "thread.nextReply", when: "!terminalFocus && !previewFocus" },
 ];
 
 export function withForkKeybindings(config: ResolvedKeybindingsConfig): ResolvedKeybindingsConfig {
