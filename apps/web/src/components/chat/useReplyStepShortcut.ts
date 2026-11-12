@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent } from "react";
 
 import { resolveShortcutCommand } from "~/keybindings";
 import { isTerminalFocused } from "~/lib/terminalFocus";
@@ -76,8 +76,7 @@ export function useReplyStepShortcut(input: {
   onNavigate: () => void;
 }) {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const latest = useRef(input);
-  latest.current = input;
+  const latest = useEffectEvent(() => input);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener for reply stepping
   useEffect(() => {
@@ -87,7 +86,7 @@ export function useReplyStepShortcut(input: {
         context: { terminalFocus: isTerminalFocused() },
       });
       if (command !== "thread.previousReply" && command !== "thread.nextReply") return;
-      const { rows, listRef, onNavigate } = latest.current;
+      const { rows, listRef, onNavigate } = latest();
       const starts = replyStartIndices(rows);
       const rendered = [...document.querySelectorAll<HTMLElement>("[data-timeline-row-id]")];
       const first = rendered[0];
