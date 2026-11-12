@@ -1599,8 +1599,16 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                 label for the wider row controls. */}
             {pinIndicator}
             {/* Fork: two-line card. The project name and the branch line are gone; the
-              favicon names the project and the details tooltip keeps the branch. */}
-            <span className="flex-1" />
+              favicon names the project and the details tooltip keeps the branch.
+              Line 1: icons, title, time. Line 2: run status, terminal, PR. */}
+            <span className="flex min-w-0 flex-1 items-center">
+              {title}
+              {isRegeneratingTitle ? (
+                <span role="status" className="sr-only">
+                  <T>Regenerating title</T>
+                </span>
+              ) : null}
+            </span>
             {sortable?.isDragging ? (
               dragDestination
             ) : (
@@ -1622,58 +1630,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                 >
                   {pendingSync ? (
                     <PendingSyncLabel />
-                  ) : topStatus ? (
-                    isWokeStatus ? (
-                      <SharedTooltipTrigger
-                        render={
-                          <button
-                            type="button"
-                            aria-label={gt("Dismiss Woke notification")}
-                            onClick={handleAcknowledgeWokeClick}
-                            className={cn(
-                              "inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                              topStatus.className,
-                            )}
-                          >
-                            <AlarmClockIcon aria-hidden className="size-4 shrink-0" />
-                            <span role="status">{topStatus.label}</span>
-                          </button>
-                        }
-                        label={
-                          <>
-                            <T>Dismiss Woke notification</T>
-                          </>
-                        }
-                      />
-                    ) : (
-                      <span
-                        className={cn(
-                          "inline-flex items-center gap-1 font-medium",
-                          topStatus.className,
-                        )}
-                      >
-                        <TopStatusIcon icon={topStatus.icon} className="size-4" />
-                        {/* Not a live region: a collapsed sidebar is inert, so
-                            BackgroundThreadAnnouncer and the open thread's
-                            timeline speak status changes instead. */}
-                        {topStatus.label}
-                        {status === "preparing" || status === "working" ? (
-                          <span aria-hidden>
-                            <WorkingDuration
-                              environmentId={thread.environmentId}
-                              startedAt={resolveWorkingStartedAt(thread)}
-                            />
-                          </span>
-                        ) : status === "waiting" ? (
-                          <span aria-hidden>
-                            <WorkingDuration
-                              environmentId={thread.environmentId}
-                              startedAt={thread.latestRun?.completedAt ?? null}
-                            />
-                          </span>
-                        ) : null}
-                      </span>
-                    )
                   ) : (
                     <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
                   )}
@@ -1744,22 +1700,66 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             )}
             {props.sweepAction !== null ? dragDestination : null}
           </div>
-          <div className="mt-1 flex min-w-0 items-center gap-1.5">
-            {title}
-            {isRegeneratingTitle ? (
-              <span role="status" className="sr-only">
-                <T>Regenerating title</T>
-              </span>
-            ) : null}
-            {terminalStatusIcon}
-            {prBadge}
-            <span aria-hidden className="inline-flex shrink-0 items-center gap-1">
-              <SidebarProviderStack
-                thread={thread}
-                providerEntryByInstanceId={props.providerEntryByInstanceId}
-              />
-            </span>
-          </div>
+          {topStatus || terminalStatusIcon || prBadge ? (
+            <div className="mt-1 flex h-5 min-w-0 items-center gap-1.5 text-xs">
+              {topStatus ? (
+                  isWokeStatus ? (
+                    <SharedTooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={gt("Dismiss Woke notification")}
+                          onClick={handleAcknowledgeWokeClick}
+                          className={cn(
+                            "inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                            topStatus.className,
+                          )}
+                        >
+                          <AlarmClockIcon aria-hidden className="size-4 shrink-0" />
+                          <span role="status">{topStatus.label}</span>
+                        </button>
+                      }
+                      label={
+                        <>
+                          <T>Dismiss Woke notification</T>
+                        </>
+                      }
+                    />
+                  ) : (
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1 font-medium",
+                        topStatus.className,
+                      )}
+                    >
+                      <TopStatusIcon icon={topStatus.icon} className="size-4" />
+                      {/* Not a live region: a collapsed sidebar is inert, so
+                          BackgroundThreadAnnouncer and the open thread's
+                          timeline speak status changes instead. */}
+                      {topStatus.label}
+                      {status === "preparing" || status === "working" ? (
+                        <span aria-hidden>
+                          <WorkingDuration
+                            environmentId={thread.environmentId}
+                            startedAt={resolveWorkingStartedAt(thread)}
+                          />
+                        </span>
+                      ) : status === "waiting" ? (
+                        <span aria-hidden>
+                          <WorkingDuration
+                            environmentId={thread.environmentId}
+                            startedAt={thread.latestRun?.completedAt ?? null}
+                          />
+                        </span>
+                      ) : null}
+                    </span>
+                  )
+              ) : null}
+              <span className="flex-1" />
+              {terminalStatusIcon}
+              {prBadge}
+            </div>
+          ) : null}
         </div>
       </ThreadHoverCardTrigger>
     </li>
