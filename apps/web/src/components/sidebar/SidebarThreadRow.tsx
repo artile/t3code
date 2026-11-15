@@ -1171,6 +1171,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const wokeAt = isWoke ? props.wokeAt : null;
   const handleDismissWoke = wokeAt === null ? null : () => onAcknowledgeWoke(threadRef, wokeAt);
+  // Fork: a middle click settles the thread; on a settled thread it un-settles it.
+  const handleMiddleMouseDown = (event: ReactMouseEvent) => {
+    // Stops the browser's autoscroll cursor before the aux click lands.
+    if (event.button === 1) event.preventDefault();
+  const handleAuxClick = (event: ReactMouseEvent) => {
+    if (event.button !== 1 || !props.settlementSupported) return;
+    if (thread.settledOverride === "settled") onUnsettle(threadRef);
+    else onSettle(threadRef);
   const handleContextMenu = (event: ReactMouseEvent) => {
     event.preventDefault();
     onContextMenu(threadRef, { x: event.clientX, y: event.clientY }, contextMenuSourceOf(event));
@@ -1938,6 +1946,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               onDoubleClick={handleDoubleClick}
               onKeyDown={handleKeyDown}
               onContextMenu={handleContextMenu}
+              onMouseDown={handleMiddleMouseDown}
+              onAuxClick={handleAuxClick}
             />
           }
         >
@@ -2165,6 +2175,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             onDoubleClick={handleDoubleClick}
             onKeyDown={handleKeyDown}
             onContextMenu={handleContextMenu}
+            onMouseDown={handleMiddleMouseDown}
+            onAuxClick={handleAuxClick}
           />
         }
       >
