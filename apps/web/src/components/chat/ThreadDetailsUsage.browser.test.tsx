@@ -65,6 +65,7 @@ it.each(["codex", "claudeAgent"])(
     await using screen = await render(
       <ThreadDetailsUsage
         providerInstanceId={selected.instanceId}
+        model={null}
         providers={[selected]}
         sources={sources(
           ["first", "second"].map((name) => ({
@@ -98,6 +99,7 @@ it("keeps an unreadable proxy account visible without quota bars", async () => {
   await using screen = await render(
     <ThreadDetailsUsage
       providerInstanceId={selected.instanceId}
+      model={null}
       providers={[selected]}
       sources={sources([
         {
@@ -133,6 +135,7 @@ it("shows a hub failure even when it returns no accounts", async () => {
   await using screen = await render(
     <ThreadDetailsUsage
       providerInstanceId={selected.instanceId}
+      model={null}
       providers={[selected]}
       sources={sources([], "CLIProxyAPI authorization failed. Update the management key.")}
     />,
