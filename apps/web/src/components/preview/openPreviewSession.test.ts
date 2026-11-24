@@ -84,7 +84,7 @@ describe("openPreviewSession", () => {
         viewport: source.viewport,
         runtime: "server",
         zoomFactor: 1,
-        colorScheme: "system",
+        colorScheme: "dark",
       },
     });
     const state = useRightPanelStore.getState();
