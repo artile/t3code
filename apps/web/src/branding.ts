@@ -1,6 +1,7 @@
 import type { DesktopAppBranding } from "@t3tools/contracts";
 import {
   formatAppDisplayName,
+  resolveCustomBrandName,
   resolveHostedAppChannelLabel,
   resolveWebAppStageLabel,
 } from "./branding.logic";
@@ -33,3 +34,5 @@ export const APP_VERSION = import.meta.env.APP_VERSION || "0.0.0";
 export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
 // Redirects to the App Store or Google Play to match the phone that opens it.
 export const MOBILE_APP_URL = "https://t3.codes/mobile";
+/** Fork: the app's own name, when the installer set one; the sidebar shows it in place of the T3 wordmark. */
+export const APP_CUSTOM_BRAND_NAME = resolveCustomBrandName(injectedDesktopAppBranding);
