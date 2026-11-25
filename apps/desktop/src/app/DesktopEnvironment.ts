@@ -107,7 +107,9 @@ export function resolveDesktopAppBranding(input: {
   return {
     baseName: APP_BASE_NAME,
     stageLabel,
-    displayName: `${APP_BASE_NAME} (${stageLabel})`,
+    // Fork: the installer sets T3CODE_DISPLAY_NAME so menus, the About panel and window titles
+    // name the fork. Electron's app name stays (keychain entry, User-Agent); userData is fixed.
+    displayName: process.env.T3CODE_DISPLAY_NAME?.trim() || `${APP_BASE_NAME} (${stageLabel})`,
   };
 }
 
