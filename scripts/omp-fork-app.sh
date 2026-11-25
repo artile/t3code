@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install the fork desktop app and run it on the main T3 data (~/.t3).
-#   omp-fork-app.sh install   copy release-fork app to /Applications/T3 Code Fork.app (auto-update off)
+#   omp-fork-app.sh install   copy release-fork app to /Applications/Tao Code.app (auto-update off)
 #   omp-fork-app.sh switch    stop the fork-main server and the official app, open the fork app
 #   omp-fork-app.sh back      quit the fork app, open the official app
 #   omp-fork-app.sh server    run the fork server alone under launchd (com.artile.t3code-server),
@@ -15,12 +15,14 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC="$ROOT/release-fork/mac-arm64/T3 Code (Nightly).app"
-DEST="/Applications/Teo Code.app"
-# The fork's earlier install path; update removes it.
-OLD_DEST="/Applications/T3 Code Fork.app"
+DEST="/Applications/Tao Code.app"
+# The fork's earlier install paths; update removes them.
+OLD_DESTS="/Applications/T3 Code Fork.app:/Applications/Teo Code.app"
 OFFICIAL="T3 Code (Nightly)"
 FORK_BUNDLE_ID="com.artile.t3code.fork"
-FORK_NAME="Teo Code"
+FORK_NAME="Tao Code"
+# Electron finds its helpers as "<CFBundleName> Helper*.app"; the build names them after this.
+BUILD_NAME="T3 Code (Nightly)"
 DOMAIN="gui/$(id -u)"
 # An Apple Development certificate carries a TeamID, so keychain grants survive rebuilds.
 APPLE_DEV_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)
@@ -48,7 +50,21 @@ quit_apps() {
   osascript -e "tell application id \"$FORK_BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
   i=0; while pgrep -f "$DEST/Contents/MacOS" >/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
   pkill -f "$DEST/Contents/MacOS" 2>/dev/null || true
-  pkill -f "$OLD_DEST/Contents/MacOS" 2>/dev/null || true
+  echo "$OLD_DESTS" | tr ':' '\n' | while read -r old; do pkill -f "$old/Contents/MacOS" 2>/dev/null || true; done
+}
+# macOS shows CFBundleName in the menu bar, and Electron looks for "<CFBundleName> Helper.app".
+# Rename the four helpers (bundle, executable, Info.plist) to the fork name so both agree.
+rename_helpers() {
+  FW="$DEST/Contents/Frameworks"
+  for kind in "" " (GPU)" " (Plugin)" " (Renderer)"; do
+    old="$FW/$BUILD_NAME Helper$kind.app"; new="$FW/$FORK_NAME Helper$kind.app"
+    [ -d "$old" ] || continue
+    mv "$old/Contents/MacOS/$BUILD_NAME Helper$kind" "$old/Contents/MacOS/$FORK_NAME Helper$kind"
+    plutil -replace CFBundleExecutable -string "$FORK_NAME Helper$kind" "$old/Contents/Info.plist"
+    plutil -replace CFBundleName -string "$FORK_NAME Helper$kind" "$old/Contents/Info.plist"
+    plutil -remove CFBundleDisplayName "$old/Contents/Info.plist" 2>/dev/null || true
+    mv "$old" "$new"
+  done
 }
 write_server_plist() {
   mkdir -p "$ROOT/.t3/service-server"
@@ -97,6 +113,7 @@ install)
   plutil -replace LSEnvironment.T3CODE_DISPLAY_NAME -string "$FORK_NAME" "$DEST/Contents/Info.plist"
   # Own bundle id and name: with the official id, macOS may open or quit the official app instead.
   plutil -replace CFBundleIdentifier -string "$FORK_BUNDLE_ID" "$DEST/Contents/Info.plist"
+  rename_helpers
   plutil -replace CFBundleName -string "$FORK_NAME" "$DEST/Contents/Info.plist"
   plutil -replace CFBundleDisplayName -string "$FORK_NAME" "$DEST/Contents/Info.plist"
   if security find-identity -v -p codesigning | grep -q "\"$SIGN_IDENTITY\""; then
@@ -140,7 +157,7 @@ update)
   # The official app shares the fork's user data and single-instance lock; it must not run.
   osascript -e "tell application id \"com.t3tools.t3code\" to quit" >/dev/null 2>&1 || true
   pkill -f "/Applications/$OFFICIAL.app/Contents/MacOS" 2>/dev/null || true
-  rm -rf "$OLD_DEST"
+  echo "$OLD_DESTS" | tr ':' '\n' | while read -r old; do rm -rf "$old"; done
   sh "$0" install
   open "$DEST"
   ;;
