@@ -83,3 +83,17 @@ export function resolveWindowTitle(input: {
   const title = status ? `${status}: ${context}` : context;
   return input.desktop ? title : `${title} - ${input.appDisplayName}`;
 }
+
+/**
+ * Fork: the desktop installer may give the app its own name (T3CODE_DISPLAY_NAME, e.g. "Tao Code").
+ * Returns that name when it is not the stock "<baseName> (<stage>)" form, else null.
+ */
+export function resolveCustomBrandName(
+  branding: { readonly baseName: string; readonly displayName: string } | null | undefined,
+): string | null {
+  const name = branding?.displayName.trim();
+  if (!name || name === branding?.baseName || name.startsWith(`${branding?.baseName} (`)) {
+    return null;
+  }
+  return name;
+}
