@@ -17,6 +17,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC="$ROOT/release-fork/mac-arm64/T3 Code (Nightly).app"
 DEST="/Applications/T3 Code Fork.app"
 OFFICIAL="T3 Code (Nightly)"
+FORK_BUNDLE_ID="com.artile.t3code.fork"
 DOMAIN="gui/$(id -u)"
 # An Apple Development certificate carries a TeamID, so keychain grants survive rebuilds.
 APPLE_DEV_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)
@@ -89,6 +90,11 @@ install)
   /usr/libexec/PlistBuddy -c "Delete :LSEnvironment" "$DEST/Contents/Info.plist" 2>/dev/null || true
   /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" \
     -c "Add :LSEnvironment:T3CODE_DISABLE_AUTO_UPDATE string 1" "$DEST/Contents/Info.plist"
+  # Own bundle id and name: with the official id, macOS may open or quit the official app instead.
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $FORK_BUNDLE_ID" \
+    -c "Set :CFBundleName T3 Code Fork" "$DEST/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Delete :CFBundleDisplayName" "$DEST/Contents/Info.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string T3 Code Fork" "$DEST/Contents/Info.plist"
   if security find-identity -v -p codesigning | grep -q "\"$SIGN_IDENTITY\""; then
     codesign --force --deep --sign "$SIGN_IDENTITY" "$DEST"
   else
@@ -127,6 +133,9 @@ server)
 update)
   [ -d "$SRC" ] || { echo "No build at $SRC" >&2; exit 1; }
   quit_apps
+  # The official app shares the fork's user data and single-instance lock; it must not run.
+  osascript -e "tell application id \"com.t3tools.t3code\" to quit" >/dev/null 2>&1 || true
+  pkill -f "/Applications/$OFFICIAL.app/Contents/MacOS" 2>/dev/null || true
   sh "$0" install
   open "$DEST"
   ;;
