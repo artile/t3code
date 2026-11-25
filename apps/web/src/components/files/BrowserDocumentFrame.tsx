@@ -554,8 +554,9 @@ export function HtmlRenderDocument(props: {
         title={props.title}
         // Never allow-same-origin: the opaque origin keeps the page out of the app's session.
         sandbox="allow-scripts allow-forms"
-        // Lets a page's video or image viewer take the screen.
-        allow="fullscreen"
+        // Lets a page's video or image viewer take the screen. Fork: clipboard-write lets a
+        // page's copy buttons (OUI CodeBlock) write on a click; the page still cannot read it.
+        allow="fullscreen; clipboard-write"
         loading={props.onUnhandledEscape === undefined && !props.selectionBridge ? "lazy" : "eager"}
         onLoad={(event) => {
           setLoaded(true);
