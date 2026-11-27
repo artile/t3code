@@ -548,6 +548,12 @@ const LATE_COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "view.reopenClosed": msg("Reopen Closed Tab"),
   "preview.focusUrl": msg("Preview: Focus URL"),
   "preview.find": msg("Preview: Find on Page"),
+  // Fork commands.
+  "view.focusMode": msg("View: Focus Mode"),
+  "thread.scrollToEnd": msg("Thread: Scroll to End"),
+  "thread.switchRecent": msg("Thread: Switch to Recent"),
+  "thread.previousReply": msg("Thread: Previous Reply"),
+  "thread.nextReply": msg("Thread: Next Reply"),
 };
 
 export function commandLabel(command: KeybindingCommand, resolve: MessageResolver = m): string {
