@@ -514,6 +514,8 @@ export interface ChatComposerHandle {
   };
   validateProviderInput: (providerInput: string) => boolean;
   setMultipleModelSelections: (selections: ReadonlyArray<ModelSelection>) => void;
+  /** Fork: how a plain Send would dispatch now (queue or steer while a turn runs). */
+  resolveDispatchMode: () => ComposerDispatchMode;
 }
 
 export interface ChatComposerProps {
@@ -4686,6 +4688,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         countPreparingComposerImages(attachmentTargetKey) > 0 ||
         pendingDraftWork.has(attachmentTargetKey),
       insertTextAtEnd: insertComposerTextAtEndStable,
+      resolveDispatchMode: () =>
+        resolveComposerDispatchMode({
+          running: phase === "running" || phase === "connecting",
+          alternateModifier: false,
+          // Not the approval steer: that path also declines the approvals shown.
+          activeTurnDefault: settings.followUpBehavior,
+          canSteer,
+        }),
       pasteTextAtEnd: (clipboardData, options) => {
         if (!canInsertComposerText) return false;
         const shortcutArmed = consumePasteAsTextShortcut(pasteAsTextShortcutUntilRef);
@@ -4993,6 +5003,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       compactThreadContextStable,
       isComposerCollapsedMobile,
       routeComposerPasteStable,
+      phase,
+      settings.followUpBehavior,
+      canSteer,
     ],
   );
 
