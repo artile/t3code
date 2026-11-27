@@ -1010,6 +1010,13 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "worktree-clone",
+    title: msg("Clone worktrees"),
+    to: "/settings/worktrees",
+    scope: "project-defaults",
+    searchTerms: [msg("worktree clone copy-on-write apfs disk space node_modules build checkout")],
+  },
+  {
     id: "start-from-origin",
     title: msg("Start from remote"),
     to: "/settings/worktrees",
