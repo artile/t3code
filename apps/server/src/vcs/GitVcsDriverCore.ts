@@ -9501,6 +9501,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ["clean", "-f", "-d", "-q"],
       longGit,
     );
+    // Keep minimal stat checks in this worktree: otherwise its first plain `git status` (the
+    // post-checkout hook, the index refresh after it) hashes every cloned file again.
+    // Needs extensions.worktreeConfig; without it the worktree keeps the default.
+    yield* runGit("GitVcsDriver.createWorktree.cloneCheckStat", input.worktreePath, [
+      "config",
+      "--worktree",
+      "core.checkStat",
+      "minimal",
+    ]).pipe(Effect.ignore);
     yield* markSetupDoneFromGolden(input).pipe(Effect.ignore);
   });
 
