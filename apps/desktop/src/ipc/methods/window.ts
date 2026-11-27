@@ -527,12 +527,13 @@ export const setWindowButtonsVisible = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.window.setWindowButtonsVisible")(function* (visible, event) {
     const electronWindow = yield* ElectronWindow.ElectronWindow;
     const window = yield* electronWindow.main;
+    const platform = yield* HostProcess.Platform;
     if (
       event === undefined ||
       Option.isNone(window) ||
       window.value.isDestroyed() ||
       window.value.webContents.id !== event.sender.id ||
-      process.platform !== "darwin"
+      platform !== "darwin"
     ) {
       return;
     }

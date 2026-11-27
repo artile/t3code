@@ -7,6 +7,8 @@ import {
 } from "~/lib/htmlRenderSelection";
 import { observeResize } from "~/lib/observeResize";
 import type { AssistantCitationTarget } from "./AssistantCitationSource";
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { toastManager } from "../ui/toast";
 
 /** Resolves and marks the quote inside its opaque frame before scrolling the timeline. */
@@ -38,8 +40,10 @@ export function observeHtmlRenderCitationSource({
       request.onComplete();
       toastManager.add({
         type: "warning",
-        title: "Could not load the cited HTML",
-        description: "Reconnect to the environment and try again. The saved quote is unchanged.",
+        title: m(msg("Could not load the cited HTML")),
+        description: m(
+          msg("Reconnect to the environment and try again. The saved quote is unchanged."),
+        ),
       });
       return;
     }
@@ -50,9 +54,12 @@ export function observeHtmlRenderCitationSource({
       request.onComplete();
       toastManager.add({
         type: "warning",
-        title: "Could not open the cited HTML",
-        description:
-          "Update or reconnect to the environment and try again. The saved quote is unchanged.",
+        title: m(msg("Could not open the cited HTML")),
+        description: m(
+          msg(
+            "Update or reconnect to the environment and try again. The saved quote is unchanged.",
+          ),
+        ),
       });
     }, 5000);
     frame = root.querySelector<HTMLIFrameElement>("iframe[data-html-selection-ready]");
@@ -108,8 +115,8 @@ export function observeHtmlRenderCitationSource({
             request.onComplete();
             toastManager.add({
               type: "warning",
-              title: "Could not open the cited response",
-              description: "Click the citation to try again.",
+              title: m(msg("Could not open the cited response")),
+              description: m(msg("Click the citation to try again.")),
             });
           },
         );
@@ -120,8 +127,8 @@ export function observeHtmlRenderCitationSource({
       if (!local)
         toastManager.add({
           type: "warning",
-          title: "The quoted text has changed",
-          description: "Showing the source response. The saved quote is unchanged.",
+          title: m(msg("The quoted text has changed")),
+          description: m(msg("Showing the source response. The saved quote is unchanged.")),
         });
     }
     if (expiry === undefined) {

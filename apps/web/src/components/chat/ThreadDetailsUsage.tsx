@@ -236,6 +236,7 @@ function SourceAccountRows({
   readonly account: UsageLimitSourceAccount;
   readonly now: number;
 }) {
+  const gt = useGT();
   const notice = limitsNotice(account.usageLimits);
   const windows = account.usageLimits.windows.filter(
     (window) => account.driver !== "claudeAgent" || window.kind === "weekly",
@@ -270,10 +271,15 @@ function SourceAccountRows({
       </Tooltip>
       {notice ? (
         <UsageRow
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
           label="CLI Proxy"
           fill={null}
           tone="error"
-          value={notice.includes("authorization") ? "Sign in required" : "Unavailable"}
+          value={
+            notice.includes("authorization")
+              ? gt("Sign in required")
+              : gt("Unavailable", { $context: "status, the service cannot be reached" })
+          }
           tooltip={<span>{notice}</span>}
         />
       ) : (
