@@ -7,7 +7,7 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { T, useGT, Var } from "gt-react";
 import { Maximize2Icon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
@@ -17,6 +17,12 @@ import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { HtmlRenderDialog } from "./HtmlRenderDialog";
 import { observeResize } from "~/lib/observeResize";
+import { usePreparedConnection } from "~/state/session";
+import {
+  createHtmlRenderTrace,
+  HTML_RENDER_STUCK_MS,
+  probeHtmlRenderUrl,
+} from "./htmlRenderDiagnostics";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const MIN_URL_LIFE_MS = 5 * 60_000;
@@ -78,7 +84,14 @@ export function HtmlRenderFrame(props: {
       ? reported.height
       : (readHeight(attachmentId, width) ?? measuredContentHeights.get(attachmentId));
   const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Fork: one trace per frame, so a page that stays blank leaves a record of where it stopped.
+  const [trace] = useState(() => createHtmlRenderTrace(attachmentId, title));
   const onContentHeight = (next: number) => {
+    if (trace.phase() !== "rendered") {
+      trace.step(`height:${Math.round(next)}`);
+      trace.setPhase("rendered");
+      trace.report("rendered");
+    }
     clearTimeout(settleTimer.current);
     settleTimer.current = setTimeout(() => {
       rememberContentHeight(attachmentId, next);
@@ -106,6 +119,61 @@ export function HtmlRenderFrame(props: {
   const src = loaded?.src ?? null;
   const failed = loaded === null && assetUrl._tag === "Failure";
   const refresh = useAssetUrlRefresh(props.environmentId, resource);
+  const connection = usePreparedConnection(loaded === null ? props.environmentId : null);
+  // A retry mounts a new frame with a fresh URL; the document keeps its first src.
+  const [documentKey, setDocumentKey] = useState(0);
+  const waitingPhase =
+    src !== null
+      ? null
+      : failed
+        ? ("url-failed" as const)
+        : loaded === null && connection._tag === "None"
+          ? ("waiting-connection" as const)
+          : ("waiting-url" as const);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records the URL phase in the frame's trace
+  useEffect(() => {
+    if (waitingPhase !== null) {
+      trace.setPhase(waitingPhase);
+      if (waitingPhase === "url-failed") trace.report("url-failed");
+    } else if (trace.phase() !== "rendered" && trace.phase() !== "waiting-height") {
+      trace.step("url");
+      trace.setPhase("waiting-load");
+    }
+  }, [trace, waitingPhase]);
+  const retryWith = async (reason: string) => {
+    trace.setDetail("retry_reason", reason);
+    const url = await refresh().catch(() => null);
+    if (url === null) {
+      trace.setDetail("retry_url", "none");
+      return;
+    }
+    trace.countRetry();
+    setLoaded({ src: url, expiresAt: Date.now() + MIN_URL_LIFE_MS });
+    setDocumentKey((key) => key + 1);
+  };
+  // Fork: a page with no height report after HTML_RENDER_STUCK_MS is stuck. Record where it
+  // stopped, read the URL status, and mount it once more with a fresh URL.
+  const onStuck = useEffectEvent(async (frameKey: number) => {
+    if (trace.phase() === "rendered") return;
+    const stuckAt = trace.phase();
+    if (src !== null) trace.setDetail("url_status", await probeHtmlRenderUrl(src));
+    trace.setDetail("width", Math.round(width));
+    trace.setDetail("height", height);
+    trace.report("stuck");
+    if (frameKey === 0 && stuckAt !== "waiting-connection") void retryWith(stuckAt);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watchdog for a frame that never reports its height
+  useEffect(() => {
+    const timer = setTimeout(() => void onStuck(documentKey), HTML_RENDER_STUCK_MS);
+    return () => clearTimeout(timer);
+  }, [documentKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records a frame that unmounts before its page reports a height
+  useEffect(
+    () => () => {
+      if (!trace.done() && trace.elapsedMs() > 1_500) trace.report("unmounted-early");
+    },
+    [trace],
+  );
   const [expandedSrc, setExpandedSrc] = useState<string | null>(null);
   const { onFullscreenChange } = props;
   // Tied to the viewer's lifetime: unmounting while expanded must still release
@@ -137,6 +205,7 @@ export function HtmlRenderFrame(props: {
       {src !== null ? (
         <>
           <HtmlRenderDocument
+            key={documentKey}
             src={src}
             title={title}
             threadRef={props.threadRef}
@@ -144,6 +213,10 @@ export function HtmlRenderFrame(props: {
             containScroll
             onContentHeight={onContentHeight}
             onFullscreenChange={onFullscreenChange}
+            onLoad={() => {
+              trace.step("frame-load");
+              if (trace.phase() !== "rendered") trace.setPhase("waiting-height");
+            }}
             selectionBridge
           />
           <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
