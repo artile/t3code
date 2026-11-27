@@ -1507,8 +1507,10 @@ const CITATION_REQUEST = {
 } satisfies NonNullable<TimelineProps["citationRequest"]>;
 
 describe("MessagesTimeline citations", () => {
-  it("offers Cite for text an agent sent with send_to_user", async () => {
+  // Fork: a selection is cited at once, with no Cite button.
+  it("cites text an agent sent with send_to_user", async () => {
     const text = "The draft the next question refers to";
+    const onCite = vi.fn(() => true);
     await using screen = await renderTimeline(
       [
         {
@@ -1519,13 +1521,16 @@ describe("MessagesTimeline citations", () => {
           text,
         },
       ],
-      { onCiteAssistantText: () => true },
+      { onCiteAssistantText: onCite },
     );
     await expect.element(screen.getByText(text)).toHaveStyle({ pointerEvents: "auto" });
     await userEvent.tripleClick(screen.getByText(text));
-    await expect
-      .element(page.getByRole("button", { name: "Cite selection in composer" }))
-      .toBeVisible();
+    await vi.waitFor(() =>
+      expect(onCite).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: "sent", text: expect.stringContaining(text) }),
+        expect.anything(),
+      ),
+    );
   });
 
   it("lands a citation present at mount under StrictMode", async () => {
