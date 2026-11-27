@@ -1295,6 +1295,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const hostPlatform = yield* HostProcess.Platform;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   const serviceScope = yield* Effect.scope;
   // Keyed by worktree path: a refresh writes beside the index, so removal stops it first.
   const indexRefreshes = yield* FiberMap.make<string>();
@@ -8927,6 +8928,29 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   });
 
   /**
+   * `~/.t3/golden/<checkout folder name>`: a worktree of the same repository that a refresh job
+   * keeps at the default branch with dependencies installed. Cloning it instead of the project
+   * checkout leaves git almost nothing to rewrite. Null when it is missing, belongs to another
+   * repository, or is being refreshed (`<golden>.refreshing` exists).
+   */
+  const usableGolden = Effect.fn("usableGolden")(
+    function* (topLevel: string) {
+      const golden = path.join(homeDirectory, ".t3", "golden", path.basename(topLevel));
+      if (!(yield* fileSystem.exists(path.join(golden, ".git")))) return null;
+      if (yield* fileSystem.exists(`${golden}.refreshing`)) return null;
+      const commonDir = (cwd: string) =>
+        runGitStdout("GitVcsDriver.createWorktree.goldenCommonDir", cwd, [
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-common-dir",
+        ]).pipe(Effect.map((stdout) => stdout.trim()));
+      const [own, theirs] = yield* Effect.all([commonDir(topLevel), commonDir(golden)]);
+      return own === theirs ? golden : null;
+    },
+    Effect.orElseSucceed(() => null),
+  );
+
+  /**
    * The checkout a "clone" worktree copies: the top level of `cwd`. Null when
    * cloning is not safe. A cloned submodule folder would keep a `.git` file
    * that points at the source checkout's module repository, so a repository
@@ -8945,7 +8969,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         });
         return null;
       }
-      return topLevel;
+      return (yield* usableGolden(topLevel)) ?? topLevel;
     },
     Effect.orElseSucceed(() => null),
   );
@@ -9026,20 +9050,37 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
     }
     const longGit = { timeoutMs: WORKTREE_CLONE_TIMEOUT_MS } as const;
-    yield* runGit("GitVcsDriver.createWorktree.cloneReadTree", input.worktreePath, [
-      "read-tree",
-      "HEAD",
-    ]);
+    // Start from a clone of the source's index: its entries already match the cloned files.
+    // A clone keeps mtime and size but not inode or ctime, so `core.checkStat=minimal` lets
+    // the refresh trust the entries instead of hashing every file again.
+    const indexPath = (cwd: string) =>
+      runGitStdout("GitVcsDriver.createWorktree.cloneIndexPath", cwd, [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "index",
+      ]).pipe(Effect.map((stdout) => stdout.trim()));
+    const sourceIndex = yield* indexPath(input.sourceRoot);
+    const worktreeIndex = yield* indexPath(input.worktreePath);
+    yield* runClonedCopy(["-c", sourceIndex, worktreeIndex]).pipe(
+      Effect.catch(() =>
+        runGit("GitVcsDriver.createWorktree.cloneReadTree", input.worktreePath, [
+          "read-tree",
+          "HEAD",
+        ]),
+      ),
+    );
+    const minimalStat = ["-c", "core.checkStat=minimal"] as const;
     yield* runGit(
       "GitVcsDriver.createWorktree.cloneRefresh",
       input.worktreePath,
-      ["update-index", "-q", "--refresh"],
+      [...minimalStat, "update-index", "-q", "--refresh"],
       { ...longGit, allowNonZeroExit: true },
     );
     yield* runGit(
       "GitVcsDriver.createWorktree.cloneReset",
       input.worktreePath,
-      ["reset", "-q", "--hard", "HEAD"],
+      [...minimalStat, "reset", "-q", "--hard", "HEAD"],
       longGit,
     );
     yield* runGit(
