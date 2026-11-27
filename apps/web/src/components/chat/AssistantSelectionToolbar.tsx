@@ -34,6 +34,24 @@ import {
 } from "~/lib/htmlRenderSelection";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
+import { chatMarkdownClipboardPayload } from "~/markdown-clipboard";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
+
+/** Fork: citing a selection also copies it; read it before the cite clears the selection. */
+function readCitedSelection(citation: AssistantCitation, anchor: AssistantCitationSourceAnchor) {
+  const native = anchor.htmlRender
+    ? null
+    : (anchor.source.ownerDocument.defaultView ?? window).getSelection();
+  const payload = native && !native.isCollapsed ? chatMarkdownClipboardPayload(native) : null;
+  const text = payload?.text || citation.text;
+  const html = payload?.html;
+  return () => {
+    if (!text) return;
+    void writeTextToClipboard(text, undefined, html ? { "text/html": html } : undefined).catch(
+      () => undefined,
+    );
+  };
+}
 
 export function AssistantSelectionToolbar({
   viewport,
@@ -111,12 +129,14 @@ export function AssistantSelectionToolbar({
     action.focus({ preventScroll: true });
   });
   const offerSelection = useStableCallback((next: NonNullable<typeof selection>) => {
+    const copyCited = readCitedSelection(next.citation, next.sourceAnchor);
     if (
       !backgroundThread &&
       !next.tooLong &&
       next.citation.text.length <= ASSISTANT_CITATION_MAX_TEXT_LENGTH &&
       onCite?.(next.citation, next.sourceAnchor) === true
     ) {
+      copyCited();
       if (next.sourceAnchor.htmlRender) htmlSelectionCommand(next.sourceAnchor.htmlRender, "clear");
       else view.getSelection()?.removeAllRanges();
       actionsRef.current?.cancel();
@@ -331,7 +351,10 @@ export function AssistantSelectionToolbar({
     } else view.getSelection()?.removeAllRanges();
   };
   const cite = () => {
-    if (tooLong || !onCite?.(selection.citation, selection.sourceAnchor)) return false;
+    if (tooLong || !onCite) return false;
+    const copyCited = readCitedSelection(selection.citation, selection.sourceAnchor);
+    if (!onCite(selection.citation, selection.sourceAnchor)) return false;
+    copyCited();
     clearSelection();
     dismiss();
     return true;
