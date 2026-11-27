@@ -32,6 +32,13 @@ export interface ClonePlan {
   readonly batches: readonly CloneBatch[];
 }
 
+/**
+ * Ignored paths of the project checkout that a clone never takes: per-checkout
+ * scratch state (local databases, stack state, run logs) and local env overrides.
+ * Sharing them would let a new worktree read the project checkout's own state.
+ */
+export const DEFAULT_CLONE_EXCLUDES: readonly string[] = [".scratch", ".env.local"];
+
 /** Every worktree path in `git worktree list --porcelain -z` output, prunable or not. */
 export function parseWorktreeListPaths(stdout: string): string[] {
   return stdout
