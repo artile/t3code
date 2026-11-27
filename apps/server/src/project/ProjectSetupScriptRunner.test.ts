@@ -281,6 +281,7 @@ const makeHarness = Effect.fn(function* (options: {
           layerSettings,
           layerNode,
         ),
+        NodeServices.layer,
       ),
     ),
   );
