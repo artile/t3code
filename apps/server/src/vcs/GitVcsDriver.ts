@@ -39,6 +39,7 @@ import {
   type VcsRemoveWorktreeInput,
   type VcsStatusInput,
   type VcsStatusResult,
+  type WorktreeCreateStrategy,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
 import { isMissingExecutable } from "@t3tools/source-control-core/server/discovery";
@@ -190,6 +191,12 @@ export interface CreateWorktreeOptions {
    * of swapping it in later under index.lock.
    */
   readonly refreshIndexBeforeReturning?: boolean;
+  /**
+   * The project-over-environment `worktreeCreateStrategy` setting. Omitted
+   * means "checkout". "clone" is honored on macOS only and falls back to a
+   * plain checkout when any clone step fails.
+   */
+  readonly createStrategy?: WorktreeCreateStrategy;
 }
 
 export interface GitCommitProgress {
