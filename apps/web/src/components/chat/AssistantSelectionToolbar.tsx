@@ -28,6 +28,22 @@ import {
   readHtmlSelectionRect,
 } from "~/lib/htmlRenderSelection";
 import { BackgroundThreadContext } from "./backgroundThread";
+import { chatMarkdownClipboardPayload } from "~/markdown-clipboard";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
+
+/** Fork: citing a selection also copies it; read it before the cite clears the selection. */
+function readCitedSelection(citation: AssistantCitation, anchor: AssistantCitationSourceAnchor) {
+  const native = anchor.htmlRender ? null : window.getSelection();
+  const payload = native && !native.isCollapsed ? chatMarkdownClipboardPayload(native) : null;
+  const text = payload?.text || citation.text;
+  const html = payload?.html;
+  return () => {
+    if (!text) return;
+    void writeTextToClipboard(text, undefined, html ? { "text/html": html } : undefined).catch(
+      () => undefined,
+    );
+  };
+}
 
 export function AssistantSelectionToolbar({
   viewport,
@@ -49,12 +65,14 @@ export function AssistantSelectionToolbar({
   const backgroundThread = use(BackgroundThreadContext);
   const gt = useGT();
   const offerSelection = useStableCallback((next: NonNullable<typeof selection>) => {
+    const copyCited = readCitedSelection(next.citation, next.sourceAnchor);
     if (
       !backgroundThread &&
       !next.tooLong &&
       next.citation.text.length <= ASSISTANT_CITATION_MAX_TEXT_LENGTH &&
       onCite(next.citation, next.sourceAnchor)
     ) {
+      copyCited();
       if (next.sourceAnchor.htmlRender) htmlSelectionCommand(next.sourceAnchor.htmlRender, "clear");
       else window.getSelection()?.removeAllRanges();
       actionsRef.current?.cancel();
@@ -277,7 +295,10 @@ export function AssistantSelectionToolbar({
     setSelection(null);
   };
   const cite = () => {
-    if (tooLong || !onCite(selection.citation, selection.sourceAnchor)) return false;
+    if (tooLong) return false;
+    const copyCited = readCitedSelection(selection.citation, selection.sourceAnchor);
+    if (!onCite(selection.citation, selection.sourceAnchor)) return false;
+    copyCited();
     if (selection.sourceAnchor.htmlRender) {
       htmlSelectionCommand(selection.sourceAnchor.htmlRender, "clear");
     } else window.getSelection()?.removeAllRanges();
