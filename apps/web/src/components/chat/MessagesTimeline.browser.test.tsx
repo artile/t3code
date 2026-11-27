@@ -1233,6 +1233,32 @@ const CITATION_REQUEST = {
 } satisfies NonNullable<TimelineProps["citationRequest"]>;
 
 describe("MessagesTimeline citations", () => {
+  // Fork: a selection is cited at once, with no Cite button.
+  it("cites text an agent sent with send_to_user", async () => {
+    const text = "The draft the next question refers to";
+    const onCite = vi.fn(() => true);
+    await using screen = await renderTimeline(
+      [
+        {
+          id: "sent",
+          kind: "sent-message",
+          createdAt: CREATED_AT,
+          runId: RunId.make("run-sent"),
+          text,
+        },
+      ],
+      { onCiteAssistantText: onCite },
+    );
+    await expect.element(screen.getByText(text)).toHaveStyle({ pointerEvents: "auto" });
+    await userEvent.tripleClick(screen.getByText(text));
+    await vi.waitFor(() =>
+      expect(onCite).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: "sent", text: expect.stringContaining(text) }),
+        expect.anything(),
+      ),
+    );
+  });
+
   it("moves focus to the cited response so screen readers follow it", async () => {
     await using _screen = await renderTimeline(
       [
