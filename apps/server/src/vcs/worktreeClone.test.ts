@@ -1,3 +1,5 @@
+import * as NodeChildProcess from "node:child_process";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -6,6 +8,7 @@ import * as Path from "effect/Path";
 
 import {
   cloneCopyArgs,
+  cloneFileArgs,
   nestedRelativePaths,
   parseWorktreeListPaths,
   DEFAULT_CLONE_EXCLUDES,
@@ -107,6 +110,35 @@ describe("worktreeClone", () => {
         { sources: [path.join(root, ".env"), path.join(root, "README.md")], destination: "/dest" },
       ]);
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "darwin")(
+    "clones folders and files with one clonefile call each",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "worktree-clonefile-" });
+        const source = path.join(root, "src");
+        const destination = path.join(root, "dest");
+        yield* fs.makeDirectory(path.join(source, "node_modules", "a"), { recursive: true });
+        yield* fs.writeFileString(path.join(source, "node_modules", "a", "index.js"), "x");
+        yield* fs.writeFileString(path.join(source, "README.md"), "r");
+        yield* fs.makeDirectory(destination);
+
+        const [args] = cloneFileArgs({
+          sources: [path.join(source, "node_modules"), path.join(source, "README.md")],
+          destination,
+        });
+        const result = NodeChildProcess.spawnSync("/usr/bin/python3", args!, { encoding: "utf8" });
+
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(
+          yield* fs.readFileString(path.join(destination, "node_modules", "a", "index.js")),
+          "x",
+        );
+        assert.equal(yield* fs.readFileString(path.join(destination, "README.md")), "r");
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
   it("splits long source lists into several cp calls", () => {
