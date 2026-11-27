@@ -18,7 +18,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import type { WorktreeSubmodules } from "@t3tools/contracts/environment";
+import type { WorktreeCreateStrategy, WorktreeSubmodules } from "@t3tools/contracts/environment";
 import {
   GitCommandError,
   type VcsSwitchRefInput,
@@ -217,6 +217,12 @@ export interface CreateWorktreeOptions {
    * of swapping it in later under index.lock.
    */
   readonly refreshIndexBeforeReturning?: boolean;
+  /**
+   * The project-over-environment `worktreeCreateStrategy` setting. Omitted
+   * means "checkout". "clone" is honored on macOS only and falls back to a
+   * plain checkout when any clone step fails.
+   */
+  readonly createStrategy?: WorktreeCreateStrategy;
 }
 
 export interface GitCommitProgress {
