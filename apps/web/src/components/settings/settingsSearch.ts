@@ -913,6 +913,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("git submodule init recursive top-level none worktree t3.json")],
   },
   {
+    id: "worktree-clone",
+    title: msg("Clone worktrees"),
+    to: "/settings/worktrees",
+    scope: "project-defaults",
+    searchTerms: [msg("worktree clone copy-on-write apfs disk space node_modules build checkout")],
+  },
+  {
     id: "start-from-origin",
     title: msg("Start from remote"),
     to: "/settings/worktrees",

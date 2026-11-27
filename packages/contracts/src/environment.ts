@@ -58,6 +58,14 @@ export type ThreadEnvMode = typeof ThreadEnvMode.Type;
 
 export const WorktreeSubmodules = Schema.Literals(["recursive", "top-level", "none"]);
 export type WorktreeSubmodules = typeof WorktreeSubmodules.Type;
+
+/**
+ * How a new worktree gets its files. "clone" copies the project checkout as an APFS clone
+ * (macOS only), ignored files included, and git rewrites only the files that differ.
+ * Where cloning is not possible, it falls back to "checkout".
+ */
+export const WorktreeCreateStrategy = Schema.Literals(["checkout", "clone"]);
+export type WorktreeCreateStrategy = typeof WorktreeCreateStrategy.Type;
 export type ExecutionEnvironmentPlatform = typeof ExecutionEnvironmentPlatform.Type;
 
 export const ServerSelfUpdateMethod = Schema.Literals(["boot-service", "respawn", "desktop-app"]);

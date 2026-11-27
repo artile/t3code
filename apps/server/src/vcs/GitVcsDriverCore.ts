@@ -54,6 +54,13 @@ import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
 import { removeLinkedWorktree } from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
+  cloneCopyArgs,
+  nestedRelativePaths,
+  parseWorktreeListPaths,
+  planClone,
+  WorktreeCloneError,
+} from "./worktreeClone.ts";
+import {
   parseRemoteNames,
   parseRemoteNamesInGitOrder,
   parseRemoteRefWithRemoteNames,
@@ -80,6 +87,8 @@ const backgroundGitProcesses = Semaphore.makeUnsafe(2);
 // the last fetch; on busy repositories that alone outlasts the 30s default.
 const FETCH_REMOTE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const WORKTREE_INDEX_REFRESH_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
+// Each step of the "clone" worktree strategy (cp -c, index refresh, reset) gets this long.
+const WORKTREE_CLONE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const WORKTREE_REMOVE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const REF_SNAPSHOT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -6595,6 +6604,161 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
   });
 
+  /**
+   * The checkout a "clone" worktree copies: the top level of `cwd`. Null when
+   * cloning is not safe. A cloned submodule folder would keep a `.git` file
+   * that points at the source checkout's module repository, so a repository
+   * with submodules uses a plain checkout.
+   */
+  const resolveWorktreeCloneSource = Effect.fn("resolveWorktreeCloneSource")(
+    function* (cwd: string) {
+      const topLevel = (yield* runGitStdout("GitVcsDriver.createWorktree.cloneSource", cwd, [
+        "rev-parse",
+        "--show-toplevel",
+      ])).trim();
+      if (topLevel === "") return null;
+      if (yield* fileSystem.exists(path.join(topLevel, ".gitmodules"))) {
+        yield* Effect.logInfo("worktree clone skipped: the repository has submodules", {
+          cwd: topLevel,
+        });
+        return null;
+      }
+      return topLevel;
+    },
+    Effect.orElseSucceed(() => null),
+  );
+
+  const runClonedCopy = (args: readonly string[]) =>
+    commandSpawner
+      .exitCode(
+        ChildProcess.make("/bin/cp", [...args], {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        }),
+      )
+      .pipe(
+        Effect.timeoutOption(WORKTREE_CLONE_TIMEOUT_MS),
+        Effect.mapError((cause) => new WorktreeCloneError({ detail: "cp -c failed", cause })),
+        Effect.flatMap((exitCode) =>
+          Option.isSome(exitCode) && exitCode.value === 0
+            ? Effect.void
+            : Effect.fail(
+                new WorktreeCloneError({
+                  detail: Option.isSome(exitCode)
+                    ? `cp -c exited with code ${exitCode.value}`
+                    : "cp -c timed out",
+                }),
+              ),
+        ),
+        Effect.scoped,
+      );
+
+  /**
+   * Fill a `--no-checkout` worktree from a clone of `sourceRoot`. Git then rewrites only the
+   * tracked files that differ from HEAD and drops the source's untracked files; ignored files
+   * (dependencies, build output, local env files) stay as clones.
+   */
+  const populateWorktreeFromClone = Effect.fn("populateWorktreeFromClone")(function* (input: {
+    readonly sourceRoot: string;
+    readonly worktreePath: string;
+  }) {
+    const worktreeList = yield* runGitStdout(
+      "GitVcsDriver.createWorktree.cloneExcludes",
+      input.sourceRoot,
+      ["worktree", "list", "--porcelain", "-z"],
+    );
+    const worktreeRealPath = yield* fileSystem
+      .realPath(input.worktreePath)
+      .pipe(Effect.orElseSucceed(() => input.worktreePath));
+    const excludes = nestedRelativePaths(path, input.sourceRoot, [
+      ...parseWorktreeListPaths(worktreeList),
+      worktreeRealPath,
+    ]);
+    const plan = yield* planClone({
+      sourceRoot: input.sourceRoot,
+      destinationRoot: input.worktreePath,
+      excludes,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+    for (const directory of plan.directories) {
+      yield* fileSystem.makeDirectory(path.join(input.worktreePath, directory));
+    }
+    for (const batch of plan.batches) {
+      for (const args of cloneCopyArgs(batch)) {
+        yield* runClonedCopy(args);
+      }
+    }
+    const longGit = { timeoutMs: WORKTREE_CLONE_TIMEOUT_MS } as const;
+    yield* runGit("GitVcsDriver.createWorktree.cloneReadTree", input.worktreePath, [
+      "read-tree",
+      "HEAD",
+    ]);
+    yield* runGit(
+      "GitVcsDriver.createWorktree.cloneRefresh",
+      input.worktreePath,
+      ["update-index", "-q", "--refresh"],
+      { ...longGit, allowNonZeroExit: true },
+    );
+    yield* runGit(
+      "GitVcsDriver.createWorktree.cloneReset",
+      input.worktreePath,
+      ["reset", "-q", "--hard", "HEAD"],
+      longGit,
+    );
+    yield* runGit(
+      "GitVcsDriver.createWorktree.cloneClean",
+      input.worktreePath,
+      ["clean", "-f", "-d", "-q"],
+      longGit,
+    );
+  });
+
+  /**
+   * The fallback after a failed clone: empty the claimed worktree except its
+   * `.git` file and write every tracked file, as `git worktree add` would have.
+   */
+  const checkoutClaimedWorktree = Effect.fn("checkoutClaimedWorktree")(function* (
+    worktreePath: string,
+  ) {
+    const names = yield* fileSystem.readDirectory(worktreePath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new GitCommandError({
+            operation: "GitVcsDriver.createWorktree",
+            command: "git worktree add",
+            cwd: worktreePath,
+            detail: "Could not read the worktree after a failed clone.",
+            cause,
+          }),
+      ),
+    );
+    for (const name of names) {
+      if (name === ".git") continue;
+      yield* fileSystem.remove(path.join(worktreePath, name), { recursive: true }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new GitCommandError({
+              operation: "GitVcsDriver.createWorktree",
+              command: "git worktree add",
+              cwd: worktreePath,
+              detail: "Could not clear the worktree after a failed clone.",
+              cause,
+            }),
+        ),
+      );
+    }
+    const checkoutWorkers = (yield* readConfigValue(worktreePath, "checkout.workers")) ?? "0";
+    yield* executeGit(
+      "GitVcsDriver.createWorktree.cloneFallback",
+      worktreePath,
+      ["-c", `checkout.workers=${checkoutWorkers}`, "reset", "-q", "--hard", "HEAD"],
+      { fallbackErrorDetail: "git worktree add failed", timeoutMs: WORKTREE_CLONE_TIMEOUT_MS },
+    );
+  });
+
   const createWorktree: GitVcsDriver.GitVcsDriver["Service"]["createWorktree"] = Effect.fn(
     "createWorktree",
   )(function* (input, options) {
@@ -6666,6 +6830,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
     }
     const checkoutRef = newRefName ?? input.refName;
+    // The "clone" strategy fills the worktree from an APFS clone of the project checkout, ignored
+    // files included. It needs macOS and a full checkout, and takes precedence over the cache.
+    const cloneSource =
+      options?.createStrategy === "clone" && hostPlatform === "darwin" && sparsePatterns === null
+        ? yield* resolveWorktreeCloneSource(input.cwd)
+        : null;
     const progress = options?.progress;
     const onCheckoutProgress = progress?.onCheckoutProgress;
     const checkoutProgressOptions: ExecuteGitOptions = onCheckoutProgress
@@ -6695,7 +6865,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const checkoutWorkers = configuredCheckoutWorkers ?? "0";
     // The cache clones a full checkout, so a sparse worktree uses Git's own checkout.
     const fastCheckout =
-      checkoutCache !== undefined && options?.fastCheckout === true && sparsePatterns === null;
+      checkoutCache !== undefined &&
+      options?.fastCheckout === true &&
+      sparsePatterns === null &&
+      cloneSource === null;
     const cacheGeneration = fastCheckout ? yield* checkoutCache.currentGeneration : 0;
     const stockCheckout = executeGitWithStableDiagnostics(
       "GitVcsDriver.createWorktree",
@@ -6755,6 +6928,59 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               ).pipe(Effect.ignore),
             ),
           );
+    // `--no-checkout`, then fill the files from a clone of the project checkout. A failed clone
+    // falls back to writing every tracked file. `--no-checkout` also skips the post-checkout hook
+    // that `git worktree add` runs, so run it after with the same arguments; its exit status
+    // decides the outcome, as it would for a plain `git worktree add`.
+    const cloneCheckout =
+      cloneSource === null
+        ? stockCheckout
+        : Effect.gen(function* () {
+            yield* executeGitWithStableDiagnostics(
+              "GitVcsDriver.createWorktree",
+              input.cwd,
+              [
+                "worktree",
+                "add",
+                "--no-checkout",
+                ...(lockReason ? ["--lock", "--reason", lockReason] : []),
+                "--",
+                worktreePath,
+                checkoutRef,
+              ],
+              { fallbackErrorDetail: "git worktree add failed", timeoutMs: null },
+            );
+            yield* populateWorktreeFromClone({ sourceRoot: cloneSource, worktreePath }).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("worktree clone failed; falling back to a full checkout", {
+                  worktreePath,
+                  cause,
+                }).pipe(Effect.andThen(checkoutClaimedWorktree(worktreePath))),
+              ),
+            );
+            const head = (yield* runGitStdout(
+              "GitVcsDriver.createWorktree.cloneHead",
+              worktreePath,
+              ["rev-parse", "HEAD"],
+            )).trim();
+            yield* executeGit(
+              "GitVcsDriver.createWorktree.postCheckout",
+              worktreePath,
+              [
+                "-c",
+                `checkout.workers=${checkoutWorkers}`,
+                "hook",
+                "run",
+                "--ignore-missing",
+                "post-checkout",
+                "--",
+                "0".repeat(head.length),
+                head,
+                "1",
+              ],
+              { fallbackErrorDetail: "git worktree add failed", timeoutMs: null },
+            );
+          });
     // Set inside the claim's uninterruptible region: a pending cancel still surfaces as it ends.
     let claimed = false;
     const onWorktreeClaimed = progress?.onWorktreeClaimed;
@@ -6769,7 +6995,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               lockReason,
             })
             .pipe(Effect.flatMap((cloned) => (cloned ? Effect.void : stockCheckout)))
-        : stockCheckout
+        : cloneCheckout
     ).pipe(
       Effect.andThen(sparseCheckout),
       Effect.andThen(

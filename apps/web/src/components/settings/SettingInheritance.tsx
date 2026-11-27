@@ -80,6 +80,9 @@ function formatValue(
     if (key === "defaultThreadEnvMode" && (value === "local" || value === "worktree")) {
       return resolveEnvModeLabel(value, resolve);
     }
+    if (key === "worktreeCreateStrategy") {
+      return resolve(value === "clone" ? msg("Clone") : msg("Checkout"));
+    }
     if (key === "worktreeSubmodules" && value in WORKTREE_SUBMODULES_LABELS) {
       return resolve(WORKTREE_SUBMODULES_LABELS[value as WorktreeSubmodules]);
     }

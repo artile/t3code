@@ -56,6 +56,46 @@ function StartFromRemoteRow() {
   );
 }
 
+/** Off by default; the server honors "clone" on macOS only and uses a normal checkout elsewhere. */
+function WorktreeCloneRow() {
+  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["worktreeCreateStrategy"]}
+      {...searchableSetting("worktree-clone")}
+      description={gt(
+        "On a Mac, build new worktrees as copy-on-write clones of the project checkout, so dependencies and build output come along at almost no disk cost. Git then rewrites only the files that differ. Uses Git’s normal checkout when it can’t.",
+      )}
+      resetAction={
+        settings.worktreeCreateStrategy !== DEFAULT_UNIFIED_SETTINGS.worktreeCreateStrategy ? (
+          <SettingResetButton
+            ariaLabel={gt("Reset clone worktrees from the checkout to default")}
+            onClick={() =>
+              updateSettings({
+                worktreeCreateStrategy: DEFAULT_UNIFIED_SETTINGS.worktreeCreateStrategy,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["worktreeCreateStrategy"]}
+          checked={settings.worktreeCreateStrategy === "clone"}
+          onCheckedChange={(checked) =>
+            updateSettings({ worktreeCreateStrategy: checked ? "clone" : "checkout" })
+          }
+          aria-label={gt("Clone new worktrees from the project checkout")}
+        />
+      }
+    />
+  );
+}
+
 export function WorktreesSettingsPanel() {
   const gt = useGT();
   const searchableSetting = useSearchableSetting();
@@ -70,6 +110,7 @@ export function WorktreesSettingsPanel() {
       >
         {!isProjectScope && <WorktreesDirectoryRow />}
         <StartFromRemoteRow />
+        <WorktreeCloneRow />
         <AdvancedSettings targetIds={[searchableSetting("worktree-submodules").id]}>
           <WorktreeSubmodulesRow />
         </AdvancedSettings>

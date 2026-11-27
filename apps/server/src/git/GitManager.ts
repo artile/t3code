@@ -1037,17 +1037,30 @@ export const make = Effect.gen(function* () {
   const createWorktree: GitManager["Service"]["createWorktree"] = Effect.fn(
     "GitManager.createWorktree",
   )(function* (input, options) {
+    // Best effort: a settings read failure falls back to the checkout's
+    // t3.json for submodules and to a plain checkout for the strategy.
+    const projectSettings = yield* projectSettingsFor(input).pipe(
+      Effect.map(({ settings }) => Option.some(settings)),
+      Effect.orElseSucceed(() => Option.none()),
+    );
     const submodules =
       options?.submodules !== undefined
         ? options.submodules
-        : yield* projectSettingsFor(input).pipe(
-            Effect.map(({ settings }) => settings.worktreeSubmodules),
-            Effect.orElseSucceed(() => null),
-          );
+        : Option.match(projectSettings, {
+            onNone: () => null,
+            onSome: (settings) => settings.worktreeSubmodules,
+          });
+    const createStrategy =
+      options?.createStrategy ??
+      Option.match(projectSettings, {
+        onNone: () => "checkout" as const,
+        onSome: (settings) => settings.worktreeCreateStrategy,
+      });
     const result = yield* gitCore.createWorktree(input, {
       ...(yield* readWorktreeCreationSettings),
       ...options,
       submodules,
+      createStrategy,
     });
     if (input.newRefName && input.baseRefName) {
       yield* shareBranchBase(input.cwd, input.newRefName);
@@ -4039,10 +4052,18 @@ export const make = Effect.gen(function* () {
           {
             ...(onWorktreeClaimed ? { progress: { onWorktreeClaimed } } : {}),
             ...(yield* readWorktreeCreationSettings),
-            submodules: yield* projectSettingsFor(input).pipe(
-              Effect.map(({ settings }) => settings.worktreeSubmodules),
-              Effect.orElseSucceed(() => null),
-            ),
+            // Best effort: a settings read failure falls back to the checkout's
+            // t3.json for submodules and to a plain checkout for the strategy.
+            ...(yield* projectSettingsFor(input).pipe(
+              Effect.map(({ settings }) => ({
+                submodules: settings.worktreeSubmodules,
+                createStrategy: settings.worktreeCreateStrategy,
+              })),
+              Effect.orElseSucceed(() => ({
+                submodules: null,
+                createStrategy: "checkout" as const,
+              })),
+            )),
           },
         );
       });

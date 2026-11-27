@@ -12030,3 +12030,189 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
     }),
   );
 });
+
+describe("worktree clone strategy", () => {
+  const isDarwin = HostProcess.Platform.defaultValue() === "darwin";
+  // 2020-01-01T00:00:00Z, older than anything git writes during the test.
+  const pastSeconds = 1_577_836_800;
+
+  /**
+   * A project checkout with every state the clone has to repair: a tracked
+   * file edited and one deleted, an untracked file, ignored dependencies and
+   * secrets, and a linked worktree kept inside the checkout.
+   */
+  const makeDirtyCheckout = Effect.fn("makeDirtyCheckout")(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* makeTmpDir("git-clone-source-");
+    const { initialBranch } = yield* initRepoWithCommit(cwd);
+    yield* writeTextFile(cwd, ".gitignore", "node_modules/\n.env\n.claude/\n");
+    yield* writeTextFile(cwd, "src/kept.ts", "export const kept = 1;\n");
+    yield* writeTextFile(cwd, "src/edited.ts", "export const edited = 1;\n");
+    yield* writeTextFile(cwd, "src/deleted.ts", "export const deleted = 1;\n");
+    yield* git(cwd, ["add", "."]);
+    yield* git(cwd, ["commit", "-m", "sources"]);
+    yield* fs.utimes(path.join(cwd, "src/kept.ts"), pastSeconds, pastSeconds);
+    yield* writeTextFile(cwd, "src/edited.ts", "export const edited = 2;\n");
+    yield* fs.remove(path.join(cwd, "src/deleted.ts"));
+    yield* writeTextFile(cwd, "scratch.txt", "untracked\n");
+    yield* writeTextFile(cwd, "node_modules/dep/index.js", "module.exports = 1;\n");
+    yield* writeTextFile(cwd, ".env", "SECRET=1\n");
+    yield* git(cwd, [
+      "worktree",
+      "add",
+      "-b",
+      "nested",
+      path.join(cwd, ".claude/worktrees/nested"),
+    ]);
+    return { cwd, initialBranch };
+  });
+
+  it.effect.skipIf(!isDarwin)(
+    "clones ignored files and rewrites only the tracked files that differ",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { cwd, initialBranch } = yield* makeDirtyCheckout();
+        const worktreePath = path.join(yield* makeTmpDir("git-clone-worktrees-"), "cloned");
+
+        const result = yield* GitVcsDriver.GitVcsDriver.use((driver) =>
+          driver.createWorktree(
+            {
+              cwd,
+              path: worktreePath,
+              refName: initialBranch,
+              newRefName: "feature/cloned",
+              baseRefName: initialBranch,
+            },
+            { createStrategy: "clone" },
+          ),
+        );
+
+        assert.equal(result.worktree.path, worktreePath);
+        assert.equal(
+          yield* git(worktreePath, ["rev-parse", "HEAD"]),
+          yield* git(cwd, ["rev-parse", "HEAD"]),
+        );
+        assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "feature/cloned");
+        assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "");
+        // Tracked files match the commit, not the dirty source checkout.
+        assert.equal(
+          yield* fs.readFileString(path.join(worktreePath, "src/edited.ts")),
+          "export const edited = 1;\n",
+        );
+        assert.isTrue(yield* fs.exists(path.join(worktreePath, "src/deleted.ts")));
+        // An unchanged file keeps the cloned copy (and its time), not a rewrite.
+        const kept = yield* fs.stat(path.join(worktreePath, "src/kept.ts"));
+        assert.equal(
+          kept.mtime._tag === "Some" ? kept.mtime.value.getTime() : null,
+          pastSeconds * 1000,
+        );
+        // Ignored files come along; untracked ones and nested worktrees do not.
+        assert.isTrue(yield* fs.exists(path.join(worktreePath, "node_modules/dep/index.js")));
+        assert.isTrue(yield* fs.exists(path.join(worktreePath, ".env")));
+        assert.isFalse(yield* fs.exists(path.join(worktreePath, "scratch.txt")));
+        assert.isFalse(yield* fs.exists(path.join(worktreePath, ".claude/worktrees/nested")));
+        // The worktree keeps its own `.git` file, and the source stays as it was.
+        assert.equal((yield* fs.stat(path.join(worktreePath, ".git"))).type, "File");
+        assert.equal(
+          yield* fs.readFileString(path.join(cwd, "src/edited.ts")),
+          "export const edited = 2;\n",
+        );
+        assert.equal(yield* git(cwd, ["branch", "--show-current"]), initialBranch);
+      }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect.skipIf(!isDarwin)("runs the post-checkout hook that --no-checkout skips", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* makeTmpDir("git-clone-source-");
+      const { initialBranch } = yield* initRepoWithCommit(cwd);
+      yield* writeTextFile(
+        cwd,
+        ".git/hooks/post-checkout",
+        '#!/bin/sh\necho "$1 $3" > hook-ran\nexit 0\n',
+      );
+      yield* fs.chmod(path.join(cwd, ".git/hooks/post-checkout"), 0o755);
+      const worktreePath = path.join(yield* makeTmpDir("git-clone-worktrees-"), "hooked");
+
+      yield* GitVcsDriver.GitVcsDriver.use((driver) =>
+        driver.createWorktree(
+          { cwd, path: worktreePath, refName: initialBranch, newRefName: "feature/hooked" },
+          { createStrategy: "clone" },
+        ),
+      );
+
+      assert.equal(
+        yield* fs.readFileString(path.join(worktreePath, "hook-ran")),
+        `${"0".repeat(40)} 1\n`,
+      );
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect.skipIf(!isDarwin)("falls back to a full checkout when the clone fails", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { cwd, initialBranch } = yield* makeDirtyCheckout();
+      // `cp` cannot read this file, so the clone step fails part way.
+      yield* writeTextFile(cwd, "node_modules/locked.bin", "x\n");
+      yield* fs.chmod(path.join(cwd, "node_modules/locked.bin"), 0o000);
+      yield* Effect.addFinalizer(() =>
+        fs.chmod(path.join(cwd, "node_modules/locked.bin"), 0o644).pipe(Effect.ignore),
+      );
+      const worktreePath = path.join(yield* makeTmpDir("git-clone-worktrees-"), "fallback");
+
+      yield* GitVcsDriver.GitVcsDriver.use((driver) =>
+        driver.createWorktree(
+          { cwd, path: worktreePath, refName: initialBranch, newRefName: "feature/fallback" },
+          { createStrategy: "clone" },
+        ),
+      );
+
+      assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "");
+      assert.equal(
+        yield* fs.readFileString(path.join(worktreePath, "src/edited.ts")),
+        "export const edited = 1;\n",
+      );
+      assert.isFalse(yield* fs.exists(path.join(worktreePath, "node_modules")));
+      assert.isFalse(yield* fs.exists(path.join(worktreePath, ".env")));
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("uses a plain checkout off macOS and for repositories with submodules", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const linuxLayer = GitVcsDriver.layer.pipe(
+        Layer.provideMerge(layerServerConfig),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(Layer.succeed(HostProcess.Platform, "linux")),
+      );
+      const { cwd, initialBranch } = yield* makeDirtyCheckout().pipe(Effect.provide(layerTest));
+      const linuxPath = path.join(yield* makeTmpDir("git-clone-worktrees-"), "linux");
+      yield* GitVcsDriver.GitVcsDriver.use((driver) =>
+        driver.createWorktree(
+          { cwd, path: linuxPath, refName: initialBranch, newRefName: "feature/linux" },
+          { createStrategy: "clone" },
+        ),
+      ).pipe(Effect.provide(linuxLayer));
+      assert.isTrue(yield* fs.exists(path.join(linuxPath, "src/kept.ts")));
+      assert.isFalse(yield* fs.exists(path.join(linuxPath, "node_modules")));
+
+      // An empty .gitmodules is enough to mark the repository as having submodules.
+      yield* writeTextFile(cwd, ".gitmodules", "");
+      const submodulePath = path.join(yield* makeTmpDir("git-clone-worktrees-"), "submodules");
+      yield* GitVcsDriver.GitVcsDriver.use((driver) =>
+        driver.createWorktree(
+          { cwd, path: submodulePath, refName: initialBranch, newRefName: "feature/submodules" },
+          { createStrategy: "clone", submodules: "none" },
+        ),
+      ).pipe(Effect.provide(layerTest));
+      assert.isTrue(yield* fs.exists(path.join(submodulePath, "src/kept.ts")));
+      assert.isFalse(yield* fs.exists(path.join(submodulePath, "node_modules")));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+});
