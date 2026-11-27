@@ -15,6 +15,9 @@ interface NavDetail {
 }
 
 function send(frame: HTMLIFrameElement, action: string) {
+  // The page may send its answer into the thread for a short while after this (see
+  // BrowserDocumentFrame); the page cannot set this attribute itself.
+  if (action === "submit") frame.dataset.ouiNavSubmitAt = String(Date.now());
   frame.contentWindow?.postMessage({ jsonrpc: "2.0", method: "oui/nav", params: { action } }, "*");
 }
 

@@ -16,11 +16,14 @@ import {
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
+  htmlRenderError,
+  HTML_RENDER_THREAD_MESSAGE_ERRORS,
   htmlRenderResult,
   readHtmlRenderContentHeight,
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
+  readHtmlRenderThreadMessageRequest,
 } from "@t3tools/shared/htmlRender";
 import {
   isMacPlatform,
@@ -78,6 +81,41 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
   ...MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 ]);
+
+/**
+ * Fork: a page asked to send a message into its thread or to write into its composer. The
+ * frame passed the reader gate; the chat view that shows `threadRef` claims the event with
+ * preventDefault and calls `reply` once it is done.
+ */
+export const HTML_RENDER_THREAD_MESSAGE_EVENT = "t3-fork:html-render-thread-message";
+export interface HtmlRenderThreadMessageDetail {
+  readonly frame: HTMLIFrameElement;
+  readonly threadRef: ScopedThreadRef;
+  readonly kind: "send" | "compose";
+  readonly text: string;
+  readonly reply: (error?: string) => void;
+}
+// Fork: OuiNavControl stamps the frame when Enter sends the page's answer from the composer.
+const OUI_NAV_SUBMIT_WINDOW_MS = 3_000;
+const THREAD_MESSAGE_INTERVAL_MS = 2_000;
+const lastThreadMessageAt = new WeakMap<HTMLIFrameElement, number>();
+
+function refuseThreadMessage(
+  frame: HTMLIFrameElement,
+  threadRef: ScopedThreadRef | undefined,
+  now: number,
+): string | undefined {
+  if (threadRef === undefined) return HTML_RENDER_THREAD_MESSAGE_ERRORS.noThread;
+  const focused = document.activeElement === frame && navigator.userActivation?.isActive !== false;
+  const submittedAt = Number(frame.dataset.ouiNavSubmitAt);
+  const chosen = now - submittedAt >= 0 && now - submittedAt <= OUI_NAV_SUBMIT_WINDOW_MS;
+  if (!focused && !chosen) return HTML_RENDER_THREAD_MESSAGE_ERRORS.noReaderAction;
+  const last = lastThreadMessageAt.get(frame);
+  if (last !== undefined && now - last < THREAD_MESSAGE_INTERVAL_MS) {
+    return HTML_RENDER_THREAD_MESSAGE_ERRORS.tooFrequent;
+  }
+  return undefined;
+}
 
 export const isPdfPreviewFile = (path: string): boolean =>
   /\.pdf$/i.test(path.split(/[?#]/, 1)[0] ?? "");
@@ -451,6 +489,42 @@ export function HtmlRenderDocument(props: {
         );
         return;
       }
+    }
+    // Fork: send into, or write to the composer of, this page's thread. Read before the
+    // focus gate: an OUI answer sent with Enter from the composer counts as the reader's act.
+    const threadRequest = readHtmlRenderThreadMessageRequest(event.data);
+    if (threadRequest !== undefined) {
+      const reply = (error?: string) =>
+        frame.contentWindow?.postMessage(
+          error === undefined
+            ? htmlRenderResult(threadRequest.id)
+            : htmlRenderError(threadRequest.id, error),
+          "*",
+        );
+      if ("error" in threadRequest) {
+        reply(threadRequest.error);
+        return;
+      }
+      const now = Date.now();
+      const refusal = refuseThreadMessage(frame, props.threadRef, now);
+      if (refusal !== undefined || props.threadRef === undefined) {
+        reply(refusal);
+        return;
+      }
+      lastThreadMessageAt.set(frame, now);
+      delete frame.dataset.ouiNavSubmitAt;
+      const detail: HtmlRenderThreadMessageDetail = {
+        frame,
+        threadRef: props.threadRef,
+        kind: threadRequest.kind,
+        text: threadRequest.text,
+        reply,
+      };
+      const claimed = !window.dispatchEvent(
+        new CustomEvent(HTML_RENDER_THREAD_MESSAGE_EVENT, { cancelable: true, detail }),
+      );
+      if (!claimed) reply(HTML_RENDER_THREAD_MESSAGE_ERRORS.threadNotOpen);
+      return;
     }
     if (document.activeElement !== frame || navigator.userActivation?.isActive === false) return;
     const linkRequest = readHtmlRenderLinkRequest(event.data);

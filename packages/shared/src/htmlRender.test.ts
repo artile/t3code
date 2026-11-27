@@ -5,6 +5,7 @@ import {
   injectHtmlRenderBootstrap,
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
+  readHtmlRenderThreadMessageRequest,
 } from "./htmlRender.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
 
@@ -135,6 +136,64 @@ describe("readHtmlRenderLinkRequest", () => {
     expect(
       readHtmlRenderLinkRequest({ type: "t3-html-render-link", url: "https://example.com" }),
     ).toBeUndefined();
+  });
+});
+
+describe("readHtmlRenderThreadMessageRequest", () => {
+  const uiMessage = (params: unknown, id: unknown = 7) => ({
+    jsonrpc: "2.0",
+    id,
+    method: "ui/message",
+    params,
+  });
+  const compose = (params: unknown) => ({ jsonrpc: "2.0", id: "c1", method: "t3/compose", params });
+
+  it("reads the text of an MCP Apps ui/message request", () => {
+    expect(
+      readHtmlRenderThreadMessageRequest(
+        uiMessage({
+          role: "user",
+          content: [
+            { type: "text", text: "first" },
+            { type: "text", text: "second" },
+          ],
+        }),
+      ),
+    ).toEqual({ id: 7, kind: "send", text: "first\nsecond" });
+  });
+
+  it("reads the text of a t3/compose request", () => {
+    expect(readHtmlRenderThreadMessageRequest(compose({ text: "draft" }))).toEqual({
+      id: "c1",
+      kind: "compose",
+      text: "draft",
+    });
+  });
+
+  it("returns an error for bad params, empty or long text", () => {
+    const refused = (data: unknown) => {
+      const request = readHtmlRenderThreadMessageRequest(data);
+      return request !== undefined && "error" in request;
+    };
+    expect(refused(uiMessage({ role: "assistant", content: [{ type: "text", text: "x" }] }))).toBe(
+      true,
+    );
+    expect(refused(uiMessage({ role: "user", content: [{ type: "image", data: "x" }] }))).toBe(
+      true,
+    );
+    expect(refused(uiMessage({ role: "user", content: [] }))).toBe(true);
+    expect(refused(compose({ text: "   " }))).toBe(true);
+    expect(refused(compose({}))).toBe(true);
+    expect(refused(compose({ text: "x".repeat(20_001) }))).toBe(true);
+    expect(refused(compose({ text: "x".repeat(20_000) }))).toBe(false);
+  });
+
+  it("ignores other messages and requests without an id", () => {
+    expect(readHtmlRenderThreadMessageRequest(uiMessage({ role: "user" }, null))).toBeUndefined();
+    expect(
+      readHtmlRenderThreadMessageRequest({ jsonrpc: "2.0", id: 1, method: "ui/open-link" }),
+    ).toBeUndefined();
+    expect(readHtmlRenderThreadMessageRequest("ui/message")).toBeUndefined();
   });
 });
 

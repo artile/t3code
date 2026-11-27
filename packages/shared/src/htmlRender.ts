@@ -277,6 +277,82 @@ export function readHtmlRenderLinkRequest(data: unknown):
     : undefined;
 }
 
+// Fork: a page sends a message into its own thread (MCP Apps `ui/message`) or writes text
+// into that thread's composer. The host gates both on the reader's own action.
+const UI_MESSAGE_METHOD = "ui/message";
+const COMPOSE_METHOD = "t3/compose";
+const HTML_RENDER_MAX_THREAD_MESSAGE_LENGTH = 20_000;
+/** Replies to the page, which may show them or fall back; never shown in the app. */
+export const HTML_RENDER_THREAD_MESSAGE_ERRORS = {
+  noThread: "This page is not in a thread.",
+  noReaderAction: "The reader must act on the page first.",
+  tooFrequent: "Too many requests. Wait and try again.",
+  threadNotOpen: "This page's thread is not open.",
+  threadNotStarted: "The thread has not started.",
+  composerBusy: "The composer is busy.",
+  sendFailed: "The send failed.",
+} as const;
+
+export type HtmlRenderThreadMessageRequest =
+  | {
+      readonly id: string | number;
+      readonly kind: "send" | "compose";
+      readonly text: string;
+    }
+  | { readonly id: string | number; readonly kind: "send" | "compose"; readonly error: string };
+
+function readUiMessageText(params: Record<string, unknown>): string | undefined {
+  const { role, content } = params;
+  if (role !== "user" || !Array.isArray(content) || content.length === 0) return undefined;
+  const parts: string[] = [];
+  for (const block of content as unknown[]) {
+    if (typeof block !== "object" || block === null) return undefined;
+    const { type, text } = block as Record<string, unknown>;
+    if (type !== "text" || typeof text !== "string") return undefined;
+    parts.push(text);
+  }
+  return parts.join("\n");
+}
+
+export function readHtmlRenderThreadMessageRequest(
+  data: unknown,
+): HtmlRenderThreadMessageRequest | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, id, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || (method !== UI_MESSAGE_METHOD && method !== COMPOSE_METHOD)) {
+    return undefined;
+  }
+  if (typeof id !== "string" && typeof id !== "number") return undefined;
+  const kind = method === UI_MESSAGE_METHOD ? "send" : "compose";
+  const fields =
+    typeof params === "object" && params !== null ? (params as Record<string, unknown>) : {};
+  const text =
+    kind === "send"
+      ? readUiMessageText(fields)
+      : typeof fields.text === "string"
+        ? fields.text
+        : undefined;
+  if (text === undefined) {
+    return {
+      id,
+      kind,
+      error:
+        kind === "send"
+          ? 'Expected params {role:"user", content:[{type:"text", text}]}.'
+          : "Expected params {text}.",
+    };
+  }
+  if (text.trim().length === 0) return { id, kind, error: "The text is empty." };
+  if (text.length > HTML_RENDER_MAX_THREAD_MESSAGE_LENGTH) {
+    return {
+      id,
+      kind,
+      error: `The text is longer than ${HTML_RENDER_MAX_THREAD_MESSAGE_LENGTH} characters.`,
+    };
+  }
+  return { id, kind, text };
+}
+
 interface HtmlRenderImage {
   readonly src: string;
   readonly name: string;
@@ -373,6 +449,11 @@ export function htmlRenderShortcutsMessage(
 
 export function htmlRenderResult(id: string | number) {
   return { jsonrpc: "2.0", id, result: {} } as const;
+}
+
+/** Fork: a JSON-RPC error reply, so a page can fall back when the host refuses. */
+export function htmlRenderError(id: string | number, message: string) {
+  return { jsonrpc: "2.0", id, error: { code: -32000, message } } as const;
 }
 
 const THEME_FRAGMENT_KEY = "t3-theme";

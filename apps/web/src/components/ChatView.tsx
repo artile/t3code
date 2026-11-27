@@ -226,6 +226,9 @@ import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { toastManager } from "./ui/toast";
 import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
+import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
+import { HTML_RENDER_THREAD_MESSAGE_EVENT } from "./files/BrowserDocumentFrame";
+import { claimHtmlRenderThreadMessage } from "./chat/htmlRenderThreadMessage";
 import {
   isInSideChatPane,
   resolveThreadOpenRoute,
@@ -2053,6 +2056,51 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
   const sendAppMessageStable = useStableCallback(sendAppMessage);
+  // Fork: an html_render page in this thread sends a message or writes into the composer.
+  const sendHtmlRenderMessage = async (text: string) => {
+    if (!isServerThread || activeThreadId === null) {
+      throw new Error(HTML_RENDER_THREAD_MESSAGE_ERRORS.threadNotStarted);
+    }
+    const composer = composerRef.current;
+    const modelSelection = composer?.getSendContext().selectedModelSelection;
+    const result = await startThreadTurn({
+      environmentId,
+      input: {
+        threadId: activeThreadId,
+        message: { messageId: newMessageId(), role: "user", text, attachments: [] },
+        ...(modelSelection ? { modelSelection } : {}),
+        runtimeMode,
+        interactionMode: DEFAULT_INTERACTION_MODE,
+        dispatchMode: composer?.resolveDispatchMode() ?? "auto",
+      },
+    });
+    if (result._tag === "Failure") {
+      throw new Error(
+        thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+          HTML_RENDER_THREAD_MESSAGE_ERRORS.sendFailed,
+      );
+    }
+  };
+  const onHtmlRenderThreadMessage = (event: Event) => {
+    const composer = composerRef.current;
+    claimHtmlRenderThreadMessage(event, {
+      activeThreadRef,
+      composer: composer
+        ? {
+            prompt: () => composer.getSendContext().prompt,
+            insertTextAtEnd: (text) => composer.insertTextAtEnd(text),
+          }
+        : null,
+      send: sendHtmlRenderMessage,
+    });
+  };
+  const onHtmlRenderThreadMessageStable = useStableCallback(onHtmlRenderThreadMessage);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window listener for page requests from html_render frames in this thread
+  useEffect(() => {
+    window.addEventListener(HTML_RENDER_THREAD_MESSAGE_EVENT, onHtmlRenderThreadMessageStable);
+    return () =>
+      window.removeEventListener(HTML_RENDER_THREAD_MESSAGE_EVENT, onHtmlRenderThreadMessageStable);
+  }, [onHtmlRenderThreadMessageStable]);
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
 
   const {
