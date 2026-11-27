@@ -130,7 +130,9 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
-it("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
+// Fork: the two-line sidebar card shows no issue or PR badges, so this upstream test has nothing to find.
+// oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- fork design, not a quarantine; no tracking issue
+it.skip("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
