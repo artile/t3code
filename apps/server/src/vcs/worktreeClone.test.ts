@@ -8,6 +8,7 @@ import {
   cloneCopyArgs,
   nestedRelativePaths,
   parseWorktreeListPaths,
+  DEFAULT_CLONE_EXCLUDES,
   planClone,
 } from "./worktreeClone.ts";
 
@@ -81,6 +82,29 @@ describe("worktreeClone", () => {
           sources: [path.join(root, "README.md"), path.join(root, "src")],
           destination: "/dest",
         },
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.effect("never clones the default excludes", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      for (const file of ["README.md", ".scratch/pg-test/PG_VERSION", ".env.local", ".env"]) {
+        yield* fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true });
+        yield* fs.writeFileString(path.join(root, file), "");
+      }
+
+      const plan = yield* planClone({
+        sourceRoot: root,
+        destinationRoot: "/dest",
+        excludes: DEFAULT_CLONE_EXCLUDES,
+      });
+
+      assert.deepStrictEqual(plan.directories, []);
+      assert.deepStrictEqual(plan.batches, [
+        { sources: [path.join(root, ".env"), path.join(root, "README.md")], destination: "/dest" },
       ]);
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

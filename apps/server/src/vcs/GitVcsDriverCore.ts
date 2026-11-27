@@ -70,6 +70,7 @@ import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemo
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
   cloneCopyArgs,
+  DEFAULT_CLONE_EXCLUDES,
   nestedRelativePaths,
   parseWorktreeListPaths,
   planClone,
@@ -9403,10 +9404,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const worktreeRealPath = yield* fileSystem
       .realPath(input.worktreePath)
       .pipe(Effect.orElseSucceed(() => input.worktreePath));
-    const excludes = nestedRelativePaths(path, input.sourceRoot, [
-      ...parseWorktreeListPaths(worktreeList),
-      worktreeRealPath,
-    ]);
+    const excludes = [
+      ...DEFAULT_CLONE_EXCLUDES,
+      ...nestedRelativePaths(path, input.sourceRoot, [
+        ...parseWorktreeListPaths(worktreeList),
+        worktreeRealPath,
+      ]),
+    ];
     const plan = yield* planClone({
       sourceRoot: input.sourceRoot,
       destinationRoot: input.worktreePath,
