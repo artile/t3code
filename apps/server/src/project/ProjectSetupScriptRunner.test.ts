@@ -106,6 +106,7 @@ const makeHarness = Effect.fn(function* (options: {
   const runner = yield* ProjectSetupScriptRunner.make.pipe(
     Effect.provide(
       Layer.mergeAll(
+        NodeServices.layer,
         terminals,
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({

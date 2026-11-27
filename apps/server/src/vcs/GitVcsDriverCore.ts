@@ -9089,6 +9089,35 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ["clean", "-f", "-d", "-q"],
       longGit,
     );
+    yield* markSetupDoneFromGolden(input).pipe(Effect.ignore);
+  });
+
+  /**
+   * A golden refresh writes `<golden git dir>/t3-golden-ready` with the commit its setup ran on.
+   * A clone at that same commit already holds every setup result, so mark it
+   * (`<worktree git dir>/t3-setup-done`) and the setup script runner skips it.
+   */
+  const markSetupDoneFromGolden = Effect.fn("markSetupDoneFromGolden")(function* (input: {
+    readonly sourceRoot: string;
+    readonly worktreePath: string;
+  }) {
+    const gitPath = (cwd: string, name: string) =>
+      runGitStdout("GitVcsDriver.createWorktree.goldenMarker", cwd, [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        name,
+      ]).pipe(Effect.map((stdout) => stdout.trim()));
+    const ready = (yield* fileSystem.readFileString(
+      yield* gitPath(input.sourceRoot, "t3-golden-ready"),
+    )).trim();
+    const head = (yield* runGitStdout(
+      "GitVcsDriver.createWorktree.goldenHead",
+      input.worktreePath,
+      ["rev-parse", "HEAD"],
+    )).trim();
+    if (ready === "" || ready !== head) return;
+    yield* fileSystem.writeFileString(yield* gitPath(input.worktreePath, "t3-setup-done"), head);
   });
 
   /**

@@ -15,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -275,7 +276,18 @@ export const make = Effect.gen(function* () {
   const terminalManager = yield* TerminalManager.TerminalManager;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const random = yield* SecureRandom.SecureRandom;
+  const fileSystem = yield* FileSystem.FileSystem;
   const serviceScope = yield* Effect.scope;
+
+  /** True when a golden clone marked this worktree's setup as done (`<git dir>/t3-setup-done`). */
+  const setupDoneByGolden = (worktreePath: string) =>
+    fileSystem.readFileString(`${worktreePath}/.git`).pipe(
+      Effect.map((text) => /^gitdir: (.+)$/mu.exec(text)?.[1]?.trim()),
+      Effect.flatMap((gitDir) =>
+        gitDir === undefined ? Effect.succeed(false) : fileSystem.exists(`${gitDir}/t3-setup-done`),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
 
   const observeTerminalCompletion = Effect.fn("ProjectSetupScriptRunner.observeTerminalCompletion")(
     function* (input: {
@@ -518,6 +530,13 @@ export const make = Effect.gen(function* () {
       return {
         status: "no-script",
       } as const;
+    }
+
+    if (trigger === "setup" && (yield* setupDoneByGolden(input.worktreePath))) {
+      yield* Effect.logInfo("setup script skipped: cloned from a golden checkout at this commit", {
+        worktreePath: input.worktreePath,
+      });
+      return { status: "no-script" } as const;
     }
 
     // Earlier settle shells may still run foreground programs; do not type resumed settles into them.
