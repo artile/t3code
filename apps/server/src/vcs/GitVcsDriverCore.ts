@@ -70,6 +70,7 @@ import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemo
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
   cloneCopyArgs,
+  cloneFileArgs,
   DEFAULT_CLONE_EXCLUDES,
   nestedRelativePaths,
   parseWorktreeListPaths,
@@ -9361,10 +9362,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     Effect.orElseSucceed(() => null),
   );
 
-  const runClonedCopy = (args: readonly string[]) =>
+  const runClonedCopy = (args: readonly string[], command = "/bin/cp") =>
     commandSpawner
       .exitCode(
-        ChildProcess.make("/bin/cp", [...args], {
+        ChildProcess.make(command, [...args], {
           stdin: "ignore",
           stdout: "ignore",
           stderr: "ignore",
@@ -9423,8 +9424,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       yield* fileSystem.makeDirectory(path.join(input.worktreePath, directory));
     }
     for (const batch of plan.batches) {
-      for (const args of cloneCopyArgs(batch)) {
-        yield* runClonedCopy(args);
+      // One clonefile(2) per folder first (fast); `cp -c -R` per file if python3 is missing or fails.
+      const fast = yield* Effect.forEach(cloneFileArgs(batch), (args) =>
+        runClonedCopy(args, "/usr/bin/python3"),
+      ).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!fast) {
+        for (const args of cloneCopyArgs(batch)) {
+          yield* runClonedCopy(args);
+        }
       }
     }
     const longGit = { timeoutMs: WORKTREE_CLONE_TIMEOUT_MS } as const;
