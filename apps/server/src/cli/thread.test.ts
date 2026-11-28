@@ -15,6 +15,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -32,7 +34,9 @@ import {
   readLatestMessages,
   readOutputSchema,
   resolveProject,
+  sendLines,
   threadCommand,
+  ThreadToolFailedError,
   type ThreadTools,
   titleFromMessage,
   waitForRun,
@@ -846,4 +850,167 @@ it.live("resolves a path inside a git worktree of the project's repository to th
     yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
     assert.deepStrictEqual(yield* resolveFrom([sample], path.join(worktree, "pkg")), sample);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const sentResult = (delivery: string) => ({
+  threadId,
+  messageId: "message-1",
+  runId,
+  status: "running",
+  delivery,
+});
+
+it.effect("--lines sends each line in order and answers each with one JSON line", () =>
+  Effect.gen(function* () {
+    const sent: Array<unknown> = [];
+    const call = ((_tool: string, args: Readonly<Record<string, unknown>>) => {
+      sent.push(args);
+      return args.message === "refused"
+        ? Effect.fail(new ThreadToolFailedError({ tool: "t3_thread_send", detail: "No." }))
+        : Effect.succeed(sentResult("steered"));
+    }) as ThreadTools["call"];
+
+    yield* sendLines(
+      { call },
+      {
+        threadId,
+        mode: "steer",
+        lines: Stream.make(
+          "plain text",
+          '{"message":"line one\\nline two","mode":"queue"}',
+          "   ",
+          '{"message": 1}',
+          '{"message":"  "}',
+          "refused",
+          "after a failure",
+        ),
+      },
+    );
+
+    assert.deepStrictEqual(sent, [
+      { threadId, message: "plain text", mode: "steer" },
+      { threadId, message: "line one\nline two", mode: "queue" },
+      { threadId, message: "refused", mode: "steer" },
+      { threadId, message: "after a failure", mode: "steer" },
+    ]);
+    const results = (yield* TestConsole.logLines).map((line) => JSON.parse(String(line)));
+    assert.deepStrictEqual(
+      results.map((result) => result.ok),
+      [true, true, false, false, false, true],
+    );
+    assert.deepStrictEqual(results[0], { ok: true, ...sentResult("steered") });
+    assert.strictEqual(results[4].error, "No.");
+  }),
+);
+
+const withRunningServer = <A, E, R>(run: (baseDir: string) => Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-send-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    return yield* run(baseDir);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  );
+
+/** Records every t3_thread_send and answers it as the server would for `delivery`. */
+const spySendSession = (delivery: string) => {
+  const sends: Array<unknown> = [];
+  const spy = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
+    Effect.succeed({
+      call: (tool, args) => {
+        if (tool !== "t3_thread_send") return Effect.die(`unexpected ${tool} call`);
+        sends.push(args);
+        return Effect.succeed({ structuredContent: sentResult(delivery) });
+      },
+    }),
+  );
+  return { spy, sends };
+};
+
+it.effect("send passes --mode to t3_thread_send and still queues by default", () =>
+  withRunningServer((baseDir) =>
+    Effect.gen(function* () {
+      const { spy, sends } = spySendSession("steered");
+      using _session = spy;
+      const send = Command.runWith(threadCommand, { version: "0.0.0" });
+      yield* send(["send", threadId, "go on", "--mode", "steer", "--base-dir", baseDir]);
+      yield* send(["send", threadId, "later", "--base-dir", baseDir]);
+
+      assert.deepStrictEqual(sends, [
+        { threadId, message: "go on", mode: "steer" },
+        { threadId, message: "later", mode: "queue" },
+      ]);
+      assert.strictEqual((yield* TestConsole.logLines).at(0), "Steered.");
+    }),
+  ),
+);
+
+it.effect("send --lines keeps one session for every stdin line", () =>
+  withRunningServer((baseDir) =>
+    Effect.gen(function* () {
+      const { spy, sends } = spySendSession("steered");
+      using _session = spy;
+      const stdin = Stream.make('first\n{"message":"second","mode":"auto"}\n').pipe(
+        Stream.encodeText,
+      );
+
+      yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+        "send",
+        threadId,
+        "--lines",
+        "--mode",
+        "steer",
+        "--base-dir",
+        baseDir,
+      ]).pipe(Effect.provide(Stdio.layerTest({ stdin })));
+
+      assert.strictEqual(spy.mock.calls.length, 1);
+      assert.deepStrictEqual(sends, [
+        { threadId, message: "first", mode: "steer" },
+        { threadId, message: "second", mode: "auto" },
+      ]);
+      assert.deepStrictEqual(
+        (yield* TestConsole.logLines).map((line) => JSON.parse(String(line)).delivery),
+        ["steered", "steered"],
+      );
+    }),
+  ),
+);
+
+it.effect("send --lines refuses a message argument before reaching the server", () =>
+  withRunningServer((baseDir) =>
+    Effect.gen(function* () {
+      using session = vi
+        .spyOn(McpBridge, "mcpToolSession")
+        .mockReturnValue(Effect.die("no session should open"));
+
+      const error = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+        "send",
+        threadId,
+        "hi",
+        "--lines",
+        "--base-dir",
+        baseDir,
+      ]).pipe(Effect.flip);
+
+      assert.strictEqual(error._tag, "ThreadUsageError");
+      assert.strictEqual(session.mock.calls.length, 0);
+    }),
+  ),
 );

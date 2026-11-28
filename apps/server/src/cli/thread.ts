@@ -3,6 +3,7 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadSendMode,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
   ProjectId,
@@ -1023,21 +1024,114 @@ const threadStartCommand = Command.make("start", {
   ),
 );
 
+const DELIVERY_TEXT = {
+  started: "Sent.",
+  queued: "Queued.",
+  steered: "Steered.",
+  restarted: "Restarted.",
+} satisfies Record<OrchestratorMcpThreadSendResult["delivery"], string>;
+
+const SendLine = Schema.Struct({
+  message: Schema.String,
+  mode: Schema.optional(OrchestratorMcpThreadSendMode),
+});
+const decodeSendLine = Schema.decodeUnknownOption(Schema.fromJsonString(SendLine));
+
+/**
+ * One send per stdin line, in order, on the caller's one MCP session. A line
+ * starting with `{` is `{"message", "mode"?}`; any other line is the message.
+ * Each non-blank line prints one JSON result line; a failed line does not stop the loop.
+ */
+export const sendLines = Effect.fn("cli.thread.sendLines")(function* <E, R>(
+  tools: ThreadTools,
+  input: {
+    readonly threadId: ThreadId;
+    readonly mode: OrchestratorMcpThreadSendMode;
+    readonly lines: Stream.Stream<string, E, R>;
+  },
+) {
+  const fail = (error: string) => printJson({ ok: false, error });
+  yield* Stream.runForEach(input.lines, (line) => {
+    if (line.trim().length === 0) return Effect.void;
+    const request = line.trimStart().startsWith("{")
+      ? decodeSendLine(line)
+      : Option.some({ message: line, mode: undefined });
+    if (Option.isNone(request)) {
+      return fail(
+        'The line is not {"message": string, "mode"?: "auto"|"queue"|"steer"|"restart"}.',
+      );
+    }
+    if (request.value.message.trim().length === 0) return fail("The message is empty.");
+    return tools
+      .call(
+        "t3_thread_send",
+        {
+          threadId: input.threadId,
+          message: request.value.message,
+          mode: request.value.mode ?? input.mode,
+        },
+        OrchestratorMcpThreadSendResult,
+      )
+      .pipe(
+        Effect.flatMap((sent) => printJson({ ok: true, ...sent })),
+        Effect.catch((error) => fail(error.message)),
+      );
+  });
+});
+
 const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
-  message: messageArgument,
+  message: Argument.String("message").pipe(
+    Argument.withDescription(
+      "Message for the agent, or - to read it from stdin. Leave out with --lines.",
+    ),
+    Argument.optional,
+  ),
+  mode: Flag.Literals("mode", OrchestratorMcpThreadSendMode.literals).pipe(
+    Flag.withDescription(
+      "How a busy thread takes the message: queue (its next turn), steer (into the running turn), restart (stop the turn, start again), or auto.",
+    ),
+    Flag.withDefault("queue"),
+  ),
+  lines: Flag.Boolean("lines").pipe(
+    Flag.withDescription(
+      'Keep one session open and send each stdin line: plain text, or {"message": "...", "mode": "steer"}. Prints one JSON result per line; ends at EOF.',
+    ),
+    Flag.withDefault(false),
+  ),
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted.",
+    "Send a message to a thread. By default a busy thread gets it as its next turn; nothing is interrupted.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const threadId = yield* decodeThreadId(flags.thread);
-      const message = yield* readMessageArgument(flags.message);
+      if (flags.lines) {
+        if (Option.isSome(flags.message) || flags.wait || Option.isSome(flags.outputSchema)) {
+          return yield* new ThreadUsageError({
+            detail:
+              "--lines reads its messages from stdin; leave out the message, --wait and --output-schema.",
+          });
+        }
+        return yield* withThreadTools({ ...flags, json: true }, (tools) =>
+          Effect.gen(function* () {
+            const stdio = yield* Stdio.Stdio;
+            yield* sendLines(tools, {
+              threadId,
+              mode: flags.mode,
+              lines: stdio.stdin.pipe(Stream.decodeText(), Stream.splitLines),
+            });
+          }),
+        );
+      }
+      if (Option.isNone(flags.message)) {
+        return yield* new ThreadUsageError({ detail: "Give a message, - for stdin, or --lines." });
+      }
+      const message = yield* readMessageArgument(flags.message.value);
       const output = yield* readOutputSchema(flags.outputSchema);
       yield* withThreadTools(
         flags,
@@ -1046,7 +1140,7 @@ const threadSendCommand = Command.make("send", {
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            { threadId, message, mode: flags.mode, ...output },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {
@@ -1057,9 +1151,7 @@ const threadSendCommand = Command.make("send", {
               followWakes,
             });
           }
-          yield* flags.json
-            ? printJson(sent)
-            : Console.log(sent.delivery === "queued" ? "Queued." : "Sent.");
+          yield* flags.json ? printJson(sent) : Console.log(DELIVERY_TEXT[sent.delivery]);
         }),
       );
     }).pipe(reportThreadErrors),

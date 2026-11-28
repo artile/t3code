@@ -53,3 +53,5 @@ t3 thread list
 
 - Pass `--worktree <base-branch>`, `--title` / `--generate-title`, `--provider <id> --model <slug>`, `--option id=value` (e.g. `reasoningEffort=high` for Codex, `effort=high` for Claude), or `-` to read the prompt from stdin.
 - `--wait` prints the reply and exits `1` on failure/stop or `2` when waiting for user input. Add `--json` for structured output including the thread ID.
+- `t3 thread send --mode queue|steer|restart|auto` picks how a busy thread takes the message. `queue` (the default) waits for the next turn, `steer` adds it to the running turn, and `restart` stops the turn and starts again.
+- `t3 thread send "$id" --lines` keeps one session open for a program that sends many messages. Each stdin line is plain text or `{"message": "...", "mode": "steer"}`; a message with line breaks needs the JSON form. Each non-blank line prints one JSON result, such as `{"ok":true,"delivery":"steered",...}` or `{"ok":false,"error":"..."}`, and a failed line does not stop the others. The command ends at end of input.
