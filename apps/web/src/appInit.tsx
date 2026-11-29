@@ -59,6 +59,7 @@ import {
   syncDocumentElectronPlatformClasses,
   syncDocumentWindowControlsOverlayClass,
 } from "./lib/windowControlsOverlay";
+import { startThreadOpenTracing } from "./observability/threadOpenTrace";
 import { startProviderAuthDelivery } from "./providerAuthDelivery";
 import { getRouter, type AppRouter } from "./router";
 import { useThreadPopoutStore } from "./threadPopoutStore";
@@ -314,6 +315,8 @@ export function startAppServices(): AppRouter {
   installCommandPaletteCommands(router);
   registerOpenFavoriteEditorCommand();
   startThreadOverlayRetention(router);
+  // Fork: times each thread open, from the click to its last inline HTML page.
+  startThreadOpenTracing(router, () => readOpenThreadRef(router));
   // Drafts promote as their server threads arrive, wherever the user is.
   subscribeDraftThreadPromotion({
     registry: appAtomRegistry,
