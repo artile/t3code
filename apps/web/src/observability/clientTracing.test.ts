@@ -1,0 +1,74 @@
+import { it } from "@effect/vitest";
+import { afterEach, describe, expect, vi } from "vite-plus/test";
+import { EnvironmentId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+
+import * as ClientTracer from "./clientTracer";
+import { configureClientTracing, routeClientTracingTo } from "./clientTracing";
+
+const preparedConnection = vi.hoisted(() => ({
+  environmentId: "env-saved",
+  httpBaseUrl: "http://10.0.0.7:3773/",
+  httpAuthorization: { _tag: "Bearer" as const, token: "saved-token" },
+}));
+
+vi.mock("../state/session", () => ({
+  readPreparedConnection: () => preparedConnection,
+}));
+
+const exportedRequest = (fetchMock: ReturnType<typeof vi.fn>, spanName: string) =>
+  Effect.gen(function* () {
+    yield* Effect.void.pipe(Effect.withSpan(spanName), Effect.provide(ClientTracer.layer));
+    yield* Effect.promise(() =>
+      vi.waitFor(() => expect(fetchMock).toHaveBeenCalled(), { timeout: 3_000 }),
+    );
+    const [input, init] = fetchMock.mock.calls[0] ?? [];
+    const request = new Request(input, init);
+    return { request, body: yield* Effect.promise(() => request.text()) };
+  });
+
+describe("client tracing", { concurrent: false }, () => {
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, "window");
+    vi.unstubAllGlobals();
+  });
+
+  it.effect("posts spans to the primary environment's trace route", () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { location: { href: "http://127.0.0.1:3773/", origin: "http://127.0.0.1:3773" } },
+    });
+
+    return Effect.gen(function* () {
+      yield* Effect.promise(() => configureClientTracing());
+      const { request, body } = yield* exportedRequest(fetchMock, "test.primary.span");
+      expect(request.url).toBe("http://127.0.0.1:3773/api/observability/v1/traces");
+      expect(body).toContain("test.primary.span");
+    });
+  });
+
+  it.effect("routes spans to a saved environment when the local environment is off", () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: { href: "t3code://app/", origin: "t3code://app" },
+        desktopBridge: { getLocalEnvironmentEnabled: () => false },
+      },
+    });
+
+    return Effect.gen(function* () {
+      yield* Effect.promise(() =>
+        routeClientTracingTo(EnvironmentId.make(preparedConnection.environmentId)),
+      );
+      const { request, body } = yield* exportedRequest(fetchMock, "test.routed.span");
+      expect(request.url).toBe("http://10.0.0.7:3773/api/observability/v1/traces");
+      expect(request.headers.get("authorization")).toBe("Bearer saved-token");
+      expect(request.credentials).not.toBe("include");
+      expect(body).toContain("test.routed.span");
+    });
+  });
+});
