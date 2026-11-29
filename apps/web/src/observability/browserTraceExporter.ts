@@ -37,6 +37,8 @@ export const makeBrowserTraceExporter = Effect.fnUntraced(function* (options: {
   readonly subscribePageHidden: (update: (hidden: boolean) => void) => () => void;
   /** Holds OTLP bodies a hidden page could not upload until the next page load sends them. */
   readonly storage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
+  /** Fork: auth for a saved environment's trace route. */
+  readonly headers?: Record<string, string>;
 }) {
   const clock = yield* Clock.Clock;
   const connected = yield* Latch.make();
@@ -150,6 +152,7 @@ export const makeBrowserTraceExporter = Effect.fnUntraced(function* (options: {
   const otlp = yield* OtlpTracer.make({
     url: options.url,
     resource: options.resource,
+    ...(options.headers ? { headers: options.headers } : {}),
     exportInterval: Duration.infinity,
     // Lets pagehide store every batch while a scheduled upload holds a slot. The worker
     // still awaits each flush, so it uploads one batch at a time.
