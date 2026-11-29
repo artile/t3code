@@ -85,6 +85,33 @@ function exportSpan(entry: HtmlRenderLogEntry) {
   }
 }
 
+/** Fork: every mount and final outcome, fast renders included, for the thread-open trace. */
+export type HtmlRenderLifecycleEvent =
+  | { readonly kind: "mount"; readonly attachmentId: string }
+  | {
+      readonly kind: "outcome";
+      readonly attachmentId: string;
+      readonly outcome: HtmlRenderOutcome;
+      readonly elapsedMs: number;
+      readonly retries: number;
+    };
+
+let lifecycleListener: ((event: HtmlRenderLifecycleEvent) => void) | null = null;
+
+export function setHtmlRenderLifecycleListener(
+  next: ((event: HtmlRenderLifecycleEvent) => void) | null,
+): void {
+  lifecycleListener = next;
+}
+
+function notifyLifecycle(event: HtmlRenderLifecycleEvent) {
+  try {
+    lifecycleListener?.(event);
+  } catch {
+    /* Tracing must never break the page. */
+  }
+}
+
 export interface HtmlRenderTrace {
   /** Adds a step to the timeline. Repeated steps with the same name keep the first time. */
   readonly step: (step: string) => void;
@@ -108,6 +135,7 @@ export function createHtmlRenderTrace(attachmentId: string, title: string): Html
   let retries = 0;
   let finished = false;
   const elapsedMs = () => Math.round(performance.now() - startedAt);
+  notifyLifecycle({ kind: "mount", attachmentId });
   return {
     step: (step) => {
       if (seen.has(step) || steps.length >= MAX_STEPS) return;
@@ -135,6 +163,8 @@ export function createHtmlRenderTrace(attachmentId: string, title: string): Html
       const final = outcome !== "stuck" && outcome !== "url-failed";
       if (final) finished = true;
       const elapsed = elapsedMs();
+      if (final)
+        notifyLifecycle({ kind: "outcome", attachmentId, outcome, elapsedMs: elapsed, retries });
       // A fast, clean render is the common case; keep it out of the trace.
       if (outcome === "rendered" && elapsed < HTML_RENDER_SLOW_MS && retries === 0) return;
       const entry: HtmlRenderLogEntry = {
