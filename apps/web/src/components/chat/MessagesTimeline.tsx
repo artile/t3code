@@ -48,6 +48,7 @@ import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/s
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import { flushSync } from "react-dom";
 import { observeResize } from "~/lib/observeResize";
+import { noteThreadOpenTimelineCommit } from "~/observability/threadOpenTrace";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";
 
@@ -938,6 +939,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   ) {
     setHeldOpeningTarget(null);
   }
+  // Fork: the thread-open trace times the first commits of the thread it follows.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports each committed row count to the thread-open trace
+  useLayoutEffect(() => noteThreadOpenTimelineCommit(listIdentityKey, rows.length));
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore
   // must land before paint, after LegendList's own layout effects applied the

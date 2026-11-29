@@ -77,6 +77,7 @@ import {
 } from "./threadHistoryMerge.ts";
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
 import { makeThreadRequestsResolvedAnnouncer } from "./threadRequests.ts";
+import { probeThreadOpen } from "./threadOpenProbe.ts";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
@@ -906,6 +907,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     item: OrchestrationV2ThreadStreamItem,
   ) {
     if (item.kind === "synchronized") {
+      probeThreadOpen(threadId, "synchronized");
       yield* Ref.set(awaitingCompletion, false);
       yield* SubscriptionRef.updateSome(state, (current) =>
         Option.isSome(current.data) &&
@@ -919,6 +921,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     }
 
     if (item.kind === "snapshot") {
+      probeThreadOpen(threadId, "snapshot-received", { sequence: item.snapshotSequence });
       yield* Ref.set(forceSnapshot, false);
       yield* SubscriptionRef.set(lastSequence, item.snapshotSequence);
       const hasProgressiveHistory =
@@ -1600,6 +1603,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               }),
             ),
           );
+          probeThreadOpen(threadId, "snapshot-http-request");
           const allowDeferredTurns = !(yield* Ref.get(deferTurnsDisabled));
           const httpResult: ThreadSnapshotLoader.ThreadSnapshotLoadResult =
             yield* snapshotLoader.load(
@@ -1612,6 +1616,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                     ...(allowDeferredTurns ? {} : { deferTurns: false }),
                   },
             );
+          probeThreadOpen(threadId, "snapshot-http-received", { result: httpResult._tag });
           switch (httpResult._tag) {
             case "present": {
               httpMisses = 0;
@@ -1682,6 +1687,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               acceptCompactItemBodies: true as const,
             };
             attempt = input;
+            // Fork: the web thread-open trace times the snapshot from here.
+            probeThreadOpen(threadId, "snapshot-request", {
+              resume: canResume,
+              bounded: acceptBoundedSnapshot,
+            });
             return input;
           }),
         );
@@ -1844,4 +1854,5 @@ export * from "./threadFamilies.ts";
 export * from "./olderSettledThreads.ts";
 export * from "./threadShell.ts";
 export * from "./threadState.ts";
+export * from "./threadOpenProbe.ts";
 export * from "./threadTagFilter.ts";
