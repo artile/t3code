@@ -95,6 +95,9 @@ function mark(open: ThreadOpen, phase: string, atMs = now()) {
   if (!open.phases.has(phase)) open.phases.set(phase, atMs);
 }
 
+const snapshotRequested = (open: ThreadOpen) =>
+  open.phases.has("snapshot-request") || open.phases.has("snapshot-http-request");
+
 function recordProbe(
   open: ThreadOpen,
   phase: string,
@@ -156,8 +159,14 @@ function scheduleCheck(open: ThreadOpen) {
     const at = now();
     if (at - open.startMs >= OPEN_TIMEOUT_MS) return finish(open, "timeout");
     const settled = open.phases.get("rows-settled");
+    const snapshotPending = snapshotRequested(open) && !open.snapshotDone;
     const framesReady = [...open.frames.values()].every((frame) => frame.readyMs !== undefined);
-    if (settled !== undefined && framesReady && at - open.lastActivityMs >= FRAME_QUIET_MS) {
+    if (
+      settled !== undefined &&
+      !snapshotPending &&
+      framesReady &&
+      at - open.lastActivityMs >= FRAME_QUIET_MS
+    ) {
       return finish(open, "settled");
     }
     scheduleCheck(open);
@@ -177,9 +186,15 @@ export function noteThreadOpenTimelineCommit(threadKey: string, rows: number): v
   }
   if (rows === 0) return;
   mark(open, "rows-first", at);
-  if (!open.snapshotDone || open.phases.has("rows-after-snapshot")) return;
-  mark(open, "rows-after-snapshot", at);
-  open.phaseDetail["rows-after-snapshot.rows"] = rows;
+  if (open.settleFrame !== null || open.phases.has("rows-settled")) return;
+  // Fork: a warm open keeps its live subscription and asks for no snapshot; its cached rows are final.
+  const warm = !open.snapshotDone && !snapshotRequested(open);
+  if (!open.snapshotDone && !warm) return;
+  if (warm) open.phaseDetail["rows-settled.warm"] = true;
+  else {
+    mark(open, "rows-after-snapshot", at);
+    open.phaseDetail["rows-after-snapshot.rows"] = rows;
+  }
   open.lastActivityMs = at;
   // LegendList lays rows out from layout effects; the next frame sees them settled.
   open.settleFrame = requestAnimationFrame(() => {

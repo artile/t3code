@@ -78,4 +78,42 @@ describe("thread open trace", () => {
       "rows-settled",
     ]);
   });
+  it("settles a warm open that asks for no snapshot", async () => {
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "performance",
+      ],
+    });
+    const log: unknown[] = [];
+    vi.stubGlobal("window", { addEventListener: vi.fn(), __t3ThreadOpenLog: log });
+    using _debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    const listeners = new Map<string, Array<() => void>>();
+    const router = {
+      subscribe: (event: "onBeforeNavigate" | "onResolved", listener: () => void) => {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+        return () => {};
+      },
+    };
+    const fire = (event: string) => listeners.get(event)?.forEach((listener) => listener());
+    const ref = {
+      environmentId: EnvironmentId.make("environment-local"),
+      threadId: ThreadId.make("thread-warm"),
+    };
+    startThreadOpenTracing(router, () => ref);
+    fire("onBeforeNavigate");
+    fire("onResolved");
+    noteThreadOpenTimelineCommit(scopedThreadKey(ref), 30);
+    await vi.advanceTimersToNextFrame();
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ threadId: "thread-warm", endReason: "settled", rows: 30 });
+    expect(Object.keys((log[0] as { phases: object }).phases)).toContain("rows-settled");
+  });
 });
