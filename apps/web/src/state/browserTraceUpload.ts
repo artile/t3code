@@ -1,5 +1,6 @@
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Option from "effect/Option";
+import type { EnvironmentId } from "@t3tools/contracts";
 
 import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -16,8 +17,7 @@ export function holdBrowserTraceUploads() {
 
 const legacyPolicy = { gzip: false, sampleRoutineSpans: false };
 
-export const browserTraceUploadAtom = Atom.make((get) => {
-  const id = get(primaryEnvironmentIdAtom);
+function uploadPolicy(get: Atom.Context, id: EnvironmentId | null) {
   if (id === null || get(syncingViews) > 0) return null;
   const connection = AsyncResult.getOrElse(get(environmentCatalog.stateAtom(id)), () => null);
   if (connection?.phase !== "connected") return null;
@@ -29,4 +29,15 @@ export const browserTraceUploadAtom = Atom.make((get) => {
   )
     return null;
   return config.observability.browserTraceUpload ?? legacyPolicy;
-}).pipe(Atom.withLabel("web-browser-trace-upload"));
+}
+
+export const browserTraceUploadAtom = Atom.make((get) =>
+  uploadPolicy(get, get(primaryEnvironmentIdAtom)),
+).pipe(Atom.withLabel("web-browser-trace-upload"));
+
+/** Fork: the upload policy of a saved environment, for spans routed there. */
+export const environmentBrowserTraceUploadAtom = Atom.family((id: EnvironmentId) =>
+  Atom.make((get) => uploadPolicy(get, id)).pipe(
+    Atom.withLabel(`web-browser-trace-upload:${id}`),
+  ),
+);

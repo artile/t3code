@@ -2,22 +2,30 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Scope from "effect/Scope";
-import { HttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import { OtlpExporter, OtlpSerialization } from "effect/observability";
 
+import type { EnvironmentId } from "@t3tools/contracts";
+import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 import { settleAsyncResult, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
 import { resolvePrimaryEnvironmentHttpUrl } from "../environments/primary";
 import { releaseChannelOf, releaseResourceAttributes } from "@t3tools/shared/releaseResource";
-import { browserTraceUploadAtom } from "../state/browserTraceUpload";
+import {
+  browserTraceUploadAtom,
+  environmentBrowserTraceUploadAtom,
+} from "../state/browserTraceUpload";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { makeBrowserTraceExporter } from "./browserTraceExporter";
 import * as ClientTracer from "./clientTracer";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
 import { isElectron } from "../env";
+import { isLocalEnvironmentDisabled } from "../localEnvironment";
+import { readPreparedConnection } from "../state/session";
 import { APP_VERSION } from "~/branding";
 
 const DEFAULT_EXPORT_INTERVAL_MS = 1_000;
+const OTLP_TRACES_PATH = "/api/observability/v1/traces";
 interface NavigatorUserAgentData {
   readonly platform: string;
   readonly mobile: boolean;
@@ -64,12 +72,19 @@ const CLIENT_TRACING_RESOURCE = {
   },
 } as const;
 
-const layerDelegateRuntime = Layer.mergeAll(
-  PrimaryEnvironmentHttpLayer.layer,
+const layerExporterSupport = Layer.mergeAll(
   OtlpExporter.layerFlusher,
   OtlpSerialization.layerJson,
   Layer.succeed(HttpClient.TracerDisabledWhen, () => true),
 );
+
+interface ClientTracingTarget {
+  readonly url: string;
+  readonly headers?: Record<string, string>;
+  readonly layerHttp: Layer.Layer<HttpClient.HttpClient>;
+  /** Saved environment whose upload policy gates the export; the primary one when absent. */
+  readonly environmentId?: EnvironmentId;
+}
 
 let activeRuntime: ManagedRuntime.ManagedRuntime<never, never> | null = null;
 let activeScope: Scope.Closeable | null = null;
@@ -80,14 +95,47 @@ export function configureClientTracing(): Promise<void> {
   if (activeConfigKey !== null) {
     return pendingConfiguration;
   }
-  pendingConfiguration = pendingConfiguration.finally(() => applyClientTracingConfig());
+  pendingConfiguration = pendingConfiguration.finally(() =>
+    applyClientTracingConfig({
+      url: resolvePrimaryEnvironmentHttpUrl(OTLP_TRACES_PATH),
+      layerHttp: PrimaryEnvironmentHttpLayer.layer,
+    }),
+  );
   return pendingConfiguration;
 }
 
-async function applyClientTracingConfig(): Promise<void> {
-  const otlpTracesUrl = resolvePrimaryEnvironmentHttpUrl("/api/observability/v1/traces");
+/**
+ * Fork: a desktop with its local environment off talks only to saved environments, so the
+ * root route never configures tracing and every span was dropped. Send spans to the
+ * environment of the thread on screen instead. DPoP environments need a fresh proof per
+ * request, so they stay untraced.
+ */
+export function routeClientTracingTo(environmentId: EnvironmentId): Promise<void> {
+  if (!isLocalEnvironmentDisabled()) return pendingConfiguration;
+  const prepared = readPreparedConnection(environmentId);
+  const authorization = prepared?.httpAuthorization ?? null;
+  if (prepared === null || authorization?._tag === "Dpop") return pendingConfiguration;
+  const target: ClientTracingTarget = {
+    environmentId,
+    url: new URL(OTLP_TRACES_PATH, prepared.httpBaseUrl).toString(),
+    ...(authorization?._tag === "Bearer"
+      ? { headers: { authorization: `Bearer ${authorization.token}` } }
+      : {}),
+    layerHttp: Layer.merge(
+      layerRemoteHttpClient((input, init) => globalThis.fetch(input, init)),
+      Layer.succeed(FetchHttpClient.RequestInit, {
+        credentials: authorization === null ? "include" : "omit",
+      }),
+    ),
+  };
+  pendingConfiguration = pendingConfiguration.finally(() => applyClientTracingConfig(target));
+  return pendingConfiguration;
+}
+
+async function applyClientTracingConfig(target: ClientTracingTarget): Promise<void> {
+  const otlpTracesUrl = target.url;
   const exportIntervalMs = DEFAULT_EXPORT_INTERVAL_MS;
-  const nextConfigKey = `${otlpTracesUrl}|${exportIntervalMs}`;
+  const nextConfigKey = `${otlpTracesUrl}|${exportIntervalMs}|${target.headers?.authorization ?? ""}`;
 
   if (activeConfigKey === nextConfigKey && ClientTracer.hasDelegate()) {
     return;
@@ -104,7 +152,7 @@ async function applyClientTracingConfig(): Promise<void> {
 
   await disposeTracerRuntime(previousRuntime, previousScope);
 
-  const runtime = ManagedRuntime.make(layerDelegateRuntime);
+  const runtime = ManagedRuntime.make(Layer.merge(target.layerHttp, layerExporterSupport));
   const scope = runtime.runSync(Scope.make());
 
   const delegateResult = await settleAsyncResult(() =>
@@ -114,7 +162,13 @@ async function applyClientTracingConfig(): Promise<void> {
           url: otlpTracesUrl,
           exportIntervalMs,
           subscribe: (update) =>
-            appAtomRegistry.subscribe(browserTraceUploadAtom, update, { immediate: true }),
+            appAtomRegistry.subscribe(
+              target.environmentId === undefined
+                ? browserTraceUploadAtom
+                : environmentBrowserTraceUploadAtom(target.environmentId),
+              update,
+              { immediate: true },
+            ),
           subscribePageHidden: (update) => {
             const hide = () => update(true);
             const show = () => update(false);
@@ -127,6 +181,7 @@ async function applyClientTracingConfig(): Promise<void> {
           },
           storage: window.sessionStorage,
           resource: CLIENT_TRACING_RESOURCE,
+          ...(target.headers ? { headers: target.headers } : {}),
         }),
       ),
     ),
