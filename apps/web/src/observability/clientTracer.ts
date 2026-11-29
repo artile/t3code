@@ -16,12 +16,12 @@ export function hasDelegate(): boolean {
   return delegate !== null;
 }
 
+// Fork: exported so a trace that records past steps can set each span's own start time.
+export const tracer = Tracer.make({
+  span(options) {
+    return delegate?.span(options) ?? new Tracer.NativeSpan(options);
+  },
+});
+
 // Install before exporters exist so spans reach whichever exporter is configured later.
-export const layer = Layer.succeed(
-  Tracer.Tracer,
-  Tracer.make({
-    span(options) {
-      return delegate?.span(options) ?? new Tracer.NativeSpan(options);
-    },
-  }),
-);
+export const layer = Layer.succeed(Tracer.Tracer, tracer);
