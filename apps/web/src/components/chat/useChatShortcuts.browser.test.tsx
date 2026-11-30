@@ -719,3 +719,71 @@ it("does not type an IME processing key into the composer before composition sta
   expect(key.defaultPrevented).toBe(false);
   expect(composerKeys).toEqual([]);
 });
+
+// Fork: a bare Escape bound to thread.stop, with a gallery-like dialog that may hold focus.
+function EscapeStopChat(props: { stops: string[]; armed: string[]; dialog?: boolean }) {
+  useChatShortcuts({
+    enabled: true,
+    keybindings: compileResolvedKeybindingsConfig([{ key: "escape", command: "thread.stop" }]),
+    scriptKeybindings: [],
+    getShortcutContext: () => shortcutContext,
+    threadFindActive: false,
+    composerRef: { current: null },
+    branchToolbarRef: { current: null },
+    closeThreadFind: () => {},
+    commands: { "thread.stop": () => void props.stops.push("stop") },
+    onEscapeStopArmed: () => void props.armed.push("armed"),
+    fallback: () => undefined,
+  });
+  return props.dialog ? (
+    <div role="dialog">
+      <button type="button" ref={focusOnMount}>
+        Close image preview
+      </button>
+    </div>
+  ) : (
+    <input aria-label="Timeline" ref={focusOnMount} />
+  );
+}
+
+it("stops the turn only on a second Escape", async () => {
+  const stops: string[] = [];
+  const armed: string[] = [];
+  await using _screen = await render(<EscapeStopChat stops={stops} armed={armed} />, options);
+
+  await userEvent.keyboard("{Escape}");
+  expect(stops).toEqual([]);
+  expect(armed).toEqual(["armed"]);
+
+  await userEvent.keyboard("{Escape}");
+  expect(stops).toEqual(["stop"]);
+});
+
+it("does not stop on two Escapes far apart", async () => {
+  const stops: string[] = [];
+  const armed: string[] = [];
+  let now = 1_000;
+  using _clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  await using _screen = await render(<EscapeStopChat stops={stops} armed={armed} />, options);
+
+  await userEvent.keyboard("{Escape}");
+  now += 2_000;
+  await userEvent.keyboard("{Escape}");
+
+  expect(stops).toEqual([]);
+  expect(armed).toEqual(["armed", "armed"]);
+});
+
+it("leaves an Escape inside a dialog to the dialog", async () => {
+  const stops: string[] = [];
+  const armed: string[] = [];
+  await using _screen = await render(
+    <EscapeStopChat stops={stops} armed={armed} dialog />,
+    options,
+  );
+
+  await userEvent.keyboard("{Escape}{Escape}");
+
+  expect(stops).toEqual([]);
+  expect(armed).toEqual([]);
+});
