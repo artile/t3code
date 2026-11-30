@@ -131,7 +131,7 @@ import {
   selectThreadStartCheckpointInFullHistory,
   selectThreadStartCheckpointInPagedHistory,
 } from "./chat/threadSelections";
-import { useChatShortcuts } from "./chat/useChatShortcuts";
+import { ESCAPE_STOP_WINDOW_MS, useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
@@ -3505,6 +3505,13 @@ export default function ChatView(props: ChatViewProps) {
         }
         if (!event.repeat && composerRef.current?.requestStop() !== true) void onInterruptStable();
       },
+    },
+    onEscapeStopArmed: () => {
+      toastManager.add({
+        type: "info",
+        title: gt("Press Esc again to stop the agent"),
+        timeout: ESCAPE_STOP_WINDOW_MS + 400,
+      });
     },
     fallback: (command) => {
       const scriptId = projectScriptIdFromCommand(command);
