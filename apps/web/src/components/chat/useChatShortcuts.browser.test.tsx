@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import {
@@ -555,4 +555,72 @@ it("consumes bare Escape when dismissing a live citation before stopping the run
   expect(stops).toEqual([]);
   await userEvent.keyboard("{Escape}");
   expect(stops).toEqual(["main"]);
+});
+
+// Fork: a bare Escape bound to thread.stop, with a gallery-like dialog that may hold focus.
+function EscapeStopChat(props: { stops: string[]; armed: string[]; dialog?: boolean }) {
+  useChatShortcuts({
+    enabled: true,
+    keybindings: compileResolvedKeybindingsConfig([{ key: "escape", command: "thread.stop" }]),
+    scriptKeybindings: [],
+    getShortcutContext: () => shortcutContext,
+    threadFindActive: false,
+    composerRef: { current: null },
+    branchToolbarRef: { current: null },
+    closeThreadFind: () => {},
+    commands: { "thread.stop": () => void props.stops.push("stop") },
+    onEscapeStopArmed: () => void props.armed.push("armed"),
+    fallback: () => undefined,
+  });
+  return props.dialog ? (
+    <div role="dialog">
+      <button type="button" ref={focusOnMount}>
+        Close image preview
+      </button>
+    </div>
+  ) : (
+    <input aria-label="Timeline" ref={focusOnMount} />
+  );
+}
+
+it("stops the turn only on a second Escape", async () => {
+  const stops: string[] = [];
+  const armed: string[] = [];
+  await using _screen = await render(<EscapeStopChat stops={stops} armed={armed} />, options);
+
+  await userEvent.keyboard("{Escape}");
+  expect(stops).toEqual([]);
+  expect(armed).toEqual(["armed"]);
+
+  await userEvent.keyboard("{Escape}");
+  expect(stops).toEqual(["stop"]);
+});
+
+it("does not stop on two Escapes far apart", async () => {
+  const stops: string[] = [];
+  const armed: string[] = [];
+  let now = 1_000;
+  using _clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  await using _screen = await render(<EscapeStopChat stops={stops} armed={armed} />, options);
+
+  await userEvent.keyboard("{Escape}");
+  now += 2_000;
+  await userEvent.keyboard("{Escape}");
+
+  expect(stops).toEqual([]);
+  expect(armed).toEqual(["armed", "armed"]);
+});
+
+it("leaves an Escape inside a dialog to the dialog", async () => {
+  const stops: string[] = [];
+  const armed: string[] = [];
+  await using _screen = await render(
+    <EscapeStopChat stops={stops} armed={armed} dialog />,
+    options,
+  );
+
+  await userEvent.keyboard("{Escape}{Escape}");
+
+  expect(stops).toEqual([]);
+  expect(armed).toEqual([]);
 });

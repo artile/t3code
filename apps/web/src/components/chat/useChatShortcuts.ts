@@ -99,6 +99,19 @@ function sideChatOwnerFor(target: EventTarget | null): Element | null {
     : null;
 }
 
+/** Fork: a bare Escape stops the turn only on a second press inside this window. */
+export const ESCAPE_STOP_WINDOW_MS = 600;
+
+/**
+ * Fork: an Escape inside a dialog (the media gallery, a confirm) belongs to that dialog. The chat
+ * listens in capture, before the dialog, so it must step aside, unless the dialog holds the chat.
+ */
+const isEscapeForDialog = (event: KeyboardEvent) => {
+  if (event.key !== "Escape" || !(event.target instanceof Element)) return false;
+  const dialog = event.target.closest('[role="dialog"], [role="alertdialog"]');
+  return dialog !== null && dialog.querySelector('[data-testid="composer-editor"]') === null;
+};
+
 interface ChatShortcutsInput {
   readonly enabled: boolean;
   /**
@@ -119,6 +132,8 @@ interface ChatShortcutsInput {
   readonly branchToolbarRef: { readonly current: BranchToolbarHandle | null };
   readonly closeThreadFind: () => void;
   readonly commands: ChatShortcutCommands;
+  /** Fork: the first Escape of a double-Escape stop armed; show a hint. */
+  readonly onEscapeStopArmed?: () => void;
   /** Handles commands not in `commands`, such as project scripts. */
   readonly fallback: (command: KeybindingCommand) => ChatShortcutHandler | undefined;
 }
@@ -148,11 +163,16 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     pendingStops.current.add(event);
     return true;
   };
+  const escapeStopArmedAt = useRef<number | null>(null);
   const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (isElementOfAnyWindow(event.target) && event.target.closest("[data-keybinding-capture]")) {
       return;
     }
     const doc = eventDocument(event);
+    if (isEscapeForDialog(event)) {
+      escapeStopArmedAt.current = null;
+      return;
+    }
     const { keybindings } = input;
     if (preventRepeatedTerminalCloseShortcut(event, keybindings)) {
       event.stopPropagation();
@@ -252,8 +272,19 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     const owner = eventDocument(event);
     if (!pendingStops.current.delete(event) || owner.querySelector(ESCAPE_LAYER)) return;
     const run = input.commands["thread.stop"];
+    if (!run) return;
+    // Fork: one stray Escape must not stop the agent; the second press inside the window does.
+    if (event.repeat) return;
+    const now = performance.now();
+    const armedAt = escapeStopArmedAt.current;
+    if (armedAt === null || now - armedAt > ESCAPE_STOP_WINDOW_MS) {
+      escapeStopArmedAt.current = now;
+      input.onEscapeStopArmed?.();
+      return;
+    }
+    escapeStopArmedAt.current = null;
     const terminalFocusOwner = getTerminalFocusOwner(owner);
-    if (!run || run({ event, terminalFocusOwner }) === false) return;
+    if (run({ event, terminalFocusOwner }) === false) return;
     popupOwners.delete(owner);
     event.preventDefault();
     event.stopPropagation();
