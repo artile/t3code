@@ -125,7 +125,7 @@ const MAX_SOURCES_PER_COPY = 256;
  * in the kernel, ~25x faster than `cp -c -R` file by file. Run as
  * `python3 -I -c CLONEFILE_SCRIPT <destination> <source>...`; a refused source uses `cp -c -R -p`.
  */
-export const CLONEFILE_SCRIPT = [
+const CLONEFILE_SCRIPT = [
   "import ctypes, os, subprocess, sys",
   'libc = ctypes.CDLL("libc.dylib", use_errno=True)',
   "dest = sys.argv[1]",
