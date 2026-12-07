@@ -106,6 +106,22 @@ export function replyAnchorRowId(
   return (runId ? replyStartRow(rows, runId)?.id : undefined) ?? final.id;
 }
 
+/**
+ * Fork: the anchored end space can go without moving the viewport only when real content
+ * reaches the viewport's bottom: the last row is below it or not rendered at all.
+ */
+function endSpaceCanDrop(
+  list: Pick<LegendListRef, "getState">,
+  node: Pick<HTMLElement, "getBoundingClientRect">,
+): boolean {
+  const state = list.getState();
+  const lastIndex = state.data.length - 1;
+  if (lastIndex < 0) return true;
+  const last = state.elementAtIndex(lastIndex);
+  if (!last) return true;
+  return last.getBoundingClientRect().bottom >= node.getBoundingClientRect().bottom - 1;
+}
+
 export function useReplyReading({
   identity,
   request,
@@ -131,7 +147,9 @@ export function useReplyReading({
   const lastUserId = lastUser?.kind === "message" ? lastUser.message.id : null;
   const marker = visit.identity === identity ? visit.marker : readReading(identity).marker;
   const markerExpired = marker !== null && lastUserId !== null && marker.lastUserId !== lastUserId;
-  if (markerExpired && visit.identity === identity) setVisit({ ...visit, marker: null });
+  // Fork: a new message ends the reading, so its end space goes with the marker.
+  if (markerExpired && visit.identity === identity)
+    setVisit({ ...visit, marker: null, anchor: null });
   const pending = request !== null && visit.handled !== request.key;
   const target = request ? finalReplyRow(rows, request.runId) : undefined;
   // Fork: open the reply at its start, not at its last message, so the reader reads top-down.
@@ -228,9 +246,14 @@ export function useReplyReading({
     if (!visit.anchor || !listReady) return;
     return viewport.current?.subscribe((navigation) => {
       if (navigation.source === "pointer") return;
+      // Fork: under a short reply the viewport sits in the end space; dropping it there
+      // clamps the scroll and jumps to the end. Keep it until the last row fills the viewport.
+      const list = listRef.current;
+      const node = viewport.current?.scrollNode;
+      if (list && node && !endSpaceCanDrop(list, node)) return;
       setVisit((current) => (current.anchor ? { ...current, anchor: null } : current));
     });
-  }, [visit.anchor, listReady, viewport]);
+  }, [visit.anchor, listReady, listRef, viewport]);
 
   return {
     anchorMessageId: pending ? targetMessageId : visit.anchor,
