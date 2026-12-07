@@ -3057,6 +3057,56 @@ it.each(["end", "history"])(
   },
 );
 
+it("keeps a short notified answer in place when the reader scrolls a little", async () => {
+  setup();
+  const base = baseProps();
+  const runId = RunId.make("short-run");
+  const entries = [
+    ...Array.from({ length: 20 }, (_, i) =>
+      message(`Earlier ${i}\n\n${"line\n\n".repeat(8)}`, { role: "assistant" }, `earlier-${i}`),
+    ),
+    message("Question", { role: "user", runId }, "question"),
+    message("Short final answer", { role: "assistant", runId }, "short-answer"),
+  ];
+  await using screen = await renderElement(
+    <MessagesTimeline
+      {...base}
+      timelineEntries={entries}
+      liveFollowEnabled={false}
+      replyReadingRequest={{
+        environmentId: ENVIRONMENT_ID,
+        threadId: ThreadId.make("short-thread"),
+        runId,
+        key: "short-once",
+      }}
+    />,
+  );
+  const viewport = base.listRef.current!.getScrollableNode()!;
+  const answerTop = () =>
+    screen.container
+      .querySelector('[data-timeline-row-id="entry-short-answer"]')!
+      .getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+  await vi.waitFor(() => {
+    expect(viewport.style.visibility).not.toBe("hidden");
+    expect(Math.abs(answerTop() - 24)).toBeLessThanOrEqual(2);
+  });
+  // Fork: a small wheel move must not drop the end space and teleport to the end. The end
+  // space ends where the answer sits at the top, so the reader can go up and back, no further.
+  const start = viewport.scrollTop;
+  for (const move of [-60, 40, 40]) {
+    const before = viewport.scrollTop;
+    // act flushes the render a wheel triggers, so a dropped end space would clamp here.
+    await act(async () => {
+      viewport.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: move, bubbles: true, cancelable: true }),
+      );
+      viewport.scrollTop = before + move;
+    });
+    expect(Math.abs(viewport.scrollTop - Math.min(before + move, start))).toBeLessThanOrEqual(2);
+  }
+  expect(Math.abs(answerTop() - 24)).toBeLessThanOrEqual(2);
+});
+
 it.each(["short", "long"])(
   "opens a notified %s answer, keeps its marker across remounts, and clears it on send",
   async (length) => {
