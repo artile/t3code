@@ -1510,12 +1510,11 @@ describe("MessagesTimeline citations", () => {
           onIsAtEndChange={follow.onIsAtEndChangeStable}
           onViewportAttach={follow.attachTimelineViewport}
         />
+        {/* Fork: the app has no Scroll to end pill; this stands in for it to test the follow state. */}
         {follow.showScrollToBottom ? (
-          <ScrollToEndButton
-            summary={null}
-            bottom={4}
-            onScrollToEnd={() => follow.scrollToEnd(true)}
-          />
+          <button type="button" onClick={() => follow.scrollToEnd(true)}>
+            Scroll to end
+          </button>
         ) : null}
       </div>
     );
