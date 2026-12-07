@@ -13,6 +13,8 @@ const SIDEBAR_ROW_ITEM_IDS = [
   "issues",
   // Stored as "agents" from before it was named; it is the provider running the thread.
   "agents",
+  // Fork: the logo of the company whose model runs the thread.
+  "model",
   "subagents",
   "time",
   "spacer",
@@ -45,9 +47,10 @@ export type DefaultStoredSidebarRowLayout = Readonly<
 
 // Stored as "id" or "id:form". Spacers may repeat; every other item appears once.
 // Fork: two-line card. Line 1: project icon, title, time or status. Line 2 shows only for
-// terminals, subagents, a pull request or issues; the details tooltip keeps the rest.
+// terminals, subagents, a pull request or issues; the details tooltip keeps the rest. The model
+// logo sits right of the project icon.
 export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout = {
-  top: ["projectIcon", "title", "spacer", "time"],
+  top: ["projectIcon", "model", "title", "spacer", "time"],
   middle: [],
   bottom: ["terminals", "subagents", "spacer", "pullRequest", "issues"],
   hidden: ["projectName", "environment:wide", "branch:wide", "agents"],
