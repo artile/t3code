@@ -1,7 +1,7 @@
 upstream = "https://github.com/pingdotgg/t3code"
 branch = "omp-nightly"
-nightly_tag = "v0.1.14-nightly.20261127.5345"
-nightly_commit = "4c72563d949f4aa022c7b10e5c2fea3464e17a9d"
+nightly_tag = "v0.1.14-nightly.20261205.5772"
+nightly_commit = "c0eed7328db2609e5a535be704e90638aef1c111"
 
 [[sources]]
 pr = 11791
