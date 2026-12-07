@@ -3343,7 +3343,7 @@ export default function ChatView(props: ChatViewProps) {
     onEscapeStopArmed: () => {
       toastManager.add({
         type: "info",
-        title: gt("Press Esc again to stop the agent"),
+        title: gt`Press Esc again to stop the agent`,
         timeout: ESCAPE_STOP_WINDOW_MS + 400,
       });
     },

@@ -93,7 +93,7 @@ export function ThreadDetailsUsage({
     return (
       <ThreadDetailsSection
         headingId="thread-details-usage-heading"
-        title={gt("Usage limits")}
+        title={gt`Usage limits`}
         showHeading={false}
       >
         <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
@@ -106,7 +106,7 @@ export function ThreadDetailsUsage({
               label={source.label}
               fill={null}
               tone="error"
-              value={gt("Unavailable")}
+              value={gt`Unavailable`}
               tooltip={<span>{source.error}</span>}
             />
           ))}
@@ -351,8 +351,8 @@ function SourceAccountRows({
           tone="error"
           value={
             notice.includes("authorization")
-              ? gt("Sign in required")
-              : gt("Unavailable", { $context: "status, the service cannot be reached" })
+              ? gt`Sign in required`
+              : gt({ context: "status, the service cannot be reached" })`Unavailable`
           }
           tooltip={<span>{notice}</span>}
         />
