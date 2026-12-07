@@ -183,6 +183,21 @@ export function storedSidebarRowLayout(
   return isDefaultSidebarRowLayout(layout, defaults) ? {} : storedLines(layout);
 }
 
+const ROW_LEADING_ICON_IDS: ReadonlySet<SidebarRowItemId> = new Set(["model", "agents"]);
+
+/**
+ * Fork: how many top-line tokens sit before the pin. A leading project icon and the model or
+ * provider logos right after it stay together, so the pin lands right of the logos.
+ */
+export function leadingSidebarRowIconCount(
+  tokens: ReadonlyArray<{ readonly id: SidebarRowItemId }>,
+) {
+  if (tokens[0]?.id !== "projectIcon") return 0;
+  let count = 1;
+  while (tokens[count] !== undefined && ROW_LEADING_ICON_IDS.has(tokens[count]!.id)) count++;
+  return count;
+}
+
 export function findSidebarRowToken(layout: SidebarRowLayout, key: string) {
   for (const line of SIDEBAR_ROW_LINES) {
     const index = layout[line].findIndex((token) => token.key === key);
