@@ -74,11 +74,8 @@ type DefaultStoredLayout = Readonly<Record<SidebarRowLine, ReadonlyArray<string>
 };
 
 // Stored as "id" or "id:form". Spacers may repeat; every other item appears once.
-// The card as it looked before rows could be arranged, so nobody's sidebar changes until they edit
-// it. Running subagents is new; it only shows while a thread runs some.
-// Fork: the two-line Tao Code card. Line 1: project icon, title, time or run status. Line 2 shows
-// only when the thread has terminals, subagents, a pull request or issues. No project name, branch
-// line or provider icons; the details tooltip keeps them.
+// Fork: two-line card. Line 1: project icon, title, time or status. Line 2 shows only for
+// terminals, subagents, a pull request or issues; the details tooltip keeps the rest.
 const DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
   top: ["projectIcon", "title", "spacer", "time"],
   middle: [],
