@@ -157,6 +157,7 @@ import {
 } from "./SidebarThreadHostPressure";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import {
+  leadingSidebarRowIconCount,
   resolveSidebarRowLines,
   sidebarRowItemFlexClassName,
   type SidebarRowItemId,
@@ -1826,7 +1827,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const statusInSlot = timeInStatusSlot || props.layout.hidden.some((token) => token.id === "time");
   const topTokens = tokensFor("top").filter((token) => token !== slotTime);
   // The pin sits after a leading project icon, where it sat before the line could be arranged.
-  const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
+  // Fork: and after the model or provider logos that follow that icon.
+  const leadingTopTokens = leadingSidebarRowIconCount(topTokens);
   const metaLine = bottomFolds ? null : (
     <div
       className={cn(
