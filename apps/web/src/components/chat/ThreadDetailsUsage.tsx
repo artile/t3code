@@ -551,8 +551,8 @@ function SourceAccountRows({
           tone="error"
           value={
             notice.includes("authorization")
-              ? gt("Sign in required")
-              : gt("Unavailable", { $context: "status, the service cannot be reached" })
+              ? gt`Sign in required`
+              : gt({ context: "status, the service cannot be reached" })`Unavailable`
           }
           tooltip={<span>{notice}</span>}
         />

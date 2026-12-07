@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   UsageLimitSourceId,
@@ -64,6 +65,7 @@ it.each(["codex", "claudeAgent"])(
         : { ...weekly, id: "fable", label: "Weekly · Fable", usedPercent: 12 };
     await using screen = await render(
       <ThreadDetailsUsage
+        environmentId={EnvironmentId.make("environment-local")}
         providerInstanceId={selected.instanceId}
         model={null}
         providers={[selected]}
@@ -98,6 +100,7 @@ it("keeps an unreadable proxy account visible without quota bars", async () => {
   const selected = provider("codex");
   await using screen = await render(
     <ThreadDetailsUsage
+      environmentId={EnvironmentId.make("environment-local")}
       providerInstanceId={selected.instanceId}
       model={null}
       providers={[selected]}
@@ -134,6 +137,7 @@ it("shows a hub failure even when it returns no accounts", async () => {
   const selected = provider("codex");
   await using screen = await render(
     <ThreadDetailsUsage
+      environmentId={EnvironmentId.make("environment-local")}
       providerInstanceId={selected.instanceId}
       model={null}
       providers={[selected]}

@@ -65,13 +65,11 @@ function WorktreeCloneRow() {
       serverScoped
       settingKeys={["worktreeCreateStrategy"]}
       {...searchableSetting("worktree-clone")}
-      description={gt(
-        "On a Mac, build new worktrees as copy-on-write clones of the project checkout, so dependencies and build output come along at almost no disk cost. Git then rewrites only the files that differ. Uses Git’s normal checkout when it can’t.",
-      )}
+      description={gt`On a Mac, build new worktrees as copy-on-write clones of the project checkout, so dependencies and build output come along at almost no disk cost. Git then rewrites only the files that differ. Uses Git’s normal checkout when it can’t.`}
       resetAction={
         settings.worktreeCreateStrategy !== DEFAULT_UNIFIED_SETTINGS.worktreeCreateStrategy ? (
           <SettingResetButton
-            ariaLabel={gt("Reset clone worktrees from the checkout to default")}
+            ariaLabel={gt`Reset clone worktrees from the checkout to default`}
             onClick={() =>
               updateSettings({
                 worktreeCreateStrategy: DEFAULT_UNIFIED_SETTINGS.worktreeCreateStrategy,
@@ -87,7 +85,7 @@ function WorktreeCloneRow() {
           onCheckedChange={(checked) =>
             updateSettings({ worktreeCreateStrategy: checked ? "clone" : "checkout" })
           }
-          aria-label={gt("Clone new worktrees from the project checkout")}
+          aria-label={gt`Clone new worktrees from the project checkout`}
         />
       }
     />

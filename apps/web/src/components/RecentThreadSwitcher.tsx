@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 
 import { resolveShortcutCommand } from "../keybindings";
-import { resolveSidebarThreadStatus } from "./Sidebar.logic";
+import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { cn } from "../lib/utils";
 import { useProjects, useThreadShells } from "../state/entities";
@@ -79,9 +79,9 @@ interface Entry {
 
 /** The sidebar's run status in the switcher's words; a thread at rest shows none. */
 function entryStatus(
-  shell: Parameters<typeof resolveSidebarThreadStatus>[0] & Parameters<typeof effectiveSnoozed>[0],
+  shell: Parameters<typeof resolveThreadListStatus>[0] & Parameters<typeof effectiveSnoozed>[0],
 ): EntryStatus | null {
-  const status = resolveSidebarThreadStatus(shell);
+  const status = resolveThreadListStatus(shell);
   switch (status) {
     case "preparing":
     case "working":
