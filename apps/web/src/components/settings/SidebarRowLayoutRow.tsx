@@ -19,6 +19,7 @@ import {
   PlusIcon,
   ShuffleIcon,
   CpuIcon,
+  SparklesIcon,
   SquareDashedIcon,
   TerminalIcon,
   TypeIcon,
@@ -854,6 +855,7 @@ const ITEM_ICONS: Record<Exclude<SidebarRowItemId, "spacer">, typeof TypeIcon> =
   pullRequest: PullRequestGlyph.pullRequest,
   issues: IssueGlyph.issue,
   agents: CpuIcon,
+  model: SparklesIcon,
   time: ClockIcon,
 };
 

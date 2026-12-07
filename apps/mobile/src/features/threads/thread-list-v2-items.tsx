@@ -2917,6 +2917,9 @@ export function threadRowItemNode(
         <View className="flex-row items-center gap-1">{badge}</View>
       );
     }
+    // Fork: the model logo is desktop-only for now.
+    case "model":
+      return null;
     case "agents":
       return agents ? (
         <View className="flex-row items-center">

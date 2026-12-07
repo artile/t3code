@@ -18,6 +18,11 @@ export const SIDEBAR_ROW_ITEMS = [
     id: "agents",
     label: msg({ context: "the AI provider running a thread, shown as its logo" })`Provider`,
   },
+  // Fork: the logo of the company whose model runs the thread (Claude, GPT, Gemini).
+  {
+    id: "model",
+    label: msg({ context: "the AI model running a thread, shown as its maker's logo" })`Model`,
+  },
   { id: "subagents", label: msg("Running subagents") },
   // A thread's status, such as Working or Done, shows in the time's place.
   {
@@ -75,9 +80,10 @@ type DefaultStoredLayout = Readonly<Record<SidebarRowLine, ReadonlyArray<string>
 
 // Stored as "id" or "id:form". Spacers may repeat; every other item appears once.
 // Fork: two-line card. Line 1: project icon, title, time or status. Line 2 shows only for
-// terminals, subagents, a pull request or issues; the details tooltip keeps the rest.
+// terminals, subagents, a pull request or issues; the details tooltip keeps the rest. The model
+// logo sits right of the project icon.
 const DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
-  top: ["projectIcon", "title", "spacer", "time"],
+  top: ["projectIcon", "model", "title", "spacer", "time"],
   middle: [],
   bottom: ["terminals", "subagents", "spacer", "pullRequest", "issues"],
   hidden: ["projectName", "environment:wide", "branch:wide", "agents"],
@@ -100,7 +106,7 @@ export const MOBILE_DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
   top: ["projectIcon", "title:wrap", "time"],
   middle: [],
   bottom: ["environment:wide", "spacer", "pullRequest", "agents"],
-  hidden: ["projectName", "branch:wide", "terminals", "subagents", "issues"],
+  hidden: ["projectName", "branch:wide", "terminals", "subagents", "issues", "model"],
   keep: ["middle", "bottom"],
 };
 
@@ -117,7 +123,11 @@ export function resolveSidebarRowLayout(
     hidden: [],
     keepLines: [],
   };
-  const place = (line: SidebarRowLine, token: Omit<SidebarRowToken, "key">) => {
+  const place = (
+    line: SidebarRowLine,
+    token: Omit<SidebarRowToken, "key">,
+    after?: SidebarRowItemId,
+  ) => {
     if (token.id === "spacer") {
       if (line !== "hidden") layout[line].push({ ...token, key: `spacer-${spacers++}` });
       return;
@@ -125,10 +135,11 @@ export function resolveSidebarRowLayout(
     if (placed.has(token.id)) return;
     placed.add(token.id);
     // Every row needs its title, so a hidden title goes back to the middle line.
-    layout[token.id === "title" && line === "hidden" ? "middle" : line].push({
-      ...token,
-      key: token.id,
-    });
+    const target = layout[token.id === "title" && line === "hidden" ? "middle" : line];
+    // Fork: an item added later lands right after its default neighbour, not at the line's end.
+    const neighbour =
+      after === undefined ? -1 : target.findIndex((placedToken) => placedToken.id === after);
+    target.splice(neighbour === -1 ? target.length : neighbour + 1, 0, { ...token, key: token.id });
   };
   const hasStored = SIDEBAR_ROW_LINES.some((line) => (stored[line]?.length ?? 0) > 0);
   // Stored under "keep" next to the lines.
@@ -145,9 +156,12 @@ export function resolveSidebarRowLayout(
   }
   // Items a saved layout never mentions, such as ones added later, take their default line.
   for (const line of SIDEBAR_ROW_LINES) {
+    let previous: SidebarRowItemId | undefined;
     for (const value of defaults[line]) {
       const token = parseToken(value);
-      if (token && token.id !== "spacer") place(line, token);
+      if (!token || token.id === "spacer") continue;
+      place(line, token, previous);
+      previous = token.id;
     }
   }
   return layout;
