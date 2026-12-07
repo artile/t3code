@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   insertSidebarRowSpacer,
+  leadingSidebarRowIconCount,
   MOBILE_DEFAULT_STORED_LAYOUT,
   moveSidebarRowToken,
   resolveSidebarRowLayout,
@@ -10,6 +11,7 @@ import {
   SIDEBAR_ROW_ITEMS,
   storedSidebarRowLayout,
   withoutSidebarRowItem,
+  type SidebarRowItemId,
   type SidebarRowLayout,
 } from "./threadRowLayout.ts";
 
@@ -121,5 +123,19 @@ describe("fork: model logo item", () => {
   it("stays hidden on mobile", () => {
     const layout = resolveSidebarRowLayout({}, MOBILE_DEFAULT_STORED_LAYOUT);
     expect(ids(layout.hidden)).toContain("model");
+  });
+});
+
+describe("fork: the pin follows the leading icons", () => {
+  const tokens = (...list: string[]) => list.map((id) => ({ id }) as { id: SidebarRowItemId });
+  it.each([
+    [["projectIcon", "model", "title"], 2],
+    [["projectIcon", "agents", "model", "title"], 3],
+    [["projectIcon", "title", "model"], 1],
+    [["model", "title"], 0],
+    [["title"], 0],
+    [[], 0],
+  ] as const)("%j → %i", (ids, count) => {
+    expect(leadingSidebarRowIconCount(tokens(...ids))).toBe(count);
   });
 });
