@@ -143,6 +143,7 @@ import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { SidebarModelLogo } from "./SidebarModelLogo";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
@@ -1696,6 +1697,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return prBadge;
       case "issues":
         return issueBadge;
+      case "model":
+        return (
+          <SidebarModelLogo
+            modelSlug={thread.modelSelection.model}
+            modelLabel={modelLabel}
+            fallback={
+              <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center">
+                {providerIcon}
+              </span>
+            }
+          />
+        );
       case "agents":
         return (
           <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center gap-1">

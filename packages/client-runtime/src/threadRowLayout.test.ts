@@ -106,3 +106,34 @@ it("takes the newest agent set across servers, and none older than a local edit"
   expect(newestAgentSidebarRowLayout(configs, "2026-11-29")).toBeNull();
   expect(newestAgentSidebarRowLayout([config("")], "")).toBeNull();
 });
+
+describe("fork: model logo item", () => {
+  it("sits right of the project icon by default", () => {
+    expect(ids(resolveSidebarRowLayout({}).top)).toEqual([
+      "projectIcon",
+      "model",
+      "title",
+      "spacer",
+      "time",
+    ]);
+  });
+
+  it("joins a saved layout that predates it next to the project icon", () => {
+    const layout = resolveSidebarRowLayout({
+      top: ["projectIcon", "title", "time"],
+      bottom: ["branch:compact"],
+    });
+    expect(ids(layout.top)).toEqual(["projectIcon", "model", "title", "time"]);
+  });
+
+  it("stays where a saved layout put it", () => {
+    const layout = resolveSidebarRowLayout({ top: ["title", "time"], hidden: ["model"] });
+    expect(ids(layout.hidden)).toContain("model");
+    expect(ids(layout.top)).not.toContain("model");
+  });
+
+  it("stays hidden on mobile", () => {
+    const layout = resolveSidebarRowLayout({}, MOBILE_DEFAULT_STORED_LAYOUT);
+    expect(ids(layout.hidden)).toContain("model");
+  });
+});
