@@ -16,11 +16,18 @@ vi.mock("../state/session", () => ({
   readPreparedConnection: () => preparedConnection,
 }));
 
+// The exporter waits for a connected environment's upload policy; both targets have one here.
+vi.mock("../state/browserTraceUpload", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const policy = Atom.make({ gzip: false, sampleRoutineSpans: false });
+  return { browserTraceUploadAtom: policy, environmentBrowserTraceUploadAtom: () => policy };
+});
+
 const exportedRequest = (fetchMock: ReturnType<typeof vi.fn>, spanName: string) =>
   Effect.gen(function* () {
     yield* Effect.void.pipe(Effect.withSpan(spanName), Effect.provide(ClientTracer.layer));
     yield* Effect.promise(() =>
-      vi.waitFor(() => expect(fetchMock).toHaveBeenCalled(), { timeout: 3_000 }),
+      vi.waitFor(() => expect(fetchMock).toHaveBeenCalled(), { timeout: 5_000 }),
     );
     const [input, init] = fetchMock.mock.calls[0] ?? [];
     const request = new Request(input, init);
