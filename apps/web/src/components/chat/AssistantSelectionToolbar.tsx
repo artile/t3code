@@ -373,10 +373,10 @@ export function AssistantSelectionToolbar({
   };
   const { messageId } = selection.citation;
   // An inline HTML render has no DOM range in this document to read from.
-  const readable =
-    !selection.sourceAnchor.htmlRender && readFromHere?.canRead(messageId) === true;
+  const readable = !selection.sourceAnchor.htmlRender && readFromHere?.canRead(messageId) === true;
   const read = () => {
     const { range } = selection.sourceAnchor;
+    if (!("startContainer" in range)) return;
     readFromHere?.read(messageId, range.startContainer, range.startOffset);
     view.getSelection()?.removeAllRanges();
     dismiss();
