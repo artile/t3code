@@ -12,6 +12,7 @@ import {
   DEFAULT_RESOLVED_KEYBINDINGS,
   compileResolvedKeybindingsConfig,
   extractKeybindingOverrides,
+  withForkKeybindings,
 } from "@t3tools/shared/keybindings";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -180,7 +181,8 @@ describe("createShortcutKeybindingsAtom", () => {
       primaryEnvironmentId: PRIMARY,
       primaryConfig: config([]),
     });
-    expect(emptyOverrides.keybindings()).toEqual(DEFAULT_RESOLVED_KEYBINDINGS);
+    // Fork: the app appends its own default rules after the upstream defaults.
+    expect(emptyOverrides.keybindings()).toEqual(withForkKeybindings(DEFAULT_RESOLVED_KEYBINDINGS));
     expect(emptyOverrides.cmdN()).toBe("chat.new");
 
     const unbindCmdN: KeybindingRule[] = [
