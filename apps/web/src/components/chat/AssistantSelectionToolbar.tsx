@@ -287,6 +287,7 @@ export function AssistantSelectionToolbar({
   const readable = readFromHere?.canRead(messageId) === true;
   const read = () => {
     const { range } = selection.sourceAnchor;
+    if (!("startContainer" in range)) return;
     readFromHere?.read(messageId, range.startContainer, range.startOffset);
     view.getSelection()?.removeAllRanges();
     dismiss();
