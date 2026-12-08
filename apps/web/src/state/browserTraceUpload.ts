@@ -17,7 +17,7 @@ export function holdBrowserTraceUploads() {
 
 const legacyPolicy = { gzip: false, sampleRoutineSpans: false };
 
-function uploadPolicy(get: Atom.Context, id: EnvironmentId | null) {
+function uploadPolicy(get: Atom.AtomContext, id: EnvironmentId | null) {
   if (id === null || get(syncingViews) > 0) return null;
   const connection = AsyncResult.getOrElse(get(environmentCatalog.stateAtom(id)), () => null);
   if (connection?.phase !== "connected") return null;
@@ -37,7 +37,5 @@ export const browserTraceUploadAtom = Atom.make((get) =>
 
 /** Fork: the upload policy of a saved environment, for spans routed there. */
 export const environmentBrowserTraceUploadAtom = Atom.family((id: EnvironmentId) =>
-  Atom.make((get) => uploadPolicy(get, id)).pipe(
-    Atom.withLabel(`web-browser-trace-upload:${id}`),
-  ),
+  Atom.make((get) => uploadPolicy(get, id)).pipe(Atom.withLabel(`web-browser-trace-upload:${id}`)),
 );
