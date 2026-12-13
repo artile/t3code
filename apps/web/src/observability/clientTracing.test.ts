@@ -25,6 +25,20 @@ vi.mock("../state/browserTraceUpload", async () => {
   return { browserTraceUploadAtom: policy, environmentBrowserTraceUploadAtom: () => policy };
 });
 
+// The exporter listens for pagehide and parks unsent bodies in sessionStorage.
+const pageWindow = () => {
+  const stored = new Map<string, string>();
+  return {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    sessionStorage: {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+      removeItem: (key: string) => void stored.delete(key),
+    },
+  };
+};
+
 const exportedRequest = (fetchMock: ReturnType<typeof vi.fn>, spanName: string) =>
   Effect.gen(function* () {
     yield* Effect.void.pipe(Effect.withSpan(spanName), Effect.provide(ClientTracer.layer));
@@ -47,7 +61,10 @@ describe("client tracing", { concurrent: false }, () => {
     vi.stubGlobal("fetch", fetchMock);
     Object.defineProperty(globalThis, "window", {
       configurable: true,
-      value: { location: { href: "http://127.0.0.1:3773/", origin: "http://127.0.0.1:3773" } },
+      value: {
+        ...pageWindow(),
+        location: { href: "http://127.0.0.1:3773/", origin: "http://127.0.0.1:3773" },
+      },
     });
 
     return Effect.gen(function* () {
@@ -64,6 +81,7 @@ describe("client tracing", { concurrent: false }, () => {
     Object.defineProperty(globalThis, "window", {
       configurable: true,
       value: {
+        ...pageWindow(),
         location: { href: "t3code://app/", origin: "t3code://app" },
         desktopBridge: { getLocalEnvironmentEnabled: () => false },
       },
