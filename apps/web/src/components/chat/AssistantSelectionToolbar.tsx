@@ -279,7 +279,8 @@ export function AssistantSelectionToolbar({
         return;
       }
       if (params.focus === true) {
-        if (view.document.activeElement === frame) toolbarRef.current?.focus({ preventScroll: true });
+        if (view.document.activeElement === frame)
+          toolbarRef.current?.focus({ preventScroll: true });
         return;
       }
       if ("target" in params) return;
