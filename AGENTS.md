@@ -155,3 +155,7 @@ Read the matching doc before changing code in that area; code review enforces th
 - No continuously repainting animations; they peg the GPU on high-refresh displays.
 - Security matters, but do not over-index on dev-mode or maintainer-only features. Read [SECURITY.md](SECURITY.md) before auditing or triaging reports.
 - If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.
+
+## Fork: desktop build version
+
+This checkout is the artile fork (`omp-nightly`). Its desktop build keeps the version of the upstream nightly tag it sits on, for example `0.1.17-nightly.20261213.6145`. Never pass your own `--build-version`, never raise the nightly number, and never call `pnpm dist:desktop:artifact` for the fork app. SSH routes start t3 of the desktop's version on the remote host and download it from the `pingdotgg/t3code` releases; a version upstream never published fails there with a 404. Build with `pnpm fork:build` (on macOS it writes `release-fork/mac-arm64` through `scripts/fork-desktop-build.ts`) and install with `scripts/omp-fork-app.sh install|update`. Both refuse a version that is not a published upstream nightly with the SSH archives. The fork's own identity lives in the commit hash and the Tao Code name, not in the version.
