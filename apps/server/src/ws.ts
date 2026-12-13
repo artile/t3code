@@ -140,6 +140,7 @@ import {
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as CosmosConsole from "./cosmos/CosmosConsole.ts";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -2409,6 +2410,7 @@ export const layerServerConfigWsRpc = (options: {
           currentSettings,
           settingsClient,
         );
+        const cosmosConsole = yield* CosmosConsole.readCosmosConsole();
         const discovery = yield* resolveOpenDiscoveryForConfig({
           editors: loadOptions.deferOpenDiscovery
             ? Effect.succeed([])
@@ -2505,6 +2507,10 @@ export const layerServerConfigWsRpc = (options: {
             onSome: (root) => ({ scratchWorkspaceRoot: root }),
           }),
           newProjectsRoot: managedFolders.namedProjectsRoot,
+          ...Option.match(cosmosConsole, {
+            onNone: () => ({}),
+            onSome: (console) => ({ cosmosConsole: console }),
+          }),
           ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
           serverTime: DateTime.formatIso(yield* DateTime.now),
         };
