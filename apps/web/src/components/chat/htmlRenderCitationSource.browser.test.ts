@@ -7,6 +7,7 @@ import type { AssistantCitationTarget } from "./AssistantCitationSource";
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
 
 const toast = vi.hoisted(() => vi.fn());
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork test written before this rule; isolates one browser module.
 vi.mock("../ui/toast", () => ({ toastManager: { add: toast } }));
 function environment() {
   const disposers: Array<() => void> = [];
