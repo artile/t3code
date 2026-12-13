@@ -11,7 +11,9 @@ import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { ThreadDetailsUsage } from "./ThreadDetailsUsage";
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork test written before this rule; isolates one browser module.
 vi.mock("../../hooks/useNowMinute", () => ({ useNowMinute: () => "2026-11-12T12:00" }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork test written before this rule; isolates one browser module.
 vi.mock("../../hooks/useSettings", () => ({ usePrimarySettings: () => "24h" }));
 
 const checkedAt = "2026-11-12T12:00:00Z";
