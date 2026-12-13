@@ -30,6 +30,9 @@ SIGN_IDENTITY="${SIGN_IDENTITY:-${APPLE_DEV_IDENTITY:-Tinycast Self-Signed}}"
 SERVER_LABEL="com.artile.t3code-server"
 SERVER_PLIST="$HOME/Library/LaunchAgents/$SERVER_LABEL.plist"
 DESKTOP_SETTINGS="$HOME/.t3/userdata/desktop-settings.json"
+# launchd jobs lack the shell's version manager, so a node shim may not run; fall back to Homebrew.
+NODE=$(command -v node 2>/dev/null || true)
+{ [ -n "$NODE" ] && "$NODE" --version >/dev/null 2>&1; } || NODE=/opt/homebrew/bin/node
 
 port_busy() { lsof -iTCP:3773 -sTCP:LISTEN -P >/dev/null 2>&1; }
 wait_free() { i=0; while port_busy && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done; }
@@ -106,7 +109,7 @@ install)
   [ -d "$SRC" ] || { echo "No build at $SRC" >&2; exit 1; }
   # SSH routes download t3 of the app's version from upstream releases; refuse any other version.
   BUILD_VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$SRC/Contents/Info.plist")
-  node "$ROOT/scripts/fork-desktop-version.ts" check "$BUILD_VERSION" >/dev/null || exit 1
+  "$NODE" "$ROOT/scripts/fork-desktop-version.ts" check "$BUILD_VERSION" >/dev/null || exit 1
   pgrep -f "$DEST/Contents/MacOS" >/dev/null && { echo "Quit the fork app first." >&2; exit 1; }
   rm -rf "$DEST"
   ditto "$SRC" "$DEST"
@@ -158,7 +161,7 @@ update)
   [ -d "$SRC" ] || { echo "No build at $SRC" >&2; exit 1; }
   # Check before quitting the app, so a refused build leaves the running app alone.
   BUILD_VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$SRC/Contents/Info.plist")
-  node "$ROOT/scripts/fork-desktop-version.ts" check "$BUILD_VERSION" >/dev/null || exit 1
+  "$NODE" "$ROOT/scripts/fork-desktop-version.ts" check "$BUILD_VERSION" >/dev/null || exit 1
   quit_apps
   # The official app shares the fork's user data and single-instance lock; it must not run.
   osascript -e "tell application id \"com.t3tools.t3code\" to quit" >/dev/null 2>&1 || true
