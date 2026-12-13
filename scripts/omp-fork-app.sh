@@ -104,6 +104,9 @@ backup_settings() {
 case "${1:-}" in
 install)
   [ -d "$SRC" ] || { echo "No build at $SRC" >&2; exit 1; }
+  # SSH routes download t3 of the app's version from upstream releases; refuse any other version.
+  BUILD_VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$SRC/Contents/Info.plist")
+  node "$ROOT/scripts/fork-desktop-version.ts" check "$BUILD_VERSION" >/dev/null || exit 1
   pgrep -f "$DEST/Contents/MacOS" >/dev/null && { echo "Quit the fork app first." >&2; exit 1; }
   rm -rf "$DEST"
   ditto "$SRC" "$DEST"
@@ -153,6 +156,9 @@ server)
   ;;
 update)
   [ -d "$SRC" ] || { echo "No build at $SRC" >&2; exit 1; }
+  # Check before quitting the app, so a refused build leaves the running app alone.
+  BUILD_VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$SRC/Contents/Info.plist")
+  node "$ROOT/scripts/fork-desktop-version.ts" check "$BUILD_VERSION" >/dev/null || exit 1
   quit_apps
   # The official app shares the fork's user data and single-instance lock; it must not run.
   osascript -e "tell application id \"com.t3tools.t3code\" to quit" >/dev/null 2>&1 || true
