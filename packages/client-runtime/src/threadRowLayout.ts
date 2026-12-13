@@ -185,16 +185,25 @@ export function storedSidebarRowLayout(
 
 const ROW_LEADING_ICON_IDS: ReadonlySet<SidebarRowItemId> = new Set(["model", "agents"]);
 
+const isLeadingIcon = (token: {
+  readonly id: SidebarRowItemId;
+  readonly form?: SidebarRowItemForm | null;
+}) =>
+  ROW_LEADING_ICON_IDS.has(token.id) || (token.id === "environment" && token.form === "compact");
+
 /**
- * Fork: how many top-line tokens sit before the pin. A leading project icon and the model or
- * provider logos right after it stay together, so the pin lands right of the logos.
+ * Fork: how many top-line tokens sit before the pin. A leading project icon and the model,
+ * provider or server icons right after it stay together, so the pin lands right of the icons.
  */
 export function leadingSidebarRowIconCount(
-  tokens: ReadonlyArray<{ readonly id: SidebarRowItemId }>,
+  tokens: ReadonlyArray<{
+    readonly id: SidebarRowItemId;
+    readonly form?: SidebarRowItemForm | null;
+  }>,
 ) {
   if (tokens[0]?.id !== "projectIcon") return 0;
   let count = 1;
-  while (tokens[count] !== undefined && ROW_LEADING_ICON_IDS.has(tokens[count]!.id)) count++;
+  while (tokens[count] !== undefined && isLeadingIcon(tokens[count]!)) count++;
   return count;
 }
 

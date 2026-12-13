@@ -114,6 +114,7 @@ describe("fork: model logo item", () => {
     expect(ids(resolveSidebarRowLayout({}).top)).toEqual([
       "projectIcon",
       "model",
+      "environment",
       "title",
       "spacer",
       "time",
@@ -125,7 +126,7 @@ describe("fork: model logo item", () => {
       top: ["projectIcon", "title", "time"],
       bottom: ["branch:compact"],
     });
-    expect(ids(layout.top)).toEqual(["projectIcon", "model", "title", "time"]);
+    expect(ids(layout.top)).toEqual(["projectIcon", "model", "environment", "title", "time"]);
   });
 
   it("stays where a saved layout put it", () => {
@@ -140,8 +141,31 @@ describe("fork: model logo item", () => {
   });
 });
 
+describe("fork: server icon item", () => {
+  it("sits right of the model logo by default, as an icon", () => {
+    const environment = resolveSidebarRowLayout({}).top[2];
+    expect(environment?.id).toBe("environment");
+    expect(environment?.form).toBe("compact");
+  });
+
+  it("stays hidden on mobile", () => {
+    const layout = resolveSidebarRowLayout({}, MOBILE_DEFAULT_STORED_LAYOUT);
+    expect(ids(layout.top)).not.toContain("environment");
+  });
+});
+
 describe("fork: the pin follows the leading icons", () => {
   const tokens = (...list: string[]) => list.map((id) => ({ id }) as { id: SidebarRowItemId });
+  it("counts the server icon only in its icon form", () => {
+    const top = (form: "compact" | "wide") => [
+      { id: "projectIcon" as const },
+      { id: "model" as const },
+      { id: "environment" as const, form },
+      { id: "title" as const },
+    ];
+    expect(leadingSidebarRowIconCount(top("compact"))).toBe(3);
+    expect(leadingSidebarRowIconCount(top("wide"))).toBe(2);
+  });
   it.each([
     [["projectIcon", "model", "title"], 2],
     [["projectIcon", "agents", "model", "title"], 3],
