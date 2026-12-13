@@ -4126,6 +4126,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               className={cn(
                                 workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
                               )}
+                              // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
                               label="CosmOS"
                               count={cosmosThreads.length}
                               toggle={{
