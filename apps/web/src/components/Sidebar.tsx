@@ -15,6 +15,7 @@ import {
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
+import { cosmosProjectKeysAtom } from "../cosmos/cosmosConsole";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
@@ -234,6 +235,7 @@ import {
   useThreadJumpHintsVisible,
   type SidebarListItem,
   type SidebarSection,
+  splitCosmosThreads,
 } from "./Sidebar.logic";
 import {
   createSidebarCollisionDetection,
@@ -421,6 +423,7 @@ const REVEAL_ROW_CLASS_NAME =
   "flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground aria-disabled:cursor-default";
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
+const COSMOS_SHELF_EXPANDED_KEY = "t3code:sidebar:cosmos-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
 
 const inboxReturns = createInboxReturnTracker();
@@ -585,6 +588,13 @@ function useSidebarThreads(input: {
     false,
     Schema.Boolean,
   );
+  // Fork: the CosmOS category starts collapsed.
+  const [cosmosShelfExpanded, setCosmosShelfExpanded] = useLocalStorage(
+    COSMOS_SHELF_EXPANDED_KEY,
+    false,
+    Schema.Boolean,
+  );
+  const cosmosProjectKeys = useAtomValue(cosmosProjectKeysAtom);
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
@@ -601,17 +611,23 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
-  const partition = partitionSidebarThreads({
-    threads,
-    scopedProjectKeys,
-    delegatedUnderParent,
-    serverConfigs,
-    connectedEnvironmentIds,
-    optimisticDrop,
-    workingShelfEnabled,
-    sortActiveBySend: folderGroups !== null,
-    clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
-  });
+  const { partition, cosmosThreads } = splitCosmosThreads(
+    partitionSidebarThreads({
+      threads,
+      scopedProjectKeys,
+      delegatedUnderParent,
+      serverConfigs,
+      connectedEnvironmentIds,
+      optimisticDrop,
+      workingShelfEnabled,
+      sortActiveBySend: folderGroups !== null,
+      clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
+    }),
+    cosmosProjectKeys,
+  );
+  const visibleCosmosThreads = cosmosShelfExpanded
+    ? cosmosThreads
+    : routeThreadOnly(cosmosThreads, shelfRouteThreadKey);
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
@@ -682,6 +698,7 @@ function useSidebarThreads(input: {
       : projectFolders.flatMap((folder) => folder.threads)),
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
+    ...visibleCosmosThreads,
     ...renderedSettledThreads,
   ];
   const sectionByThreadKey = new Map<string, SidebarSection>();
@@ -690,6 +707,7 @@ function useSidebarThreads(input: {
     [activeThreads, "active"],
     [workingThreads, "working"],
     [snoozedThreads, "snoozed"],
+    [cosmosThreads, "cosmos"],
     [settledThreads, "settled"],
   ] as const) {
     for (const thread of list) sectionByThreadKey.set(threadShellKey(thread), section);
@@ -699,15 +717,20 @@ function useSidebarThreads(input: {
     workingShelfEnabled,
     threads,
     searchableThreads:
-      optimisticDrop === null
+      optimisticDrop === null && cosmosThreads.length === 0
         ? partition.searchableThreads
         : [
             ...pinnedThreads,
             ...activeThreads,
             ...workingThreads,
             ...snoozedThreads,
+            ...cosmosThreads,
             ...settledThreads,
           ],
+    cosmosThreads,
+    visibleCosmosThreads,
+    cosmosShelfExpanded,
+    toggleCosmosShelf: () => setCosmosShelfExpanded((value) => !value),
     settledVisibleCount,
     settledCount,
     olderSettledShelf,
@@ -1497,6 +1520,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     toggleSettledShelf,
     snoozedShelfExpanded,
     toggleSnoozedShelf,
+    cosmosThreads,
+    visibleCosmosThreads,
+    cosmosShelfExpanded,
+    toggleCosmosShelf,
     workingShelfExpanded,
     toggleWorkingShelf,
     projectFolders,
@@ -1540,6 +1567,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ["active", projectFolders === null ? activeThreads : []],
         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
+        ["cosmos", cosmosShelfExpanded ? visibleCosmosThreads : []],
         ["settled", settledShelfExpanded ? renderedSettledThreads : []],
       ],
       routeKey: routeRowThreadKey,
@@ -2578,6 +2606,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       items.push({ kind: "marker", marker: "snoozed-header" });
       items.push(...rowsOf(visibleSnoozedThreads, "snoozed"));
     }
+    if (cosmosThreads.length > 0) {
+      items.push({ kind: "marker", marker: "cosmos-header" });
+      items.push(...rowsOf(visibleCosmosThreads, "cosmos"));
+    }
     items.push({ kind: "marker", marker: "settled-header" });
     const settledRows = rowsOf(renderedSettledThreads, "settled");
     items.push({ kind: "marker", marker: "settled-placeholder" });
@@ -2634,6 +2666,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const shelfLayoutKey = [
     workingShelfExpanded,
     snoozedShelfExpanded,
+    cosmosShelfExpanded,
     settledShelfExpanded,
     showEmptyState,
   ].join(":");
@@ -4427,13 +4460,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             />,
                           );
                           break;
+                        case "cosmos-header":
+                          items.push(
+                            <SidebarSectionHeader
+                              key="cosmos-shelf-header"
+                              marker="cosmos-header"
+                              className={cn(
+                                workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
+                              )}
+                              label="CosmOS"
+                              count={cosmosThreads.length}
+                              toggle={{
+                                expanded: cosmosShelfExpanded,
+                                onToggle: toggleCosmosShelf,
+                              }}
+                            />,
+                          );
+                          break;
                         case "settled-header":
                           items.push(
                             <SidebarSectionHeader
                               key="settled-shelf-header"
                               marker="settled-header"
                               className={cn(
-                                workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
+                                workingThreads.length +
+                                  snoozedThreads.length +
+                                  cosmosThreads.length ===
+                                  0 && "mt-auto",
                               )}
                               label={gt({ context: "sidebar section" })`Settled`}
                               count={settledCount}
