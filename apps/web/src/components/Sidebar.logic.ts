@@ -212,7 +212,9 @@ export const animateSidebarLayoutChanges: AnimateLayoutChanges = (args) =>
 
 // Snoozed rows cannot accept drops without a wake time. Working rows only drag out as chat context.
 
-export type SidebarSection = ThreadListSection;
+// Fork: "cosmos" lists threads whose project a CosmOS Organization/Project claims. Like Snoozed,
+// it takes no drops: a CosmOS thread is only a view of a CosmOS Thread.
+export type SidebarSection = ThreadListSection | "cosmos";
 
 const SIDEBAR_MARKER_PREFIX = "sidebar-marker-";
 
@@ -223,6 +225,7 @@ export type SidebarListMarker =
   | "pinned-divider"
   | "working-header"
   | "snoozed-header"
+  | "cosmos-header"
   | "settled-header";
 
 export function sidebarMarkerId(marker: SidebarListMarker): string {
@@ -261,6 +264,7 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
     if (item.marker === "pinned-divider") section = "active";
     else if (item.marker === "working-header") section = "working";
     else if (item.marker === "snoozed-header") section = "snoozed";
+    else if (item.marker === "cosmos-header") section = "cosmos";
     else if (item.marker === "settled-header") section = "settled";
   }
   return section;
@@ -334,7 +338,7 @@ export function resolveSidebarDropTarget(
   }
   const moved = [...rest.slice(0, at), ...block, ...rest.slice(at)];
   const section = sectionAtSidebarSlot(moved, at);
-  if (section === "working" || section === "snoozed") return null;
+  if (section === "working" || section === "snoozed" || section === "cosmos") return null;
   if (active.kind === "group" && (section !== active.section || section === "settled")) return null;
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
@@ -348,6 +352,7 @@ export function resolveSidebarDropTarget(
       else if (
         item.marker === "working-header" ||
         item.marker === "snoozed-header" ||
+        item.marker === "cosmos-header" ||
         item.marker === "settled-header"
       )
         break;
@@ -473,7 +478,8 @@ export function resolveSidebarDropVerb(
   from: SidebarSection,
   to: SidebarSection | null,
 ): SidebarDropVerb | null {
-  if (to === null || to === from || to === "working" || to === "snoozed") return null;
+  if (to === null || to === from || to === "working" || to === "snoozed" || to === "cosmos")
+    return null;
   if (to === "pinned") return "pin";
   if (to === "settled") return "settle";
   if (from === "pinned") return "unpin";
@@ -604,7 +610,8 @@ export function planSidebarThreadDrop(input: {
   } = input;
   // An unpinned member of a pinned group has a section other than its row's. Without this, a
   // drop back on its own place would pin it.
-  if (activeSection === "working" || target.stays) return { kind: "none" };
+  if (activeSection === "working" || activeSection === "cosmos" || target.stays)
+    return { kind: "none" };
   if (input.supportsSettlement === false && (target.section === "settled" || activeSettled)) {
     return { kind: "none" };
   }
@@ -1614,4 +1621,53 @@ export function threadGroupDestinations(input: {
     environmentLabel:
       machines.size > 1 ? input.environmentLabel(destination.projectRef.environmentId) : null,
   }));
+}
+
+type CosmosSplitThread = { readonly environmentId: string; readonly projectId: string };
+interface CosmosSplitSections<T> {
+  readonly pinnedThreads: readonly T[];
+  readonly activeThreads: readonly T[];
+  readonly workingThreads: readonly T[];
+  readonly snoozedThreads: readonly T[];
+  readonly settledThreads: readonly T[];
+}
+const EMPTY_COSMOS_THREADS: readonly never[] = [];
+
+/**
+ * Fork: moves threads of CosmOS-bound projects out of every section into the CosmOS category.
+ * Without bound projects the partition passes through unchanged, so nothing re-renders.
+ */
+export function splitCosmosThreads<T extends CosmosSplitThread, P extends CosmosSplitSections<T>>(
+  partition: P & CosmosSplitSections<T>,
+  cosmosProjectKeys: ReadonlySet<string>,
+): { partition: P; cosmosThreads: readonly T[] } {
+  if (cosmosProjectKeys.size === 0) return { partition, cosmosThreads: EMPTY_COSMOS_THREADS };
+  const isCosmos = (thread: T) =>
+    cosmosProjectKeys.has(`${thread.environmentId}:${thread.projectId}`);
+  const cosmosThreads: T[] = [];
+  const take = (list: readonly T[]) => {
+    if (!list.some(isCosmos)) return list;
+    return list.filter((thread) => {
+      if (!isCosmos(thread)) return true;
+      cosmosThreads.push(thread);
+      return false;
+    });
+  };
+  // Working first, then by section, so live Runs lead the category.
+  const workingThreads = take(partition.workingThreads);
+  const pinnedThreads = take(partition.pinnedThreads);
+  const activeThreads = take(partition.activeThreads);
+  const snoozedThreads = take(partition.snoozedThreads);
+  const settledThreads = take(partition.settledThreads);
+  return {
+    partition: {
+      ...partition,
+      pinnedThreads,
+      activeThreads,
+      workingThreads,
+      snoozedThreads,
+      settledThreads,
+    },
+    cosmosThreads: cosmosThreads.length === 0 ? EMPTY_COSMOS_THREADS : cosmosThreads,
+  };
 }
