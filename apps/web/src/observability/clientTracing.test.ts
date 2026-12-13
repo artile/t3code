@@ -12,11 +12,13 @@ const preparedConnection = vi.hoisted(() => ({
   httpAuthorization: { _tag: "Bearer" as const, token: "saved-token" },
 }));
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork test written before this rule; isolates one browser module.
 vi.mock("../state/session", () => ({
   readPreparedConnection: () => preparedConnection,
 }));
 
 // The exporter waits for a connected environment's upload policy; both targets have one here.
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork test written before this rule; isolates one browser module.
 vi.mock("../state/browserTraceUpload", async () => {
   const { Atom } = await import("effect/reactivity");
   const policy = Atom.make({ gzip: false, sampleRoutineSpans: false });

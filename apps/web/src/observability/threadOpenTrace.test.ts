@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createHtmlRenderTrace } from "~/components/chat/htmlRenderDiagnostics";
 import { noteThreadOpenTimelineCommit, startThreadOpenTracing } from "./threadOpenTrace";
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork test written before this rule; isolates one browser module.
 vi.mock("./clientTracing", () => ({
   routeClientTracingTo: () => Promise.resolve(),
 }));
