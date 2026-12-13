@@ -46,14 +46,13 @@ export type DefaultStoredSidebarRowLayout = Readonly<
 };
 
 // Stored as "id" or "id:form". Spacers may repeat; every other item appears once.
-// Fork: two-line card. Line 1: project icon, title, time or status. Line 2 shows only for
-// terminals, subagents or issues; the details tooltip keeps the rest. The model logo sits right
-// of the project icon. The pull request badge is hidden; Settings can bring it back.
+// Fork: line 1 holds project icon, model logo, server icon, title, time; line 2 shows only for
+// terminals, subagents or issues. The pull request badge is hidden; Settings can bring it back.
 export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout = {
-  top: ["projectIcon", "model", "title", "spacer", "time"],
+  top: ["projectIcon", "model", "environment:compact", "title", "spacer", "time"],
   middle: [],
   bottom: ["terminals", "subagents", "spacer", "issues"],
-  hidden: ["projectName", "environment:wide", "branch:wide", "agents", "pullRequest"],
+  hidden: ["projectName", "branch:wide", "agents", "pullRequest"],
 };
 
 // Every client receives the layout in server settings, so it stays small.
