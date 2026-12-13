@@ -56,6 +56,7 @@ import {
 import { useUiStateStore } from "../uiStateStore";
 import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { cosmosProjectKeysAtom, isCosmosThread } from "../cosmos/cosmosConsole";
 
 interface NotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
@@ -187,6 +188,8 @@ export function startThreadNotifications(
     const { thread, status } = state;
     if (
       !inProjectScope(environmentId, thread) ||
+      // Fork: the CosmOS category is silent; HQ owns its attention (Decision cards).
+      isCosmosThread(registry.get(cosmosProjectKeysAtom), thread) ||
       registry
         .get(environmentThreadShells.hiddenThreadKeysAtom)
         .has(threadKey({ environmentId, threadId: thread.id }))
@@ -394,13 +397,15 @@ export function startThreadNotifications(
     entry.previous = next;
     entry.gate.retain(new Set(next.keys()));
     const now = Date.now();
+    const cosmosKeys = registry.get(cosmosProjectKeysAtom);
     for (const [prior, state] of changed) {
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
         quiet:
           state.raw.latestRunStopRequested === true ||
           state.raw.latestRunQuiet === true ||
-          !inProjectScope(environmentId, state.thread),
+          !inProjectScope(environmentId, state.thread) ||
+          isCosmosThread(cosmosKeys, state.thread),
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }
