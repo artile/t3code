@@ -30,7 +30,9 @@ SIGN_IDENTITY="${SIGN_IDENTITY:-${APPLE_DEV_IDENTITY:-Tinycast Self-Signed}}"
 SERVER_LABEL="com.artile.t3code-server"
 SERVER_PLIST="$HOME/Library/LaunchAgents/$SERVER_LABEL.plist"
 DESKTOP_SETTINGS="$HOME/.t3/userdata/desktop-settings.json"
-# launchd jobs lack the shell's version manager, so a node shim may not run; fall back to Homebrew.
+# launchd jobs start with a bare PATH: add Homebrew for gh, and fall back to its node when the
+# version manager's shim cannot run.
+PATH="/opt/homebrew/bin:$PATH"
 NODE=$(command -v node 2>/dev/null || true)
 { [ -n "$NODE" ] && "$NODE" --version >/dev/null 2>&1; } || NODE=/opt/homebrew/bin/node
 
