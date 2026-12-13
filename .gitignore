@@ -51,3 +51,7 @@ node_modules/
 .pnpm-store/
 
 /packages/ssh/.ssh-launcher-test-*/
+
+# Fork desktop builds (scripts/fork-desktop-build.ts)
+release-fork/
+release-fork.prev/
