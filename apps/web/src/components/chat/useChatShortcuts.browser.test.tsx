@@ -352,7 +352,7 @@ it("stops its own thread from a thread pop-out window", async () => {
   await userEvent.keyboard("{Escape}");
   expect(popoutStops).toEqual(["main"]);
   composer.focus();
-  await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{Escape}{Escape}");
   expect(popoutStops).toEqual(["main", "main"]);
   expect(mainStops).toEqual([]);
 });
@@ -456,6 +456,7 @@ it("runs thread.copyReference for the side chat when focus is inside the side ch
   expect(copied).toEqual(["side", "main"]);
 });
 
+// Fork: a bare-Escape stop needs a second press (see "stops the turn only on a second Escape").
 it("runs bare Escape stop only after inner Escape dismissals decline it", async () => {
   const stops: string[] = [];
   const findCloses: string[] = [];
@@ -505,11 +506,11 @@ it("runs bare Escape stop only after inner Escape dismissals decline it", async 
       <textarea aria-label="Composer" />
     </>,
   );
-  await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{Escape}{Escape}");
   expect(stops).toEqual(["main"]);
   const composer = screen.getByLabelText("Composer");
   await userEvent.click(composer);
-  await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{Escape}{Escape}");
   expect(stops).toEqual(["main", "main"]);
   await composer.fill("draft");
   await userEvent.keyboard("{Escape}");
@@ -525,7 +526,7 @@ it("ignores threadFindActive on a disabled shortcut host when checking bare Esca
     </>,
     options,
   );
-  await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{Escape}{Escape}");
   expect(stops).toEqual(["main"]);
 });
 
@@ -574,7 +575,7 @@ it("consumes bare Escape when dismissing a live citation before stopping the run
   await userEvent.keyboard("{Escape}");
   await expect.element(highlight).not.toBeInTheDocument();
   expect(stops).toEqual([]);
-  await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{Escape}{Escape}");
   expect(stops).toEqual(["main"]);
 });
 
