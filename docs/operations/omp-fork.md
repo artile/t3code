@@ -41,6 +41,17 @@ HTML citations use the existing Cite toolbar in the web and desktop clients.
 The original Android client remains compatible, but it does not gain this web
 selection toolbar. Selecting assistant or HTML text opens its citation comment field directly.
 
+## Desktop app version
+
+On macOS, `pnpm fork:build` also builds `release-fork/mac-arm64` with the version
+of the upstream nightly tag the fork sits on (`scripts/fork-desktop-version.ts`).
+The build stops when `pingdotgg/t3code` has no such release or the release lacks
+the `SHA256SUMS`, `linux-x64`, `linux-arm64` and `darwin-arm64` archives.
+`scripts/omp-fork-app.sh install` and `update` check the same rule before they
+touch the installed app. SSH routes start t3 of the desktop's version on the
+remote host and download it from the upstream releases, so a fork-only version
+fails there with a 404. `T3CODE_FORK_SKIP_DESKTOP=1` skips the desktop step.
+
 ## Update from upstream
 
 Keep `main` as the upstream reference and development on `omp-nightly`.
