@@ -79,14 +79,13 @@ type DefaultStoredLayout = Readonly<Record<SidebarRowLine, ReadonlyArray<string>
 };
 
 // Stored as "id" or "id:form". Spacers may repeat; every other item appears once.
-// Fork: two-line card. Line 1: project icon, title, time or status. Line 2 shows only for
-// terminals, subagents or issues; the details tooltip keeps the rest. The model logo sits right
-// of the project icon. The pull request badge is hidden; Settings can bring it back.
+// Fork: line 1 holds project icon, model logo, server icon, title, time; line 2 shows only for
+// terminals, subagents or issues. The pull request badge is hidden; Settings can bring it back.
 const DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
-  top: ["projectIcon", "model", "title", "spacer", "time"],
+  top: ["projectIcon", "model", "environment:compact", "title", "spacer", "time"],
   middle: [],
   bottom: ["terminals", "subagents", "spacer", "issues"],
-  hidden: ["projectName", "environment:wide", "branch:wide", "agents", "pullRequest"],
+  hidden: ["projectName", "branch:wide", "agents", "pullRequest"],
 };
 
 const ITEM_IDS = new Set<string>(SIDEBAR_ROW_ITEMS.map((item) => item.id));
@@ -204,16 +203,25 @@ export function storedSidebarRowLayout(
 
 const ROW_LEADING_ICON_IDS: ReadonlySet<SidebarRowItemId> = new Set(["model", "agents"]);
 
+const isLeadingIcon = (token: {
+  readonly id: SidebarRowItemId;
+  readonly form?: SidebarRowItemForm | null;
+}) =>
+  ROW_LEADING_ICON_IDS.has(token.id) || (token.id === "environment" && token.form === "compact");
+
 /**
- * Fork: how many top-line tokens sit before the pin. A leading project icon and the model or
- * provider logos right after it stay together, so the pin lands right of the logos.
+ * Fork: how many top-line tokens sit before the pin. A leading project icon and the model,
+ * provider or server icons right after it stay together, so the pin lands right of the icons.
  */
 export function leadingSidebarRowIconCount(
-  tokens: ReadonlyArray<{ readonly id: SidebarRowItemId }>,
+  tokens: ReadonlyArray<{
+    readonly id: SidebarRowItemId;
+    readonly form?: SidebarRowItemForm | null;
+  }>,
 ) {
   if (tokens[0]?.id !== "projectIcon") return 0;
   let count = 1;
-  while (tokens[count] !== undefined && ROW_LEADING_ICON_IDS.has(tokens[count]!.id)) count++;
+  while (tokens[count] !== undefined && isLeadingIcon(tokens[count]!)) count++;
   return count;
 }
 
