@@ -3,28 +3,66 @@ import * as Option from "effect/Option";
 
 import { parseCosmosConsole } from "./CosmosConsole.ts";
 
-describe("parseCosmosConsole", () => {
-  it("maps the TOML file to the console config", () => {
-    const config = parseCosmosConsole(`
-[hq]
-url = "https://hq.example.com/"
+const FILE = `
+hq_url = "https://hq.example.com/"
+category = "CosmOS"
+auto_compact = "off"
 
-[[binding]]
-organization = "warmdevs"
-project = "cosmos"
-t3_project = "/Users/tao/Projects/cosmos"
-`);
-    expect(Option.getOrNull(config)).toEqual({
+[run]
+mcp_servers = ["cosmos"]
+
+[box.macmax]
+t3_server = "t3-code-server"
+
+[organization.cosmos]
+t3 = true
+box = "macmax"
+t3_project = "/runs/cosmos"
+
+[organization.citata]
+t3 = false
+box = "macmax"
+t3_project = "/runs/citata"
+
+[project.fridman]
+organization = "citata"
+t3 = true
+t3_project = "/runs/citata/fridman"
+
+[project.todoer]
+organization = "cosmos"
+
+[project.stable]
+organization = "cosmos"
+t3 = false
+
+[operator.tao]
+actor = "founder-tao"
+`;
+
+describe("parseCosmosConsole", () => {
+  it("compiles the console file into bindings, lists and operators", () => {
+    const console = Option.getOrThrow(parseCosmosConsole(FILE));
+    expect(console.config).toEqual({
       hqUrl: "https://hq.example.com",
-      decisionsUrl: "https://hq.example.com/decisions",
+      decisionsUrl: "https://hq.example.com/?tab=decisions",
+      category: "CosmOS",
+      autoCompact: "off",
       bindings: [
-        { organization: "warmdevs", project: "cosmos", t3Project: "/Users/tao/Projects/cosmos" },
+        { organization: "citata", project: "fridman", t3Project: "/runs/citata/fridman" },
+        { organization: "cosmos", t3Project: "/runs/cosmos" },
+      ],
+      organizations: [{ id: "cosmos" }, { id: "citata" }],
+      projects: [
+        { slug: "fridman", organization: "citata" },
+        { slug: "todoer", organization: "cosmos" },
       ],
     });
+    expect([...console.operators]).toEqual([["tao", "founder-tao"]]);
   });
 
-  it("gives nothing for a file without an HQ url", () => {
-    expect(Option.isNone(parseCosmosConsole(`[[binding]]\norganization = "a"`))).toBe(true);
+  it("gives nothing for a file without an HQ url or with bad TOML", () => {
+    expect(Option.isNone(parseCosmosConsole(`[organization.a]\nt3 = true`))).toBe(true);
     expect(Option.isNone(parseCosmosConsole("not = [toml"))).toBe(true);
   });
 });
