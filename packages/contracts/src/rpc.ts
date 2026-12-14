@@ -430,6 +430,11 @@ import {
   ServerUpsertKeybindingResult,
 } from "./server.ts";
 import {
+  CosmosOperatorInput,
+  CosmosOperatorInputResult,
+  CosmosViewSettings,
+} from "./cosmosConsole.ts";
+import {
   HostResourcesSnapshot,
   ResourceTelemetryHistory,
   ResourceTelemetryHistoryInput,
@@ -648,6 +653,8 @@ export const WS_METHODS = {
   serverCommitDesktopUpdate: "server.commitDesktopUpdate",
   serverUpsertKeybinding: "server.upsertKeybinding",
   serverRemoveKeybinding: "server.removeKeybinding",
+  cosmosSetView: "cosmos.setView",
+  cosmosOperatorInput: "cosmos.operatorInput",
   serverRunStorageCleanup: "server.runStorageCleanup",
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
@@ -818,6 +825,19 @@ const WsServerRemoveKeybindingRpc = Rpc.make(WS_METHODS.serverRemoveKeybinding, 
   payload: ServerRemoveKeybindingInput,
   success: ServerRemoveKeybindingResult,
   error: Schema.Union([KeybindingsConfigError, EnvironmentAuthorizationError]),
+});
+
+// Fork: the CosmOS category view, kept per T3 user, and operator input to Boxer (COSM-562).
+const WsCosmosSetViewRpc = Rpc.make(WS_METHODS.cosmosSetView, {
+  payload: CosmosViewSettings,
+  success: CosmosViewSettings,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsCosmosOperatorInputRpc = Rpc.make(WS_METHODS.cosmosOperatorInput, {
+  payload: CosmosOperatorInput,
+  success: CosmosOperatorInputResult,
+  error: EnvironmentAuthorizationError,
 });
 
 const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
@@ -2789,6 +2809,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerCommitDesktopUpdateRpc,
   WsServerUpsertKeybindingRpc,
   WsServerRemoveKeybindingRpc,
+  WsCosmosSetViewRpc,
+  WsCosmosOperatorInputRpc,
   WsServerRunStorageCleanupRpc,
   WsServerGetStorageCleanupReportRpc,
   WsServerGetDatabaseStorageRpc,

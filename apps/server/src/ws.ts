@@ -1,5 +1,7 @@
 import {
   AgentToolsListError,
+  type CosmosConsoleConfig,
+  findCosmosBinding,
   GitCommandError,
   OrchestrationDispatchCommandError,
 } from "@t3tools/contracts";
@@ -16,6 +18,7 @@ import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as CosmosConsole from "./cosmos/CosmosConsole.ts";
+import * as CosmosOperator from "./cosmos/CosmosOperator.ts";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -2212,6 +2215,10 @@ export const runGitStackedActionStream = (
     readonly beforeCheckout: Effect.Effect<void, GitManagerServiceError>;
     readonly onSuccess: (result: GitRunStackedActionResult) => Effect.Effect<void>;
   },
+interface CosmosSession {
+  readonly console: CosmosConsole.CosmosConsole;
+  readonly t3User: string | null;
+}
 ) =>
   Stream.callback<GitActionProgressEvent, GitManagerServiceError>((queue) =>
     deps.gitWorkflow
@@ -2287,6 +2294,42 @@ export const layerServerConfigWsRpc = (options: {
             });
 
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (loadOptions: {
+      // Fork: the console with this session's T3 user, its Actor and its saved category view.
+      const loadCosmosSession = Effect.fn("ws.cosmos.loadSession")(function* () {
+        const console = yield* CosmosConsole.readCosmosConsole();
+        if (Option.isNone(console)) return Option.none<CosmosSession>();
+        const t3User = CosmosOperator.resolveT3User({
+          session: currentSession,
+          operators: console.value.operators,
+          ownerUser: yield* CosmosOperator.readOwnerUser,
+        });
+        return Option.some({ console: console.value, t3User });
+      });
+      const loadCosmosSessionConsole = Effect.fn("ws.cosmos.loadSessionConsole")(function* () {
+        const session = yield* loadCosmosSession();
+        if (Option.isNone(session)) return Option.none<CosmosConsoleConfig>();
+        const { console, t3User } = session.value;
+        const actorId = t3User === null ? undefined : console.operators.get(t3User);
+        const view =
+          t3User === null
+            ? Option.none()
+            : yield* CosmosOperator.readCosmosView(config.stateDir, t3User);
+        return Option.some({
+          ...console.config,
+          ...(t3User === null || actorId === undefined ? {} : { operator: { t3User, actorId } }),
+          ...(Option.isSome(view) ? { view: view.value } : {}),
+        });
+      });
+      const cosmosThreadIsBound = Effect.fn("ws.cosmos.threadIsBound")(
+        function* (console: CosmosConsoleConfig, threadId: ThreadId) {
+          const shell = yield* threadManagement.getThreadShell(threadId);
+          if (shell === null) return false;
+          const project = yield* projectService.getById(shell.projectId);
+          return Option.isSome(project) && findCosmosBinding(console, project.value) !== null;
+        },
+        Effect.orElseSucceed(() => false),
+      );
+
         readonly usageLimitsCommand: boolean;
         readonly workspaceSnapshotsOnDemand: boolean;
         readonly deferOpenDiscovery: boolean;
@@ -2337,7 +2380,7 @@ export const layerServerConfigWsRpc = (options: {
           currentSettings,
           settingsClient,
         );
-        const cosmosConsole = yield* CosmosConsole.readCosmosConsole();
+        const cosmosConsole = yield* loadCosmosSessionConsole();
         const discovery = yield* resolveOpenDiscoveryForConfig({
           editors: loadOptions.deferOpenDiscovery
             ? Effect.succeed([])
@@ -2436,7 +2479,7 @@ export const layerServerConfigWsRpc = (options: {
           newProjectsRoot: managedFolders.namedProjectsRoot,
           ...Option.match(cosmosConsole, {
             onNone: () => ({}),
-            onSome: (console) => ({ cosmosConsole: console.config }),
+            onSome: (console) => ({ cosmosConsole: console }),
           }),
           ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
           serverTime: DateTime.formatIso(yield* DateTime.now),
@@ -3250,6 +3293,41 @@ export const layerVcsStatusAndWorkspaceWsRpc = VcsStatusAndWorkspaceWsRpcGroup.t
                 ...projectEntriesFailureContext(cause),
                 cause,
               }),
+        [WS_METHODS.cosmosSetView]: Effect.fn("ws.cosmos.setView")(
+          function* (view) {
+            const session = yield* loadCosmosSession();
+            const t3User = Option.getOrUndefined(session)?.t3User ?? null;
+            // No console or no T3 user: the browser keeps the view for this page only.
+            if (t3User === null) return view;
+            return yield* CosmosOperator.writeCosmosView(config.stateDir, t3User, view);
+          },
+          (effect, view) =>
+            effect.pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("cosmos view not saved", { cause }).pipe(Effect.as(view)),
+              ),
+            ),
+        ),
+        [WS_METHODS.cosmosOperatorInput]: Effect.fn("ws.cosmos.operatorInput")(function* (request) {
+          const session = yield* loadCosmosSession();
+          if (Option.isNone(session)) {
+            return {
+              _tag: "refused",
+              status: 0,
+              refusal: "notCosmos",
+              reason: "This host has no CosmOS console file.",
+            } as const;
+          }
+          return yield* CosmosOperator.postOperatorInput({
+            console: session.value.console,
+            t3User: session.value.t3User,
+            boundThread: yield* cosmosThreadIsBound(
+              session.value.console.config,
+              ThreadId.make(request.t3ThreadId),
+            ),
+            request,
+          });
+        }),
           ),
         ),
     });
