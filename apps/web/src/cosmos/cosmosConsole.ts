@@ -16,7 +16,6 @@ export function resolveCosmosProjectKeys(
     readonly environmentId: EnvironmentId;
     readonly id: string;
     readonly workspaceRoot: string;
-    readonly title: string;
   }>,
   serverConfigs: ReadonlyMap<EnvironmentId, Pick<ServerConfig, "cosmosConsole">>,
 ): ReadonlySet<string> {
