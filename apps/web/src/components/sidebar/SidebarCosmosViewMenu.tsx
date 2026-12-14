@@ -5,13 +5,16 @@ import { ListFilterIcon } from "lucide-react";
 
 import { cosmosConsoleAtom } from "~/cosmos/cosmosConsole";
 import { cosmosViewAtom, cosmosViewOverrideAtom } from "~/cosmos/cosmosView";
+import { sparkPublicKeyBase64 } from "~/cosmos/sparkSignature";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
+import { toastManager } from "../ui/toast";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -53,6 +56,19 @@ export function SidebarCosmosViewMenu() {
   const apply = (next: CosmosViewSettings) => {
     appAtomRegistry.set(cosmosViewOverrideAtom, next);
     void saveView({ environmentId: console.environmentId, input: next });
+  };
+  // The operator binds this key to their Actor in HQ (BindActorPublicKey) once per browser.
+  const copySparkPublicKey = async () => {
+    try {
+      await navigator.clipboard.writeText(await sparkPublicKeyBase64());
+      toastManager.add({
+        type: "success",
+        title: gt`Spark public key copied`,
+        description: gt`Bind it to your Actor in HQ before you send input from this browser.`,
+      });
+    } catch {
+      toastManager.add({ type: "error", title: gt`This browser cannot make an Ed25519 key.` });
+    }
   };
   const filtered = view.filter.kind !== "all" || view.grouping !== "none";
   return (
@@ -109,6 +125,10 @@ export function SidebarCosmosViewMenu() {
             {gt`Organization › Project`}
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => void copySparkPublicKey()}>
+          {gt`Copy Spark public key`}
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
