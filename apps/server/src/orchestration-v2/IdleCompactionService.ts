@@ -12,7 +12,10 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+
+import { CosmosBinding } from "../cosmos/CosmosBinding.ts";
 
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -31,6 +34,7 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+  const cosmos = yield* CosmosBinding;
 
   /** When the scheduled task that sent this run fires again in the same session, or null. */
   const nextScheduledRunMs = Effect.fn("IdleCompactionService.nextScheduledRunMs")(function* (
@@ -78,6 +82,9 @@ export const make = Effect.gen(function* () {
           )
         )
           return;
+        // Fork: in a CosmOS thread the ProjectRecord decides resume and keep-alive (ADR-0018).
+        const bound = yield* cosmos.forProject(thread.projectId);
+        if (Option.isSome(bound) && bound.value.config.autoCompact !== "on") return;
         const nextRunMs = yield* nextScheduledRunMs(threadId, run.userMessageId);
         if (mode !== "beforeCacheExpires" && nextRunMs === null) return;
         const activeProviderThreadIds =

@@ -2406,6 +2406,15 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:update-provider",
       tag: WS_METHODS.serverUpdateProvider,
     }),
+    // Fork: CosmOS category view per T3 user, and operator input to Boxer (COSM-562).
+    cosmosSetView: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cosmos-set-view",
+      tag: WS_METHODS.cosmosSetView,
+    }),
+    cosmosOperatorInput: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cosmos-operator-input",
+      tag: WS_METHODS.cosmosOperatorInput,
+    }),
     updateServer,
     stageServerUpdate: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:stage-update",

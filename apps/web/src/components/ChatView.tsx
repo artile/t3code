@@ -1,4 +1,13 @@
 import { m } from "../i18n/messages";
+import { cosmosProjectKeysAtom, isCosmosThread } from "../cosmos/cosmosConsole";
+import {
+  COSMOS_NOTE_MAX_CHARS,
+  type CosmosBlockedAction,
+  cosmosBlockedCommand,
+  cosmosBlockedReason,
+  submitCosmosOperatorInput,
+} from "../cosmos/operatorInput";
+import { CosmosOperatorItems } from "./chat/CosmosOperatorItems";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
@@ -2225,12 +2234,55 @@ export default function ChatView(props: ChatViewProps) {
     useComposerFocus(composerRef);
   const canInterruptRunningThread =
     canOperateThread && deriveCanInterruptRunningThread(activeThread !== undefined, activeRuntime);
+  // Fork: a CosmOS thread gives each operator input to Boxer, never to the provider (COSM-562).
+  const cosmosProjectKeys = useAtomValue(cosmosProjectKeysAtom);
+  const inCosmosThread =
+    isServerThread && activeThread !== undefined && isCosmosThread(cosmosProjectKeys, activeThread);
+  const submitCosmosInput = (kind: "note" | "interrupt", text?: string) => {
+    if (!activeThread || activeThreadKey === null) return;
+    void submitCosmosOperatorInput({
+      registry: appAtomRegistry,
+      environmentId: activeThread.environmentId,
+      threadId: activeThread.id,
+      threadKey: activeThreadKey,
+      kind,
+      ...(text === undefined ? {} : { text }),
+    });
+  };
+  const warnCosmosBlocked = (action: CosmosBlockedAction) =>
+    toastManager.add({ type: "info", ...cosmosBlockedReason(action) });
+  const sendCosmosNote = () => {
+    const text = promptRef.current;
+    if (text.trim().length === 0) return;
+    const blocked = cosmosBlockedCommand(text);
+    if (blocked !== null) {
+      warnCosmosBlocked(blocked);
+      return;
+    }
+    if (text.trim().length > COSMOS_NOTE_MAX_CHARS) {
+      toastManager.add({
+        type: "warning",
+        title: gt`This note is too long for a CosmOS thread`,
+        description: gt`Keep it to ${{ count: COSMOS_NOTE_MAX_CHARS }} characters, or write it in HQ.`,
+      });
+      return;
+    }
+    setComposerDraftPrompt(composerDraftTarget, "");
+    promptRef.current = "";
+    composerRef.current?.resetCursorState();
+    submitCosmosInput("note", text);
+  };
   const onInterrupt = async () => {
     if (
       !activeThread ||
       !readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
     )
       return;
+    // Boxer records CancelRun, then calls `t3 thread interrupt`; this side never stops it first.
+    if (inCosmosThread) {
+      submitCosmosInput("interrupt");
+      return;
+    }
     const result = await interruptThreadTurn({
       environmentId,
       input: { threadId: activeThread.id },
@@ -3460,6 +3512,10 @@ export default function ChatView(props: ChatViewProps) {
       setThreadError,
     });
   const onCompactContext = () => {
+    if (inCosmosThread) {
+      warnCosmosBlocked("compact");
+      return;
+    }
     if (compactDisabled) return;
     void sendStandaloneCommand("/compact", gt`Failed to compact context.`);
   };
@@ -3600,15 +3656,33 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
-  const onComposerSendStable = useStableCallback(onSend);
+  const onSendOrNote: typeof onSend = (...args) => {
+    if (!inCosmosThread) return onSend(...args);
+    sendCosmosNote();
+    return Promise.resolve();
+  };
+  const onComposerSendStable = useStableCallback(onSendOrNote);
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
   ) => {
+    if (inCosmosThread) {
+      toastManager.add({
+        type: "info",
+        title: gt`Annotations do not go to CosmOS Runs`,
+        description: gt`Write a note in the composer instead.`,
+      });
+      return;
+    }
     void onSend(undefined, "auto", "foreground", { annotation, image });
   };
   const sendPreviewAnnotationStable = useStableCallback(sendPreviewAnnotation);
-  const onComposerResumeStable = useStableCallback(onResume);
+  const onResumeOrBlock: typeof onResume = () => {
+    if (!inCosmosThread) return onResume();
+    warnCosmosBlocked("resume");
+    return Promise.resolve();
+  };
+  const onComposerResumeStable = useStableCallback(onResumeOrBlock);
   const onComposerCompactContextStable = useStableCallback(onCompactContext);
   // Read from the projection the footer renders, so the scroll below sees the new message.
   const pendingGuestMessageIds =
@@ -4323,6 +4397,13 @@ export default function ChatView(props: ChatViewProps) {
                                     />
                                   ) : null
                                 }
+                              />
+                            ) : null}
+                            {inCosmosThread && activeThread && activeThreadKey !== null ? (
+                              <CosmosOperatorItems
+                                environmentId={activeThread.environmentId}
+                                threadId={activeThread.id}
+                                threadKey={activeThreadKey}
                               />
                             ) : null}
                             {!composerMounted ? null : (

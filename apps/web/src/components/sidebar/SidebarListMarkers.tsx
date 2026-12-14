@@ -12,13 +12,15 @@ import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRow";
 
 function SortableSidebarMarker(props: {
   marker: SidebarListMarker;
+  /** Overrides the marker's id, for a marker kind that appears more than once. */
+  id?: string;
   className?: string;
   children?: ReactNode;
   revealOverflow?: boolean;
   "data-testid"?: string;
 }) {
   const { node, setNodeRef, transform, transition } = useSortable({
-    id: sidebarMarkerId(props.marker),
+    id: props.id ?? sidebarMarkerId(props.marker),
     disabled: SIDEBAR_SORTABLE_DRAG_DISABLED,
     animateLayoutChanges: animateSidebarLayoutChanges,
   });
@@ -111,7 +113,7 @@ export function SidebarDragBoundary(props: {
 }
 
 export function SidebarSectionHeader(props: {
-  marker: "working-header" | "snoozed-header" | "settled-header";
+  marker: "working-header" | "snoozed-header" | "cosmos-header" | "settled-header";
   label: string;
   /** A muted trailing count. */
   count: number;
@@ -119,25 +121,76 @@ export function SidebarSectionHeader(props: {
   dragging?: boolean;
   isDropTarget?: boolean;
   toggle: { expanded: boolean; onToggle: () => void };
+  /** Controls beside the toggle, outside its button. */
+  actions?: ReactNode;
 }) {
   const shelf =
     props.marker === "working-header"
       ? "working"
       : props.marker === "snoozed-header"
         ? "snoozed"
-        : "settled";
+        : props.marker === "cosmos-header"
+          ? "cosmos"
+          : "settled";
   return (
     <SortableSidebarMarker
       marker={props.marker}
       data-testid={`sidebar-${props.marker}`}
       className={cn("relative mx-0.5 h-8", props.className)}
     >
+      {props.actions === undefined ? (
+        <CollapsibleSectionHeader
+          data-sidebar-row={`shelf:${shelf}`}
+          onClick={props.toggle.onToggle}
+          expanded={props.toggle.expanded}
+          tone={props.isDropTarget ? "accent" : props.dragging ? "emphasized" : "muted"}
+          data-testid={`sidebar-${shelf}-shelf-toggle`}
+          accessory={<span className="font-normal tabular-nums">{props.count}</span>}
+        >
+          {props.label}
+        </CollapsibleSectionHeader>
+      ) : (
+        <div className="flex items-center gap-0.5">
+          <div className="min-w-0 flex-1">
+            <CollapsibleSectionHeader
+              data-sidebar-row={`shelf:${shelf}`}
+              onClick={props.toggle.onToggle}
+              expanded={props.toggle.expanded}
+              tone={props.isDropTarget ? "accent" : props.dragging ? "emphasized" : "muted"}
+              data-testid={`sidebar-${shelf}-shelf-toggle`}
+              accessory={<span className="font-normal tabular-nums">{props.count}</span>}
+            >
+              {props.label}
+            </CollapsibleSectionHeader>
+          </div>
+          {props.actions}
+        </div>
+      )}
+    </SortableSidebarMarker>
+  );
+}
+
+/** Fork: an Organization or Project heading in the CosmOS category, collapsible. */
+export function SidebarCosmosGroupHeading(props: {
+  id: string;
+  level: 1 | 2;
+  label: string;
+  count: number;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <SortableSidebarMarker
+      marker="cosmos-group"
+      id={props.id}
+      data-testid={`sidebar-${props.id}`}
+      className={cn("relative mx-0.5 h-7", props.level === 2 ? "ps-4" : "ps-1")}
+    >
       <CollapsibleSectionHeader
-        data-sidebar-row={`shelf:${shelf}`}
-        onClick={props.toggle.onToggle}
-        expanded={props.toggle.expanded}
-        tone={props.isDropTarget ? "accent" : props.dragging ? "emphasized" : "muted"}
-        data-testid={`sidebar-${shelf}-shelf-toggle`}
+        data-sidebar-row={props.id}
+        onClick={props.onToggle}
+        expanded={!props.collapsed}
+        tone="muted"
         accessory={<span className="font-normal tabular-nums">{props.count}</span>}
       >
         {props.label}

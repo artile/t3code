@@ -1,0 +1,202 @@
+import * as Schema from "effect/Schema";
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+
+/**
+ * One T3 project (or a folder inside it) bound to a CosmOS Organization, or to one Project of it.
+ * The T3 thread is only a view of a CosmOS Thread.
+ */
+export const CosmosProjectBinding = Schema.Struct({
+  organization: TrimmedNonEmptyString,
+  /** Set when a `[project.<slug>]` entry has its own `t3_project`. */
+  project: Schema.optionalKey(TrimmedNonEmptyString),
+  /** A T3 project id, or an absolute path of the T3 project or of a folder inside it. */
+  t3Project: TrimmedNonEmptyString,
+});
+export type CosmosProjectBinding = typeof CosmosProjectBinding.Type;
+
+/** An `[organization.<id>]` entry whose Runs show as T3 threads. */
+export const CosmosOrganization = Schema.Struct({ id: TrimmedNonEmptyString });
+export type CosmosOrganization = typeof CosmosOrganization.Type;
+
+/** A `[project.<slug>]` entry whose Runs show as T3 threads. */
+export const CosmosProject = Schema.Struct({
+  slug: TrimmedNonEmptyString,
+  organization: TrimmedNonEmptyString,
+});
+export type CosmosProject = typeof CosmosProject.Type;
+
+/** The T3 user of this session and the Actor `[operator.<t3_user>]` maps it to. */
+export const CosmosOperator = Schema.Struct({
+  t3User: TrimmedNonEmptyString,
+  actorId: TrimmedNonEmptyString,
+});
+export type CosmosOperator = typeof CosmosOperator.Type;
+
+export const CosmosViewFilter = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("all") }),
+  Schema.Struct({ kind: Schema.Literal("organization"), id: TrimmedNonEmptyString }),
+  Schema.Struct({ kind: Schema.Literal("project"), slug: TrimmedNonEmptyString }),
+]);
+export type CosmosViewFilter = typeof CosmosViewFilter.Type;
+
+/** How one T3 user views the CosmOS category. The server keeps it per T3 user. */
+export const CosmosViewSettings = Schema.Struct({
+  filter: CosmosViewFilter,
+  grouping: Schema.Literals(["none", "organization-project"]),
+});
+export type CosmosViewSettings = typeof CosmosViewSettings.Type;
+
+export const DEFAULT_COSMOS_VIEW_SETTINGS: CosmosViewSettings = {
+  filter: { kind: "all" },
+  grouping: "none",
+};
+
+/** The host's CosmOS console file (`org/t3-console.toml`), read by the server. */
+export const CosmosConsoleConfig = Schema.Struct({
+  /** HQ control-room base URL. */
+  hqUrl: TrimmedNonEmptyString,
+  /** The HQ Decision deck. Decision cards are signed there only. */
+  decisionsUrl: TrimmedNonEmptyString,
+  /** Optional JSON endpoint that answers `{ "open": <number> }`. */
+  decisionsCountUrl: Schema.optionalKey(TrimmedNonEmptyString),
+  /** The sidebar category label. */
+  category: Schema.optionalKey(TrimmedNonEmptyString),
+  /** `off`: no idle compaction for any CosmOS thread. */
+  autoCompact: Schema.optionalKey(Schema.Literals(["off", "on"])),
+  organizations: Schema.optionalKey(Schema.Array(CosmosOrganization)),
+  projects: Schema.optionalKey(Schema.Array(CosmosProject)),
+  bindings: Schema.Array(CosmosProjectBinding),
+  /** Per session: absent when the session's T3 user has no `[operator.<t3_user>]` entry. */
+  operator: Schema.optionalKey(CosmosOperator),
+  /** Per session: the T3 user's saved view of the category. */
+  view: Schema.optionalKey(CosmosViewSettings),
+});
+export type CosmosConsoleConfig = typeof CosmosConsoleConfig.Type;
+
+const trimTrailingSlash = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") : path);
+
+const isAbsolutePath = (value: string) => value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value);
+
+/** True when `path` is `root` or a folder inside it. */
+export function isPathWithin(root: string, path: string): boolean {
+  const base = trimTrailingSlash(root);
+  const target = trimTrailingSlash(path);
+  return target === base || target.startsWith(base === "/" ? "/" : `${base}/`);
+}
+
+function bindingClaimsProject(
+  binding: CosmosProjectBinding,
+  project: { readonly id: string; readonly workspaceRoot: string },
+): boolean {
+  if (!isAbsolutePath(binding.t3Project)) return binding.t3Project === project.id;
+  return isPathWithin(project.workspaceRoot, binding.t3Project);
+}
+
+/** The first binding that claims a T3 project: by project id, or a path in its workspace root. */
+export function findCosmosBinding(
+  config: Pick<CosmosConsoleConfig, "bindings"> | undefined,
+  project: { readonly id: string; readonly workspaceRoot: string },
+): CosmosProjectBinding | null {
+  if (config === undefined) return null;
+  return config.bindings.find((binding) => bindingClaimsProject(binding, project)) ?? null;
+}
+
+export interface CosmosThreadGroup {
+  readonly organization: string;
+  /** Null when the thread's folder names no Project of the file. */
+  readonly project: string | null;
+}
+
+/**
+ * The Organization and Project of a thread in a bound T3 project. A Project with its own
+ * `t3_project` claims the threads that work in that folder; else a thread whose folder sits
+ * in `<organization t3_project>/<slug>` belongs to the Project `<slug>` of that Organization.
+ */
+export function resolveCosmosThreadGroup(
+  config: Pick<CosmosConsoleConfig, "bindings" | "projects"> | undefined,
+  project: { readonly id: string; readonly workspaceRoot: string },
+  thread: { readonly worktreePath: string | null },
+): CosmosThreadGroup | null {
+  if (config === undefined) return null;
+  const claiming = config.bindings.filter((binding) => bindingClaimsProject(binding, project));
+  if (claiming.length === 0) return null;
+  const folder = thread.worktreePath ?? project.workspaceRoot;
+  const ownProject = claiming.find(
+    (binding) =>
+      binding.project !== undefined &&
+      (isAbsolutePath(binding.t3Project) ? isPathWithin(binding.t3Project, folder) : true),
+  );
+  if (ownProject?.project !== undefined) {
+    return { organization: ownProject.organization, project: ownProject.project };
+  }
+  const organizationBinding =
+    claiming.find((binding) => binding.project === undefined) ?? claiming[0]!;
+  const organization = organizationBinding.organization;
+  const root = isAbsolutePath(organizationBinding.t3Project)
+    ? organizationBinding.t3Project
+    : project.workspaceRoot;
+  if (folder !== root && isPathWithin(root, folder)) {
+    const slug = trimTrailingSlash(folder)
+      .slice(trimTrailingSlash(root).length + 1)
+      .split("/")[0];
+    const match = config.projects?.find(
+      (entry) => entry.slug === slug && entry.organization === organization,
+    );
+    if (match !== undefined) return { organization, project: match.slug };
+  }
+  return { organization, project: null };
+}
+
+/** True when the view filter keeps a thread of this group. */
+export function cosmosViewKeeps(filter: CosmosViewFilter, group: CosmosThreadGroup): boolean {
+  switch (filter.kind) {
+    case "all":
+      return true;
+    case "organization":
+      return group.organization === filter.id;
+    case "project":
+      return group.project === filter.slug;
+  }
+}
+
+/** An operator input in a CosmOS T3 thread, signed in the browser (COSM-562). */
+export const CosmosOperatorInput = Schema.Struct({
+  kind: Schema.Literals(["note", "interrupt"]),
+  actorId: TrimmedNonEmptyString,
+  t3ThreadId: TrimmedNonEmptyString,
+  /** Stable for one input: a retry uses the same id. */
+  itemId: Schema.String.check(Schema.isPattern(/^[\w:.-]{1,200}$/)),
+  /** Epoch ms when the operator sent it. */
+  at: Schema.Int,
+  /** A note's text, as signed (before trim). */
+  text: Schema.optionalKey(Schema.String),
+  /** Canonical base64 Ed25519 signature of `operatorInputMessage`. */
+  signature: TrimmedNonEmptyString,
+});
+export type CosmosOperatorInput = typeof CosmosOperatorInput.Type;
+
+/** Boxer's answer, or why the input never reached it. */
+export const CosmosOperatorInputResult = Schema.Union([
+  Schema.TaggedStruct("noted", {
+    projectSlug: Schema.String,
+    runId: Schema.String,
+    delivered: Schema.Boolean,
+  }),
+  Schema.TaggedStruct("cancelled", {
+    projectSlug: Schema.String,
+    runId: Schema.String,
+    leaseHeld: Schema.Boolean,
+  }),
+  /** `status` 0: refused here, before any post to Boxer. */
+  Schema.TaggedStruct("refused", {
+    status: Schema.Int,
+    refusal: Schema.String,
+    reason: Schema.String,
+  }),
+  /** Boxer gave no answer. The input is not delivered; never send it to the Harness. */
+  Schema.TaggedStruct("unreachable", { reason: Schema.String }),
+]);
+export type CosmosOperatorInputResult = typeof CosmosOperatorInputResult.Type;
+
+/** The context string of the signed bytes; separates this use of the Spark key from others. */
+export const T3_OPERATOR_INPUT_CONTEXT = "cosmos.t3-operator-input.v1";

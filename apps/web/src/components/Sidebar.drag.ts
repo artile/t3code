@@ -28,6 +28,7 @@ const isShelfHeader = (item: SidebarListItem | undefined) =>
   item?.kind === "marker" &&
   (item.marker === "working-header" ||
     item.marker === "snoozed-header" ||
+    item.marker === "cosmos-header" ||
     item.marker === "settled-header");
 
 const endsSection = (item: SidebarListItem) =>
@@ -213,6 +214,7 @@ export function createSidebarSortingStrategy(input: {
       active: [],
       working: [],
       snoozed: [],
+      cosmos: [],
       settled: [],
     };
     let cardHeight = input.cardHeight;
@@ -307,6 +309,17 @@ export function createSidebarSortingStrategy(input: {
     ) {
       marker("snoozed-header");
       projected.push(...groups.snoozed);
+    }
+    if (items.some((item) => item.kind === "marker" && item.marker === "cosmos-header")) {
+      marker("cosmos-header");
+      // Nothing drops into CosmOS, so its rows and Organization/Project headings stay as listed.
+      projected.push(
+        ...items.filter((item) =>
+          item.kind === "marker"
+            ? item.marker === "cosmos-group"
+            : item.section === "cosmos" && !block.includes(item),
+        ),
+      );
     }
     marker("settled-header");
     section("settled");

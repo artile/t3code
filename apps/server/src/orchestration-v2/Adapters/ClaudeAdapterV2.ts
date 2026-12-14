@@ -2967,6 +2967,9 @@ export function makeClaudeQueryOptions(input: {
       (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
         ? "bypassPermissions"
         : (input.permissionMode ?? "default")),
+    // Fork: name the SDK default, so `.claude/settings.json` in the run's cwd always loads. Boxer
+    // writes a CosmOS Run's settings there.
+    settingSources: ["user", "project", "local"],
     includePartialMessages: true,
     promptSuggestions: input.promptSuggestions === true,
     ...(compiledSelection.effort === undefined
