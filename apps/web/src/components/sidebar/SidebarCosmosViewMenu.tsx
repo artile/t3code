@@ -14,6 +14,7 @@ import { toastManager } from "../ui/toast";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
@@ -70,6 +71,27 @@ export function SidebarCosmosViewMenu() {
       toastManager.add({ type: "error", title: gt`This browser cannot make an Ed25519 key.` });
     }
   };
+  return (
+    <CosmosViewMenu
+      organizations={organizations}
+      projects={projects}
+      view={view}
+      onChange={apply}
+      onCopySparkPublicKey={() => void copySparkPublicKey()}
+    />
+  );
+}
+
+/** The menu itself, without state: the console's lists, the current view and its callbacks. */
+export function CosmosViewMenu(props: {
+  readonly organizations: readonly { readonly id: string }[];
+  readonly projects: readonly { readonly slug: string; readonly organization: string }[];
+  readonly view: CosmosViewSettings;
+  readonly onChange: (next: CosmosViewSettings) => void;
+  readonly onCopySparkPublicKey: () => void;
+}) {
+  const gt = useGT();
+  const { organizations, projects, view, onChange: apply } = props;
   const filtered = view.filter.kind !== "all" || view.grouping !== "none";
   return (
     <DropdownMenu>
@@ -81,52 +103,56 @@ export function SidebarCosmosViewMenu() {
         <ListFilterIcon />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuLabel>{gt`Show`}</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          value={filterValue(view.filter)}
-          onValueChange={(value: string) => apply({ ...view, filter: parseFilter(value) })}
-        >
-          <DropdownMenuRadioItem value="all" closeOnClick>
-            {gt`All`}
-          </DropdownMenuRadioItem>
-          {organizations.map((organization) => (
-            <DropdownMenuRadioItem
-              key={organization.id}
-              value={`organization:${organization.id}`}
-              closeOnClick
-            >
-              {organization.id}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{gt`Show`}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={filterValue(view.filter)}
+            onValueChange={(value: string) => apply({ ...view, filter: parseFilter(value) })}
+          >
+            <DropdownMenuRadioItem value="all" closeOnClick>
+              {gt`All`}
             </DropdownMenuRadioItem>
-          ))}
-          {projects.map((project) => (
-            <DropdownMenuRadioItem
-              key={project.slug}
-              value={`project:${project.slug}`}
-              closeOnClick
-            >
-              <span className="ps-3">
-                {project.organization} / {project.slug}
-              </span>
+            {organizations.map((organization) => (
+              <DropdownMenuRadioItem
+                key={organization.id}
+                value={`organization:${organization.id}`}
+                closeOnClick
+              >
+                {organization.id}
+              </DropdownMenuRadioItem>
+            ))}
+            {projects.map((project) => (
+              <DropdownMenuRadioItem
+                key={project.slug}
+                value={`project:${project.slug}`}
+                closeOnClick
+              >
+                <span className="ps-3">
+                  {project.organization} / {project.slug}
+                </span>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{gt`Group`}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={view.grouping}
+            onValueChange={(value: string) =>
+              apply({ ...view, grouping: value === "organization-project" ? value : "none" })
+            }
+          >
+            <DropdownMenuRadioItem value="none" closeOnClick>
+              {gt`No grouping`}
             </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
+            <DropdownMenuRadioItem value="organization-project" closeOnClick>
+              {gt`Organization › Project`}
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel>{gt`Group`}</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          value={view.grouping}
-          onValueChange={(value: string) =>
-            apply({ ...view, grouping: value === "organization-project" ? value : "none" })
-          }
-        >
-          <DropdownMenuRadioItem value="none" closeOnClick>
-            {gt`No grouping`}
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="organization-project" closeOnClick>
-            {gt`Organization › Project`}
-          </DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => void copySparkPublicKey()}>
+        <DropdownMenuItem onClick={props.onCopySparkPublicKey}>
           {gt`Copy Spark public key`}
         </DropdownMenuItem>
       </DropdownMenuContent>
