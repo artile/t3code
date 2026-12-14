@@ -58,7 +58,8 @@ function createDecisionCountStore() {
     }
     if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     try {
-      new Notification(title, { body, tag: "t3code-cosmos-decisions" });
+      const notification = new Notification(title, { body, tag: "t3code-cosmos-decisions" });
+      notification.addEventListener("click", () => window.focus());
     } catch {
       // Some browsers expose Notification but reject desktop presentation.
     }
