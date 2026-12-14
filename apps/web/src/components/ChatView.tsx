@@ -1,6 +1,12 @@
 import { m } from "../i18n/messages";
 import { cosmosProjectKeysAtom, isCosmosThread } from "../cosmos/cosmosConsole";
-import { COSMOS_NOTE_MAX_CHARS, submitCosmosOperatorInput } from "../cosmos/operatorInput";
+import {
+  COSMOS_NOTE_MAX_CHARS,
+  type CosmosBlockedAction,
+  cosmosBlockedCommand,
+  cosmosBlockedReason,
+  submitCosmosOperatorInput,
+} from "../cosmos/operatorInput";
 import { CosmosOperatorItems } from "./chat/CosmosOperatorItems";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages } from "gt-react";
@@ -2243,9 +2249,16 @@ export default function ChatView(props: ChatViewProps) {
       ...(text === undefined ? {} : { text }),
     });
   };
+  const warnCosmosBlocked = (action: CosmosBlockedAction) =>
+    toastManager.add({ type: "info", ...cosmosBlockedReason(action) });
   const sendCosmosNote = () => {
     const text = promptRef.current;
     if (text.trim().length === 0) return;
+    const blocked = cosmosBlockedCommand(text);
+    if (blocked !== null) {
+      warnCosmosBlocked(blocked);
+      return;
+    }
     if (text.trim().length > COSMOS_NOTE_MAX_CHARS) {
       toastManager.add({
         type: "warning",
@@ -3499,6 +3512,10 @@ export default function ChatView(props: ChatViewProps) {
       setThreadError,
     });
   const onCompactContext = () => {
+    if (inCosmosThread) {
+      warnCosmosBlocked("compact");
+      return;
+    }
     if (compactDisabled) return;
     void sendStandaloneCommand("/compact", gt`Failed to compact context.`);
   };
@@ -3660,7 +3677,12 @@ export default function ChatView(props: ChatViewProps) {
     void onSend(undefined, "auto", "foreground", { annotation, image });
   };
   const sendPreviewAnnotationStable = useStableCallback(sendPreviewAnnotation);
-  const onComposerResumeStable = useStableCallback(onResume);
+  const onResumeOrBlock: typeof onResume = () => {
+    if (!inCosmosThread) return onResume();
+    warnCosmosBlocked("resume");
+    return Promise.resolve();
+  };
+  const onComposerResumeStable = useStableCallback(onResumeOrBlock);
   const onComposerCompactContextStable = useStableCallback(onCompactContext);
   // Read from the projection the footer renders, so the scroll below sees the new message.
   const pendingGuestMessageIds =
