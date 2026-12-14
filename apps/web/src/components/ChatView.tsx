@@ -1,9 +1,14 @@
-import { cosmosProjectKeysAtom, isCosmosThread } from "../cosmos/cosmosConsole";
+import {
+  cosmosProjectKeysAtom,
+  environmentCosmosConsolesAtom,
+  isCosmosThread,
+} from "../cosmos/cosmosConsole";
 import {
   COSMOS_NOTE_MAX_CHARS,
   type CosmosBlockedAction,
   cosmosBlockedCommand,
   cosmosBlockedReason,
+  cosmosHqFallback,
   submitCosmosOperatorInput,
 } from "../cosmos/operatorInput";
 import { CosmosOperatorItems } from "./chat/CosmosOperatorItems";
@@ -2261,6 +2266,7 @@ export default function ChatView(props: ChatViewProps) {
     canOperateThread && deriveCanInterruptRunningThread(activeThread !== undefined, activeRuntime);
   // Fork: a CosmOS thread gives each operator input to Boxer, never to the provider (COSM-562).
   const cosmosProjectKeys = useAtomValue(cosmosProjectKeysAtom);
+  const cosmosConsoles = useAtomValue(environmentCosmosConsolesAtom);
   const inCosmosThread =
     isServerThread && activeThread !== undefined && isCosmosThread(cosmosProjectKeys, activeThread);
   const submitCosmosInput = (kind: "note" | "interrupt", text?: string) => {
@@ -2292,9 +2298,12 @@ export default function ChatView(props: ChatViewProps) {
       });
       return;
     }
-    setComposerDraftPrompt(composerDraftTarget, "");
-    promptRef.current = "";
-    composerRef.current?.resetCursorState();
+    // A host that does not reach Boxer keeps the text, so the operator can take it to HQ.
+    if (cosmosHqFallback(activeThread && cosmosConsoles.get(activeThread.environmentId)) === null) {
+      setComposerDraftPrompt(composerDraftTarget, "");
+      promptRef.current = "";
+      composerRef.current?.resetCursorState();
+    }
     submitCosmosInput("note", text);
   };
   const onInterrupt = async () => {
