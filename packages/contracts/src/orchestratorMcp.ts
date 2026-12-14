@@ -519,6 +519,27 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadReadInput = typeof OrchestratorMcpThreadReadInput.Type;
 
+/**
+ * Fork: a client that sends this header with `1` (the `t3 thread` CLI) gets the provider session
+ * and token usage on a thread read. Agents never see these fields, so they cost no tokens.
+ */
+export const T3_SESSION_DETAIL_HEADER = "t3-session-detail";
+
+/** Token usage of the latest provider turn of a thread's latest run. */
+export const OrchestratorMcpThreadUsage = Schema.Struct({
+  /** Input tokens, cache reads and writes included. */
+  input: Schema.optional(NonNegativeInt),
+  output: Schema.optional(NonNegativeInt),
+  cacheRead: Schema.optional(NonNegativeInt),
+  cacheWrite: Schema.optional(NonNegativeInt),
+  /** Tokens in the context after the turn. */
+  contextUsed: Schema.optional(NonNegativeInt),
+  contextWindow: Schema.optional(NonNegativeInt),
+  promptCacheExpiresAt: Schema.optional(Schema.String),
+  updatedAt: Schema.optional(Schema.String),
+});
+export type OrchestratorMcpThreadUsage = typeof OrchestratorMcpThreadUsage.Type;
+
 export const OrchestratorMcpThreadDetail = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
@@ -564,6 +585,10 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Absent from linked environments that predate it. */
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
+  /** With `T3_SESSION_DETAIL_HEADER`: the provider's native session id, e.g. a Claude Code session. */
+  providerSessionId: Schema.optional(Schema.NullOr(Schema.String)),
+  /** With `T3_SESSION_DETAIL_HEADER`: token usage of the latest run's last provider turn. */
+  usage: Schema.optional(Schema.NullOr(OrchestratorMcpThreadUsage)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });

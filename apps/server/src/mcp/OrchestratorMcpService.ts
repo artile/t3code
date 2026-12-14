@@ -14,6 +14,8 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2ProviderTurn,
+  type OrchestratorMcpThreadUsage,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2TurnItem,
   OrchestratorMcpFailure,
@@ -1245,6 +1247,24 @@ function threadDetail(
   };
 }
 
+function providerTurnUsage(
+  turn: Pick<OrchestrationV2ProviderTurn, "tokenUsage" | "turnTokenUsage">,
+): OrchestratorMcpThreadUsage | null {
+  const context = turn.tokenUsage;
+  const own = turn.turnTokenUsage;
+  if (context === undefined && own === undefined) return null;
+  return {
+    input: own?.inputTokens ?? context?.inputTokens,
+    output: own?.outputTokens ?? context?.outputTokens,
+    cacheRead: own?.cachedInputTokens ?? context?.cachedInputTokens,
+    cacheWrite: own?.cacheCreationTokens,
+    contextUsed: context?.usedTokens,
+    contextWindow: context?.maxTokens ?? undefined,
+    promptCacheExpiresAt: context?.promptCacheExpiresAt,
+    updatedAt: context?.updatedAt,
+  };
+}
+
 function runExecutedModel(
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: Pick<OrchestrationV2Run, "activeAttemptId"> | undefined,
@@ -1816,6 +1836,34 @@ const make = Effect.gen(function* () {
     const target = { ...records, providerTurns, contextTransfers: [] };
     return { parent, target, shell, runCount } as const;
   });
+
+  /** Fork: the native session and token usage of the latest run that reached its provider. */
+  const providerSessionDetail = Effect.fn("OrchestratorMcpService.providerSessionDetail")(
+    function* (
+      shell: Pick<OrchestrationV2ThreadShell, "id" | "projectId">,
+      target: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns">,
+    ) {
+      const turn = target.runs
+        .toSorted((left, right) => right.ordinal - left.ordinal)
+        .map((run) => latestProviderTurnForAttempt(target.providerTurns, run.activeAttemptId))
+        .find((candidate) => candidate !== undefined);
+      if (turn === undefined) return { providerSessionId: null, usage: null };
+      let providerSessionId = turn.nativeThreadRef?.nativeId ?? null;
+      if (providerSessionId === null) {
+        const { providerThreads } = yield* threadManagement
+          .getProjectThreadRecords(
+            { projectId: shell.projectId, threadId: shell.id },
+            ["providerThreads"],
+            { providerThreadIds: [turn.providerThreadId] },
+          )
+          .pipe(Effect.mapError(threadManagementFailure));
+        providerSessionId =
+          providerThreads.find((thread) => thread.id === turn.providerThreadId)?.nativeThreadRef
+            ?.nativeId ?? null;
+      }
+      return { providerSessionId, usage: providerTurnUsage(turn) };
+    },
+  );
 
   const loadProviders = providerRegistry.getProviders;
 
@@ -4051,7 +4099,7 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
         input.itemId === undefined &&
         (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
-      const thread = threadDetail(
+      const baseThread = threadDetail(
         scope,
         target,
         runCount,
@@ -4060,6 +4108,10 @@ const make = Effect.gen(function* () {
         yield* Clock.currentTimeMillis,
         firstPage,
       );
+      const thread =
+        scope.sessionDetail === true
+          ? { ...baseThread, ...(yield* providerSessionDetail(shell, target)) }
+          : baseThread;
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =
         effectiveRunLimit === 0

@@ -86,6 +86,8 @@ export interface McpToolSessionOptions {
   readonly authorization: string;
   readonly clientName: string;
   readonly fetchImplementation?: (url: string, init?: RequestInit) => Promise<Response>;
+  /** Sent on every request. */
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 export interface McpToolSession {
@@ -109,6 +111,7 @@ export const mcpToolSession = (
   let nextId = 0;
 
   const headers = () => ({
+    ...options.headers,
     accept: "application/json, text/event-stream",
     authorization: options.authorization,
     ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),

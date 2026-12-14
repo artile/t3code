@@ -31,6 +31,7 @@ import {
   RuntimeMode,
   OrchestrationV2LinkedSender,
   ThreadId,
+  T3_SESSION_DETAIL_HEADER,
 } from "@t3tools/contracts";
 
 import packageJson from "../../package.json" with { type: "json" };
@@ -438,6 +439,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.map(Option.getOrUndefined),
           );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    const sessionDetail = request.headers[T3_SESSION_DETAIL_HEADER] === "1";
     return {
       ...limited,
       questionCursor:
@@ -451,6 +453,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
+      ...(sessionDetail ? { sessionDetail } : {}),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
