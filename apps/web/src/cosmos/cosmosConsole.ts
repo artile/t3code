@@ -68,22 +68,29 @@ function resolveCosmosConsole(
 
 let previousConsole: CosmosConsoleTarget | null = null;
 
+/**
+ * True when two console targets carry the same config. The whole config counts: a later snapshot
+ * brings this session's operator and saved view, which a cached one may lack.
+ */
+export function sameCosmosConsole(
+  next: CosmosConsoleTarget | null,
+  previous: CosmosConsoleTarget | null,
+): boolean {
+  if (next === null || previous === null) return next === previous;
+  return (
+    next.environmentId === previous.environmentId &&
+    JSON.stringify(next.config) === JSON.stringify(previous.config)
+  );
+}
+
 /** The HQ console to open: the primary host's, else the first host that has one. */
 export const cosmosConsoleAtom = Atom.make((get): CosmosConsoleTarget | null => {
   const next = resolveCosmosConsole(
     get(environmentServerConfigsAtom),
     get(primaryEnvironmentIdAtom),
   );
-  // A config snapshot decodes to a new object, so compare the parts the sidebar reads.
-  if (
-    next !== null &&
-    previousConsole !== null &&
-    next.environmentId === previousConsole.environmentId &&
-    next.config.decisionsUrl === previousConsole.config.decisionsUrl &&
-    next.config.decisionsCountUrl === previousConsole.config.decisionsCountUrl
-  ) {
-    return previousConsole;
-  }
+  // A config snapshot decodes to a new object, so keep the identity while nothing changed.
+  if (sameCosmosConsole(next, previousConsole)) return previousConsole;
   previousConsole = next;
   return next;
 }).pipe(Atom.withLabel("web-cosmos-console"));
