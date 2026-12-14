@@ -32,6 +32,7 @@ import {
   type ResolvedKeybindingsConfig,
   type ScopedProjectRef,
   type ScopedThreadRef,
+  type CosmosThreadGroup,
 } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import type { AsyncResult } from "effect/reactivity";
@@ -226,6 +227,7 @@ export type SidebarListMarker =
   | "working-header"
   | "snoozed-header"
   | "cosmos-header"
+  | "cosmos-group"
   | "settled-header";
 
 export function sidebarMarkerId(marker: SidebarListMarker): string {
@@ -250,10 +252,25 @@ export type SidebarListItem =
       readonly group: string;
       readonly collapsed?: true;
     }
-  | { readonly kind: "marker"; readonly marker: SidebarListMarker };
+  | {
+      readonly kind: "marker";
+      readonly marker: SidebarListMarker;
+      /** Set on a "cosmos-group" marker. */
+      readonly cosmos?: CosmosGroupHeading;
+    };
+
+/** Fork: an Organization (level 1) or Project (level 2) heading in the CosmOS category. */
+export interface CosmosGroupHeading {
+  readonly key: string;
+  readonly level: 1 | 2;
+  readonly label: string;
+  readonly count: number;
+  readonly collapsed: boolean;
+}
 
 export function sidebarListItemId(item: SidebarListItem): string {
-  return item.kind === "marker" ? sidebarMarkerId(item.marker) : item.key;
+  if (item.kind !== "marker") return item.key;
+  return item.cosmos === undefined ? sidebarMarkerId(item.marker) : item.cosmos.key;
 }
 
 function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number): SidebarSection {
@@ -1670,4 +1687,83 @@ export function splitCosmosThreads<T extends CosmosSplitThread, P extends Cosmos
     },
     cosmosThreads: cosmosThreads.length === 0 ? EMPTY_COSMOS_THREADS : cosmosThreads,
   };
+}
+
+type CosmosRowThread = {
+  readonly key: string;
+  readonly group: CosmosThreadGroup | null;
+};
+
+/**
+ * Fork: the CosmOS category as Organization > Project, in console order. Threads with no Project
+ * list right under their Organization. A collapsed heading hides its threads, except the open one.
+ */
+export function buildCosmosGroupRows<T extends CosmosRowThread>(input: {
+  readonly threads: readonly T[];
+  readonly organizations: readonly { readonly id: string }[];
+  readonly projects: readonly { readonly slug: string; readonly organization: string }[];
+  readonly collapsed: ReadonlySet<string>;
+  readonly routeKey: string | null;
+}): Array<{ readonly heading: CosmosGroupHeading } | { readonly thread: T }> {
+  const byOrganization = new Map<string, T[]>();
+  for (const thread of input.threads) {
+    const organization = thread.group?.organization ?? "";
+    const list = byOrganization.get(organization) ?? [];
+    list.push(thread);
+    byOrganization.set(organization, list);
+  }
+  const order = [
+    ...input.organizations.map((organization) => organization.id),
+    ...[...byOrganization.keys()].filter(
+      (id) => !input.organizations.some((organization) => organization.id === id),
+    ),
+  ];
+  const rows: Array<{ readonly heading: CosmosGroupHeading } | { readonly thread: T }> = [];
+  const shown = (thread: T, hidden: boolean) =>
+    hidden && thread.key !== input.routeKey ? [] : [{ thread }];
+  for (const organization of order) {
+    const threads = byOrganization.get(organization);
+    if (threads === undefined || threads.length === 0) continue;
+    const organizationKey = `cosmos-org:${organization}`;
+    const organizationCollapsed = input.collapsed.has(organizationKey);
+    rows.push({
+      heading: {
+        key: organizationKey,
+        level: 1,
+        label: organization,
+        count: threads.length,
+        collapsed: organizationCollapsed,
+      },
+    });
+    for (const thread of threads) {
+      if (thread.group?.project == null) rows.push(...shown(thread, organizationCollapsed));
+    }
+    const projectOrder = [
+      ...input.projects
+        .filter((project) => project.organization === organization)
+        .map((project) => project.slug),
+      ...new Set(threads.flatMap((thread) => thread.group?.project ?? [])),
+    ].filter((slug, index, all) => all.indexOf(slug) === index);
+    for (const slug of projectOrder) {
+      const members = threads.filter((thread) => thread.group?.project === slug);
+      if (members.length === 0) continue;
+      const projectKey = `cosmos-project:${organization}/${slug}`;
+      const projectCollapsed = input.collapsed.has(projectKey);
+      if (!organizationCollapsed) {
+        rows.push({
+          heading: {
+            key: projectKey,
+            level: 2,
+            label: slug,
+            count: members.length,
+            collapsed: projectCollapsed,
+          },
+        });
+      }
+      for (const thread of members) {
+        rows.push(...shown(thread, organizationCollapsed || projectCollapsed));
+      }
+    }
+  }
+  return rows;
 }
