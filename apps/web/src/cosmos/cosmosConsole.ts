@@ -1,4 +1,5 @@
 import {
+  borrowCosmosConsole,
   type CosmosConsoleConfig,
   type EnvironmentId,
   findCosmosBinding,
@@ -10,18 +11,68 @@ import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { environmentProjects } from "../state/projects";
 import { environmentServerConfigsAtom } from "../state/server";
 
-/** `environmentId:projectId` of every project whose host binds it to a CosmOS Organization/Project. */
+/** The CosmOS console a client applies to one T3 environment. */
+export interface EnvironmentCosmosConsole {
+  readonly config: CosmosConsoleConfig;
+  /**
+   * True when the host sends no console and the client applies the primary host's console
+   * (COSM-632). Such a host has no CosmOS RPCs: note and Stop open HQ instead.
+   */
+  readonly borrowed: boolean;
+}
+
+/**
+ * The console of each environment: its own, else the primary host's console narrowed to the
+ * Boxes whose `t3_environment` is that environment. A host that no Box names has none.
+ */
+export function resolveEnvironmentCosmosConsoles(
+  configs: ReadonlyMap<EnvironmentId, Pick<ServerConfig, "cosmosConsole">>,
+  primary: EnvironmentId | null,
+): ReadonlyMap<EnvironmentId, EnvironmentCosmosConsole> {
+  const lender = resolveCosmosConsole(configs, primary);
+  const consoles = new Map<EnvironmentId, EnvironmentCosmosConsole>();
+  for (const [environmentId, serverConfig] of configs) {
+    if (serverConfig.cosmosConsole !== undefined) {
+      consoles.set(environmentId, { config: serverConfig.cosmosConsole, borrowed: false });
+      continue;
+    }
+    const borrowed = lender === null ? null : borrowCosmosConsole(lender.config, environmentId);
+    if (borrowed !== null) consoles.set(environmentId, { config: borrowed, borrowed: true });
+  }
+  return consoles;
+}
+
+const EMPTY_CONSOLES: ReadonlyMap<EnvironmentId, EnvironmentCosmosConsole> = new Map();
+let previousConsoles = EMPTY_CONSOLES;
+let previousConsolesJson = "[]";
+
+export const environmentCosmosConsolesAtom = Atom.make(
+  (get): ReadonlyMap<EnvironmentId, EnvironmentCosmosConsole> => {
+    const next = resolveEnvironmentCosmosConsoles(
+      get(environmentServerConfigsAtom),
+      get(primaryEnvironmentIdAtom),
+    );
+    // A config snapshot decodes to new objects, so keep the identity while nothing changed.
+    const json = JSON.stringify([...next]);
+    if (json === previousConsolesJson) return previousConsoles;
+    previousConsolesJson = json;
+    previousConsoles = next.size === 0 ? EMPTY_CONSOLES : next;
+    return previousConsoles;
+  },
+).pipe(Atom.withLabel("web-cosmos-environment-consoles"));
+
+/** `environmentId:projectId` of every project bound to a CosmOS Organization/Project. */
 export function resolveCosmosProjectKeys(
   projects: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly id: string;
     readonly workspaceRoot: string;
   }>,
-  serverConfigs: ReadonlyMap<EnvironmentId, Pick<ServerConfig, "cosmosConsole">>,
+  consoles: ReadonlyMap<EnvironmentId, Pick<EnvironmentCosmosConsole, "config">>,
 ): ReadonlySet<string> {
   const keys = new Set<string>();
   for (const project of projects) {
-    const console = serverConfigs.get(project.environmentId)?.cosmosConsole;
+    const console = consoles.get(project.environmentId)?.config;
     if (findCosmosBinding(console, project) !== null) {
       keys.add(`${project.environmentId}:${project.id}`);
     }
@@ -35,7 +86,7 @@ let previousKeys = EMPTY_KEYS;
 export const cosmosProjectKeysAtom = Atom.make((get): ReadonlySet<string> => {
   const next = resolveCosmosProjectKeys(
     get(environmentProjects.projectsAtom),
-    get(environmentServerConfigsAtom),
+    get(environmentCosmosConsolesAtom),
   );
   // Keep the identity while the set is unchanged, so the sidebar list stays memoized.
   if (next.size === previousKeys.size && [...next].every((key) => previousKeys.has(key))) {
