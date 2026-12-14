@@ -14,6 +14,15 @@ mcp_servers = ["cosmos"]
 [box.macmax]
 t3_server = "t3-code-server"
 
+[box.remo-dev]
+t3_server = "t3-code-server-remo"
+t3_environment = "env-remo"
+
+[organization.vhr]
+t3 = true
+box = "remo-dev"
+t3_project = "/home/tao/cosmos-runs/vhr"
+
 [organization.cosmos]
 t3 = true
 box = "macmax"
@@ -49,10 +58,17 @@ describe("parseCosmosConsole", () => {
       category: "CosmOS",
       autoCompact: "off",
       bindings: [
-        { organization: "citata", project: "fridman", t3Project: "/runs/citata/fridman" },
-        { organization: "cosmos", t3Project: "/runs/cosmos" },
+        {
+          organization: "citata",
+          project: "fridman",
+          t3Project: "/runs/citata/fridman",
+          box: "macmax",
+        },
+        { organization: "vhr", t3Project: "/home/tao/cosmos-runs/vhr", box: "remo-dev" },
+        { organization: "cosmos", t3Project: "/runs/cosmos", box: "macmax" },
       ],
-      organizations: [{ id: "cosmos" }, { id: "citata" }],
+      boxes: [{ id: "macmax" }, { id: "remo-dev", t3Environment: "env-remo" }],
+      organizations: [{ id: "vhr" }, { id: "cosmos" }, { id: "citata" }],
       projects: [
         { slug: "fridman", organization: "citata" },
         { slug: "todoer", organization: "cosmos" },

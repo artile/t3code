@@ -1,13 +1,24 @@
 # Sample of org/t3-console.toml from the CosmOS repo (ADR-0019 §3).
 # Point T3 at it: T3CODE_COSMOS_CONSOLE=/path/to/org/t3-console.toml
 # The T3 server reads it on every read. No file or a bad file: CosmOS features stay off.
-# The fork reads hq_url, category, auto_compact, [organization.*], [project.*] and [operator.*].
+# The fork reads hq_url, category, auto_compact, [box.*], [organization.*], [project.*] and [operator.*].
 
 hq_url = "https://cosmos.warmdevs.com"
 category = "CosmOS"
 auto_compact = "off"
 # Optional, fork only. GET answers {"open": <number>}. Without it the Decisions entry shows no count.
 # decisions_count_url = "https://cosmos.warmdevs.com/api/decisions/open-count"
+
+# [box.<id>].t3_environment: the T3 environment id of the Box's T3 server
+# (`curl <origin>/.well-known/t3/environment` answers it). The Tao Code client applies this
+# console to that environment when its server sends none (a stock T3 server), and shows the Runs
+# of the Organizations with `box = "<id>"` in its CosmOS section. Note and Stop there open HQ.
+[box.macmax]
+t3_server = "t3-code-server"
+
+[box.remo-dev]
+t3_server = "t3-code-server-remo"
+t3_environment = "00000000-0000-0000-0000-000000000000"
 
 [organization.cosmos]
 t3 = true
