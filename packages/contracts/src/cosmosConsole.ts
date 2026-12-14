@@ -158,3 +158,45 @@ export function cosmosViewKeeps(filter: CosmosViewFilter, group: CosmosThreadGro
       return group.project === filter.slug;
   }
 }
+
+/** An operator input in a CosmOS T3 thread, signed in the browser (COSM-562). */
+export const CosmosOperatorInput = Schema.Struct({
+  kind: Schema.Literals(["note", "interrupt"]),
+  actorId: TrimmedNonEmptyString,
+  t3ThreadId: TrimmedNonEmptyString,
+  /** Stable for one input: a retry uses the same id. */
+  itemId: Schema.String.check(Schema.isPattern(/^[\w:.-]{1,200}$/)),
+  /** Epoch ms when the operator sent it. */
+  at: Schema.Int,
+  /** A note's text, as signed (before trim). */
+  text: Schema.optionalKey(Schema.String),
+  /** Canonical base64 Ed25519 signature of `operatorInputMessage`. */
+  signature: TrimmedNonEmptyString,
+});
+export type CosmosOperatorInput = typeof CosmosOperatorInput.Type;
+
+/** Boxer's answer, or why the input never reached it. */
+export const CosmosOperatorInputResult = Schema.Union([
+  Schema.TaggedStruct("noted", {
+    projectSlug: Schema.String,
+    runId: Schema.String,
+    delivered: Schema.Boolean,
+  }),
+  Schema.TaggedStruct("cancelled", {
+    projectSlug: Schema.String,
+    runId: Schema.String,
+    leaseHeld: Schema.Boolean,
+  }),
+  /** `status` 0: refused here, before any post to Boxer. */
+  Schema.TaggedStruct("refused", {
+    status: Schema.Int,
+    refusal: Schema.String,
+    reason: Schema.String,
+  }),
+  /** Boxer gave no answer. The input is not delivered; never send it to the Harness. */
+  Schema.TaggedStruct("unreachable", { reason: Schema.String }),
+]);
+export type CosmosOperatorInputResult = typeof CosmosOperatorInputResult.Type;
+
+/** The context string of the signed bytes; separates this use of the Spark key from others. */
+export const T3_OPERATOR_INPUT_CONTEXT = "cosmos.t3-operator-input.v1";
