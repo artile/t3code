@@ -1,5 +1,4 @@
 import {
-  type CosmosConsoleConfig,
   type CosmosThreadGroup,
   type CosmosViewSettings,
   cosmosViewKeeps,
@@ -9,9 +8,8 @@ import {
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
-import { cosmosConsoleAtom } from "./cosmosConsole";
+import { cosmosConsoleAtom, environmentCosmosConsolesAtom } from "./cosmosConsole";
 import { environmentProjects } from "../state/projects";
-import { environmentServerConfigsAtom } from "../state/server";
 
 /** The view the user picked on this page; it wins over the saved one until the page reloads. */
 export const cosmosViewOverrideAtom = Atom.make<CosmosViewSettings | null>(null).pipe(
@@ -41,7 +39,7 @@ export interface CosmosGroupResolver {
 
 /** Resolves each CosmOS thread's Organization and Project from its host's console. */
 export const cosmosGroupResolverAtom = Atom.make((get): CosmosGroupResolver => {
-  const configs = get(environmentServerConfigsAtom);
+  const consoles = get(environmentCosmosConsolesAtom);
   const projects = new Map(
     get(environmentProjects.projectsAtom).map((project) => [
       `${project.environmentId}:${project.id}`,
@@ -51,9 +49,7 @@ export const cosmosGroupResolverAtom = Atom.make((get): CosmosGroupResolver => {
   return {
     resolve: (thread) => {
       const project = projects.get(`${thread.environmentId}:${thread.projectId}`);
-      const config: CosmosConsoleConfig | undefined = configs.get(
-        thread.environmentId,
-      )?.cosmosConsole;
+      const config = consoles.get(thread.environmentId)?.config;
       return project === undefined ? null : resolveCosmosThreadGroup(config, project, thread);
     },
   };
