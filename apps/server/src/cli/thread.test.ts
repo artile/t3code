@@ -1070,3 +1070,31 @@ it.effect("send --lines refuses a message argument before reaching the server", 
     }),
   ),
 );
+
+it.effect("interrupt stops the thread as its Stop button does and asks for session detail", () =>
+  withRunningServer((baseDir) =>
+    Effect.gen(function* () {
+      const calls: Array<unknown> = [];
+      using _session = vi.spyOn(McpBridge, "mcpToolSession").mockImplementation((options) => {
+        calls.push(options.headers);
+        return Effect.succeed({
+          call: (tool, args) => {
+            if (tool !== "t3_thread_interrupt") return Effect.die(`unexpected ${tool} call`);
+            calls.push(args);
+            return Effect.succeed({
+              structuredContent: { threadId, runId, status: "interrupt_requested" },
+            });
+          },
+        });
+      });
+      yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+        "interrupt",
+        threadId,
+        "--base-dir",
+        baseDir,
+      ]);
+      assert.deepStrictEqual(calls, [{ "t3-session-detail": "1" }, { threadId, stop: true }]);
+      assert.strictEqual((yield* TestConsole.logLines).at(0), "Stopped.");
+    }),
+  ),
+);
