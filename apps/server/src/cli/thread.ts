@@ -21,6 +21,7 @@ import {
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadStatus,
   type OrchestratorMcpThreadTimelineItem,
+  T3_SESSION_DETAIL_HEADER,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
@@ -308,6 +309,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
       endpoint: new URL("/mcp", origin).href,
       authorization: `Bearer ${issued.token}`,
       clientName: "t3-thread-cli",
+      headers: { [T3_SESSION_DETAIL_HEADER]: "1" },
     }).pipe(Effect.mapError((cause) => new ThreadServerUnreachableError({ origin, cause })));
     return yield* run(makeThreadTools(session, origin));
   }).pipe(
@@ -1481,6 +1483,8 @@ const threadShowCommand = Command.make("show", {
               thread: yield* withAllPullRequests(tools, thread),
               messages,
               error,
+              providerSessionId: thread.providerSessionId ?? null,
+              usage: thread.usage ?? null,
             });
           }
           yield* Console.log(thread.title);
