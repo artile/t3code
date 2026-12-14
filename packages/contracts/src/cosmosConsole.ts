@@ -11,6 +11,8 @@ export const CosmosProjectBinding = Schema.Struct({
   project: Schema.optionalKey(TrimmedNonEmptyString),
   /** A T3 project id, or an absolute path of the T3 project or of a folder inside it. */
   t3Project: TrimmedNonEmptyString,
+  /** The `[box.<id>]` that hosts the Runs: the Organization's `box`. */
+  box: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type CosmosProjectBinding = typeof CosmosProjectBinding.Type;
 
@@ -24,6 +26,17 @@ export const CosmosProject = Schema.Struct({
   organization: TrimmedNonEmptyString,
 });
 export type CosmosProject = typeof CosmosProject.Type;
+
+/**
+ * A `[box.<id>]` entry. `t3Environment` is the T3 environment id of the Box's T3 server
+ * (`<origin>/.well-known/t3/environment` answers it). A client applies the console of its primary
+ * host to that environment when the environment sends no console of its own (COSM-632).
+ */
+export const CosmosBox = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  t3Environment: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type CosmosBox = typeof CosmosBox.Type;
 
 /** The T3 user of this session and the Actor `[operator.<t3_user>]` maps it to. */
 export const CosmosOperator = Schema.Struct({
@@ -66,6 +79,7 @@ export const CosmosConsoleConfig = Schema.Struct({
   organizations: Schema.optionalKey(Schema.Array(CosmosOrganization)),
   projects: Schema.optionalKey(Schema.Array(CosmosProject)),
   bindings: Schema.Array(CosmosProjectBinding),
+  boxes: Schema.optionalKey(Schema.Array(CosmosBox)),
   /** Per session: absent when the session's T3 user has no `[operator.<t3_user>]` entry. */
   operator: Schema.optionalKey(CosmosOperator),
   /** Per session: the T3 user's saved view of the category. */
@@ -99,6 +113,31 @@ export function findCosmosBinding(
 ): CosmosProjectBinding | null {
   if (config === undefined) return null;
   return config.bindings.find((binding) => bindingClaimsProject(binding, project)) ?? null;
+}
+
+/**
+ * The console a client applies to a T3 environment that sends none, such as a stock T3 server
+ * on another Box: the primary host's console, with only the bindings of the Boxes whose
+ * `t3Environment` is this environment. The per-session operator and view stay with the primary
+ * host. Null when no Box names the environment.
+ */
+export function borrowCosmosConsole(
+  primary: CosmosConsoleConfig,
+  environmentId: string,
+): CosmosConsoleConfig | null {
+  const boxes = new Set(
+    (primary.boxes ?? [])
+      .filter((box) => box.t3Environment === environmentId)
+      .map((box) => box.id),
+  );
+  if (boxes.size === 0) return null;
+  const { operator: _operator, view: _view, ...shared } = primary;
+  return {
+    ...shared,
+    bindings: primary.bindings.filter(
+      (binding) => binding.box !== undefined && boxes.has(binding.box),
+    ),
+  };
 }
 
 export interface CosmosThreadGroup {

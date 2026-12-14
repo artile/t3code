@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import {
+  borrowCosmosConsole,
   cosmosViewKeeps,
   findCosmosBinding,
   resolveCosmosThreadGroup,
@@ -65,5 +66,39 @@ describe("cosmosViewKeeps", () => {
     expect(cosmosViewKeeps({ kind: "organization", id: "citata" }, group)).toBe(false);
     expect(cosmosViewKeeps({ kind: "project", slug: "todoer" }, group)).toBe(true);
     expect(cosmosViewKeeps({ kind: "project", slug: "fridman" }, group)).toBe(false);
+  });
+});
+
+describe("borrowCosmosConsole", () => {
+  const primary: CosmosConsoleConfig = {
+    ...config,
+    bindings: [
+      { organization: "cosmos", box: "macmax", t3Project: "/Users/admin/cosmos-runs/cosmos" },
+      { organization: "vhr", box: "remo-dev", t3Project: "/home/tao/cosmos-runs/vhr" },
+      { organization: "warm", t3Project: "project-warm" },
+    ],
+    boxes: [{ id: "macmax" }, { id: "remo-dev", t3Environment: "env-remo" }],
+    operator: { t3User: "tao", actorId: "founder-tao" },
+    view: { filter: { kind: "all" }, grouping: "organization-project" },
+  };
+
+  it("keeps only the bindings of the Boxes that name this environment", () => {
+    const borrowed = borrowCosmosConsole(primary, "env-remo");
+    expect(borrowed?.bindings).toEqual([
+      { organization: "vhr", box: "remo-dev", t3Project: "/home/tao/cosmos-runs/vhr" },
+    ]);
+    expect(borrowed?.hqUrl).toBe(primary.hqUrl);
+    expect(borrowed?.projects).toEqual(primary.projects);
+  });
+
+  it("drops the per-session operator and view: they belong to the primary host", () => {
+    const borrowed = borrowCosmosConsole(primary, "env-remo");
+    expect(borrowed).not.toHaveProperty("operator");
+    expect(borrowed).not.toHaveProperty("view");
+  });
+
+  it("gives nothing for an environment that no Box names", () => {
+    expect(borrowCosmosConsole(primary, "env-other")).toBeNull();
+    expect(borrowCosmosConsole(config, "env-remo")).toBeNull();
   });
 });
