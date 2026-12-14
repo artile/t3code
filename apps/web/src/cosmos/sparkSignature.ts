@@ -119,8 +119,15 @@ export function sparkKeyPair(): Promise<CryptoKeyPair> {
   return keyPair;
 }
 
-/** The raw Ed25519 public key in base64, for `BindActorPublicKey` in HQ. */
-export async function sparkPublicKeyBase64(): Promise<string> {
-  const { publicKey } = await sparkKeyPair();
-  return toBase64(new Uint8Array(await crypto.subtle.exportKey("raw", publicKey)));
+const toHex = (bytes: Uint8Array): string =>
+  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+/** The raw 32-byte Ed25519 public key as lowercase hex, as HQ's `BindActorPublicKey` takes it. */
+export async function publicKeyHex(publicKey: CryptoKey): Promise<string> {
+  return toHex(new Uint8Array(await crypto.subtle.exportKey("raw", publicKey)));
+}
+
+/** This browser's Spark public key, for `BindActorPublicKey` in HQ. */
+export async function sparkPublicKeyHex(): Promise<string> {
+  return publicKeyHex((await sparkKeyPair()).publicKey);
 }

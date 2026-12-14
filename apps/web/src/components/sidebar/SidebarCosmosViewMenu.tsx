@@ -5,7 +5,7 @@ import { ListFilterIcon } from "lucide-react";
 
 import { cosmosConsoleAtom } from "~/cosmos/cosmosConsole";
 import { cosmosViewAtom, cosmosViewOverrideAtom } from "~/cosmos/cosmosView";
-import { sparkPublicKeyBase64 } from "~/cosmos/sparkSignature";
+import { sparkPublicKeyHex } from "~/cosmos/sparkSignature";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -60,7 +60,7 @@ export function SidebarCosmosViewMenu() {
   // The operator binds this key to their Actor in HQ (BindActorPublicKey) once per browser.
   const copySparkPublicKey = async () => {
     try {
-      await navigator.clipboard.writeText(await sparkPublicKeyBase64());
+      await navigator.clipboard.writeText(await sparkPublicKeyHex());
       toastManager.add({
         type: "success",
         title: gt`Spark public key copied`,

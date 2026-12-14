@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { operatorInputMessage, signOperatorInput } from "./sparkSignature";
+import { operatorInputMessage, publicKeyHex, signOperatorInput } from "./sparkSignature";
 
 const claim = {
   kind: "note" as const,
@@ -42,5 +42,16 @@ describe("operator input signature", () => {
         await operatorInputMessage(claim),
       ),
     ).toBe(true);
+  });
+
+  it("gives the public key as lowercase hex of its 32 raw bytes", async () => {
+    const keys = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const hex = await publicKeyHex(keys.publicKey);
+    expect(hex).toMatch(/^[0-9a-f]{64}$/);
+    const raw = new Uint8Array(await crypto.subtle.exportKey("raw", keys.publicKey));
+    expect(Uint8Array.from(hex.match(/../g)!, (pair) => Number.parseInt(pair, 16))).toEqual(raw);
   });
 });
