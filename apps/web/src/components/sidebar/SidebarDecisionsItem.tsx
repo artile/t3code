@@ -3,7 +3,7 @@ import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime"
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { GavelIcon } from "lucide-react";
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
 import { canOpenLinksInApp } from "~/browser/browserLinkTarget";
 import { openUrlInPreview } from "~/browser/openFileInPreview";
@@ -23,11 +23,8 @@ const noCount = () => () => {};
 const readNoCount = () => null;
 
 function useOpenDecisionCount(countUrl: string | undefined): number | null {
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      countUrl === undefined ? noCount() : decisionCountStore.subscribe(countUrl, listener),
-    [countUrl],
-  );
+  const subscribe = (listener: () => void) =>
+    countUrl === undefined ? noCount() : decisionCountStore.subscribe(countUrl, listener);
   return useSyncExternalStore(
     subscribe,
     countUrl === undefined ? readNoCount : decisionCountStore.getSnapshot,
@@ -95,7 +92,7 @@ export function SidebarDecisionsItem(props: { readonly onOpen?: () => void }) {
             {count !== null && count > 0 ? (
               <span
                 aria-hidden
-                className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-primary px-1 text-center text-[10px] leading-4 font-medium tabular-nums text-primary-foreground ring-2 ring-sidebar"
+                className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-primary px-1 text-center text-3xs leading-4 font-medium tabular-nums text-primary-foreground ring-2 ring-sidebar"
               >
                 {count > 99 ? "99+" : count}
               </span>
