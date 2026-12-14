@@ -312,7 +312,14 @@ export function createSidebarSortingStrategy(input: {
     }
     if (items.some((item) => item.kind === "marker" && item.marker === "cosmos-header")) {
       marker("cosmos-header");
-      projected.push(...groups.cosmos);
+      // Nothing drops into CosmOS, so its rows and Organization/Project headings stay as listed.
+      projected.push(
+        ...items.filter((item) =>
+          item.kind === "marker"
+            ? item.marker === "cosmos-group"
+            : item.section === "cosmos" && !block.includes(item),
+        ),
+      );
     }
     marker("settled-header");
     section("settled");
