@@ -17,6 +17,7 @@ import {
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadStatus,
   type OrchestratorMcpThreadTimelineItem,
+  OrchestratorMcpThreadInterruptResult,
   T3_SESSION_DETAIL_HEADER,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -1430,6 +1431,34 @@ const threadShowCommand = Command.make("show", {
   ),
 );
 
+const threadInterruptCommand = Command.make("interrupt", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription(
+    "Stop a thread's active run, as its Stop button does. Exits 0 when nothing runs; 1 when the thread does not exist.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const threadId = yield* decodeThreadId(flags.thread);
+      yield* withThreadTools(
+        flags,
+        Effect.fn("cli.thread.interrupt")(function* (tools) {
+          const result = yield* tools.call(
+            "t3_thread_interrupt",
+            { threadId, stop: true },
+            OrchestratorMcpThreadInterruptResult,
+          );
+          yield* flags.json
+            ? printJson(result)
+            : Console.log(result.status === "no_active_run" ? "No active run." : "Stopped.");
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
 const ThreadConfiguration = Schema.Struct({ threadId: ThreadId, modelSelection: ModelSelection });
 const ThreadConfigured = Schema.Struct({ sequence: NonNegativeInt });
 
@@ -1489,6 +1518,7 @@ export const threadCommand = Command.make("thread").pipe(
     threadStartCommand,
     threadSendCommand,
     threadShowCommand,
+    threadInterruptCommand,
     threadConfigureCommand,
   ]),
 );
