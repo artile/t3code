@@ -18,11 +18,18 @@ const ConsoleFile = Schema.Struct({
   decisions_count_url: Schema.optionalKey(Schema.String),
   category: Schema.optionalKey(Schema.String),
   auto_compact: Schema.optionalKey(Schema.Literals(["off", "on"])),
+  box: Schema.optionalKey(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({ t3_environment: Schema.optionalKey(Schema.String) }),
+    ),
+  ),
   organization: Schema.optionalKey(
     Schema.Record(
       Schema.String,
       Schema.Struct({
         t3: Schema.optionalKey(Schema.Boolean),
+        box: Schema.optionalKey(Schema.String),
         t3_project: Schema.optionalKey(Schema.String),
       }),
     ),
@@ -53,6 +60,10 @@ export interface CosmosConsole {
   readonly operators: ReadonlyMap<string, string>;
 }
 
+/** A Project's Runs go to its Organization's Box. */
+const boxOf = (organization: { readonly box?: string } | undefined) =>
+  organization?.box?.trim() ? { box: organization.box.trim() } : {};
+
 function compileBindings(file: ConsoleFile) {
   const organizations = Object.entries(file.organization ?? {});
   const projects = Object.entries(file.project ?? {}).flatMap(([slug, project]) => {
@@ -73,7 +84,11 @@ function compileBindings(file: ConsoleFile) {
       organization.t3 === true ||
       ownProjects.some((project) => project.t3_project === undefined && project.t3);
     if (organization.t3_project !== undefined && hostsT3) {
-      bindings.push({ organization: id, t3Project: organization.t3_project });
+      bindings.push({
+        organization: id,
+        t3Project: organization.t3_project,
+        ...boxOf(organization),
+      });
     }
   }
   for (const project of projects) {
@@ -82,6 +97,7 @@ function compileBindings(file: ConsoleFile) {
         organization: project.organization,
         project: project.slug,
         t3Project: project.t3_project,
+        ...boxOf(file.organization?.[project.organization]),
       });
     }
   }
@@ -89,8 +105,13 @@ function compileBindings(file: ConsoleFile) {
   bindings.sort(
     (left, right) => Number(left.project === undefined) - Number(right.project === undefined),
   );
+  const boxes = Object.entries(file.box ?? {}).map(([id, box]) => {
+    const t3Environment = box.t3_environment?.trim();
+    return t3Environment ? { id, t3Environment } : { id };
+  });
   return {
     bindings,
+    ...(boxes.length === 0 ? {} : { boxes }),
     organizations: [...t3Organizations].map((id) => ({ id })),
     projects: projects
       .filter((project) => project.t3)
