@@ -2599,7 +2599,7 @@ export const layerWsRpc = (
           newProjectsRoot: managedFolders.namedProjectsRoot,
           ...Option.match(cosmosConsole, {
             onNone: () => ({}),
-            onSome: (console) => ({ cosmosConsole: console }),
+            onSome: (console) => ({ cosmosConsole: console.config }),
           }),
           ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
           serverTime: DateTime.formatIso(yield* DateTime.now),
