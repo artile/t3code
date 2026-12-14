@@ -34,7 +34,7 @@ import { AuthSessionId, ThreadId, type RunId } from "@t3tools/contracts/baseSche
 import { DeviceToolError } from "@t3tools/contracts/device";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { OrchestratorMcpFailure, T3_SESSION_DETAIL_HEADER } from "@t3tools/contracts/orchestratorMcp";
 import { PreviewAutomationError } from "@t3tools/contracts/previewAutomation";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 
@@ -481,6 +481,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const forge =
       limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    const sessionDetail = request.headers[T3_SESSION_DETAIL_HEADER] === "1";
     return {
       ...limited,
       questionCursor:
@@ -494,6 +495,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
+      ...(sessionDetail ? { sessionDetail } : {}),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
