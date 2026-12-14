@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cosmosBlockedCommand, describeOperatorResult } from "./operatorInput";
+import { cosmosBlockedCommand, cosmosHqFallback, describeOperatorResult } from "./operatorInput";
 
 describe("describeOperatorResult", () => {
   it("retries only answers a retry can change", () => {
@@ -29,5 +29,18 @@ describe("cosmosBlockedCommand", () => {
     expect(cosmosBlockedCommand("/resume")).toBe("resume");
     expect(cosmosBlockedCommand("Please /compact later")).toBeNull();
     expect(cosmosBlockedCommand("/compactly")).toBeNull();
+  });
+});
+
+describe("cosmosHqFallback", () => {
+  const config = {
+    hqUrl: "https://hq.example.com",
+    decisionsUrl: "https://hq.example.com/?tab=decisions",
+    bindings: [],
+  };
+  it("sends note and Stop to HQ only for a host whose console is borrowed", () => {
+    expect(cosmosHqFallback({ config, borrowed: true })).toBe("https://hq.example.com");
+    expect(cosmosHqFallback({ config, borrowed: false })).toBeNull();
+    expect(cosmosHqFallback(undefined)).toBeNull();
   });
 });
