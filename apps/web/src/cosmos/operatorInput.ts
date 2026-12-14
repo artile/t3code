@@ -7,6 +7,7 @@ import { msg } from "gt-react";
 import { m } from "../i18n/messages";
 import { serverEnvironment } from "../state/server";
 import { environmentServerConfigsAtom } from "../state/server";
+import { type EnvironmentCosmosConsole, environmentCosmosConsolesAtom } from "./cosmosConsole";
 import { signOperatorInput, sparkKeyPair } from "./sparkSignature";
 
 /** One operator input in a CosmOS thread, shown above the composer until Boxer answers. */
@@ -18,6 +19,8 @@ export interface CosmosOperatorItem {
   readonly message: string;
   /** Boxer gave no answer or no live Run yet; a retry keeps the item id. */
   readonly retryable: boolean;
+  /** Set when this host cannot reach Boxer: the operator writes the note or stops the Run in HQ. */
+  readonly hqUrl?: string;
 }
 
 const MAX_ITEMS = 5;
@@ -51,6 +54,14 @@ export function cosmosBlockedReason(action: CosmosBlockedAction): {
         : m(msg("CosmOS threads do not resume here")),
     description: m(msg("The Project Record decides resume, keep-alive and handoff for the Run.")),
   };
+}
+
+/**
+ * The HQ url to open in place of a note or Stop, when the thread's host has a borrowed console:
+ * a stock T3 server has no `cosmos.operatorInput` RPC, so nothing is sent to it (COSM-632).
+ */
+export function cosmosHqFallback(console: EnvironmentCosmosConsole | undefined): string | null {
+  return console?.borrowed === true ? console.config.hqUrl : null;
 }
 
 const newItemId = () => {
@@ -120,8 +131,20 @@ export async function submitCosmosOperatorInput(input: {
   const { registry, threadKey } = input;
   const itemId = input.itemId ?? newItemId();
   const text = input.kind === "note" ? (input.text ?? "") : null;
-  const update = (patch: Pick<CosmosOperatorItem, "status" | "message" | "retryable">) =>
+  const update = (patch: Pick<CosmosOperatorItem, "status" | "message" | "retryable" | "hqUrl">) =>
     upsertItem(registry, threadKey, { itemId, kind: input.kind, text, ...patch });
+  const hqUrl = cosmosHqFallback(
+    registry.get(environmentCosmosConsolesAtom).get(input.environmentId),
+  );
+  if (hqUrl !== null) {
+    update({
+      status: "failed",
+      message: m(msg("This T3 host does not reach Boxer. Write the note or stop the Run in HQ.")),
+      retryable: false,
+      hqUrl,
+    });
+    return;
+  }
   update({ status: "pending", message: m(msg("Sending to Boxer…")), retryable: false });
   const operator = registry.get(environmentServerConfigsAtom).get(input.environmentId)
     ?.cosmosConsole?.operator;
