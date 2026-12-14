@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { describeOperatorResult } from "./operatorInput";
+import { cosmosBlockedCommand, describeOperatorResult } from "./operatorInput";
 
 describe("describeOperatorResult", () => {
   it("retries only answers a retry can change", () => {
@@ -19,5 +19,15 @@ describe("describeOperatorResult", () => {
     expect(refused(404).retryable).toBe(true);
     expect(refused(409).retryable).toBe(true);
     expect(describeOperatorResult({ _tag: "unreachable", reason: "down" }).retryable).toBe(true);
+  });
+});
+
+describe("cosmosBlockedCommand", () => {
+  it("blocks /compact and /resume as the first word only", () => {
+    expect(cosmosBlockedCommand("/compact")).toBe("compact");
+    expect(cosmosBlockedCommand("  /COMPACT keep the plan ")).toBe("compact");
+    expect(cosmosBlockedCommand("/resume")).toBe("resume");
+    expect(cosmosBlockedCommand("Please /compact later")).toBeNull();
+    expect(cosmosBlockedCommand("/compactly")).toBeNull();
   });
 });

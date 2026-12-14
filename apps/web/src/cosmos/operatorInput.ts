@@ -31,6 +31,28 @@ export const cosmosOperatorItemsAtom = Atom.family((threadKey: string) =>
   ),
 );
 
+/** An action the ProjectRecord DO owns in a CosmOS thread (spec §7): T3 never starts it. */
+export type CosmosBlockedAction = "compact" | "resume";
+
+/** The blocked action a composer text asks for: `/compact` or `/resume` as its first word. */
+export function cosmosBlockedCommand(text: string): CosmosBlockedAction | null {
+  const command = text.trim().split(/\s+/)[0]?.toLowerCase();
+  return command === "/compact" ? "compact" : command === "/resume" ? "resume" : null;
+}
+
+export function cosmosBlockedReason(action: CosmosBlockedAction): {
+  readonly title: string;
+  readonly description: string;
+} {
+  return {
+    title:
+      action === "compact"
+        ? m(msg("CosmOS threads do not compact here"))
+        : m(msg("CosmOS threads do not resume here")),
+    description: m(msg("The Project Record decides resume, keep-alive and handoff for the Run.")),
+  };
+}
+
 const newItemId = () => {
   const random = crypto.getRandomValues(new Uint8Array(8));
   const suffix = Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
