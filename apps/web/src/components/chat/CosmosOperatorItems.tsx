@@ -3,6 +3,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { CheckIcon, CircleAlertIcon, XIcon } from "lucide-react";
 
+import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
 import { cosmosOperatorItemsAtom, submitCosmosOperatorInput } from "~/cosmos/operatorInput";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { Button } from "../ui/button";
@@ -19,6 +20,8 @@ export function CosmosOperatorItems(props: {
 }) {
   const gt = useGT();
   const items = useAtomValue(cosmosOperatorItemsAtom(props.threadKey));
+  // The HQ link is public: open it from this device, not through the thread's host.
+  const openInSystemBrowser = useOpenInSystemBrowser(null);
   if (items.length === 0) return null;
   const dismiss = (itemId: string) =>
     appAtomRegistry.update(cosmosOperatorItemsAtom(props.threadKey), (current) =>
@@ -53,6 +56,15 @@ export function CosmosOperatorItems(props: {
               {item.message}
             </span>
           </span>
+          {item.hqUrl === undefined ? null : (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => void openInSystemBrowser(item.hqUrl ?? "")}
+            >
+              {gt`Open HQ`}
+            </Button>
+          )}
           {item.status === "failed" && item.retryable ? (
             <Button
               size="xs"
