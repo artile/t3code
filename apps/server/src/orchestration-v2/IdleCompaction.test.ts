@@ -19,10 +19,13 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 
+import { CosmosBinding } from "../cosmos/CosmosBinding.ts";
+import { parseCosmosConsole } from "../cosmos/CosmosConsole.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as IdleCompactionService from "./IdleCompactionService.ts";
@@ -206,8 +209,9 @@ describe("IdleCompactionService", () => {
     { mode: "beforeCacheExpires", projectDisabled: true, reads: 0 },
     { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0 },
     { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
+    { mode: "beforeCacheExpires", cosmos: true, reads: 0 },
   ] as const)(
-    "loads history only for eligible idle compaction: $mode/$override/$enabled/$projectDisabled/$instance/$unconfigured",
+    "loads history only for eligible idle compaction: $mode/$override/$enabled/$projectDisabled/$instance/$unconfigured/$cosmos",
     (scenario) => {
       const test = {
         override: "default",
@@ -315,11 +319,22 @@ describe("IdleCompactionService", () => {
           }),
           noScheduledTasks,
         );
+        const cosmosConsole = Option.getOrThrow(
+          parseCosmosConsole('hq_url = "https://hq.example.com"\nauto_compact = "off"'),
+        );
         yield* Effect.gen(function* () {
           const service = yield* IdleCompactionService.make;
           yield* service.start();
           yield* Deferred.await(done);
-        }).pipe(Effect.provide(dependencies), Effect.withTracer(tracer));
+        }).pipe(
+          Effect.provide(dependencies),
+          "cosmos" in test
+            ? Effect.provideService(CosmosBinding, {
+                forProject: () => Effect.succeedSome(cosmosConsole),
+              })
+            : (effect) => effect,
+          Effect.withTracer(tracer),
+        );
         expect(historyReads).toBe(test.reads);
         expect(dispatches).toBe(test.reads);
       });
