@@ -126,9 +126,7 @@ export function borrowCosmosConsole(
   environmentId: string,
 ): CosmosConsoleConfig | null {
   const boxes = new Set(
-    (primary.boxes ?? [])
-      .filter((box) => box.t3Environment === environmentId)
-      .map((box) => box.id),
+    (primary.boxes ?? []).filter((box) => box.t3Environment === environmentId).map((box) => box.id),
   );
   if (boxes.size === 0) return null;
   const { operator: _operator, view: _view, ...shared } = primary;
