@@ -77,5 +77,7 @@ describe("CosmosShelfTree", () => {
     );
     expect(text()).not.toContain("Shift plan");
     expect(text()).toContain("Weekly report");
+    // One Organization: no Organization heading, its Projects stand in the shelf.
+    expect(screen.container.querySelector('[data-testid="cosmos-fold-myremotely"]')).toBeNull();
   });
 });
