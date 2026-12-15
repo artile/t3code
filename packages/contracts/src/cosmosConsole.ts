@@ -81,10 +81,14 @@ export type CosmosRole = typeof CosmosRole.Type;
 
 /** The Chat Post that started a CosmOS T3 thread: Aplink routed its Chat Room to the Role. */
 export const CosmosChatPost = Schema.Struct({
-  channel: Schema.Literals(["telegram", "whatsapp", "email"]),
+  /** `telegram`, `whatsapp`, `email` and so on: the Chat Room id's prefix. */
+  channel: TrimmedNonEmptyString,
   chatRoom: TrimmedNonEmptyString,
-  author: TrimmedNonEmptyString,
-  text: Schema.String,
+  /** Absent while the Vault keeps it sealed for this reader. */
+  author: Schema.optionalKey(Schema.String),
+  /** Absent while the Vault keeps it sealed for this reader. */
+  text: Schema.optionalKey(Schema.String),
+  sealed: Schema.optionalKey(Schema.Boolean),
   /** ISO time of the Chat Post. */
   at: Schema.String,
 });
@@ -104,7 +108,8 @@ export type CosmosThreadRun = typeof CosmosThreadRun.Type;
 /** The reply the Role sent back to the Chat Room. */
 export const CosmosThreadReply = Schema.Struct({
   chatRoom: TrimmedNonEmptyString,
-  text: Schema.String,
+  /** Absent while the Vault keeps it sealed for this reader. */
+  text: Schema.optionalKey(Schema.String),
   at: Schema.String,
 });
 export type CosmosThreadReply = typeof CosmosThreadReply.Type;
@@ -114,6 +119,10 @@ export const CosmosThreadFacts = Schema.Struct({
   role: TrimmedNonEmptyString,
   organization: TrimmedNonEmptyString,
   project: TrimmedNonEmptyString,
+  /** The Client the Project serves; absent for an own Project. */
+  client: Schema.optionalKey(TrimmedNonEmptyString),
+  /** HQ's state of the session; absent: the T3 thread's own status tells it. */
+  state: Schema.optionalKey(Schema.Literals(["running", "waiting", "done"])),
   chatPost: Schema.optionalKey(CosmosChatPost),
   runs: Schema.Array(CosmosThreadRun),
   reply: Schema.optionalKey(CosmosThreadReply),
@@ -137,8 +146,8 @@ export const CosmosSessionsSnapshot = Schema.Struct({
 });
 export type CosmosSessionsSnapshot = typeof CosmosSessionsSnapshot.Type;
 
-/** The context string of a signed sessions read; separates it from other uses of the key. */
-export const T3_SESSIONS_READ_CONTEXT = "cosmos.t3-sessions-read.v1";
+/** The context string of a signed HQ read (CosmOS `@cosmos/spark/hq-read`). */
+export const HQ_READ_CONTEXT = "cosmos.hq-read.v1";
 
 /** The addresses of the Roles whose T3 threads `address` sees: itself and every Role below it. */
 export function cosmosRoleReach(
