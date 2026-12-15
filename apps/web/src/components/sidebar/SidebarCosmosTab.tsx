@@ -34,6 +34,7 @@ import { cn } from "~/lib/utils";
 import { formatRelativeTime } from "~/timestampFormat";
 import { useUiStateStore } from "~/uiStateStore";
 import { Button } from "../ui/button";
+import { SidebarCosmosViewMenu } from "./SidebarCosmosViewMenu";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
@@ -367,6 +368,10 @@ export function SidebarCosmosShelf(props: {
       className="flex flex-col pb-1 text-xs text-sidebar-muted-foreground"
       data-testid="cosmos-shelf"
     >
+      <div className="flex h-6 items-center justify-end ps-2 pe-1">
+        <SidebarCosmosShelfActions threads={props.threads} />
+        <SidebarCosmosViewMenu />
+      </div>
       {viewAs === null ? null : (
         <span className="mx-2 mb-1 flex min-w-0 items-center gap-1 self-start rounded-md bg-sidebar-row-active px-1.5 py-0.5 text-sidebar-foreground">
           <EyeIcon className="size-3 shrink-0" />
