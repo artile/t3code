@@ -3,7 +3,7 @@
  * `canonicalJson`, `sha256Hex` and `operatorInputMessage` copy CosmOS `packages/spark`
  * (`decision.ts`, `operator-input.ts`) exactly: Boxer rebuilds the same bytes to check them.
  */
-import { T3_OPERATOR_INPUT_CONTEXT, T3_SESSIONS_READ_CONTEXT } from "@t3tools/contracts";
+import { T3_OPERATOR_INPUT_CONTEXT, HQ_READ_CONTEXT } from "@t3tools/contracts";
 
 /** One operator input in a CosmOS T3 thread, as the operator signs it. */
 export interface T3OperatorInputClaim {
@@ -63,32 +63,40 @@ export const signOperatorInput = async (
     ),
   );
 
-/** A signed read of the CosmOS sessions: who reads, and when (COSM-674). */
-export interface T3SessionsReadClaim {
+/**
+ * One signed read of HQ (COSM-673): copies CosmOS `packages/spark/src/hq-read.ts`, whose bytes HQ
+ * rebuilds to check the signature.
+ */
+export interface HqReadClaim {
   readonly actorId: string;
-  readonly t3User: string;
+  readonly method: string;
+  /** The path with its query, exactly as sent. */
+  readonly path: string;
   readonly at: number;
 }
 
-export const sessionsReadMessage = (claim: T3SessionsReadClaim): Uint8Array<ArrayBuffer> =>
+export const hqReadMessage = (claim: HqReadClaim): Uint8Array<ArrayBuffer> =>
   encoder.encode(
     canonicalJson({
-      context: T3_SESSIONS_READ_CONTEXT,
+      context: HQ_READ_CONTEXT,
       actorId: claim.actorId,
-      t3User: claim.t3User,
+      method: claim.method.toUpperCase(),
+      path: claim.path,
       at: claim.at,
     }),
   );
 
-export const signSessionsRead = async (
+/** The three headers of a signed HQ read. */
+export const hqReadHeaders = async (
   privateKey: CryptoKey,
-  claim: T3SessionsReadClaim,
-): Promise<string> =>
-  toBase64(
-    new Uint8Array(
-      await crypto.subtle.sign({ name: "Ed25519" }, privateKey, sessionsReadMessage(claim)),
-    ),
-  );
+  claim: HqReadClaim,
+): Promise<Record<string, string>> => ({
+  "Cosmos-Spark-Actor": claim.actorId,
+  "Cosmos-Spark-At": String(claim.at),
+  "Cosmos-Spark-Signature": toBase64(
+    new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, privateKey, hqReadMessage(claim))),
+  ),
+});
 
 const DATABASE = "t3code-cosmos-spark";
 const STORE = "keys";

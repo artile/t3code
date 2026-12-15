@@ -35,6 +35,9 @@ const RUNNING: ReadonlySet<OrchestrationV2ShellThreadStatus> = new Set([
 ]);
 
 export function cosmosTabState(thread: Pick<CosmosTabThread, "source">): CosmosTabState {
+  // HQ knows the session's state; the T3 thread's status stands in when HQ has not answered.
+  const known = thread.source.cosmos?.state;
+  if (known !== undefined) return known;
   if (RUNNING.has(thread.source.status)) return "running";
   if (thread.source.status === "waiting") return "waiting";
   return "done";

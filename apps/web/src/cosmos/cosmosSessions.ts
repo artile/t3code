@@ -13,7 +13,7 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
-import { signSessionsRead, sparkKeyPair } from "./sparkSignature";
+import { hqReadHeaders, sparkKeyPair } from "./sparkSignature";
 
 /** A note to a session's Role, signed like an operator input, plus the T3 user. */
 export type CosmosSessionNote = CosmosOperatorInput & { readonly t3User: string };
@@ -23,12 +23,71 @@ export interface CosmosSessionsSource {
   readonly key: string;
   /** The sessions the operator may see; null when the source cannot answer now. */
   readonly read: () => Promise<CosmosSessionsSnapshot | null>;
+  /** The Roles whose threads `role` sees (itself and every Role it supervises); null: unknown. */
+  readonly reach: (role: string) => Promise<ReadonlyArray<string> | null>;
   /** Adds an operator note to the session's Project Record. */
   readonly note: (input: CosmosSessionNote) => Promise<CosmosOperatorInputResult>;
 }
 
-const decodeSnapshot = Schema.decodeUnknownOption(CosmosSessionsSnapshot);
 const decodeResult = Schema.decodeUnknownOption(CosmosOperatorInputResultSchema);
+
+const Iso = Schema.String;
+/** HQ's answer to `GET /api/cosmos/sessions` (CosmOS COSM-673, `cosmos-threads.ts`). */
+const HqThreadsAnswer = Schema.Struct({
+  viewer: Schema.Struct({
+    actorId: Schema.String,
+    as: Schema.NullOr(Schema.String),
+    roles: Schema.NullOr(Schema.Array(Schema.String)),
+  }),
+  threads: Schema.Array(
+    Schema.Struct({
+      t3ThreadId: Schema.String,
+      organization: Schema.String,
+      project: Schema.String,
+      client: Schema.optionalKey(Schema.String),
+      role: Schema.String,
+      state: Schema.Literals(["running", "waiting", "done"]),
+      waitingFor: Schema.optionalKey(Schema.Struct({ kind: Schema.String, text: Schema.String })),
+      chatPost: Schema.optionalKey(
+        Schema.Struct({
+          channel: Schema.String,
+          chatRoom: Schema.String,
+          author: Schema.optionalKey(Schema.String),
+          text: Schema.optionalKey(Schema.String),
+          sealed: Schema.Boolean,
+          at: Iso,
+        }),
+      ),
+      reply: Schema.optionalKey(
+        Schema.Struct({
+          chatRoom: Schema.String,
+          text: Schema.optionalKey(Schema.String),
+          sealed: Schema.Boolean,
+          at: Iso,
+        }),
+      ),
+      runs: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          state: Schema.Literals(["running", "waiting", "done", "failed"]),
+          startedAt: Iso,
+          endedAt: Schema.optionalKey(Iso),
+          summary: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    }),
+  ),
+});
+type HqThreadsAnswer = typeof HqThreadsAnswer.Type;
+const decodeHqThreads = Schema.decodeUnknownOption(HqThreadsAnswer);
+const decodeSnapshot = Schema.decodeUnknownOption(CosmosSessionsSnapshot);
+
+/** HQ's refusal body: `{ refusal, reason? }`. */
+const HqRefusal = Schema.Struct({
+  refusal: Schema.String,
+  reason: Schema.optionalKey(Schema.String),
+});
+const decodeRefusal = Schema.decodeUnknownOption(HqRefusal);
 
 /** HQ's API origin: the origin of the console's `hq_url`. */
 export function hqApiOrigin(hqUrl: string): string | null {
@@ -39,44 +98,89 @@ export function hqApiOrigin(hqUrl: string): string | null {
   }
 }
 
-/** Reads a sessions answer; anything that is not a snapshot counts as no answer. */
+/** Reads a sessions snapshot; anything else counts as no answer. */
 export function parseSessionsSnapshot(body: unknown): CosmosSessionsSnapshot | null {
   const decoded = decodeSnapshot(body);
   return decoded._tag === "Some" ? decoded.value : null;
 }
 
-/** HQ over HTTP, each read signed with this browser's Spark key. */
+/** The Client a Project serves: HQ's `client` field, a business name, not an RPC client. */
+const clientServed = ({ client: served }: { readonly client?: string | undefined }) => served;
+
+/** HQ's threads as the shelf's sessions; HQ's names stand as they are (no mapping here). */
+export function sessionsFromHq(answer: HqThreadsAnswer): CosmosSessionsSnapshot {
+  const projects = new Map<string, CosmosSessionsSnapshot["projects"][number]>();
+  const roles = new Map<string, CosmosSessionsSnapshot["roles"][number]>();
+  const sessions = answer.threads.map((thread) => {
+    const served = clientServed(thread);
+    if (!projects.has(thread.project)) {
+      projects.set(thread.project, {
+        slug: thread.project,
+        organization: thread.organization,
+        ...(served === undefined ? {} : { client: served }),
+      });
+    }
+    if (!roles.has(thread.role)) {
+      roles.set(thread.role, {
+        address: thread.role,
+        organization: thread.organization,
+        project: thread.project,
+      });
+    }
+    const { waitingFor, chatPost, reply, runs, ...rest } = thread;
+    return {
+      ...rest,
+      ...(waitingFor === undefined ? {} : { waitingFor: waitingFor.text }),
+      ...(chatPost === undefined ? {} : { chatPost }),
+      ...(reply === undefined ? {} : { reply }),
+      runs: runs.map(({ state, ...run }) => ({ ...run, status: state })),
+    };
+  });
+  return { roles: [...roles.values()], projects: [...projects.values()], sessions };
+}
+
+/** Reads HQ's threads answer; anything else counts as no answer. */
+export function parseHqThreads(body: unknown): HqThreadsAnswer | null {
+  const decoded = decodeHqThreads(body);
+  return decoded._tag === "Some" ? decoded.value : null;
+}
+
+/** HQ over HTTP: each read signed with this browser's Spark key (`cosmos.hq-read.v1`). */
 export function hqSessionsSource(
   config: Pick<CosmosConsoleConfig, "hqUrl" | "operator">,
   fetcher: typeof fetch = (input, init) => fetch(input, init),
+  signer: (path: string) => Promise<Record<string, string>> = async (path) => {
+    const { privateKey } = await sparkKeyPair();
+    return hqReadHeaders(privateKey, {
+      actorId: config.operator?.actorId ?? "",
+      method: "GET",
+      path,
+      at: Date.now(),
+    });
+  },
 ): CosmosSessionsSource | null {
   const origin = hqApiOrigin(config.hqUrl);
   const operator = config.operator;
   if (origin === null || operator === undefined) return null;
+  const get = async (path: string): Promise<HqThreadsAnswer | null> => {
+    try {
+      const response = await fetcher(`${origin}${path}`, {
+        headers: { accept: "application/json", ...(await signer(path)) },
+      });
+      return response.ok ? parseHqThreads(await response.json()) : null;
+    } catch {
+      return null;
+    }
+  };
   return {
     key: `hq:${origin}:${operator.actorId}:${operator.t3User}`,
     read: async () => {
-      try {
-        const at = Date.now();
-        const { privateKey } = await sparkKeyPair();
-        const signature = await signSessionsRead(privateKey, {
-          actorId: operator.actorId,
-          t3User: operator.t3User,
-          at,
-        });
-        const response = await fetcher(`${origin}/api/cosmos/sessions`, {
-          headers: {
-            accept: "application/json",
-            "x-spark-actor": operator.actorId,
-            "x-spark-t3-user": operator.t3User,
-            "x-spark-at": String(at),
-            "x-spark-signature": signature,
-          },
-        });
-        return response.ok ? parseSessionsSnapshot(await response.json()) : null;
-      } catch {
-        return null;
-      }
+      const answer = await get("/api/cosmos/sessions");
+      return answer === null ? null : sessionsFromHq(answer);
+    },
+    reach: async (role) => {
+      const answer = await get(`/api/cosmos/sessions?as=${encodeURIComponent(role)}`);
+      return answer?.viewer.roles ?? null;
     },
     note: async (input) => {
       try {
@@ -88,8 +192,18 @@ export function hqSessionsSource(
             body: JSON.stringify(input),
           },
         );
-        const decoded = decodeResult(await response.json().catch(() => null));
+        const body: unknown = await response.json().catch(() => null);
+        const decoded = decodeResult(body);
         if (decoded._tag === "Some") return decoded.value;
+        const refused = decodeRefusal(body);
+        if (refused._tag === "Some") {
+          return {
+            _tag: "refused",
+            status: response.status,
+            refusal: refused.value.refusal,
+            reason: refused.value.reason ?? refused.value.refusal,
+          };
+        }
         return { _tag: "unreachable", reason: `HQ answered ${response.status}` };
       } catch (error) {
         return { _tag: "unreachable", reason: String(error) };
@@ -130,12 +244,33 @@ function createSessionsStore() {
   let generation = 0;
   const listeners = new Set<Listener>();
 
+  // Who sees whom: asked once per Role and source, as `?as=` costs a full read.
+  let reachKey: string | null = null;
+  const reachByRole = new Map<string, ReadonlyArray<string>>();
+
   const read = async (own: number) => {
     const current = source;
     if (current === null) return;
     const next = await current.read();
     if (own !== generation || next === null) return;
-    snapshot = next;
+    if (reachKey !== current.key) {
+      reachKey = current.key;
+      reachByRole.clear();
+    }
+    for (const role of next.roles) {
+      if (reachByRole.has(role.address)) continue;
+      const reach = await current.reach(role.address);
+      if (own !== generation) return;
+      if (reach !== null) reachByRole.set(role.address, reach);
+    }
+    snapshot = {
+      ...next,
+      roles: next.roles.map((role) => {
+        const reach = reachByRole.get(role.address);
+        const supervises = reach?.filter((address) => address !== role.address);
+        return supervises === undefined || supervises.length === 0 ? role : { ...role, supervises };
+      }),
+    };
     for (const listener of listeners) listener();
   };
 
