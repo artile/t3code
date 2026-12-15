@@ -1,0 +1,140 @@
+import {
+  type CosmosOrganization,
+  type CosmosRole,
+  type CosmosThreadFacts,
+  cosmosRoleReach,
+  type OrchestrationV2ShellThreadStatus,
+} from "@t3tools/contracts";
+
+/** The sidebar tab: the user's own threads, or only the CosmOS threads (COSM-670). */
+export type SidebarTab = "mine" | "cosmos";
+
+/** What the CosmOS tab shows for a T3 thread's latest Run. */
+export type CosmosTabState = "running" | "waiting" | "done";
+
+export interface CosmosTabThread {
+  readonly key: string;
+  readonly title: string;
+  readonly updatedAt: string;
+  readonly source: {
+    readonly status: OrchestrationV2ShellThreadStatus;
+    readonly cosmos?: CosmosThreadFacts | undefined;
+  };
+}
+
+const RUNNING: ReadonlySet<OrchestrationV2ShellThreadStatus> = new Set([
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+]);
+
+export function cosmosTabState(thread: Pick<CosmosTabThread, "source">): CosmosTabState {
+  if (RUNNING.has(thread.source.status)) return "running";
+  if (thread.source.status === "waiting") return "waiting";
+  return "done";
+}
+
+/** The time of the latest Run: when it ended, else when it started. */
+export function cosmosLastRunAt(thread: Pick<CosmosTabThread, "source" | "updatedAt">): string {
+  const latest = thread.source.cosmos?.runs.at(-1);
+  return latest?.endedAt ?? latest?.startedAt ?? thread.updatedAt;
+}
+
+export interface CosmosTabRoleGroup<T> {
+  readonly role: string;
+  readonly threads: readonly T[];
+}
+export interface CosmosTabProjectGroup<T> {
+  readonly project: string;
+  readonly roles: readonly CosmosTabRoleGroup<T>[];
+}
+export interface CosmosTabOrganizationGroup<T> {
+  readonly organization: string;
+  readonly projects: readonly CosmosTabProjectGroup<T>[];
+}
+
+const STATE_ORDER: Record<CosmosTabState, number> = { running: 0, waiting: 1, done: 2 };
+
+const insertOrder = (order: string[], value: string) => {
+  if (!order.includes(value)) order.push(value);
+};
+
+/**
+ * Groups the CosmOS threads Organization › Project › Role. Live Runs lead each Role, then the
+ * newest. With `viewAs`, only the threads that Role sees stay (its own and its supervised Roles').
+ */
+export function groupCosmosTab<T extends CosmosTabThread>(input: {
+  readonly threads: readonly T[];
+  readonly organizations: readonly CosmosOrganization[];
+  readonly roles: readonly CosmosRole[];
+  readonly viewAs: string | null;
+}): readonly CosmosTabOrganizationGroup<T>[] {
+  const reach = input.viewAs === null ? null : new Set(cosmosRoleReach(input.roles, input.viewAs));
+  const organizations: string[] = input.organizations.map((entry) => entry.id);
+  const tree = new Map<string, Map<string, Map<string, T[]>>>();
+  for (const thread of input.threads) {
+    const facts = thread.source.cosmos;
+    if (facts === undefined) continue;
+    if (reach !== null && !reach.has(facts.role)) continue;
+    insertOrder(organizations, facts.organization);
+    const projects = tree.get(facts.organization) ?? new Map<string, Map<string, T[]>>();
+    tree.set(facts.organization, projects);
+    const roles = projects.get(facts.project) ?? new Map<string, T[]>();
+    projects.set(facts.project, roles);
+    roles.set(facts.role, [...(roles.get(facts.role) ?? []), thread]);
+  }
+  const sortThreads = (threads: readonly T[]) =>
+    [...threads].sort(
+      (left, right) =>
+        STATE_ORDER[cosmosTabState(left)] - STATE_ORDER[cosmosTabState(right)] ||
+        cosmosLastRunAt(right).localeCompare(cosmosLastRunAt(left)),
+    );
+  return organizations.flatMap((organization) => {
+    const projects = tree.get(organization);
+    if (projects === undefined) return [];
+    return [
+      {
+        organization,
+        projects: [...projects].map(([project, roles]) => ({
+          project,
+          roles: [...roles].map(([role, threads]) => ({ role, threads: sortThreads(threads) })),
+        })),
+      },
+    ];
+  });
+}
+
+export interface CosmosRoleAccess {
+  readonly role: CosmosRole;
+  /** Every Role, in file order, and why this Role sees it or not. */
+  readonly sees: readonly {
+    readonly address: string;
+    readonly reason: "own" | "supervises" | "none";
+    readonly threadCount: number;
+  }[];
+}
+
+/** Which Roles' threads each Role sees: its own, and those of the Roles it supervises. */
+export function cosmosAccess(
+  roles: readonly CosmosRole[],
+  threads: readonly Pick<CosmosTabThread, "source">[],
+): readonly CosmosRoleAccess[] {
+  const counts = new Map<string, number>();
+  for (const thread of threads) {
+    const role = thread.source.cosmos?.role;
+    if (role !== undefined) counts.set(role, (counts.get(role) ?? 0) + 1);
+  }
+  return roles.map((role) => {
+    const reach = new Set(cosmosRoleReach(roles, role.address));
+    return {
+      role,
+      sees: roles.map((other) => ({
+        address: other.address,
+        reason:
+          other.address === role.address ? "own" : reach.has(other.address) ? "supervises" : "none",
+        threadCount: counts.get(other.address) ?? 0,
+      })),
+    };
+  });
+}
