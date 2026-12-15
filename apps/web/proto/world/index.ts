@@ -2,6 +2,7 @@
 // memory: commands change it until a preset switch, Reset or reload restores the seed.
 import { installFakeEnvironment } from "../../test/fakeEnvironment";
 import { applyWorldCommand } from "./apply";
+import { installCosmosWorld, startCosmosIncoming } from "./cosmos";
 import { parseWorldPreset, type WorldPreset } from "./names";
 import { buildWorld } from "./presets";
 
@@ -9,6 +10,7 @@ let active: WorldPreset = "normal";
 
 export function installWorld(preset: WorldPreset): void {
   active = preset;
+  installCosmosWorld();
   const world = buildWorld(preset);
   installFakeEnvironment(world.threads, {
     acceptCommands: true,
@@ -38,3 +40,6 @@ export const activeWorldPreset = (): WorldPreset => active;
 import.meta.hot?.on("proto:world", (data: { preset?: unknown }) => {
   installWorld(parseWorldPreset(data.preset) ?? active);
 });
+
+// POST /__proto/world/cosmos-incoming: a Chat Post tags @aplink_aibot (COSM-670).
+import.meta.hot?.on("proto:cosmos-incoming", () => startCosmosIncoming());

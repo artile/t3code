@@ -458,6 +458,8 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  /** Fork: replaces the default placeholder, as a CosmOS thread asks its Role (COSM-670). */
+  placeholder?: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -4620,7 +4622,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       {offeredPromptSuggestion}
                     </span>
                   ) : (
-                    gt`Ask anything...`
+                    (props.placeholder ?? gt`Ask anything...`)
                   )}
                 </button>
                 {collapsedComposerImagePreviews}
@@ -4835,7 +4837,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               ? gt`Choose a project above to start a thread`
                               : showProviderUnavailable
                                 ? gt`Enable a provider in Settings to send a message`
-                                : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                                : (offeredPromptSuggestion ??
+                                  props.placeholder ??
+                                  m(DEFAULT_COMPOSER_PLACEHOLDER))
                       }
                       placeholderSuffix={
                         offeredPromptSuggestion !== null ? (

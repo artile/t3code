@@ -15,6 +15,7 @@ import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
 import { cosmosConsoleAtom, cosmosProjectKeysAtom } from "../cosmos/cosmosConsole";
 import { SidebarCosmosViewMenu } from "./sidebar/SidebarCosmosViewMenu";
+import { SidebarCosmosTab, SidebarTabSwitch } from "./sidebar/SidebarCosmosTab";
 import { cosmosGroupResolverAtom, cosmosViewAtom, filterCosmosThreads } from "../cosmos/cosmosView";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -414,6 +415,9 @@ const COSMOS_COLLAPSED_GROUPS_SCHEMA = Schema.Array(Schema.String);
 const NO_COLLAPSED_GROUPS: readonly string[] = [];
 const COSMOS_CATEGORY_LABEL = "CosmOS";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+// Fork: the sidebar tab, the user's own threads or only CosmOS threads (COSM-670).
+const SIDEBAR_TAB_KEY = "t3code:sidebar:tab";
+const SIDEBAR_TAB_SCHEMA = Schema.Literals(["mine", "cosmos"]);
 
 const inboxReturns = createInboxReturnTracker();
 
@@ -2327,6 +2331,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ),
   );
   const cosmosConsole = useAtomValue(cosmosConsoleAtom);
+  // Fork: a host with a CosmOS console gets the Mine | CosmOS switch (COSM-670).
+  const hasCosmosTab = Boolean(cosmosConsole);
+  const [storedSidebarTab, setSidebarTab] = useLocalStorage(
+    SIDEBAR_TAB_KEY,
+    "mine",
+    SIDEBAR_TAB_SCHEMA,
+  );
+  const sidebarTab = hasCosmosTab ? storedSidebarTab : "mine";
   const [cosmosCollapsedGroups, setCosmosCollapsedGroups] = useLocalStorage(
     COSMOS_COLLAPSED_GROUPS_KEY,
     NO_COLLAPSED_GROUPS,
@@ -2395,7 +2407,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       items.push({ kind: "marker", marker: "snoozed-header" });
       items.push(...rowsOf(visibleSnoozedThreads, "snoozed"));
     }
-    if (cosmosThreads.length > 0) {
+    // Fork: CosmOS threads live in the CosmOS tab; the Mine tab lists none (COSM-670).
+    if (cosmosThreads.length > 0 && !hasCosmosTab) {
       items.push({ kind: "marker", marker: "cosmos-header" });
       if (cosmosShelfExpanded && cosmosView.grouping === "organization-project") {
         const rows = buildCosmosGroupRows({
@@ -3637,11 +3650,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            {hasCosmosTab ? (
+              <SidebarTabSwitch
+                value={sidebarTab}
+                onChange={setSidebarTab}
+                cosmosThreads={cosmosThreads}
+              />
+            ) : null}
           </SidebarGroup>
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
-          {isSearchingThreads ? (
+          {sidebarTab === "cosmos" && !isSearchingThreads ? (
+            <SidebarCosmosTab
+              threads={cosmosThreads}
+              routeThreadKey={routeRowThreadKey}
+              onSelect={(thread) =>
+                navigateToThread(scopeThreadRef(thread.environmentId, thread.id))
+              }
+            />
+          ) : isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext
                 sensors={dndSensors}
@@ -3726,7 +3754,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             )
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {showEmptyState ? (
+          {showEmptyState && sidebarTab === "mine" ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
                 <>
@@ -3766,7 +3794,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               )}
             </div>
           ) : null}
-          {!isSearchingThreads ? (
+          {!isSearchingThreads && sidebarTab === "mine" ? (
             <DndContext
               sensors={dndSensors}
               autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}
