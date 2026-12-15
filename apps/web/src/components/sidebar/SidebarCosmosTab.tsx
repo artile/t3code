@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 import { cosmosConsoleAtom } from "~/cosmos/cosmosConsole";
 import type { CosmosTree } from "~/cosmos/cosmosSessions";
 import { useCosmosTree } from "~/cosmos/useCosmosTree";
+import { type CosmosGroupResolver, cosmosGroupResolverAtom } from "~/cosmos/cosmosView";
 import {
   cosmosAccess,
   cosmosLastRunAt,
@@ -335,9 +336,24 @@ function FoldHeading(props: {
   );
 }
 
-/** A T3 thread with the facts its CosmOS session has, from HQ or the T3 server. */
-const withFacts = (thread: EnvironmentThreadShell, tree: CosmosTree): EnvironmentThreadShell => {
-  const facts = tree.factsOf(thread);
+/**
+ * A T3 thread with the facts of its CosmOS session: HQ's, else the T3 server's, else what the
+ * console tells (its Organization and Project; the Project's Cooperator), so a thread HQ has not
+ * described yet still lists in the shelf.
+ */
+const withFacts = (
+  thread: EnvironmentThreadShell,
+  tree: CosmosTree,
+  groups: CosmosGroupResolver,
+): EnvironmentThreadShell => {
+  const known = tree.factsOf(thread);
+  const group = known === undefined ? groups.resolve(thread) : null;
+  const project = group === null ? undefined : (group.project ?? group.organization);
+  const facts =
+    known ??
+    (group === null || project === undefined
+      ? undefined
+      : { role: `coop@${project}`, organization: group.organization, project, runs: [] });
   return facts === thread.source.cosmos
     ? thread
     : { ...thread, source: { ...thread.source, cosmos: facts } };
@@ -354,9 +370,10 @@ export function SidebarCosmosShelf(props: {
 }) {
   const console = useAtomValue(cosmosConsoleAtom);
   const tree = useCosmosTree();
+  const groups = useAtomValue(cosmosGroupResolverAtom);
   return (
     <CosmosShelfTree
-      threads={props.threads.map((thread) => withFacts(thread, tree))}
+      threads={props.threads.map((thread) => withFacts(thread, tree, groups))}
       organizations={console?.config.organizations ?? []}
       projects={tree.projects}
       roles={tree.roles}

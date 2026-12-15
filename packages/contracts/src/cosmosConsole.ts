@@ -206,7 +206,12 @@ function bindingClaimsProject(
   project: { readonly id: string; readonly workspaceRoot: string },
 ): boolean {
   if (!isAbsolutePath(binding.t3Project)) return binding.t3Project === project.id;
-  return isPathWithin(project.workspaceRoot, binding.t3Project);
+  // The bound folder sits in the T3 project, or the T3 project sits in the bound folder, as a Box
+  // makes one T3 project per Project inside the Organization's folder (COSM-674).
+  return (
+    isPathWithin(project.workspaceRoot, binding.t3Project) ||
+    isPathWithin(binding.t3Project, project.workspaceRoot)
+  );
 }
 
 /** The first binding that claims a T3 project: by project id, or a path in its workspace root. */

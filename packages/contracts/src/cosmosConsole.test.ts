@@ -32,6 +32,16 @@ describe("findCosmosBinding", () => {
     expect(findCosmosBinding(config, project("p3", "/runs/cosmos-other"))).toBeNull();
     expect(findCosmosBinding(undefined, project("p1", "/runs/cosmos"))).toBeNull();
   });
+  it("claims a T3 project that a Box made inside the Organization's folder", () => {
+    expect(findCosmosBinding(config, project("p4", "/runs/cosmos/cosmos"))?.organization).toBe(
+      "cosmos",
+    );
+    expect(
+      resolveCosmosThreadGroup(config, project("p5", "/runs/cosmos/todoer"), {
+        worktreePath: null,
+      }),
+    ).toEqual({ organization: "cosmos", project: "todoer" });
+  });
 });
 
 describe("resolveCosmosThreadGroup", () => {
