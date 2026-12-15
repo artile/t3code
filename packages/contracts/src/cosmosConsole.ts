@@ -24,6 +24,8 @@ export type CosmosOrganization = typeof CosmosOrganization.Type;
 export const CosmosProject = Schema.Struct({
   slug: TrimmedNonEmptyString,
   organization: TrimmedNonEmptyString,
+  /** The Client the Project serves, shown next to the Project; absent for an own Project. */
+  client: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type CosmosProject = typeof CosmosProject.Type;
 

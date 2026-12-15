@@ -1,5 +1,6 @@
 import {
   type CosmosOrganization,
+  type CosmosProject,
   type CosmosRole,
   type CosmosThreadFacts,
   cosmosRoleReach,
@@ -71,6 +72,8 @@ const insertOrder = (order: string[], value: string) => {
 export function groupCosmosTab<T extends CosmosTabThread>(input: {
   readonly threads: readonly T[];
   readonly organizations: readonly CosmosOrganization[];
+  /** The file's Projects: their order is the order of the Project groups. */
+  readonly projects?: readonly CosmosProject[];
   readonly roles: readonly CosmosRole[];
   readonly viewAs: string | null;
 }): readonly CosmosTabOrganizationGroup<T>[] {
@@ -88,6 +91,11 @@ export function groupCosmosTab<T extends CosmosTabThread>(input: {
     projects.set(facts.project, roles);
     roles.set(facts.role, [...(roles.get(facts.role) ?? []), thread]);
   }
+  const projectOrder = (input.projects ?? []).map((entry) => entry.slug);
+  const projectRank = (slug: string) => {
+    const rank = projectOrder.indexOf(slug);
+    return rank === -1 ? projectOrder.length : rank;
+  };
   const sortThreads = (threads: readonly T[]) =>
     [...threads].sort(
       (left, right) =>
@@ -100,10 +108,12 @@ export function groupCosmosTab<T extends CosmosTabThread>(input: {
     return [
       {
         organization,
-        projects: [...projects].map(([project, roles]) => ({
-          project,
-          roles: [...roles].map(([role, threads]) => ({ role, threads: sortThreads(threads) })),
-        })),
+        projects: [...projects]
+          .sort(([left], [right]) => projectRank(left) - projectRank(right))
+          .map(([project, roles]) => ({
+            project,
+            roles: [...roles].map(([role, threads]) => ({ role, threads: sortThreads(threads) })),
+          })),
       },
     ];
   });
