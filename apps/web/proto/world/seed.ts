@@ -132,6 +132,8 @@ export interface CosmosThreadSeed {
   readonly post: string;
   readonly runs: ReadonlyArray<CosmosRunSeed>;
   readonly reply?: string;
+  /** What the latest Run waits for, when it waits. */
+  readonly waitingFor?: string;
   readonly settled?: true;
   /** The operator has not opened it since the latest Run ended. */
   readonly unread?: true;
@@ -214,6 +216,7 @@ export const seedCosmosThread = (seed: CosmosThreadSeed): FakeThread => {
         at: postAt,
       },
       runs: facts,
+      ...(seed.waitingFor === undefined ? {} : { waitingFor: seed.waitingFor }),
       ...(seed.reply === undefined || replyAt === undefined
         ? {}
         : { reply: { chatRoom: seed.chatRoom, text: seed.reply, at: replyAt } }),
@@ -261,6 +264,7 @@ export const COSMOS_THREADS: ReadonlyArray<CosmosThreadSeed> = [
         work: "Звіт готовий. Публікація в канал Client потребує Decision card — створив її в HQ і чекаю підпису.",
       },
     ],
+    waitingFor: "Decision card «Публікація тижневого звіту в канал Client» — підпис оператора в HQ",
   },
   {
     slug: "cosmos-mr-hq",
@@ -331,6 +335,7 @@ export const COSMOS_THREADS: ReadonlyArray<CosmosThreadSeed> = [
         work: "Склав чернетку графіка. Двоє людей мають відпустку в середу — запитав у чаті, кого поставити.",
       },
     ],
+    waitingFor: "відповіді Iryna в Telegram · VHR · Pilot: кого поставити на середу",
   },
   {
     slug: "cosmos-vhr-done",

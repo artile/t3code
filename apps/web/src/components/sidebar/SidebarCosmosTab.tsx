@@ -8,6 +8,7 @@ import {
   BellOffIcon,
   CheckIcon,
   EyeIcon,
+  HourglassIcon,
   FolderIcon,
   MinusIcon,
   ShieldIcon,
@@ -81,6 +82,7 @@ function CosmosTabRow(props: {
   readonly nowMs: number;
   readonly onSelect: () => void;
 }) {
+  const gt = useGT();
   const { thread } = props;
   const facts = thread.source.cosmos;
   const state = cosmosTabState(thread);
@@ -130,6 +132,24 @@ function CosmosTabRow(props: {
             <span className="ml-auto" />
             <StatePill state={state} />
           </span>
+          {state === "waiting" && facts?.waitingFor !== undefined ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span
+                    data-testid="cosmos-waiting-for"
+                    className="mt-0.5 flex min-w-0 items-center gap-1 text-2xs text-warning"
+                  />
+                }
+              >
+                <HourglassIcon className="size-3 shrink-0" />
+                <span className="truncate">{facts.waitingFor}</span>
+              </TooltipTrigger>
+              <TooltipPopup side="right">
+                {gt`Waits for ${{ reason: facts.waitingFor }}`}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
         </span>
       </button>
     </li>

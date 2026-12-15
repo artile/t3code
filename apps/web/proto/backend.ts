@@ -27,6 +27,8 @@ interface Note {
   readonly mode: string;
   readonly viewport: { readonly width: number; readonly height: number };
   readonly theme: string;
+  /** Pasted screenshots, saved next to the log; the text names each by its `[imgN]` tag. */
+  readonly images?: ReadonlyArray<{ readonly tag: string; readonly path: string }>;
   readonly target?: {
     readonly selector: string;
     readonly label: string;
@@ -122,6 +124,7 @@ export const threadMessage = (note: Note, logFile: string): string =>
           `Селектор: \`${note.target.selector}\` · x ${note.target.rect.x}, y ${note.target.rect.y}, ${note.target.rect.width}×${note.target.rect.height}`,
         ]
       : ["Елемент: вся сторінка"]),
+    ...(note.images ?? []).map((image) => `Картинка ${image.tag}: ${image.path}`),
     "",
     `Лог: ${logFile}`,
   ].join("\n");
@@ -140,6 +143,11 @@ const renderNote = (note: Note, delivery: Delivery) =>
     `theme = ${toml(note.theme)}`,
     `text = ${toml(note.text)}`,
     `delivered = ${delivery.delivered}`,
+    ...(note.images && note.images.length > 0
+      ? [
+          `images = [${note.images.map((image) => `{ tag = ${toml(image.tag)}, path = ${toml(image.path)} }`).join(", ")}]`,
+        ]
+      : []),
     ...(delivery.thread ? [`thread = ${toml(delivery.thread)}`] : []),
     ...(delivery.error ? [`error = ${toml(delivery.error)}`] : []),
     ...(note.target
@@ -201,6 +209,32 @@ const deliver = (binary: string, thread: string, message: string) =>
     child.stdin.end(message);
   });
 
+const IMAGE = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/;
+const IMAGES_MAX = 4;
+
+/** Writes the pasted images whose `[imgN]` tag is still in the text; skips anything else. */
+const saveImages = async (
+  dir: string,
+  note: Note,
+  value: unknown,
+): Promise<ReadonlyArray<{ tag: string; path: string }>> => {
+  if (!Array.isArray(value)) return [];
+  const saved: Array<{ tag: string; path: string }> = [];
+  for (const item of value.slice(0, IMAGES_MAX) as Array<Record<string, unknown>>) {
+    const tag = str(item?.tag);
+    const match = IMAGE.exec(str(item?.data));
+    if (!/^\[img\d+\]$/.test(tag) || !note.text.includes(tag) || !match) continue;
+    await NodeFSP.mkdir(dir, { recursive: true });
+    const file = NodePath.join(
+      dir,
+      `${note.id}-${tag.replace(/[^a-z0-9]/g, "")}.${match[1] === "jpeg" ? "jpg" : match[1]}`,
+    );
+    await NodeFSP.writeFile(file, Buffer.from(match[2]!, "base64"));
+    saved.push({ tag, path: file });
+  }
+  return saved;
+};
+
 export function protoBackend(options: ProtoOptions): Plugin {
   const logFile = NodePath.join(options.repoRoot, ".scratch", "proto", "comments.toml");
   const driverPath = NodePath.join(options.repoRoot, DRIVER);
@@ -259,8 +293,15 @@ export function protoBackend(options: ProtoOptions): Plugin {
       }
       case "/__proto/comment": {
         if (!post) break;
-        const note = parseNote(await readJson(request), new Date());
-        if (typeof note === "string") return sendJson(response, 400, { error: note });
+        const body = await readJson(request);
+        const parsed = parseNote(body, new Date());
+        if (typeof parsed === "string") return sendJson(response, 400, { error: parsed });
+        const images = await saveImages(
+          NodePath.join(NodePath.dirname(logFile), "images"),
+          parsed,
+          body.images,
+        );
+        const note: Note = images.length === 0 ? parsed : { ...parsed, images };
         notes.set(note.id, note);
         return sendJson(response, 200, { id: note.id, ...(await deliverNote(note)) });
       }

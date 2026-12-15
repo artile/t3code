@@ -1,6 +1,12 @@
 import type { CosmosThreadFacts } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { BellOffIcon, CornerDownLeftIcon, MessageCircleIcon, UserRoundIcon } from "lucide-react";
+import {
+  BellOffIcon,
+  CornerDownLeftIcon,
+  HourglassIcon,
+  MessageCircleIcon,
+  UserRoundIcon,
+} from "lucide-react";
 
 import { cn } from "~/lib/utils";
 
@@ -50,6 +56,20 @@ export function CosmosThreadBrief(props: { readonly facts: CosmosThreadFacts }) 
               <T context="CosmOS Runs make no sound and send no notification">Silent</T>
             </span>
           </div>
+          {facts.waitingFor !== undefined && facts.runs.at(-1)?.status === "waiting" ? (
+            <div
+              data-testid="cosmos-thread-waiting"
+              className="flex items-start gap-2 rounded-md bg-warning/10 px-2 py-1.5 text-warning"
+            >
+              <HourglassIcon className="mt-0.5 size-3.5 shrink-0" />
+              <span className="text-foreground">
+                <span className="font-medium text-warning">
+                  <T context="the CosmOS Run waits for something before it goes on">Waits for</T>
+                </span>{" "}
+                {facts.waitingFor}
+              </span>
+            </div>
+          ) : null}
           {post === undefined ? null : (
             <div className="flex gap-2">
               <MessageCircleIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
