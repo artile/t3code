@@ -115,6 +115,8 @@ export const CosmosThreadFacts = Schema.Struct({
   chatPost: Schema.optionalKey(CosmosChatPost),
   runs: Schema.Array(CosmosThreadRun),
   reply: Schema.optionalKey(CosmosThreadReply),
+  /** Set while the latest Run waits: what it waits for, such as a Decision card or a reply. */
+  waitingFor: Schema.optionalKey(Schema.String),
 });
 export type CosmosThreadFacts = typeof CosmosThreadFacts.Type;
 
