@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { CosmosRole } from "@t3tools/contracts";
+import type { CosmosOrganization, CosmosProject, CosmosRole } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import {
   BellOffIcon,
@@ -19,6 +19,8 @@ import {
 import * as Schema from "effect/Schema";
 
 import { cosmosConsoleAtom } from "~/cosmos/cosmosConsole";
+import type { CosmosTree } from "~/cosmos/cosmosSessions";
+import { useCosmosTree } from "~/cosmos/useCosmosTree";
 import {
   cosmosAccess,
   cosmosLastRunAt,
@@ -259,14 +261,14 @@ function AccessButton(props: {
   );
 }
 
-/** Fork: quiet controls in the CosmOS shelf header: the Silent mark and Access (COSM-670). */
-export function SidebarCosmosShelfActions(props: {
+/** Fork: the shelf's quiet toolbar: the Silent mark and Access (COSM-670). */
+function CosmosShelfActions(props: {
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly roles: readonly CosmosRole[];
 }) {
   const gt = useGT();
-  const console = useAtomValue(cosmosConsoleAtom);
   const viewAs = useAtomValue(cosmosViewAsAtom);
-  const roles = console?.config.roles ?? [];
+  const { roles } = props;
   return (
     <span className="flex items-center">
       <Tooltip>
@@ -333,6 +335,14 @@ function FoldHeading(props: {
   );
 }
 
+/** A T3 thread with the facts its CosmOS session has, from HQ or the T3 server. */
+const withFacts = (thread: EnvironmentThreadShell, tree: CosmosTree): EnvironmentThreadShell => {
+  const facts = tree.factsOf(thread);
+  return facts === thread.source.cosmos
+    ? thread
+    : { ...thread, source: { ...thread.source, cosmos: facts } };
+};
+
 /**
  * Fork: the CosmOS shelf's content (COSM-670). Only CosmOS T3 threads, folded by Organization ›
  * Project › Role. Runs work silently: no sound, no OS notification; a finished Run leaves a dot.
@@ -342,8 +352,32 @@ export function SidebarCosmosShelf(props: {
   readonly routeThreadKey: string | null;
   readonly onSelect: (thread: EnvironmentThreadShell) => void;
 }) {
-  const gt = useGT();
   const console = useAtomValue(cosmosConsoleAtom);
+  const tree = useCosmosTree();
+  return (
+    <CosmosShelfTree
+      threads={props.threads.map((thread) => withFacts(thread, tree))}
+      organizations={console?.config.organizations ?? []}
+      projects={tree.projects}
+      roles={tree.roles}
+      routeThreadKey={props.routeThreadKey}
+      onSelect={props.onSelect}
+      toolbar={<SidebarCosmosViewMenu />}
+    />
+  );
+}
+
+/** The shelf's tree for these threads, whose facts are already joined. */
+export function CosmosShelfTree(props: {
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly organizations: readonly CosmosOrganization[];
+  readonly projects: readonly CosmosProject[];
+  readonly roles: readonly CosmosRole[];
+  readonly routeThreadKey: string | null;
+  readonly onSelect: (thread: EnvironmentThreadShell) => void;
+  readonly toolbar?: React.ReactNode;
+}) {
+  const gt = useGT();
   const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
   const isUnread = useCosmosUnread();
   const viewAs = useAtomValue(cosmosViewAsAtom);
@@ -353,17 +387,17 @@ export function SidebarCosmosShelf(props: {
     setFolds((current) =>
       current.includes(key) ? current.filter((entry) => entry !== key) : [...current, key],
     );
-  const roles = console?.config.roles ?? [];
+  const { roles } = props;
   const groups = groupCosmosTab({
     threads: props.threads.map((thread) => ({ ...thread, key: threadKeyOf(thread) })),
-    organizations: console?.config.organizations ?? [],
-    projects: console?.config.projects ?? [],
+    organizations: props.organizations,
+    projects: props.projects,
     roles,
     viewAs,
   });
   const clientOf = new Map(
     // The Client a Project serves, beside the Project's name.
-    (console?.config.projects ?? []).flatMap(({ slug, client: served }) =>
+    props.projects.flatMap(({ slug, client: served }) =>
       served === undefined ? [] : [[slug, served] as const],
     ),
   );
@@ -376,8 +410,8 @@ export function SidebarCosmosShelf(props: {
       data-testid="cosmos-shelf"
     >
       <div className="flex h-6 items-center justify-end ps-2 pe-1">
-        <SidebarCosmosShelfActions threads={props.threads} />
-        <SidebarCosmosViewMenu />
+        <CosmosShelfActions threads={props.threads} roles={roles} />
+        {props.toolbar}
       </div>
       {viewAs === null ? null : (
         <span className="mx-2 mb-1 flex min-w-0 items-center gap-1 self-start rounded-md bg-sidebar-row-active px-1.5 py-0.5 text-sidebar-foreground">
