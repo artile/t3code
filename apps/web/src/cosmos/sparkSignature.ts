@@ -3,7 +3,7 @@
  * `canonicalJson`, `sha256Hex` and `operatorInputMessage` copy CosmOS `packages/spark`
  * (`decision.ts`, `operator-input.ts`) exactly: Boxer rebuilds the same bytes to check them.
  */
-import { T3_OPERATOR_INPUT_CONTEXT } from "@t3tools/contracts";
+import { T3_OPERATOR_INPUT_CONTEXT, HQ_READ_CONTEXT } from "@t3tools/contracts";
 
 /** One operator input in a CosmOS T3 thread, as the operator signs it. */
 export interface T3OperatorInputClaim {
@@ -62,6 +62,41 @@ export const signOperatorInput = async (
       await crypto.subtle.sign({ name: "Ed25519" }, privateKey, await operatorInputMessage(claim)),
     ),
   );
+
+/**
+ * One signed read of HQ (COSM-673): copies CosmOS `packages/spark/src/hq-read.ts`, whose bytes HQ
+ * rebuilds to check the signature.
+ */
+export interface HqReadClaim {
+  readonly actorId: string;
+  readonly method: string;
+  /** The path with its query, exactly as sent. */
+  readonly path: string;
+  readonly at: number;
+}
+
+export const hqReadMessage = (claim: HqReadClaim): Uint8Array<ArrayBuffer> =>
+  encoder.encode(
+    canonicalJson({
+      context: HQ_READ_CONTEXT,
+      actorId: claim.actorId,
+      method: claim.method.toUpperCase(),
+      path: claim.path,
+      at: claim.at,
+    }),
+  );
+
+/** The three headers of a signed HQ read. */
+export const hqReadHeaders = async (
+  privateKey: CryptoKey,
+  claim: HqReadClaim,
+): Promise<Record<string, string>> => ({
+  "Cosmos-Spark-Actor": claim.actorId,
+  "Cosmos-Spark-At": String(claim.at),
+  "Cosmos-Spark-Signature": toBase64(
+    new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, privateKey, hqReadMessage(claim))),
+  ),
+});
 
 const DATABASE = "t3code-cosmos-spark";
 const STORE = "keys";
