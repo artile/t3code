@@ -7,7 +7,12 @@ import { msg } from "gt-react";
 import { m } from "../i18n/messages";
 import { serverEnvironment } from "../state/server";
 import { environmentServerConfigsAtom } from "../state/server";
-import { type EnvironmentCosmosConsole, environmentCosmosConsolesAtom } from "./cosmosConsole";
+import {
+  cosmosConsoleAtom,
+  type EnvironmentCosmosConsole,
+  environmentCosmosConsolesAtom,
+} from "./cosmosConsole";
+import { resolveCosmosSessionsSource, sessionsStore } from "./cosmosSessions";
 import { signOperatorInput, sparkKeyPair } from "./sparkSignature";
 
 /** One operator input in a CosmOS thread, shown above the composer until Boxer answers. */
@@ -136,7 +141,12 @@ export async function submitCosmosOperatorInput(input: {
   const hqUrl = cosmosHqFallback(
     registry.get(environmentCosmosConsolesAtom).get(input.environmentId),
   );
-  if (hqUrl !== null) {
+  // A host without the cosmos.operatorInput RPC: a note goes to HQ's session note endpoint, signed
+  // the same way, with the primary host's operator (COSM-674). Stop still opens HQ.
+  const primary = registry.get(cosmosConsoleAtom)?.config;
+  const hqSource =
+    hqUrl !== null && input.kind === "note" ? resolveCosmosSessionsSource(primary) : null;
+  if (hqUrl !== null && hqSource === null) {
     update({
       status: "failed",
       message: m(msg("This T3 host does not reach Boxer. Write the note or stop the Run in HQ.")),
@@ -145,9 +155,15 @@ export async function submitCosmosOperatorInput(input: {
     });
     return;
   }
-  update({ status: "pending", message: m(msg("Sending to Boxer…")), retryable: false });
-  const operator = registry.get(environmentServerConfigsAtom).get(input.environmentId)
-    ?.cosmosConsole?.operator;
+  update({
+    status: "pending",
+    message: hqSource === null ? m(msg("Sending to Boxer…")) : m(msg("Sending to HQ…")),
+    retryable: false,
+  });
+  const operator =
+    hqSource === null
+      ? registry.get(environmentServerConfigsAtom).get(input.environmentId)?.cosmosConsole?.operator
+      : primary?.operator;
   if (operator === undefined) {
     update({
       status: "failed",
@@ -175,6 +191,21 @@ export async function submitCosmosOperatorInput(input: {
       message: m(msg("This browser cannot sign with an Ed25519 Spark key.")),
       retryable: false,
     });
+    return;
+  }
+  if (hqSource !== null) {
+    const answer = await hqSource.note({
+      kind: input.kind,
+      actorId: operator.actorId,
+      t3User: operator.t3User,
+      t3ThreadId: input.threadId,
+      itemId,
+      at,
+      ...(text === null ? {} : { text }),
+      signature,
+    });
+    update(describeOperatorResult(answer));
+    sessionsStore.refresh();
     return;
   }
   const result = await runAtomCommand(
