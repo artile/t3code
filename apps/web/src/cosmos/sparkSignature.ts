@@ -3,7 +3,7 @@
  * `canonicalJson`, `sha256Hex` and `operatorInputMessage` copy CosmOS `packages/spark`
  * (`decision.ts`, `operator-input.ts`) exactly: Boxer rebuilds the same bytes to check them.
  */
-import { T3_OPERATOR_INPUT_CONTEXT } from "@t3tools/contracts";
+import { T3_OPERATOR_INPUT_CONTEXT, T3_SESSIONS_READ_CONTEXT } from "@t3tools/contracts";
 
 /** One operator input in a CosmOS T3 thread, as the operator signs it. */
 export interface T3OperatorInputClaim {
@@ -60,6 +60,33 @@ export const signOperatorInput = async (
   toBase64(
     new Uint8Array(
       await crypto.subtle.sign({ name: "Ed25519" }, privateKey, await operatorInputMessage(claim)),
+    ),
+  );
+
+/** A signed read of the CosmOS sessions: who reads, and when (COSM-674). */
+export interface T3SessionsReadClaim {
+  readonly actorId: string;
+  readonly t3User: string;
+  readonly at: number;
+}
+
+export const sessionsReadMessage = (claim: T3SessionsReadClaim): Uint8Array<ArrayBuffer> =>
+  encoder.encode(
+    canonicalJson({
+      context: T3_SESSIONS_READ_CONTEXT,
+      actorId: claim.actorId,
+      t3User: claim.t3User,
+      at: claim.at,
+    }),
+  );
+
+export const signSessionsRead = async (
+  privateKey: CryptoKey,
+  claim: T3SessionsReadClaim,
+): Promise<string> =>
+  toBase64(
+    new Uint8Array(
+      await crypto.subtle.sign({ name: "Ed25519" }, privateKey, sessionsReadMessage(claim)),
     ),
   );
 

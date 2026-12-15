@@ -1,6 +1,7 @@
 // The CosmOS side of the World: Boxer's answer to an operator note (the Role answers after 2 s)
 // and an incoming Chat Post that starts a silent Run of coop@myremotely and ends it after 10 s.
 import {
+  type CosmosConsoleConfig,
   type CosmosOperatorInput,
   type CosmosOperatorInputResult,
   RunId,
@@ -13,10 +14,16 @@ import {
   answerRpc,
   assistantItem,
   type FakeThread,
+  fakeThreads,
   replaceFakeThreads,
   run,
   userItem,
 } from "../../test/fakeEnvironment";
+import {
+  type CosmosSessionsSource,
+  installCosmosSessionsSource,
+  sessionsStore,
+} from "../../src/cosmos/cosmosSessions";
 import { MYREMOTELY } from "./seed";
 
 const ANSWER_MS = 2_000;
@@ -24,10 +31,13 @@ const INCOMING_MS = 10_000;
 
 const now = () => new Date().toISOString();
 
-const change = (threadId: string, next: (thread: FakeThread) => FakeThread) =>
+// HQ is polled; the World tells the shelf at once that a session changed.
+const change = (threadId: string, next: (thread: FakeThread) => FakeThread) => {
   replaceFakeThreads((threads) =>
     threads.map((thread) => (thread.id === threadId ? next(thread) : thread)),
   );
+  sessionsStore.refresh();
+};
 
 const withoutStatus = ({ status: _status, ...thread }: FakeThread): FakeThread => thread;
 
@@ -170,6 +180,7 @@ export function startCosmosIncoming(): void {
     },
   };
   replaceFakeThreads((threads) => [thread, ...threads]);
+  sessionsStore.refresh();
   setTimeout(
     () =>
       change(slug, (current) =>
@@ -184,10 +195,27 @@ export function startCosmosIncoming(): void {
   );
 }
 
+/** The World as the CosmOS sessions source, in place of HQ: each thread's facts, the tree. */
+const worldSessionsSource = (console: CosmosConsoleConfig | undefined): CosmosSessionsSource => ({
+  key: "proto-world",
+  read: async () => ({
+    roles: console?.roles ?? [],
+    projects: console?.projects ?? [],
+    sessions: fakeThreads().flatMap((thread) =>
+      thread.cosmos === undefined ? [] : [{ t3ThreadId: thread.id, ...thread.cosmos }],
+    ),
+  }),
+  note: (input) => Effect.runPromise(answerOperatorInput(input)),
+});
+
 let installed = false;
 
-/** Answers `cosmos.operatorInput` for the World; once per frame, since it survives preset switches. */
-export function installCosmosWorld(): void {
+/**
+ * Answers `cosmos.operatorInput` and serves the sessions for the World. The RPC answer is set once
+ * per frame, since it survives preset switches; the source follows the preset's console.
+ */
+export function installCosmosWorld(console: CosmosConsoleConfig | undefined): void {
+  installCosmosSessionsSource(worldSessionsSource(console));
   if (installed) return;
   installed = true;
   answerRpc(WS_METHODS.cosmosOperatorInput, answerOperatorInput as (input: never) => unknown);

@@ -10,8 +10,8 @@ let active: WorldPreset = "normal";
 
 export function installWorld(preset: WorldPreset): void {
   active = preset;
-  installCosmosWorld();
   const world = buildWorld(preset);
+  installCosmosWorld(world.cosmosConsole);
   installFakeEnvironment(world.threads, {
     acceptCommands: true,
     applyCommand: applyWorldCommand(world.rejectCommands),

@@ -122,6 +122,24 @@ export const CosmosThreadFacts = Schema.Struct({
 });
 export type CosmosThreadFacts = typeof CosmosThreadFacts.Type;
 
+/** One CosmOS session as HQ serves it: a T3 thread and what it is a view of (COSM-674). */
+export const CosmosSession = Schema.Struct({
+  t3ThreadId: TrimmedNonEmptyString,
+  ...CosmosThreadFacts.fields,
+});
+export type CosmosSession = typeof CosmosSession.Type;
+
+/** HQ's `GET /api/cosmos/sessions`: the sessions the signing Actor may see, and the tree. */
+export const CosmosSessionsSnapshot = Schema.Struct({
+  roles: Schema.Array(CosmosRole),
+  projects: Schema.Array(CosmosProject),
+  sessions: Schema.Array(CosmosSession),
+});
+export type CosmosSessionsSnapshot = typeof CosmosSessionsSnapshot.Type;
+
+/** The context string of a signed sessions read; separates it from other uses of the key. */
+export const T3_SESSIONS_READ_CONTEXT = "cosmos.t3-sessions-read.v1";
+
 /** The addresses of the Roles whose T3 threads `address` sees: itself and every Role below it. */
 export function cosmosRoleReach(
   roles: ReadonlyArray<CosmosRole>,
