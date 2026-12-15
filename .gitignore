@@ -55,3 +55,6 @@ node_modules/
 # Fork desktop builds (scripts/fork-desktop-build.ts)
 release-fork/
 release-fork.prev/
+
+# Proto (apps/web/proto): comment log, pid and server log
+.scratch/

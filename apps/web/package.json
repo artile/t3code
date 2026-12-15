@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "proto": "node proto/serve.ts",
+    "proto:up": "sh proto/up.sh",
+    "proto:down": "sh proto/down.sh",
     "build:ghostty-wasm": "bash scripts/build-libghostty-wasm.sh",
     "dev": "vp dev",
     "dev:built": "vp build --watch",
