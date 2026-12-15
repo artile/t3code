@@ -5,9 +5,13 @@ import {
   cosmosRoleReach,
   type OrchestrationV2ShellThreadStatus,
 } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 
-/** The sidebar tab: the user's own threads, or only the CosmOS threads (COSM-670). */
-export type SidebarTab = "mine" | "cosmos";
+/** The Role the CosmOS shelf shows the threads of, as that Role sees them; null shows all. */
+export const cosmosViewAsAtom = Atom.make<string | null>(null).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("web-cosmos-view-as"),
+);
 
 /** What the CosmOS tab shows for a T3 thread's latest Run. */
 export type CosmosTabState = "running" | "waiting" | "done";

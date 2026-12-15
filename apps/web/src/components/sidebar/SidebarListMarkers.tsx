@@ -123,7 +123,20 @@ export function SidebarSectionHeader(props: {
   toggle: { expanded: boolean; onToggle: () => void };
   /** Controls beside the toggle, outside its button. */
   actions?: ReactNode;
+  /** A quiet dot before the count: something in the shelf is unread. */
+  unread?: boolean;
 }) {
+  const accessory = (
+    <span className="flex items-center gap-1.5 font-normal tabular-nums">
+      {props.unread ? (
+        <span
+          data-testid={`sidebar-${props.marker}-unread`}
+          className="size-1.5 rounded-full bg-primary"
+        />
+      ) : null}
+      {props.count}
+    </span>
+  );
   const shelf =
     props.marker === "working-header"
       ? "working"
@@ -145,7 +158,7 @@ export function SidebarSectionHeader(props: {
           expanded={props.toggle.expanded}
           tone={props.isDropTarget ? "accent" : props.dragging ? "emphasized" : "muted"}
           data-testid={`sidebar-${shelf}-shelf-toggle`}
-          accessory={<span className="font-normal tabular-nums">{props.count}</span>}
+          accessory={accessory}
         >
           {props.label}
         </CollapsibleSectionHeader>
@@ -158,7 +171,7 @@ export function SidebarSectionHeader(props: {
               expanded={props.toggle.expanded}
               tone={props.isDropTarget ? "accent" : props.dragging ? "emphasized" : "muted"}
               data-testid={`sidebar-${shelf}-shelf-toggle`}
-              accessory={<span className="font-normal tabular-nums">{props.count}</span>}
+              accessory={accessory}
             >
               {props.label}
             </CollapsibleSectionHeader>
@@ -195,6 +208,19 @@ export function SidebarCosmosGroupHeading(props: {
       >
         {props.label}
       </CollapsibleSectionHeader>
+    </SortableSidebarMarker>
+  );
+}
+
+/** Fork: the expanded CosmOS shelf's content, one item of the sidebar list (COSM-670). */
+export function SidebarCosmosShelfMarker(props: { children: ReactNode }) {
+  return (
+    <SortableSidebarMarker
+      marker="cosmos-panel"
+      data-testid="sidebar-cosmos-panel"
+      className="mx-0.5"
+    >
+      {props.children}
     </SortableSidebarMarker>
   );
 }
