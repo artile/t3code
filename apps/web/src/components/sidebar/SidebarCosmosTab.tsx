@@ -6,6 +6,7 @@ import type { CosmosRole } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import {
   BellOffIcon,
+  ChevronRightIcon,
   CheckIcon,
   EyeIcon,
   HourglassIcon,
@@ -15,7 +16,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import * as Schema from "effect/Schema";
 
 import { cosmosConsoleAtom } from "~/cosmos/cosmosConsole";
 import {
@@ -23,16 +24,17 @@ import {
   cosmosLastRunAt,
   cosmosTabState,
   type CosmosTabState,
+  cosmosViewAsAtom,
   groupCosmosTab,
-  type SidebarTab,
 } from "~/cosmos/cosmosTab";
+import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
 import { formatRelativeTime } from "~/timestampFormat";
 import { useUiStateStore } from "~/uiStateStore";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
 
@@ -256,11 +258,85 @@ function AccessButton(props: {
   );
 }
 
+/** Fork: quiet controls in the CosmOS shelf header: the Silent mark and Access (COSM-670). */
+export function SidebarCosmosShelfActions(props: {
+  readonly threads: readonly EnvironmentThreadShell[];
+}) {
+  const gt = useGT();
+  const console = useAtomValue(cosmosConsoleAtom);
+  const viewAs = useAtomValue(cosmosViewAsAtom);
+  const roles = console?.config.roles ?? [];
+  return (
+    <span className="flex items-center">
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span
+              aria-label={gt`Silent`}
+              className="grid size-6 place-items-center text-sidebar-muted-foreground"
+            />
+          }
+        >
+          <BellOffIcon className="size-3" />
+        </TooltipTrigger>
+        <TooltipPopup side="right">
+          <T>Runs work silently: no sound, no notification. A dot marks a Run you have not read.</T>
+        </TooltipPopup>
+      </Tooltip>
+      {roles.length === 0 ? null : (
+        <AccessButton
+          label={gt`Access`}
+          panel={{
+            roles,
+            threads: props.threads,
+            viewAs,
+            onViewAs: setCosmosViewAs,
+            focus: null,
+          }}
+        />
+      )}
+    </span>
+  );
+}
+
+const setCosmosViewAs = (address: string | null) => appAtomRegistry.set(cosmosViewAsAtom, address);
+
+const FOLDS_KEY = "t3code:sidebar:cosmos-shelf-folds";
+const FOLDS_SCHEMA = Schema.Array(Schema.String);
+const NO_FOLDS: readonly string[] = [];
+
+function FoldHeading(props: {
+  readonly id: string;
+  readonly folded: boolean;
+  readonly onToggle: () => void;
+  readonly className?: string;
+  readonly children: React.ReactNode;
+  readonly actions?: React.ReactNode;
+}) {
+  return (
+    <div className={cn("group/cosmos-fold flex h-6 items-center gap-1", props.className)}>
+      <button
+        type="button"
+        data-testid={`cosmos-fold-${props.id}`}
+        aria-expanded={!props.folded}
+        onClick={props.onToggle}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left hover:text-sidebar-foreground"
+      >
+        <ChevronRightIcon
+          className={cn("size-3 shrink-0 transition-transform", !props.folded && "rotate-90")}
+        />
+        {props.children}
+      </button>
+      {props.actions}
+    </div>
+  );
+}
+
 /**
- * Fork: the CosmOS tab (COSM-670). Only CosmOS T3 threads, grouped Organization › Project › Role.
- * Runs work silently: no sound, no OS notification; a finished Run leaves only an unread dot.
+ * Fork: the CosmOS shelf's content (COSM-670). Only CosmOS T3 threads, folded by Organization ›
+ * Project › Role. Runs work silently: no sound, no OS notification; a finished Run leaves a dot.
  */
-export function SidebarCosmosTab(props: {
+export function SidebarCosmosShelf(props: {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly routeThreadKey: string | null;
   readonly onSelect: (thread: EnvironmentThreadShell) => void;
@@ -269,7 +345,13 @@ export function SidebarCosmosTab(props: {
   const console = useAtomValue(cosmosConsoleAtom);
   const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
   const isUnread = useCosmosUnread();
-  const [viewAs, setViewAs] = useState<string | null>(null);
+  const viewAs = useAtomValue(cosmosViewAsAtom);
+  const [folds, setFolds] = useLocalStorage(FOLDS_KEY, NO_FOLDS, FOLDS_SCHEMA);
+  const folded = new Set(folds);
+  const toggle = (key: string) =>
+    setFolds((current) =>
+      current.includes(key) ? current.filter((entry) => entry !== key) : [...current, key],
+    );
   const roles = console?.config.roles ?? [];
   const groups = groupCosmosTab({
     threads: props.threads.map((thread) => ({ ...thread, key: threadKeyOf(thread) })),
@@ -277,144 +359,112 @@ export function SidebarCosmosTab(props: {
     roles,
     viewAs,
   });
-  const panel = { roles, threads: props.threads, viewAs, onViewAs: setViewAs };
+  const panel = { roles, threads: props.threads, viewAs, onViewAs: setCosmosViewAs };
+  const count = (list: readonly { readonly threads: readonly unknown[] }[]) =>
+    list.reduce((sum, entry) => sum + entry.threads.length, 0);
   return (
-    <div className="flex flex-col gap-1 pb-3" data-testid="cosmos-tab">
-      <div className="flex h-7 items-center gap-1 px-2">
-        {viewAs === null ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <span className="flex items-center gap-1 text-xs text-sidebar-muted-foreground" />
-              }
-            >
-              <BellOffIcon className="size-3" />
-              <T context="CosmOS Runs make no sound and send no notification">Silent</T>
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">
-              <T>
-                Runs work silently: no sound, no notification. A dot marks a Run you have not read.
-              </T>
-            </TooltipPopup>
-          </Tooltip>
-        ) : (
-          <span className="flex min-w-0 items-center gap-1 rounded-md bg-sidebar-row-active px-1.5 py-0.5 text-xs">
-            <EyeIcon className="size-3 shrink-0" />
-            <span className="truncate">{gt`As ${{ role: viewAs }}`}</span>
-            <button
-              type="button"
-              aria-label={gt`Stop viewing as ${{ role: viewAs }}`}
-              className="cursor-pointer rounded hover:bg-sidebar-row-hover"
-              onClick={() => setViewAs(null)}
-            >
-              <XIcon className="size-3" />
-            </button>
-          </span>
-        )}
-        {roles.length === 0 ? null : (
-          <AccessButton label={gt`Access`} className="ml-auto" panel={{ ...panel, focus: null }}>
-            <T>Access</T>
-          </AccessButton>
-        )}
-      </div>
-      {groups.length === 0 ? (
-        <p className="px-3 py-6 text-center text-xs text-sidebar-muted-foreground">
-          <T>No CosmOS threads yet. A Chat Post that tags Aplink starts one.</T>
-        </p>
-      ) : null}
-      {groups.map((organization) => (
-        <section key={organization.organization} className="flex flex-col">
-          <h3 className="px-2.5 pt-2 pb-1 text-3xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase">
-            {organization.organization}
-          </h3>
-          {organization.projects.map((project) => (
-            <div key={project.project} className="flex flex-col">
-              <div className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-sidebar-foreground">
-                <FolderIcon className="size-3.5 text-sidebar-muted-foreground" />
-                {project.project}
-              </div>
-              {project.roles.map((role) => (
-                <div key={role.role} className="flex flex-col pl-3">
-                  <div className="group/cosmos-role flex h-6 items-center gap-1.5 px-2 text-2xs text-sidebar-muted-foreground">
-                    <UserRoundIcon className="size-3" />
-                    <span className="truncate">{role.role}</span>
-                    <span className="tabular-nums">{role.threads.length}</span>
-                    {roles.length === 0 ? null : (
-                      <AccessButton
-                        label={gt`Access of ${{ role: role.role }}`}
-                        className="ml-auto"
-                        panel={{ ...panel, focus: role.role }}
-                      />
-                    )}
-                  </div>
-                  <ul className="flex flex-col gap-px">
-                    {role.threads.map((thread) => (
-                      <CosmosTabRow
-                        key={thread.key}
-                        thread={thread}
-                        isActive={thread.key === props.routeThreadKey}
-                        isUnread={isUnread(thread)}
-                        nowMs={nowMs}
-                        onSelect={() => props.onSelect(thread)}
-                      />
-                    ))}
-                  </ul>
-                </div>
-              ))}
-            </div>
-          ))}
-        </section>
-      ))}
-    </div>
-  );
-}
-
-/**
- * Fork: the switch between the user's own threads and the CosmOS tab (COSM-670). One click; the
- * CosmOS side shows only a quiet count of unread Runs, never a sound or an OS notification.
- */
-export function SidebarTabSwitch(props: {
-  readonly value: SidebarTab;
-  readonly onChange: (value: SidebarTab) => void;
-  readonly cosmosThreads: readonly EnvironmentThreadShell[];
-}) {
-  const gt = useGT();
-  const isUnread = useCosmosUnread();
-  const unread = props.cosmosThreads.filter(isUnread).length;
-  const running = props.cosmosThreads.filter(
-    (thread) => cosmosTabState(thread) === "running",
-  ).length;
-  return (
-    <ToggleGroup
-      aria-label={gt`Sidebar tab`}
-      size="sm"
-      className="mx-(--sidebar-row-content-inset) mt-1.5 w-auto *:flex-1"
-      value={[props.value]}
-      onValueChange={(next) => {
-        if (next[0] === "mine" || next[0] === "cosmos") props.onChange(next[0]);
-      }}
+    <div
+      className="flex flex-col pb-1 text-xs text-sidebar-muted-foreground"
+      data-testid="cosmos-shelf"
     >
-      <Toggle value="mine" data-testid="sidebar-tab-mine">
-        <T context="the sidebar tab with the user's own threads">Mine</T>
-      </Toggle>
-      <Toggle value="cosmos" data-testid="sidebar-tab-cosmos">
-        CosmOS
-        {running > 0 ? (
-          <span
-            aria-label={gt`${{ count: running }} running`}
-            className="size-1.5 animate-pulse rounded-full bg-info"
-          />
-        ) : null}
-        {unread > 0 ? (
-          <span
-            data-testid="cosmos-unread-count"
-            aria-label={gt`${{ count: unread }} unread`}
-            className="min-w-4 rounded-full bg-primary/15 px-1 text-3xs leading-4 font-medium text-primary tabular-nums"
+      {viewAs === null ? null : (
+        <span className="mx-2 mb-1 flex min-w-0 items-center gap-1 self-start rounded-md bg-sidebar-row-active px-1.5 py-0.5 text-sidebar-foreground">
+          <EyeIcon className="size-3 shrink-0" />
+          <span className="truncate">{gt`As ${{ role: viewAs }}`}</span>
+          <button
+            type="button"
+            aria-label={gt`Stop viewing as ${{ role: viewAs }}`}
+            className="cursor-pointer rounded hover:bg-sidebar-row-hover"
+            onClick={() => setCosmosViewAs(null)}
           >
-            {unread}
-          </span>
-        ) : null}
-      </Toggle>
-    </ToggleGroup>
+            <XIcon className="size-3" />
+          </button>
+        </span>
+      )}
+      {groups.map((organization) => {
+        const orgKey = organization.organization;
+        return (
+          <section key={orgKey} className="flex flex-col">
+            <FoldHeading
+              id={orgKey}
+              folded={folded.has(orgKey)}
+              onToggle={() => toggle(orgKey)}
+              className="px-1.5"
+            >
+              <span className="truncate text-3xs font-semibold tracking-wider uppercase">
+                {orgKey}
+              </span>
+              <span className="ml-auto tabular-nums">
+                {organization.projects.reduce((sum, project) => sum + count(project.roles), 0)}
+              </span>
+            </FoldHeading>
+            {folded.has(orgKey)
+              ? null
+              : organization.projects.map((project) => {
+                  const projectKey = `${orgKey}/${project.project}`;
+                  return (
+                    <div key={projectKey} className="flex flex-col">
+                      <FoldHeading
+                        id={projectKey}
+                        folded={folded.has(projectKey)}
+                        onToggle={() => toggle(projectKey)}
+                        className="ps-4 pe-1.5"
+                      >
+                        <FolderIcon className="size-3 shrink-0" />
+                        <span className="truncate text-sidebar-foreground/90">
+                          {project.project}
+                        </span>
+                        <span className="ml-auto tabular-nums">{count(project.roles)}</span>
+                      </FoldHeading>
+                      {folded.has(projectKey)
+                        ? null
+                        : project.roles.map((role) => {
+                            const roleKey = `${projectKey}/${role.role}`;
+                            return (
+                              <div key={roleKey} className="flex flex-col">
+                                <FoldHeading
+                                  id={roleKey}
+                                  folded={folded.has(roleKey)}
+                                  onToggle={() => toggle(roleKey)}
+                                  className="ps-7 pe-1"
+                                  actions={
+                                    roles.length === 0 ? null : (
+                                      <AccessButton
+                                        label={gt`Access of ${{ role: role.role }}`}
+                                        panel={{ ...panel, focus: role.role }}
+                                      />
+                                    )
+                                  }
+                                >
+                                  <UserRoundIcon className="size-3 shrink-0" />
+                                  <span className="truncate">{role.role}</span>
+                                  <span className="ml-auto tabular-nums">
+                                    {role.threads.length}
+                                  </span>
+                                </FoldHeading>
+                                {folded.has(roleKey) ? null : (
+                                  <ul className="flex flex-col gap-px ps-3">
+                                    {role.threads.map((thread) => (
+                                      <CosmosTabRow
+                                        key={thread.key}
+                                        thread={thread}
+                                        isActive={thread.key === props.routeThreadKey}
+                                        isUnread={isUnread(thread)}
+                                        nowMs={nowMs}
+                                        onSelect={() => props.onSelect(thread)}
+                                      />
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            );
+                          })}
+                    </div>
+                  );
+                })}
+          </section>
+        );
+      })}
+    </div>
   );
 }

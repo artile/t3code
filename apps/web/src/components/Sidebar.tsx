@@ -14,7 +14,11 @@ import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
 import { cosmosConsoleAtom, cosmosProjectKeysAtom } from "../cosmos/cosmosConsole";
 import { SidebarCosmosViewMenu } from "./sidebar/SidebarCosmosViewMenu";
-import { SidebarCosmosTab, SidebarTabSwitch } from "./sidebar/SidebarCosmosTab";
+import {
+  SidebarCosmosShelf,
+  SidebarCosmosShelfActions,
+  useCosmosUnread,
+} from "./sidebar/SidebarCosmosTab";
 import { cosmosGroupResolverAtom, cosmosViewAtom, filterCosmosThreads } from "../cosmos/cosmosView";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -234,7 +238,6 @@ import {
   useThreadJumpHintsVisible,
   type SidebarListItem,
   type SidebarSection,
-  buildCosmosGroupRows,
   splitCosmosThreads,
 } from "./Sidebar.logic";
 import {
@@ -310,7 +313,7 @@ import {
 } from "./sidebar/SidebarProjectFolderHeader";
 import {
   SidebarDragBoundary,
-  SidebarCosmosGroupHeading,
+  SidebarCosmosShelfMarker,
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
@@ -423,14 +426,8 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const COSMOS_SHELF_EXPANDED_KEY = "t3code:sidebar:cosmos-expanded";
-const COSMOS_COLLAPSED_GROUPS_KEY = "t3code:sidebar:cosmos-collapsed-groups";
-const COSMOS_COLLAPSED_GROUPS_SCHEMA = Schema.Array(Schema.String);
-const NO_COLLAPSED_GROUPS: readonly string[] = [];
 const COSMOS_CATEGORY_LABEL = "CosmOS";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
-// Fork: the sidebar tab, the user's own threads or only CosmOS threads (COSM-670).
-const SIDEBAR_TAB_KEY = "t3code:sidebar:tab";
-const SIDEBAR_TAB_SCHEMA = Schema.Literals(["mine", "cosmos"]);
 
 const inboxReturns = createInboxReturnTracker();
 
@@ -1462,8 +1459,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     cosmosThreads,
     visibleCosmosThreads,
     cosmosShelfExpanded,
-    cosmosView,
-    cosmosGroups,
     toggleCosmosShelf,
     workingShelfExpanded,
     toggleWorkingShelf,
@@ -2450,23 +2445,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ),
   );
   const cosmosConsole = useAtomValue(cosmosConsoleAtom);
-  // Fork: a host with a CosmOS console gets the Mine | CosmOS switch (COSM-670).
-  const hasCosmosTab = Boolean(cosmosConsole);
-  const [storedSidebarTab, setSidebarTab] = useLocalStorage(
-    SIDEBAR_TAB_KEY,
-    "mine",
-    SIDEBAR_TAB_SCHEMA,
-  );
-  const sidebarTab = hasCosmosTab ? storedSidebarTab : "mine";
-  const [cosmosCollapsedGroups, setCosmosCollapsedGroups] = useLocalStorage(
-    COSMOS_COLLAPSED_GROUPS_KEY,
-    NO_COLLAPSED_GROUPS,
-    COSMOS_COLLAPSED_GROUPS_SCHEMA,
-  );
-  const toggleCosmosGroup = (key: string) =>
-    setCosmosCollapsedGroups((current) =>
-      current.includes(key) ? current.filter((entry) => entry !== key) : [...current, key],
-    );
+  const isCosmosUnread = useCosmosUnread();
   const sidebarListItemsFresh = ((): readonly SidebarListItem[] => {
     const rowsOf = (
       list: readonly EnvironmentThreadShell[],
@@ -2526,31 +2505,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       items.push({ kind: "marker", marker: "snoozed-header" });
       items.push(...rowsOf(visibleSnoozedThreads, "snoozed"));
     }
-    // Fork: CosmOS threads live in the CosmOS tab; the Mine tab lists none (COSM-670).
-    if (cosmosThreads.length > 0 && !hasCosmosTab) {
+    // Fork: one CosmOS shelf; expanded, it folds Organization › Project › Role (COSM-670).
+    if (cosmosThreads.length > 0) {
       items.push({ kind: "marker", marker: "cosmos-header" });
-      if (cosmosShelfExpanded && cosmosView.grouping === "organization-project") {
-        const rows = buildCosmosGroupRows({
-          threads: visibleCosmosThreads.map((thread) => ({
-            key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-            group: cosmosGroups.resolve(thread),
-            thread,
-          })),
-          organizations: cosmosConsole?.config.organizations ?? [],
-          projects: cosmosConsole?.config.projects ?? [],
-          collapsed: new Set(cosmosCollapsedGroups),
-          routeKey: routeRowThreadKey,
-        });
-        for (const row of rows) {
-          if ("heading" in row) {
-            items.push({ kind: "marker", marker: "cosmos-group", cosmos: row.heading });
-          } else {
-            items.push(...rowsOf([row.thread.thread], "cosmos"));
-          }
-        }
-      } else {
-        items.push(...rowsOf(visibleCosmosThreads, "cosmos"));
-      }
+      if (cosmosShelfExpanded) items.push({ kind: "marker", marker: "cosmos-panel" });
+      else items.push(...rowsOf(visibleCosmosThreads, "cosmos"));
     }
     items.push({ kind: "marker", marker: "settled-header" });
     const settledRows = rowsOf(renderedSettledThreads, "settled");
@@ -3806,26 +3765,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
-            {hasCosmosTab ? (
-              <SidebarTabSwitch
-                value={sidebarTab}
-                onChange={setSidebarTab}
-                cosmosThreads={cosmosThreads}
-              />
-            ) : null}
           </SidebarGroup>
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
-          {sidebarTab === "cosmos" && !isSearchingThreads ? (
-            <SidebarCosmosTab
-              threads={cosmosThreads}
-              routeThreadKey={routeRowThreadKey}
-              onSelect={(thread) =>
-                navigateToThread(scopeThreadRef(thread.environmentId, thread.id))
-              }
-            />
-          ) : isSearchingThreads ? (
+          {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext
                 sensors={dndSensors}
@@ -3913,7 +3857,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             )
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {showEmptyState && sidebarTab === "mine" ? (
+          {showEmptyState ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
                 <>
@@ -3953,7 +3897,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               )}
             </div>
           ) : null}
-          {!isSearchingThreads && sidebarTab === "mine" ? (
+          {!isSearchingThreads ? (
             <DndContext
               sensors={dndSensors}
               autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}
@@ -4373,21 +4317,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             />,
                           );
                           break;
-                        case "cosmos-group":
-                          if (item.cosmos !== undefined) {
-                            const heading = item.cosmos;
-                            items.push(
-                              <SidebarCosmosGroupHeading
-                                key={heading.key}
-                                id={heading.key}
-                                level={heading.level}
-                                label={heading.label}
-                                count={heading.count}
-                                collapsed={heading.collapsed}
-                                onToggle={() => toggleCosmosGroup(heading.key)}
-                              />,
-                            );
-                          }
+                        case "cosmos-panel":
+                          items.push(
+                            <SidebarCosmosShelfMarker key="cosmos-shelf-panel">
+                              <SidebarCosmosShelf
+                                threads={cosmosThreads}
+                                routeThreadKey={routeRowThreadKey}
+                                onSelect={(thread) =>
+                                  navigateToThread(scopeThreadRef(thread.environmentId, thread.id))
+                                }
+                              />
+                            </SidebarCosmosShelfMarker>,
+                          );
                           break;
                         case "cosmos-header":
                           items.push(
@@ -4399,7 +4340,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               )}
                               label={cosmosConsole?.config.category ?? COSMOS_CATEGORY_LABEL}
                               count={cosmosThreads.length}
-                              actions={<SidebarCosmosViewMenu />}
+                              unread={cosmosThreads.some(isCosmosUnread)}
+                              actions={
+                                // Quiet: the controls show on hover or focus only.
+                                <span className="flex items-center opacity-0 transition-opacity focus-within:opacity-100 [li:hover_&]:opacity-100">
+                                  <SidebarCosmosShelfActions threads={cosmosThreads} />
+                                  <SidebarCosmosViewMenu />
+                                </span>
+                              }
                               toggle={{
                                 expanded: cosmosShelfExpanded,
                                 onToggle: toggleCosmosShelf,
