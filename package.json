@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "proto": "pnpm --filter @t3tools/web proto",
+    "proto:up": "pnpm --filter @t3tools/web proto:up",
+    "proto:down": "pnpm --filter @t3tools/web proto:down",
     "prepare": "vp config --no-agent",
     "dev": "node scripts/dev-runner.ts dev",
     "profile:startup": "node scripts/profile-startup.mjs",
