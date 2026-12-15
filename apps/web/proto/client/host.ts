@@ -128,6 +128,13 @@ export function mountHost(): void {
   const reset = button("Reset", "Restore the preset's seed");
   reset.addEventListener("click", () => void postWorld("reset", preset.value));
   bar.append(reset);
+  // A Chat Post tags @aplink_aibot in Telegram: a silent CosmOS Run for coop@myremotely.
+  const incoming = button("@aplink_aibot", "Incoming Chat Post: a silent Run of coop@myremotely");
+  incoming.addEventListener("click", () => {
+    void fetch("/__proto/world/cosmos-incoming", { method: "POST" });
+    showToast("Telegram: @aplink_aibot → coop@myremotely (10 s)");
+  });
+  bar.append(incoming);
 
   const todo = button("", "Agent todo");
   todo.style.display = "none";

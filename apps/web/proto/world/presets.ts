@@ -1,10 +1,12 @@
 import { CODEX_PROVIDER } from "../../test/fakeEnvironment";
 import {
   COSMOS_CONSOLE,
+  COSMOS_THREADS,
   FRIDMAN,
   MAIN_PROJECT,
   MYREMOTELY,
   NORMAL_THREADS,
+  seedCosmosThread,
   seedThread,
   type ThreadSeed,
   VHR,
@@ -19,7 +21,7 @@ const normal = (): WorldData => ({
   mainProject: MAIN_PROJECT,
   projects,
   cosmosConsole: COSMOS_CONSOLE,
-  threads: NORMAL_THREADS.map(seedThread),
+  threads: [...COSMOS_THREADS.map(seedCosmosThread), ...NORMAL_THREADS.map(seedThread)],
 });
 
 const empty = (): WorldData => ({ ...normal(), threads: [] });
@@ -50,13 +52,16 @@ const dense = (): WorldData => {
       ...(index % 3 === 0 ? { status: "running" as const } : {}),
     });
   }
-  return { ...normal(), threads: [...NORMAL_THREADS, ...extra].map(seedThread) };
+  return {
+    ...normal(),
+    threads: [...normal().threads, ...extra.map(seedThread)],
+  };
 };
 
 const error = (): WorldData => ({
   ...normal(),
-  threads: NORMAL_THREADS.map((seed, index) =>
-    seedThread(index % 2 === 0 ? { ...seed, status: "failed" } : seed),
+  threads: normal().threads.map((thread, index) =>
+    index % 2 === 0 ? { ...thread, status: "failed" as const } : thread,
   ),
   providers: [
     {

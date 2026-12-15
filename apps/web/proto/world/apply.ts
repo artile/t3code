@@ -92,6 +92,13 @@ export const applyWorldCommand =
             status: "interrupted",
           })),
         };
+      case "thread.visit":
+        return {
+          threads: update(threads, command.threadId, (thread) => ({
+            ...thread,
+            lastVisitedAt: command.visitedAt,
+          })),
+        };
       case "thread.archive":
       case "thread.delete":
         return { threads: update(threads, command.threadId, () => null) };
