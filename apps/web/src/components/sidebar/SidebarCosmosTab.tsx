@@ -357,9 +357,16 @@ export function SidebarCosmosShelf(props: {
   const groups = groupCosmosTab({
     threads: props.threads.map((thread) => ({ ...thread, key: threadKeyOf(thread) })),
     organizations: console?.config.organizations ?? [],
+    projects: console?.config.projects ?? [],
     roles,
     viewAs,
   });
+  const clientOf = new Map(
+    // The Client a Project serves, beside the Project's name.
+    (console?.config.projects ?? []).flatMap(({ slug, client: served }) =>
+      served === undefined ? [] : [[slug, served] as const],
+    ),
+  );
   const panel = { roles, threads: props.threads, viewAs, onViewAs: setCosmosViewAs };
   const count = (list: readonly { readonly threads: readonly unknown[] }[]) =>
     list.reduce((sum, entry) => sum + entry.threads.length, 0);
@@ -419,6 +426,9 @@ export function SidebarCosmosShelf(props: {
                         <span className="truncate text-sidebar-foreground/90">
                           {project.project}
                         </span>
+                        {clientOf.has(project.project) ? (
+                          <span className="truncate">· {clientOf.get(project.project)}</span>
+                        ) : null}
                         <span className="ml-auto tabular-nums">{count(project.roles)}</span>
                       </FoldHeading>
                       {folded.has(projectKey)
