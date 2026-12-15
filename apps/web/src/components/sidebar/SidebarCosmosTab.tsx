@@ -419,6 +419,8 @@ export function CosmosShelfTree(props: {
     ),
   );
   const panel = { roles, threads: props.threads, viewAs, onViewAs: setCosmosViewAs };
+  // One Organization adds no information: its Projects stand directly in the shelf.
+  const single = groups.length === 1;
   const count = (list: readonly { readonly threads: readonly unknown[] }[]) =>
     list.reduce((sum, entry) => sum + entry.threads.length, 0);
   return (
@@ -448,20 +450,22 @@ export function CosmosShelfTree(props: {
         const orgKey = organization.organization;
         return (
           <section key={orgKey} className="flex flex-col">
-            <FoldHeading
-              id={orgKey}
-              folded={folded.has(orgKey)}
-              onToggle={() => toggle(orgKey)}
-              className="px-1.5"
-            >
-              <span className="truncate text-3xs font-semibold tracking-wider uppercase">
-                {orgKey}
-              </span>
-              <span className="ml-auto tabular-nums">
-                {organization.projects.reduce((sum, project) => sum + count(project.roles), 0)}
-              </span>
-            </FoldHeading>
-            {folded.has(orgKey)
+            {single ? null : (
+              <FoldHeading
+                id={orgKey}
+                folded={folded.has(orgKey)}
+                onToggle={() => toggle(orgKey)}
+                className="px-1.5"
+              >
+                <span className="truncate text-3xs font-semibold tracking-wider uppercase">
+                  {orgKey}
+                </span>
+                <span className="ml-auto tabular-nums">
+                  {organization.projects.reduce((sum, project) => sum + count(project.roles), 0)}
+                </span>
+              </FoldHeading>
+            )}
+            {!single && folded.has(orgKey)
               ? null
               : organization.projects.map((project) => {
                   const projectKey = `${orgKey}/${project.project}`;
@@ -471,7 +475,7 @@ export function CosmosShelfTree(props: {
                         id={projectKey}
                         folded={folded.has(projectKey)}
                         onToggle={() => toggle(projectKey)}
-                        className="ps-4 pe-1.5"
+                        className={single ? "px-1.5" : "ps-4 pe-1.5"}
                       >
                         <FolderIcon className="size-3 shrink-0" />
                         <span className="truncate text-sidebar-foreground/90">
@@ -492,7 +496,7 @@ export function CosmosShelfTree(props: {
                                   id={roleKey}
                                   folded={folded.has(roleKey)}
                                   onToggle={() => toggle(roleKey)}
-                                  className="ps-7 pe-1"
+                                  className={single ? "ps-4 pe-1" : "ps-7 pe-1"}
                                   actions={
                                     roles.length === 0 ? null : (
                                       <AccessButton
