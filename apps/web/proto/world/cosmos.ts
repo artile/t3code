@@ -4,6 +4,7 @@ import {
   type CosmosConsoleConfig,
   type CosmosOperatorInput,
   type CosmosOperatorInputResult,
+  cosmosRoleReach,
   RunId,
   ThreadId,
   WS_METHODS,
@@ -205,6 +206,7 @@ const worldSessionsSource = (console: CosmosConsoleConfig | undefined): CosmosSe
       thread.cosmos === undefined ? [] : [{ t3ThreadId: thread.id, ...thread.cosmos }],
     ),
   }),
+  reach: async (role) => cosmosRoleReach(console?.roles ?? [], role),
   note: (input) => Effect.runPromise(answerOperatorInput(input)),
 });
 
