@@ -17,6 +17,14 @@ const RUN_CLASS: Record<CosmosThreadFacts["runs"][number]["status"], string> = {
   failed: "text-destructive",
 };
 
+const CHANNELS: Record<string, string> = {
+  telegram: "Telegram",
+  whatsapp: "WhatsApp",
+  email: "Email",
+  gmail: "Gmail",
+};
+const channelName = (channel: string) => CHANNELS[channel] ?? channel;
+
 const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -75,10 +83,19 @@ export function CosmosThreadBrief(props: { readonly facts: CosmosThreadFacts }) 
               <MessageCircleIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
               <div className="min-w-0 flex-1">
                 <div className="text-muted-foreground">
-                  {gt`Chat Post · ${{ channel: post.channel === "telegram" ? "Telegram" : post.channel === "whatsapp" ? "WhatsApp" : "Email" }} · ${{ room: post.chatRoom }} · ${{ time: clock(post.at) }}`}
+                  {gt`Chat Post · ${{ channel: channelName(post.channel) }} · ${{ room: post.chatRoom }} · ${{ time: clock(post.at) }}`}
                 </div>
                 <p className="mt-0.5 text-sm text-foreground">
-                  <span className="font-medium">{post.author}:</span> {post.text}
+                  {post.author === undefined ? null : (
+                    <span className="font-medium">{post.author}: </span>
+                  )}
+                  {post.text ?? (
+                    <span className="text-muted-foreground italic">
+                      <T context="the Vault keeps the Chat Post's text closed for this reader">
+                        Sealed
+                      </T>
+                    </span>
+                  )}
                 </p>
               </div>
             </div>
@@ -116,7 +133,15 @@ export function CosmosThreadBrief(props: { readonly facts: CosmosThreadFacts }) 
                 <div className="text-muted-foreground">
                   {gt`Reply sent · ${{ room: facts.reply.chatRoom }} · ${{ time: clock(facts.reply.at) }}`}
                 </div>
-                <p className="mt-0.5 text-foreground">{facts.reply.text}</p>
+                <p className="mt-0.5 text-foreground">
+                  {facts.reply.text ?? (
+                    <span className="text-muted-foreground italic">
+                      <T context="the Vault keeps the reply's text closed for this reader">
+                        Sealed
+                      </T>
+                    </span>
+                  )}
+                </p>
               </div>
             </div>
           )}
