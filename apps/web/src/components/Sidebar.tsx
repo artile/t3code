@@ -13,12 +13,7 @@ import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
 import { cosmosConsoleAtom, cosmosProjectKeysAtom } from "../cosmos/cosmosConsole";
-import { SidebarCosmosViewMenu } from "./sidebar/SidebarCosmosViewMenu";
-import {
-  SidebarCosmosShelf,
-  SidebarCosmosShelfActions,
-  useCosmosUnread,
-} from "./sidebar/SidebarCosmosTab";
+import { SidebarCosmosShelf, useCosmosUnread } from "./sidebar/SidebarCosmosTab";
 import { cosmosGroupResolverAtom, cosmosViewAtom, filterCosmosThreads } from "../cosmos/cosmosView";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -4341,13 +4336,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               label={cosmosConsole?.config.category ?? COSMOS_CATEGORY_LABEL}
                               count={cosmosThreads.length}
                               unread={cosmosThreads.some(isCosmosUnread)}
-                              actions={
-                                // Quiet: the controls show on hover or focus only.
-                                <span className="flex items-center opacity-0 transition-opacity focus-within:opacity-100 [li:hover_&]:opacity-100">
-                                  <SidebarCosmosShelfActions threads={cosmosThreads} />
-                                  <SidebarCosmosViewMenu />
-                                </span>
-                              }
                               toggle={{
                                 expanded: cosmosShelfExpanded,
                                 onToggle: toggleCosmosShelf,
