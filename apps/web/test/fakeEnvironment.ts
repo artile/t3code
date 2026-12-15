@@ -775,6 +775,11 @@ export async function rejectPendingCommand(message: string): Promise<void> {
   );
 }
 
+/** The threads the environment serves now. */
+export function fakeThreads(): ReadonlyArray<FakeThread> {
+  return threads;
+}
+
 /** Changes the threads outside a command, like the server's own work, and republishes them. */
 export function replaceFakeThreads(
   change: (current: ReadonlyArray<FakeThread>) => ReadonlyArray<FakeThread>,

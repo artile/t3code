@@ -13,6 +13,7 @@ import {
 } from "../cosmos/operatorInput";
 import { CosmosOperatorItems } from "./chat/CosmosOperatorItems";
 import { CosmosThreadBrief } from "./chat/CosmosThreadBrief";
+import { useCosmosTree } from "../cosmos/useCosmosTree";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, useGT, useMessages } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
@@ -2271,7 +2272,11 @@ export default function ChatView(props: ChatViewProps) {
   const inCosmosThread =
     isServerThread && activeThread !== undefined && isCosmosThread(cosmosProjectKeys, activeThread);
   // Fork: the Role, Chat Post and Runs this CosmOS thread is a view of (COSM-670).
-  const cosmosFacts = inCosmosThread ? serverThreadShell?.source.cosmos : undefined;
+  const cosmosSessions = useCosmosTree();
+  const cosmosFacts =
+    inCosmosThread && serverThreadShell !== null
+      ? cosmosSessions.factsOf(serverThreadShell)
+      : undefined;
   const submitCosmosInput = (kind: "note" | "interrupt", text?: string) => {
     if (!activeThread || activeThreadKey === null) return;
     void submitCosmosOperatorInput({
