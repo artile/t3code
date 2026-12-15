@@ -24,6 +24,8 @@ export type CosmosOrganization = typeof CosmosOrganization.Type;
 export const CosmosProject = Schema.Struct({
   slug: TrimmedNonEmptyString,
   organization: TrimmedNonEmptyString,
+  /** The Client the Project serves, shown next to the Project; absent for an own Project. */
+  client: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type CosmosProject = typeof CosmosProject.Type;
 
@@ -64,6 +66,78 @@ export const DEFAULT_COSMOS_VIEW_SETTINGS: CosmosViewSettings = {
   grouping: "none",
 };
 
+/**
+ * A `[role.<address>]` entry: a Role of a Project, such as the Cooperator `coop@myremotely`, and
+ * the Roles it supervises. A Role sees the T3 threads of its own Project and of every Role it
+ * supervises, directly or through another Role (COSM-670).
+ */
+export const CosmosRole = Schema.Struct({
+  address: TrimmedNonEmptyString,
+  organization: TrimmedNonEmptyString,
+  project: TrimmedNonEmptyString,
+  supervises: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+});
+export type CosmosRole = typeof CosmosRole.Type;
+
+/** The Chat Post that started a CosmOS T3 thread: Aplink routed its Chat Room to the Role. */
+export const CosmosChatPost = Schema.Struct({
+  channel: Schema.Literals(["telegram", "whatsapp", "email"]),
+  chatRoom: TrimmedNonEmptyString,
+  author: TrimmedNonEmptyString,
+  text: Schema.String,
+  /** ISO time of the Chat Post. */
+  at: Schema.String,
+});
+export type CosmosChatPost = typeof CosmosChatPost.Type;
+
+/** One Run of the Role in this T3 thread. */
+export const CosmosThreadRun = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  status: Schema.Literals(["running", "waiting", "done", "failed"]),
+  startedAt: Schema.String,
+  endedAt: Schema.optionalKey(Schema.String),
+  /** One line: what the Run did. */
+  summary: Schema.optionalKey(Schema.String),
+});
+export type CosmosThreadRun = typeof CosmosThreadRun.Type;
+
+/** The reply the Role sent back to the Chat Room. */
+export const CosmosThreadReply = Schema.Struct({
+  chatRoom: TrimmedNonEmptyString,
+  text: Schema.String,
+  at: Schema.String,
+});
+export type CosmosThreadReply = typeof CosmosThreadReply.Type;
+
+/** What a CosmOS T3 thread is a view of: the Role, its Project, the Chat Post and the Runs. */
+export const CosmosThreadFacts = Schema.Struct({
+  role: TrimmedNonEmptyString,
+  organization: TrimmedNonEmptyString,
+  project: TrimmedNonEmptyString,
+  chatPost: Schema.optionalKey(CosmosChatPost),
+  runs: Schema.Array(CosmosThreadRun),
+  reply: Schema.optionalKey(CosmosThreadReply),
+  /** Set while the latest Run waits: what it waits for, such as a Decision card or a reply. */
+  waitingFor: Schema.optionalKey(Schema.String),
+});
+export type CosmosThreadFacts = typeof CosmosThreadFacts.Type;
+
+/** The addresses of the Roles whose T3 threads `address` sees: itself and every Role below it. */
+export function cosmosRoleReach(
+  roles: ReadonlyArray<CosmosRole>,
+  address: string,
+): ReadonlyArray<string> {
+  const byAddress = new Map(roles.map((role) => [role.address, role]));
+  const reach: string[] = [];
+  const visit = (next: string) => {
+    if (reach.includes(next)) return;
+    reach.push(next);
+    for (const child of byAddress.get(next)?.supervises ?? []) visit(child);
+  };
+  visit(address);
+  return reach;
+}
+
 /** The host's CosmOS console file (`org/t3-console.toml`), read by the server. */
 export const CosmosConsoleConfig = Schema.Struct({
   /** HQ control-room base URL. */
@@ -80,6 +154,8 @@ export const CosmosConsoleConfig = Schema.Struct({
   projects: Schema.optionalKey(Schema.Array(CosmosProject)),
   bindings: Schema.Array(CosmosProjectBinding),
   boxes: Schema.optionalKey(Schema.Array(CosmosBox)),
+  /** `[role.<address>]` entries: the Roles of the Projects and who supervises whom. */
+  roles: Schema.optionalKey(Schema.Array(CosmosRole)),
   /** Per session: absent when the session's T3 user has no `[operator.<t3_user>]` entry. */
   operator: Schema.optionalKey(CosmosOperator),
   /** Per session: the T3 user's saved view of the category. */

@@ -269,6 +269,12 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
+  /** Fork: what a CosmOS T3 thread is a view of (Role, Chat Post, Runs). */
+  readonly cosmos?: OrchestrationV2ThreadShell["cosmos"];
+  /** ISO time of the latest change; a finished run completes then. Defaults to the fixture time. */
+  readonly updatedAt?: string;
+  /** ISO time the user last opened the thread. Defaults to the fixture time. */
+  readonly lastVisitedAt?: string;
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -343,13 +349,15 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,
     createdAt: AT,
-    updatedAt: AT,
+    updatedAt: thread.updatedAt === undefined ? AT : DateTime.makeUnsafe(thread.updatedAt),
     archivedAt: null,
     settledOverride: settled ? "settled" : null,
     settledAt: settled ? AT : null,
-    lastVisitedAt: AT,
+    lastVisitedAt:
+      thread.lastVisitedAt === undefined ? AT : DateTime.makeUnsafe(thread.lastVisitedAt),
     deletedAt: null,
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
+    ...(thread.cosmos === undefined ? {} : { cosmos: thread.cosmos }),
   };
 }
 
@@ -764,6 +772,13 @@ export async function rejectPendingCommand(message: string): Promise<void> {
       }),
     ),
   );
+}
+
+/** Changes the threads outside a command, like the server's own work, and republishes them. */
+export function replaceFakeThreads(
+  change: (current: ReadonlyArray<FakeThread>) => ReadonlyArray<FakeThread>,
+): void {
+  replaceThreads(change(threads));
 }
 
 /** Commands the app dispatched to the environment, oldest first. */

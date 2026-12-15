@@ -223,6 +223,7 @@ export type SidebarListMarker =
   | "snoozed-header"
   | "cosmos-header"
   | "cosmos-group"
+  | "cosmos-panel"
   | "settled-header";
 
 export function sidebarMarkerId(marker: SidebarListMarker): string {
