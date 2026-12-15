@@ -25,6 +25,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ShellThreadStatus,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
@@ -174,7 +175,13 @@ const base = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => 
   updatedAt: AT,
 });
 
-function userItem(threadId: ThreadId, runId: RunId, id: string, ordinal: number, text: string) {
+export function userItem(
+  threadId: ThreadId,
+  runId: RunId,
+  id: string,
+  ordinal: number,
+  text: string,
+) {
   return {
     ...base(threadId, runId, id, ordinal),
     type: "user_message",
@@ -187,7 +194,7 @@ function userItem(threadId: ThreadId, runId: RunId, id: string, ordinal: number,
   } satisfies OrchestrationV2TurnItem;
 }
 
-function assistantItem(
+export function assistantItem(
   threadId: ThreadId,
   runId: RunId,
   id: string,
@@ -205,7 +212,7 @@ function assistantItem(
   } satisfies OrchestrationV2TurnItem;
 }
 
-function run(
+export function run(
   threadId: ThreadId,
   id: RunId,
   ordinal: number,
@@ -244,6 +251,13 @@ export interface FakeThread {
   readonly deleted?: true;
   readonly id: ThreadId;
   readonly title: string;
+  /** Defaults to the render project. */
+  readonly projectId?: ProjectId;
+  /** Overrides the status the runs imply; a run status also sets the latest run's status. */
+  readonly status?: OrchestrationV2ShellThreadStatus;
+  /** Makes this a settled thread the shell still lists. */
+  readonly settled?: true;
+  readonly worktreePath?: string;
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
   /** The first is the thread's active provider thread. */
@@ -287,19 +301,24 @@ export function threadWithHistory(
 
 const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSubagentOf;
 
+const isActiveStatus = (status: OrchestrationV2ShellThreadStatus | undefined) =>
+  status !== undefined &&
+  ["preparing", "queued", "starting", "running", "waiting"].includes(status);
+
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
   const modelSelection = thread.modelSelection ?? MODEL;
+  const settled = thread.olderSettled === true || thread.settled === true;
   return {
     id: thread.id,
-    projectId: PROJECT_ID,
+    projectId: thread.projectId ?? PROJECT_ID,
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: "main",
-    worktreePath: null,
+    worktreePath: thread.worktreePath ?? null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
@@ -315,9 +334,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdBy: thread.providerSubagentOf ? "agent" : "user",
     creationSource: thread.providerSubagentOf ? "provider" : "web",
     latestRunId: latest?.id ?? null,
-    activeRunId: null,
+    activeRunId: isActiveStatus(thread.status) ? (latest?.id ?? null) : null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
-    status: latest ? "completed" : "idle",
+    status: thread.status ?? (latest ? "completed" : "idle"),
     pendingRuntimeRequest: null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
@@ -327,8 +346,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdAt: AT,
     updatedAt: AT,
     archivedAt: null,
-    settledOverride: thread.olderSettled ? "settled" : null,
-    settledAt: thread.olderSettled ? AT : null,
+    settledOverride: settled ? "settled" : null,
+    settledAt: settled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
@@ -372,7 +391,18 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       lastVisitedAt: AT,
       deletedAt: thread.deleted ? AT : null,
     },
-    runs: [...thread.runs],
+    runs:
+      thread.status === undefined || thread.status === "idle"
+        ? [...thread.runs]
+        : thread.runs.map((candidate, index) =>
+            index === thread.runs.length - 1
+              ? {
+                  ...candidate,
+                  status: thread.status as OrchestrationV2Run["status"],
+                  ...(isActiveStatus(thread.status) ? { completedAt: null } : {}),
+                }
+              : candidate,
+          ),
     attempts: [],
     nodes: [],
     subagents: [],
@@ -404,6 +434,7 @@ let dispatched: OrchestrationV2Command[] = [];
 let acceptCommands = false;
 let projects: ReadonlyArray<OrchestrationProjectShell> = [project];
 let holdCommand: (command: OrchestrationV2Command) => boolean = () => false;
+let applyCommand: FakeCommandApplier | undefined;
 let pendingDispatches: Array<{
   readonly command: OrchestrationV2Command;
   readonly reply: Deferred.Deferred<never, OrchestrationV2DispatchCommandError>;
@@ -431,6 +462,21 @@ const publishSnapshots = () => {
   if (shellSubscriber !== null) {
     sequence += 1;
     Effect.runSync(Queue.offerAll(shellSubscriber, [shellSnapshot(), { kind: "synchronized" }]));
+  }
+};
+// Republishes the shell and every open thread, for a command a scenario applied in memory.
+const replaceThreads = (next: ReadonlyArray<FakeThread>) => {
+  threads = next;
+  publishSnapshots();
+  for (const [threadId, queue] of threadSubscribers) {
+    const thread = threads.find((candidate) => candidate.id === threadId);
+    if (!thread) continue;
+    Effect.runSync(
+      Queue.offerAll(queue, [
+        { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+        { kind: "synchronized" },
+      ]),
+    );
   }
 };
 const configSubscribers = new Set<Queue.Queue<ReturnType<typeof configSnapshot>>>();
@@ -462,6 +508,20 @@ const handlers: Record<string, (input: never) => unknown> = {
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
     Effect.suspend(() => {
       dispatched.push(command);
+      if (acceptCommands && !holdCommand(command) && applyCommand !== undefined) {
+        const outcome = applyCommand(command, threads);
+        if (outcome !== undefined && "reject" in outcome) {
+          return Effect.fail(
+            new OrchestrationV2DispatchCommandError({
+              commandId: command.commandId,
+              commandType: command.type,
+              message: outcome.reject,
+            }),
+          );
+        }
+        if (outcome !== undefined) replaceThreads(outcome.threads);
+        return Effect.succeed({ sequence });
+      }
       if (acceptCommands && !holdCommand(command)) {
         if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
           return Effect.succeed({ sequence: sequence + 1 });
@@ -600,13 +660,32 @@ const encodedDescriptor = Schema.encodeSync(ExecutionEnvironmentDescriptor)(
   Schema.decodeUnknownSync(ExecutionEnvironmentDescriptor)(descriptor),
 );
 
+/** What an applied command does: the threads after it, or the server's rejection. */
+export type FakeCommandOutcome =
+  | { readonly threads: ReadonlyArray<FakeThread> }
+  | { readonly reject: string };
+/** Applies an accepted command in memory; undefined leaves the threads as they are. */
+export type FakeCommandApplier = (
+  command: OrchestrationV2Command,
+  threads: ReadonlyArray<FakeThread>,
+) => FakeCommandOutcome | undefined;
+
 /** Serves the environment's HTTP API and these threads until disposed. */
 export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
     readonly acceptCommands?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
-    readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
+    /** Renames or moves the render project. */
+    readonly project?: Partial<Pick<OrchestrationProjectShell, "title" | "workspaceRoot">>;
+    readonly extraProjects?: ReadonlyArray<
+      Pick<OrchestrationProjectShell, "id" | "title"> &
+        Partial<Pick<OrchestrationProjectShell, "workspaceRoot">>
+    >;
+    /** Applies accepted commands in memory, so the app sees their effect. */
+    readonly applyCommand?: FakeCommandApplier;
+    /** Fields the server config carries beyond the defaults, such as `cosmosConsole`. */
+    readonly serverConfig?: Partial<ServerConfig>;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
@@ -622,20 +701,22 @@ export function installFakeEnvironment(
       options?.settings,
       options?.scratchWorkspaceRoot,
     ),
+    ...options?.serverConfig,
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
-    project,
+    { ...project, ...options?.project },
     ...(options?.extraProjects ?? []).map((extra) => ({
       ...project,
-      ...extra,
       workspaceRoot: `/workspace/${extra.title}`,
+      ...extra,
     })),
   ];
-  publishSnapshots();
   holdCommand = options?.holdCommand ?? (() => false);
+  applyCommand = options?.applyCommand;
+  publishSnapshots();
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);
@@ -663,6 +744,7 @@ export function installFakeEnvironment(
       acceptCommands = false;
       projects = [project];
       holdCommand = () => false;
+      applyCommand = undefined;
       pendingDispatches = [];
       publishSnapshots();
     },
