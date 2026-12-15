@@ -12,6 +12,7 @@ import {
   submitCosmosOperatorInput,
 } from "../cosmos/operatorInput";
 import { CosmosOperatorItems } from "./chat/CosmosOperatorItems";
+import { CosmosThreadBrief } from "./chat/CosmosThreadBrief";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -2325,6 +2326,8 @@ export default function ChatView(props: ChatViewProps) {
   const cosmosConsoles = useAtomValue(environmentCosmosConsolesAtom);
   const inCosmosThread =
     isServerThread && activeThread !== undefined && isCosmosThread(cosmosProjectKeys, activeThread);
+  // Fork: the Role, Chat Post and Runs this CosmOS thread is a view of (COSM-670).
+  const cosmosFacts = inCosmosThread ? serverThreadShell?.source.cosmos : undefined;
   const submitCosmosInput = (kind: "note" | "interrupt", text?: string) => {
     if (!activeThread || activeThreadKey === null) return;
     void submitCosmosOperatorInput({
@@ -4360,6 +4363,9 @@ export default function ChatView(props: ChatViewProps) {
               {...conversationArea}
               className="relative flex min-h-0 flex-1 flex-col bg-background"
             >
+              {inCosmosThread && cosmosFacts !== undefined ? (
+                <CosmosThreadBrief facts={cosmosFacts} />
+              ) : null}
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
                   turnNavigationRef={turnNavigationRef}
@@ -4575,6 +4581,14 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
+                                {...(inCosmosThread
+                                  ? {
+                                      placeholder:
+                                        cosmosFacts === undefined
+                                          ? gt`Ask the Cooperator…`
+                                          : gt`Ask ${{ role: cosmosFacts.role }}…`,
+                                    }
+                                  : {})}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}

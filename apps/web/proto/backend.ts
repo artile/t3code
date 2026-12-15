@@ -251,6 +251,12 @@ export function protoBackend(options: ProtoOptions): Plugin {
         server?.ws.send({ type: "custom", event: "proto:world", data: { preset } });
         return sendJson(response, 200, { ok: true, preset });
       }
+      // A Chat Post tags @aplink_aibot: every open frame adds a silent CosmOS Run (COSM-670).
+      case "/__proto/world/cosmos-incoming": {
+        if (!post) break;
+        server?.ws.send({ type: "custom", event: "proto:cosmos-incoming", data: {} });
+        return sendJson(response, 200, { ok: true });
+      }
       case "/__proto/comment": {
         if (!post) break;
         const note = parseNote(await readJson(request), new Date());
