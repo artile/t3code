@@ -50,25 +50,29 @@ export const COSMOS_CONSOLE: CosmosConsoleConfig = {
   hqUrl: "https://cosmos.warmdevs.com/hq",
   decisionsUrl: "https://cosmos.warmdevs.com/hq/decisions",
   category: "CosmOS",
-  organizations: [{ id: "cosmos" }, { id: "myremotely" }],
+  organizations: [{ id: "myremotely" }, { id: "cosmos" }],
   projects: [
     { slug: "myremotely", organization: "myremotely" },
-    { slug: "vhr", organization: "myremotely" },
-    { slug: "fridman-properties", organization: "cosmos" },
+    { slug: "fridman-properties", organization: "myremotely", client: "Fridman Properties" },
+    { slug: "vhr", organization: "myremotely", client: "VHR" },
   ],
   bindings: [
     { organization: "myremotely", project: "myremotely", t3Project: MYREMOTELY.id },
     { organization: "myremotely", project: "vhr", t3Project: VHR.id },
-    { organization: "cosmos", project: "fridman-properties", t3Project: FRIDMAN.id },
+    { organization: "myremotely", project: "fridman-properties", t3Project: FRIDMAN.id },
   ],
   roles: [
     {
       address: "coop@myremotely",
       organization: "myremotely",
       project: "myremotely",
-      supervises: ["coop@fridman-properties"],
+      supervises: ["coop@fridman-properties", "coop@vhr"],
     },
-    { address: "coop@fridman-properties", organization: "cosmos", project: "fridman-properties" },
+    {
+      address: "coop@fridman-properties",
+      organization: "myremotely",
+      project: "fridman-properties",
+    },
     { address: "coop@vhr", organization: "myremotely", project: "vhr" },
   ],
   operator: { t3User: "taras", actorId: "taras@cosmos" },
@@ -78,7 +82,7 @@ export const COSMOS_CONSOLE: CosmosConsoleConfig = {
 const ORGANIZATION_OF: Record<string, string> = {
   myremotely: "myremotely",
   vhr: "myremotely",
-  "fridman-properties": "cosmos",
+  "fridman-properties": "myremotely",
 };
 
 /** ISO time `minutes` before the World was built. */
