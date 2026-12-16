@@ -713,9 +713,7 @@ export const makeAcpRegistryDriver = (
       environment,
       hostEnvironment,
     );
-    const orchestrationAdapter = yield* (
-      options.createAdapter ?? AcpRegistryAdapterDriver.create
-    )({
+    const orchestrationAdapter = yield* (options.createAdapter ?? AcpRegistryAdapterDriver.create)({
       instanceId,
       displayName,
       accentColor,

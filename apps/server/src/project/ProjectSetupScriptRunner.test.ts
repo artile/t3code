@@ -275,13 +275,13 @@ const makeHarness = Effect.fn(function* (options: {
     ProjectSetupScriptRunner.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          NodeServices.layer,
           terminals,
           layerProjectService,
           layerProjectionStore,
           layerSettings,
           layerNode,
         ),
-        NodeServices.layer,
       ),
     ),
   );

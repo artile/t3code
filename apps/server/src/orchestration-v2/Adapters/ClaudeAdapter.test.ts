@@ -578,6 +578,8 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       settings: { ...AUTO_COMPACT_CLAUDE_SETTINGS, launchArgs },
     });
     assert.equal(options.permissionMode, expected);
+    assert.deepEqual(options.settingSources, ["user", "project", "local"]);
+    assert.equal(options.cwd, "/workspace");
     assert.isUndefined(options.extraArgs?.["permission-mode"]);
     assert.isUndefined(options.extraArgs?.["dangerously-skip-permissions"]);
   });

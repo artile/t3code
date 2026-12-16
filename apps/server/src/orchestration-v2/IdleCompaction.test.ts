@@ -418,6 +418,7 @@ describe("IdleCompactionService", () => {
         });
         const cosmosConsole = Option.getOrThrow(
           parseCosmosConsole('hq_url = "https://hq.example.com"\nauto_compact = "off"'),
+        );
         yield* Effect.gen(function* () {
           const sink = yield* EventSink.EventSinkV2;
           yield* sink.write({ events: seedEventsFromRecords(data, "eligible") });

@@ -1177,10 +1177,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const handleMiddleMouseDown = (event: ReactMouseEvent) => {
     // Stops the browser's autoscroll cursor before the aux click lands.
     if (event.button === 1) event.preventDefault();
+  };
   const handleAuxClick = (event: ReactMouseEvent) => {
     if (event.button !== 1 || !props.settlementSupported) return;
+    event.preventDefault();
+    event.stopPropagation();
     if (thread.settledOverride === "settled") onUnsettle(threadRef);
     else onSettle(threadRef);
+  };
   const handleContextMenu = (event: ReactMouseEvent) => {
     event.preventDefault();
     onContextMenu(threadRef, { x: event.clientX, y: event.clientY }, contextMenuSourceOf(event));
