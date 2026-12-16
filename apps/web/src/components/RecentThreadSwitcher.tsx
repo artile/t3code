@@ -20,7 +20,7 @@ import { resolveShortcutCommand } from "../keybindings";
 import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { cn } from "../lib/utils";
-import { useProjects, useThreadShells } from "../state/entities";
+import { useProjects, useVisibleThreadShells } from "../state/entities";
 import { primaryServerKeybindingsAtom } from "../state/server";
 
 /**
@@ -139,7 +139,7 @@ function isHeld(event: KeyboardEvent, modifier: Modifier): boolean {
 export function RecentThreadSwitcher() {
   const router = useRouter();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const shells = useThreadShells();
+  const shells = useVisibleThreadShells();
   const projects = useProjects();
   const readEntries = useEffectEvent(() => ({ projects, shells }));
   const recentRef = useRef<RecentKey[]>(readRecent());

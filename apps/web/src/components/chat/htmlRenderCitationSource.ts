@@ -7,8 +7,7 @@ import {
 } from "~/lib/htmlRenderSelection";
 import { observeResize } from "~/lib/observeResize";
 import type { AssistantCitationTarget } from "./AssistantCitationSource";
-import { msg } from "gt-react";
-import { m } from "~/i18n/messages";
+import { mSource as m, msg } from "gt-react";
 import { toastManager } from "../ui/toast";
 
 /** Resolves and marks the quote inside its opaque frame before scrolling the timeline. */
