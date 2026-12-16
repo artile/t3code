@@ -5,6 +5,7 @@ import {
   gitCommandErrorDetail,
   thrownErrorMessage,
 } from "@t3tools/client-runtime/errors";
+import { getClientSettings } from "../../hooks/useSettings";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
