@@ -23,6 +23,7 @@ async function setup() {
   const screen = await render(
     <AssistantSelectionToolbar
       viewport={viewport}
+      isWorking={false}
       threadRef={{ environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") }}
       onCite={onCite}
     />,

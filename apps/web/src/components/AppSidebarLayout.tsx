@@ -43,7 +43,7 @@ import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { FocusModeControl } from "./FocusModeControl";
 import { OuiNavControl } from "./OuiNavControl";
 import { RightPanelToggleControl } from "./RightPanelToggleControl";
-import { RecentThreadSwitcher } from "./RecentThreadSwitcher";
+import { RecentThreadSwitcher as ForkRecentThreadSwitcher } from "./RecentThreadSwitcher";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
@@ -520,7 +520,7 @@ export function AppSidebarLayout({
         <FocusModeControl />
         <OuiNavControl />
         <RightPanelToggleControl />
-        <RecentThreadSwitcher />
+        <ForkRecentThreadSwitcher />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>

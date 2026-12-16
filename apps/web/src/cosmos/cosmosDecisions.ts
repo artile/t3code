@@ -1,7 +1,6 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
-import { m } from "../i18n/messages";
 import { toastManager } from "../components/ui/toast";
 
 /** Within the 10 s the Decision deck promises for a new card. */

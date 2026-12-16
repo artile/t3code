@@ -112,31 +112,6 @@ export function ThreadDetailsUsage({
       (source.accounts.length === 0 ||
         source.accounts.some((account) => account.driver === driver)),
   );
-  if (sourceAccounts.length > 0 || sourceErrors.length > 0) {
-    return (
-      <ThreadDetailsSection
-        headingId="thread-details-usage-heading"
-        title={gt`Usage limits`}
-        showHeading={false}
-      >
-        <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
-          {sourceAccounts.map(({ key, account }) => (
-            <SourceAccountRows key={key} account={account} now={now} />
-          ))}
-          {sourceErrors.map((source) => (
-            <UsageRow
-              key={source.id}
-              label={source.label}
-              fill={null}
-              tone="error"
-              value={gt`Unavailable`}
-              tooltip={<span>{source.error}</span>}
-            />
-          ))}
-        </div>
-      </ThreadDetailsSection>
-    );
-  }
   const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
   const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
 
@@ -186,6 +161,31 @@ export function ThreadDetailsUsage({
     ]);
   }
   const collapsed = collapsedGroups(saved);
+  if (sourceAccounts.length > 0 || sourceErrors.length > 0) {
+    return (
+      <ThreadDetailsSection
+        headingId="thread-details-usage-heading"
+        title={gt`Usage limits`}
+        showHeading={false}
+      >
+        <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
+          {sourceAccounts.map(({ key, account }) => (
+            <SourceAccountRows key={key} account={account} now={now} />
+          ))}
+          {sourceErrors.map((source) => (
+            <UsageRow
+              key={source.id}
+              label={source.label}
+              fill={null}
+              tone="error"
+              value={gt`Unavailable`}
+              tooltip={<span>{source.error}</span>}
+            />
+          ))}
+        </div>
+      </ThreadDetailsSection>
+    );
+  }
   if (!resolved && quotas.length === 0) return null;
 
   return (

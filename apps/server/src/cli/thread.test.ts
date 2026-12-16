@@ -22,7 +22,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import { vi } from "vite-plus/test";
 
-import type { McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
+import type { McpToolSession, mcpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -989,7 +989,7 @@ const withRunningServer = <A, E, R>(run: (baseDir: string) => Effect.Effect<A, E
 /** Records every t3_thread_send and answers it as the server would for `delivery`. */
 const spySendSession = (delivery: string) => {
   const sends: Array<unknown> = [];
-  const spy = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
+  const spy = vi.fn<typeof mcpToolSession>(() =>
     Effect.succeed({
       call: (tool, args) => {
         if (tool !== "t3_thread_send") return Effect.die(`unexpected ${tool} call`);
@@ -1002,10 +1002,9 @@ const spySendSession = (delivery: string) => {
 };
 
 it.effect("send passes --mode to t3_thread_send and still queues by default", () =>
-  withRunningServer((baseDir) =>
-    Effect.gen(function* () {
-      const { spy, sends } = spySendSession("steered");
-      using _session = spy;
+  withRunningServer((baseDir) => {
+    const { spy, sends } = spySendSession("steered");
+    return Effect.gen(function* () {
       const send = Command.runWith(threadCommand, { version: "0.0.0" });
       yield* send(["send", threadId, "go on", "--mode", "steer", "--base-dir", baseDir]);
       yield* send(["send", threadId, "later", "--base-dir", baseDir]);
@@ -1015,15 +1014,14 @@ it.effect("send passes --mode to t3_thread_send and still queues by default", ()
         { threadId, message: "later", mode: "queue" },
       ]);
       assert.strictEqual((yield* TestConsole.logLines).at(0), "Steered.");
-    }),
-  ),
+    }).pipe(Effect.provideService(ThreadToolSessionConnector, spy));
+  }),
 );
 
 it.effect("send --lines keeps one session for every stdin line", () =>
-  withRunningServer((baseDir) =>
-    Effect.gen(function* () {
-      const { spy, sends } = spySendSession("steered");
-      using _session = spy;
+  withRunningServer((baseDir) => {
+    const { spy, sends } = spySendSession("steered");
+    return Effect.gen(function* () {
       const stdin = Stream.make('first\n{"message":"second","mode":"auto"}\n').pipe(
         Stream.encodeText,
       );
@@ -1047,17 +1045,14 @@ it.effect("send --lines keeps one session for every stdin line", () =>
         (yield* TestConsole.logLines).map((line) => JSON.parse(String(line)).delivery),
         ["steered", "steered"],
       );
-    }),
-  ),
+    }).pipe(Effect.provideService(ThreadToolSessionConnector, spy));
+  }),
 );
 
 it.effect("send --lines refuses a message argument before reaching the server", () =>
-  withRunningServer((baseDir) =>
-    Effect.gen(function* () {
-      using session = vi
-        .spyOn(McpBridge, "mcpToolSession")
-        .mockReturnValue(Effect.die("no session should open"));
-
+  withRunningServer((baseDir) => {
+    const session = vi.fn<typeof mcpToolSession>(() => Effect.die("no session should open"));
+    return Effect.gen(function* () {
       const error = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
         "send",
         threadId,
@@ -1069,26 +1064,26 @@ it.effect("send --lines refuses a message argument before reaching the server", 
 
       assert.strictEqual(error._tag, "ThreadUsageError");
       assert.strictEqual(session.mock.calls.length, 0);
-    }),
-  ),
+    }).pipe(Effect.provideService(ThreadToolSessionConnector, session));
+  }),
 );
 
 it.effect("interrupt stops the thread as its Stop button does and asks for session detail", () =>
-  withRunningServer((baseDir) =>
-    Effect.gen(function* () {
-      const calls: Array<unknown> = [];
-      using _session = vi.spyOn(McpBridge, "mcpToolSession").mockImplementation((options) => {
-        calls.push(options.headers);
-        return Effect.succeed({
-          call: (tool, args) => {
-            if (tool !== "t3_thread_interrupt") return Effect.die(`unexpected ${tool} call`);
-            calls.push(args);
-            return Effect.succeed({
-              structuredContent: { threadId, runId, status: "interrupt_requested" },
-            });
-          },
-        });
+  withRunningServer((baseDir) => {
+    const calls: Array<unknown> = [];
+    const session = vi.fn<typeof mcpToolSession>((options) => {
+      calls.push(options.headers);
+      return Effect.succeed({
+        call: (tool, args) => {
+          if (tool !== "t3_thread_interrupt") return Effect.die(`unexpected ${tool} call`);
+          calls.push(args);
+          return Effect.succeed({
+            structuredContent: { threadId, runId, status: "interrupt_requested" },
+          });
+        },
       });
+    });
+    return Effect.gen(function* () {
       yield* Command.runWith(threadCommand, { version: "0.0.0" })([
         "interrupt",
         threadId,
@@ -1097,6 +1092,6 @@ it.effect("interrupt stops the thread as its Stop button does and asks for sessi
       ]);
       assert.deepStrictEqual(calls, [{ "t3-session-detail": "1" }, { threadId, stop: true }]);
       assert.strictEqual((yield* TestConsole.logLines).at(0), "Stopped.");
-    }),
-  ),
+    }).pipe(Effect.provideService(ThreadToolSessionConnector, session));
+  }),
 );

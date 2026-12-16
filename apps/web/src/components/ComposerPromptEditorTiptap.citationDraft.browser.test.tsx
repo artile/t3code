@@ -72,6 +72,7 @@ function Composer({
         {selectionQuote ? (
           <AssistantSelectionToolbar
             viewport={viewport}
+            isWorking={false}
             threadRef={citation}
             onCite={(quote, anchor) => {
               const value = formatAssistantCitationForComposer(quote);

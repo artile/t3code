@@ -2400,7 +2400,7 @@ export default function ChatView(props: ChatViewProps) {
     });
     if (result._tag === "Failure") {
       throw new Error(
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+        thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
           HTML_RENDER_THREAD_MESSAGE_ERRORS.sendFailed,
       );
     }
