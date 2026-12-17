@@ -1660,6 +1660,7 @@ const make = Effect.gen(function* () {
         commandId: CommandId.make(`server:settle-after-run:${input.runId}:${sequence}`),
         threadId: input.threadId,
         expectedLatestRunId: latest.id,
+        quietRunId: latest.id,
       }).pipe(
         Effect.as(true),
         // A notification can start between the projection read and the guarded dispatch.
