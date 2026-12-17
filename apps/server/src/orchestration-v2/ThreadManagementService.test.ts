@@ -21,6 +21,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -36,6 +37,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -622,4 +624,113 @@ it.effect("item, timeline and transcript reads carry a running command's live ou
       getEnvironmentId: Effect.succeed(EnvironmentId.make("environment:live-output")),
     }),
   );
+});
+
+it.effect("settleThread by own agent marks the completed run quiet and unsettle clears it", () => {
+  const projectId = ProjectId.make("project:silent-self-settle");
+  const threadId = ThreadId.make("thread:silent-self-settle");
+  const layer = makeLayer();
+
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const now = yield* DateTime.now;
+
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("silent-self-settle:create"),
+      threadId,
+      projectId,
+      title: "Agent worker",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "agent",
+      creationSource: "mcp",
+      initialMessage: {
+        messageId: MessageId.make("silent-self-settle:msg1"),
+        text: "Run routine check.",
+        attachments: [],
+      },
+    });
+
+    const initial = yield* orchestrator.getThreadProjection(threadId);
+    const run = initial.runs[0]!;
+    const settleResult = yield* threads.settleThread({
+      threadId,
+      commandId: CommandId.make("silent-self-settle:settle"),
+      byOwnAgent: true,
+    });
+    expect(settleResult).toEqual({ settlesWhenTurnEnds: true });
+
+    const settled = yield* orchestrator
+      .streamStoredEventsFrom({
+        threadId,
+        afterSequence: 0,
+        eventType: "thread.settled",
+      })
+      .pipe(Stream.runHead, Effect.forkChild);
+
+    // Complete the run with a 1-line assistant log (non-empty text, non-scheduled).
+    const completedAt = DateTime.add(now, { seconds: 1 });
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("silent-self-settle:reply"),
+          type: "message.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: completedAt,
+          payload: {
+            id: MessageId.make("silent-self-settle:reply"),
+            threadId,
+            runId: run.id,
+            nodeId: run.rootNodeId,
+            role: "assistant",
+            text: "Settled: reported back to caller.",
+            attachments: [],
+            streaming: false,
+            createdBy: "agent",
+            creationSource: "provider",
+            createdAt: completedAt,
+            updatedAt: completedAt,
+          },
+        },
+        {
+          id: EventId.make("silent-self-settle:run-complete"),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: completedAt,
+          payload: {
+            ...run,
+            status: "completed",
+            completedAt,
+          },
+        },
+      ],
+    });
+
+    yield* Fiber.join(settled);
+    const shell = yield* orchestrator.getThreadShell(threadId);
+
+    expect(shell?.settledOverride).toBe("settled");
+    expect(shell?.latestRunQuiet).toBe(true);
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    expect(ProjectionStore.threadShellFromProjection(projection).latestRunQuiet).toBe(true);
+
+    // Explicitly unsettling or marking unread clears quietRunId.
+    yield* orchestrator.dispatch({
+      type: "thread.unsettle",
+      commandId: CommandId.make("silent-self-settle:unsettle"),
+      threadId,
+      reason: "user",
+    });
+    const unsettledShell = yield* orchestrator.getThreadShell(threadId);
+    expect(unsettledShell?.settledOverride).toBe("active");
+    expect(unsettledShell?.latestRunQuiet).toBe(false);
+  }).pipe(Effect.provide(layer));
 });

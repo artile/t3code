@@ -2502,8 +2502,11 @@ function isBackgroundWakeRunForShell(
  */
 function isQuietRunForShell(
   run: OrchestrationV2ThreadProjection["runs"][number],
-  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages" | "turnItems">,
 ): boolean {
+  if (run.status === "completed" && projection.thread.quietRunId === run.id) {
+    return true;
+  }
   return (
     run.status === "completed" &&
     run.output === undefined &&
@@ -11292,6 +11295,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const quietShellRunTools = (alias: string) => {
       const run = sql.literal(alias);
       return sql`CASE
+        WHEN ${run}.status = 'completed'
+          AND json_extract(t.payload_json, '$.quietRunId') = ${run}.run_id
+        THEN '[]'
         WHEN NOT (
           ${run}.status = 'completed'
           AND json_extract(${run}.payload_json, '$.output') IS NULL

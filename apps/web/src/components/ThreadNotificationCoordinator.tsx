@@ -435,6 +435,9 @@ export function startThreadNotifications(
             if (watched.get(environmentId) !== entry) return;
             const latest = entry.previous.get(threadId);
             if (!latest || !latest.settled || latest.completedAt !== completedAt) return;
+            if (latest.raw.latestRunQuiet === true || latest.raw.latestRunStopRequested === true) {
+              return;
+            }
             if (visitedAtMs(latest.thread) > visitedAtMs(state.thread)) return;
             if (isThreadWorking(latest.thread)) return;
             present(environmentId, latest, kind, m);

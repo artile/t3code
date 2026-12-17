@@ -567,3 +567,34 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
 });
+
+it("suppresses completion sound and notification when self-settle marks the run quiet during the working grace", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  app.start();
+  const completedAt = "2026-09-13T07:00:01.000Z";
+  state.shells.set(
+    "one",
+    shell({ latestTurn: { turnId: "turn", state: "completed", completedAt } }),
+  );
+  // Self-settle commits moments after run.completed and marks latestRunQuiet: true before the grace ends.
+  state.shells.set("one", {
+    status: "live",
+    snapshot: Option.some({
+      threads: [
+        {
+          ...toV2ThreadShell({
+            ...thread,
+            latestTurn: { turnId: "turn", state: "completed", completedAt },
+          }),
+          settledOverride: "settled",
+          settledAt: DateTime.makeUnsafe(completedAt),
+          latestRunQuiet: true,
+        },
+      ],
+    }),
+  });
+  await vi.advanceTimersByTimeAsync(WORKING_EXIT_GRACE_MS + 100);
+  expect(TestNotification.sent).toEqual([]);
+  expect(state.sound).not.toHaveBeenCalled();
+});
