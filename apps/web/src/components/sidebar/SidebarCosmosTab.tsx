@@ -11,6 +11,7 @@ import {
   EyeIcon,
   HourglassIcon,
   FolderIcon,
+  KeyRoundIcon,
   MinusIcon,
   ShieldIcon,
   UserRoundIcon,
@@ -19,7 +20,7 @@ import {
 import * as Schema from "effect/Schema";
 
 import { cosmosConsoleAtom } from "~/cosmos/cosmosConsole";
-import type { CosmosTree } from "~/cosmos/cosmosSessions";
+import { type CosmosTree, sessionsStore } from "~/cosmos/cosmosSessions";
 import { useCosmosTree } from "~/cosmos/useCosmosTree";
 import { type CosmosGroupResolver, cosmosGroupResolverAtom } from "~/cosmos/cosmosView";
 import {
@@ -31,6 +32,9 @@ import {
   groupCosmosTab,
 } from "~/cosmos/cosmosTab";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
+import { isElectron } from "~/env";
+import { toastManager } from "../ui/toast";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
@@ -371,6 +375,7 @@ export function SidebarCosmosShelf(props: {
   const console = useAtomValue(cosmosConsoleAtom);
   const tree = useCosmosTree();
   const groups = useAtomValue(cosmosGroupResolverAtom);
+  const bindDevice = useBindDevice(tree.unbound);
   return (
     <CosmosShelfTree
       threads={props.threads.map((thread) => withFacts(thread, tree, groups))}
@@ -380,8 +385,45 @@ export function SidebarCosmosShelf(props: {
       routeThreadKey={props.routeThreadKey}
       onSelect={props.onSelect}
       toolbar={<SidebarCosmosViewMenu />}
+      {...(bindDevice === null ? {} : { onBindDevice: bindDevice })}
     />
   );
+}
+
+/** What HQ shows the operator as this device: the app or the web origin keeps its own key. */
+const deviceLabel = () =>
+  isElectron
+    ? `Tao Code app (${navigator.platform || "desktop"})`
+    : `Tao Code web at ${location.host}`;
+
+/**
+ * Fork (COSM-674): while HQ refuses this device's Spark key, open HQ's page that binds it to the
+ * operator's Actor. The sessions store reads HQ again when the operator comes back to Tao Code.
+ */
+function useBindDevice(unbound: boolean): (() => void) | null {
+  const gt = useGT();
+  const console = useAtomValue(cosmosConsoleAtom);
+  const openInSystemBrowser = useOpenInSystemBrowser(null);
+  const source = sessionsStore.getSource();
+  if (!unbound || console === null || source?.bindDeviceUrl === undefined) return null;
+  const bindDeviceUrl = source.bindDeviceUrl;
+  return () => {
+    void (async () => {
+      try {
+        const url = await bindDeviceUrl(deviceLabel());
+        // The web app has no system browser bridge: a new tab shows the same HQ page.
+        await openInSystemBrowser(url).catch(() => {
+          if (window.open(url, "_blank", "noopener") === null) throw new Error(url);
+        });
+      } catch (cause) {
+        toastManager.add({
+          type: "error",
+          title: gt`Unable to open HQ`,
+          description: cause instanceof Error ? cause.message : String(cause),
+        });
+      }
+    })();
+  };
 }
 
 /** The shelf's tree for these threads, whose facts are already joined. */
@@ -393,6 +435,8 @@ export function CosmosShelfTree(props: {
   readonly routeThreadKey: string | null;
   readonly onSelect: (thread: EnvironmentThreadShell) => void;
   readonly toolbar?: React.ReactNode;
+  /** Set while HQ does not know this device's Spark key. */
+  readonly onBindDevice?: () => void;
 }) {
   const gt = useGT();
   const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
@@ -432,6 +476,20 @@ export function CosmosShelfTree(props: {
         <CosmosShelfActions threads={props.threads} roles={roles} />
         {props.toolbar}
       </div>
+      {props.onBindDevice === undefined ? null : (
+        <div
+          data-testid="cosmos-bind-device"
+          className="mx-2 mb-1 flex flex-col gap-1.5 rounded-md border border-sidebar-border px-2 py-1.5"
+        >
+          <span>
+            {gt`HQ does not know this device yet. Bind it to see Chat Posts, waiting reasons and Access.`}
+          </span>
+          <Button size="xs" variant="outline" className="self-start" onClick={props.onBindDevice}>
+            <KeyRoundIcon className="size-3" />
+            {gt`Bind device`}
+          </Button>
+        </div>
+      )}
       {viewAs === null ? null : (
         <span className="mx-2 mb-1 flex min-w-0 items-center gap-1 self-start rounded-md bg-sidebar-row-active px-1.5 py-0.5 text-sidebar-foreground">
           <EyeIcon className="size-3 shrink-0" />
