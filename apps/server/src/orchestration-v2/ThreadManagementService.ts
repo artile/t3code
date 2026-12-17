@@ -2105,6 +2105,7 @@ const make = Effect.gen(function* () {
           expectedLatestRunId: latest.id,
           requestedAt,
           requestedSequence,
+          quietRunId: latest.id,
         })
         .pipe(
           Effect.as(true),
