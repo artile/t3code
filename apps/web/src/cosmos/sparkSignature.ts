@@ -3,7 +3,12 @@
  * `canonicalJson`, `sha256Hex` and `operatorInputMessage` copy CosmOS `packages/spark`
  * (`decision.ts`, `operator-input.ts`) exactly: Boxer rebuilds the same bytes to check them.
  */
-import { T3_OPERATOR_INPUT_CONTEXT, HQ_READ_CONTEXT } from "@t3tools/contracts";
+import {
+  T3_OPERATOR_INPUT_CONTEXT,
+  HQ_READ_CONTEXT,
+  SPARK_KEY_BIND_CONTEXT,
+  SPARK_KEY_BIND_PATH,
+} from "@t3tools/contracts";
 
 /** One operator input in a CosmOS T3 thread, as the operator signs it. */
 export interface T3OperatorInputClaim {
@@ -52,6 +57,9 @@ export const operatorInputMessage = async (
 
 const toBase64 = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes));
 
+const toHex = (bytes: Uint8Array): string =>
+  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
 /** Ed25519 over the claim's bytes, as canonical base64 with `=` padding. */
 export const signOperatorInput = async (
   privateKey: CryptoKey,
@@ -97,6 +105,63 @@ export const hqReadHeaders = async (
     new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, privateKey, hqReadMessage(claim))),
   ),
 });
+
+/**
+ * One request of this device to bind its Spark key to the operator's Actor (COSM-674): copies
+ * CosmOS `packages/spark/src/key-bind.ts`. The key it binds signs it, so HQ knows the device holds
+ * the key; the operator confirms in HQ.
+ */
+export interface SparkKeyBindClaim {
+  readonly actorId: string;
+  readonly publicKey: string;
+  readonly label: string;
+  readonly nonce: string;
+  readonly at: number;
+}
+
+export const sparkKeyBindMessage = (claim: SparkKeyBindClaim): Uint8Array<ArrayBuffer> =>
+  encoder.encode(
+    canonicalJson({
+      context: SPARK_KEY_BIND_CONTEXT,
+      actorId: claim.actorId,
+      publicKey: claim.publicKey,
+      label: claim.label,
+      nonce: claim.nonce,
+      at: claim.at,
+    }),
+  );
+
+/** The HQ page that binds this device's key, at the origin of `hqUrl`, with a fresh signed nonce. */
+export async function sparkKeyBindUrl(
+  hqUrl: string,
+  actorId: string,
+  label: string,
+  keys: CryptoKeyPair,
+): Promise<string> {
+  const nonce = toHex(crypto.getRandomValues(new Uint8Array(16)));
+  const claim = {
+    actorId,
+    publicKey: await publicKeyHex(keys.publicKey),
+    label,
+    nonce,
+    at: Date.now(),
+  };
+  const signature = toBase64(
+    new Uint8Array(
+      await crypto.subtle.sign({ name: "Ed25519" }, keys.privateKey, sparkKeyBindMessage(claim)),
+    ),
+  );
+  const url = new URL(SPARK_KEY_BIND_PATH, new URL(hqUrl).origin);
+  url.search = new URLSearchParams({
+    actor: claim.actorId,
+    key: claim.publicKey,
+    label: claim.label,
+    nonce: claim.nonce,
+    at: String(claim.at),
+    signature,
+  }).toString();
+  return url.href;
+}
 
 const DATABASE = "t3code-cosmos-spark";
 const STORE = "keys";
@@ -153,9 +218,6 @@ export function sparkKeyPair(): Promise<CryptoKeyPair> {
   });
   return keyPair;
 }
-
-const toHex = (bytes: Uint8Array): string =>
-  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 /** The raw 32-byte Ed25519 public key as lowercase hex, as HQ's `BindActorPublicKey` takes it. */
 export async function publicKeyHex(publicKey: CryptoKey): Promise<string> {

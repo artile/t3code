@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  COSMOS_UNBOUND,
   cosmosTree,
   hqApiOrigin,
   hqSessionsSource,
@@ -8,7 +9,7 @@ import {
   parseSessionsSnapshot,
   sessionsFromHq,
 } from "./cosmosSessions";
-import { hqReadMessage } from "./sparkSignature";
+import { hqReadMessage, sparkKeyBindMessage, sparkKeyBindUrl } from "./sparkSignature";
 
 // HQ's answer, as COSM-673 documents it.
 const hqAnswer = {
@@ -215,5 +216,72 @@ describe("hqReadMessage", () => {
     ).toBe(
       '{"actorId":"founder-tao","at":1797156000000,"context":"cosmos.hq-read.v1","method":"GET","path":"/api/cosmos/sessions?as=coop@myremotely"}',
     );
+  });
+});
+
+describe("an unbound Spark key (COSM-674)", () => {
+  const config = {
+    hqUrl: "https://hq.test:8443",
+    operator: { t3User: "tao", actorId: "founder-tao" },
+  };
+  const answer = (status: number, refusal: string) => async () =>
+    new Response(JSON.stringify({ refusal, reason: "x" }), { status });
+  const signer = async () => ({});
+  it("reads HQ's signature refusal as an unbound key", async () => {
+    const source = hqSessionsSource(config, answer(401, "signature"), signer)!;
+    expect(await source.read()).toBe(COSMOS_UNBOUND);
+  });
+  it("reads any other refusal as no answer", async () => {
+    expect(await hqSessionsSource(config, answer(401, "stale"), signer)!.read()).toBeNull();
+    expect(await hqSessionsSource(config, answer(403, "notOperator"), signer)!.read()).toBeNull();
+  });
+  it("binds through HQ's Spark key page", async () => {
+    const keys = (await crypto.subtle.generateKey({ name: "Ed25519" }, false, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const source = hqSessionsSource(config, answer(401, "signature"), signer, async () => keys)!;
+    const url = new URL(await source.bindDeviceUrl!("Tao Code app"));
+    expect(url.origin + url.pathname).toBe("https://hq.test:8443/hq/spark-key");
+    expect(url.searchParams.get("actor")).toBe("founder-tao");
+    expect(url.searchParams.get("label")).toBe("Tao Code app");
+    expect(url.searchParams.get("key")).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("sparkKeyBindMessage", () => {
+  it("signs the Actor, key, label, nonce and time like @cosmos/spark/key-bind", () => {
+    const claim = {
+      actorId: "founder-tao",
+      publicKey: "ab".repeat(32),
+      label: "Tao Code",
+      nonce: "n-1",
+      at: 5,
+    };
+    expect(new TextDecoder().decode(sparkKeyBindMessage(claim))).toBe(
+      `{"actorId":"founder-tao","at":5,"context":"cosmos.spark-key-bind.v1","label":"Tao Code","nonce":"n-1","publicKey":"${"ab".repeat(32)}"}`,
+    );
+  });
+  it("gives a request the key's own public key verifies", async () => {
+    const keys = (await crypto.subtle.generateKey({ name: "Ed25519" }, false, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const url = new URL(
+      await sparkKeyBindUrl("https://hq.test:8443/?tab=decisions", "founder-tao", "Tao Code", keys),
+    );
+    const fields = Object.fromEntries(url.searchParams);
+    expect(fields["nonce"]).toMatch(/^[\w-]{8,100}$/);
+    const claim = {
+      actorId: fields["actor"]!,
+      publicKey: fields["key"]!,
+      label: fields["label"]!,
+      nonce: fields["nonce"]!,
+      at: Number(fields["at"]),
+    };
+    const signature = Uint8Array.from(atob(fields["signature"]!), (c) => c.charCodeAt(0));
+    expect(
+      await crypto.subtle.verify("Ed25519", keys.publicKey, signature, sparkKeyBindMessage(claim)),
+    ).toBe(true);
   });
 });

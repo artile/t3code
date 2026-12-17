@@ -149,6 +149,11 @@ export type CosmosSessionsSnapshot = typeof CosmosSessionsSnapshot.Type;
 /** The context string of a signed HQ read (CosmOS `@cosmos/spark/hq-read`). */
 export const HQ_READ_CONTEXT = "cosmos.hq-read.v1";
 
+/** The context string of a device's Spark key binding request (CosmOS `@cosmos/spark/key-bind`). */
+export const SPARK_KEY_BIND_CONTEXT = "cosmos.spark-key-bind.v1";
+/** The HQ page that shows the device and asks the operator to bind its key. */
+export const SPARK_KEY_BIND_PATH = "/hq/spark-key";
+
 /** The addresses of the Roles whose T3 threads `address` sees: itself and every Role below it. */
 export function cosmosRoleReach(
   roles: ReadonlyArray<CosmosRole>,

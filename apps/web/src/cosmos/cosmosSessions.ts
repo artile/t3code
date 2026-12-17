@@ -13,20 +13,29 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
-import { hqReadHeaders, sparkKeyPair } from "./sparkSignature";
+import { hqReadHeaders, sparkKeyBindUrl, sparkKeyPair } from "./sparkSignature";
 
 /** A note to a session's Role, signed like an operator input, plus the T3 user. */
 export type CosmosSessionNote = CosmosOperatorInput & { readonly t3User: string };
 
+/** HQ refused the read because this device's Spark key is not bound to the operator's Actor. */
+export const COSMOS_UNBOUND = "unbound";
+export type CosmosUnbound = typeof COSMOS_UNBOUND;
+
 export interface CosmosSessionsSource {
   /** A stable name for this source; a new key restarts the poll. */
   readonly key: string;
-  /** The sessions the operator may see; null when the source cannot answer now. */
-  readonly read: () => Promise<CosmosSessionsSnapshot | null>;
+  /**
+   * The sessions the operator may see; null when the source cannot answer now;
+   * COSMOS_UNBOUND when the source needs this device's key bound first.
+   */
+  readonly read: () => Promise<CosmosSessionsSnapshot | CosmosUnbound | null>;
   /** The Roles whose threads `role` sees (itself and every Role it supervises); null: unknown. */
   readonly reach: (role: string) => Promise<ReadonlyArray<string> | null>;
   /** Adds an operator note to the session's Project Record. */
   readonly note: (input: CosmosSessionNote) => Promise<CosmosOperatorInputResult>;
+  /** The HQ page where the operator binds this device's Spark key (COSM-674). */
+  readonly bindDeviceUrl?: (label: string) => Promise<string>;
 }
 
 const decodeResult = Schema.decodeUnknownOption(CosmosOperatorInputResultSchema);
@@ -158,16 +167,24 @@ export function hqSessionsSource(
       at: Date.now(),
     });
   },
+  keys: () => Promise<CryptoKeyPair> = sparkKeyPair,
 ): CosmosSessionsSource | null {
   const origin = hqApiOrigin(config.hqUrl);
   const operator = config.operator;
   if (origin === null || operator === undefined) return null;
-  const get = async (path: string): Promise<HqThreadsAnswer | null> => {
+  const get = async (path: string): Promise<HqThreadsAnswer | CosmosUnbound | null> => {
     try {
       const response = await fetcher(`${origin}${path}`, {
         headers: { accept: "application/json", ...(await signer(path)) },
       });
-      return response.ok ? parseHqThreads(await response.json()) : null;
+      if (response.ok) return parseHqThreads(await response.json());
+      // HQ knows the operator but not this key: the operator binds this device in HQ.
+      const refused = decodeRefusal(await response.json().catch(() => null));
+      return response.status === 401 &&
+        refused._tag === "Some" &&
+        refused.value.refusal === "signature"
+        ? COSMOS_UNBOUND
+        : null;
     } catch {
       return null;
     }
@@ -176,12 +193,14 @@ export function hqSessionsSource(
     key: `hq:${origin}:${operator.actorId}:${operator.t3User}`,
     read: async () => {
       const answer = await get("/api/cosmos/sessions");
-      return answer === null ? null : sessionsFromHq(answer);
+      return answer === null || answer === COSMOS_UNBOUND ? answer : sessionsFromHq(answer);
     },
     reach: async (role) => {
       const answer = await get(`/api/cosmos/sessions?as=${encodeURIComponent(role)}`);
-      return answer?.viewer.roles ?? null;
+      return answer === null || answer === COSMOS_UNBOUND ? null : answer.viewer.roles;
     },
+    bindDeviceUrl: async (label) =>
+      sparkKeyBindUrl(config.hqUrl, operator.actorId, label, await keys()),
     note: async (input) => {
       try {
         const response = await fetcher(
@@ -239,6 +258,7 @@ type Listener = () => void;
 
 function createSessionsStore() {
   let snapshot: CosmosSessionsSnapshot | null = null;
+  let unbound = false;
   let source: CosmosSessionsSource | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   let generation = 0;
@@ -253,6 +273,14 @@ function createSessionsStore() {
     if (current === null) return;
     const next = await current.read();
     if (own !== generation || next === null) return;
+    if (next === COSMOS_UNBOUND) {
+      if (!unbound) {
+        unbound = true;
+        for (const listener of listeners) listener();
+      }
+      return;
+    }
+    unbound = false;
     if (reachKey !== current.key) {
       reachKey = current.key;
       reachByRole.clear();
@@ -284,13 +312,23 @@ function createSessionsStore() {
     timer = setInterval(() => void read(own), COSMOS_SESSIONS_POLL_MS);
   };
 
+  // An unbound device is bound in HQ, in another window: read again when Tao Code gets focus back.
+  if (typeof window !== "undefined") {
+    window.addEventListener("focus", () => {
+      if (unbound && timer !== undefined) restart();
+    });
+  }
+
   return {
     /** Polls `next` while anyone listens; a source with a new key restarts the poll. */
     subscribe(next: CosmosSessionsSource | null, listener: Listener) {
       listeners.add(listener);
       // A resubscribe with the same source keeps the running poll.
       if (next?.key !== source?.key || timer === undefined) {
-        if (next?.key !== source?.key) snapshot = null;
+        if (next?.key !== source?.key) {
+          snapshot = null;
+          unbound = false;
+        }
         source = next;
         restart();
       }
@@ -311,6 +349,10 @@ function createSessionsStore() {
       restart();
     },
     getSnapshot: () => snapshot,
+    /** True while HQ refuses this device's key: the shelf offers to bind the device. */
+    getUnbound: () => unbound,
+    /** The source the store polls now. */
+    getSource: () => source,
   };
 }
 

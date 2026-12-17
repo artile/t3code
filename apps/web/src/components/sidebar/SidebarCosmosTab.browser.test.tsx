@@ -80,4 +80,28 @@ describe("CosmosShelfTree", () => {
     // One Organization: no Organization heading, its Projects stand in the shelf.
     expect(screen.container.querySelector('[data-testid="cosmos-fold-myremotely"]')).toBeNull();
   });
+
+  it("offers to bind the device while HQ does not know its key (COSM-674)", async () => {
+    let pressed = 0;
+    const tree = (onBindDevice?: () => void) => (
+      <CosmosShelfTree
+        threads={threads}
+        organizations={[{ id: "myremotely" }]}
+        projects={[]}
+        roles={[]}
+        routeThreadKey={null}
+        onSelect={() => {}}
+        {...(onBindDevice === undefined ? {} : { onBindDevice })}
+      />
+    );
+    await using screen = await render(tree(() => (pressed += 1)));
+    const button = screen.container.querySelector<HTMLButtonElement>(
+      '[data-testid="cosmos-bind-device"] button',
+    );
+    expect(button?.textContent).toContain("Bind device");
+    await act(() => button!.click());
+    expect(pressed).toBe(1);
+    await screen.rerender(tree());
+    expect(screen.container.querySelector('[data-testid="cosmos-bind-device"]')).toBeNull();
+  });
 });
