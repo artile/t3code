@@ -73,29 +73,24 @@ describe("cosmosAccess", () => {
 });
 
 describe("orderCosmosCoopList", () => {
-  const thread = (
-    id: string,
-    project: string | null,
-    status: "running" | "completed",
-    updatedAt: string,
-  ) => ({
+  const thread = (id: string, project: string | null, updatedAt: string) => ({
     key: id,
     id,
     project,
     title: id,
     updatedAt,
-    source: { status },
+    source: { status: "completed" as const },
   });
 
-  it("leads with each Cooperator in console order, its sessions under it, the rest last", () => {
+  it("puts the group with the newest activity first, each Cooperator above its sessions", () => {
     const rows = orderCosmosCoopList({
       threads: [
-        thread("stray", null, "completed", "2026-12-18T09:00:00.000Z"),
-        thread("vhr-old", "vhr", "completed", "2026-12-18T01:00:00.000Z"),
-        thread("coop-vhr", "vhr", "completed", "2026-12-18T02:00:00.000Z"),
-        thread("mr-session", "mr", "completed", "2026-12-18T03:00:00.000Z"),
-        thread("vhr-live", "vhr", "running", "2026-12-18T00:30:00.000Z"),
-        thread("coop-mr", "mr", "completed", "2026-12-18T00:00:00.000Z"),
+        thread("stray", null, "2026-12-18T09:00:00.000Z"),
+        thread("vhr-old", "vhr", "2026-12-18T01:00:00.000Z"),
+        thread("coop-vhr", "vhr", "2026-12-18T08:00:00.000Z"),
+        thread("mr-session", "mr", "2026-12-18T03:00:00.000Z"),
+        thread("vhr-new", "vhr", "2026-12-18T02:00:00.000Z"),
+        thread("coop-mr", "mr", "2026-12-18T00:00:00.000Z"),
       ],
       coops: [
         { project: "mr", threadId: "coop-mr" },
@@ -104,13 +99,14 @@ describe("orderCosmosCoopList", () => {
       ],
       threadIdOf: (row) => row.id,
       projectOf: (row) => row.project,
+      activityOf: (row) => row.updatedAt,
     });
     expect(rows.map((row) => [row.thread.id, row.coop])).toEqual([
+      ["coop-vhr", true],
+      ["vhr-new", false],
+      ["vhr-old", false],
       ["coop-mr", true],
       ["mr-session", false],
-      ["coop-vhr", true],
-      ["vhr-live", false],
-      ["vhr-old", false],
       ["stray", false],
     ]);
   });

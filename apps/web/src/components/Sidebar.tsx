@@ -14,7 +14,7 @@ import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
 import { cosmosConsoleAtom, cosmosCoopsAtom, cosmosProjectKeysAtom } from "../cosmos/cosmosConsole";
 import { orderCosmosCoopList } from "../cosmos/cosmosTab";
-import { SidebarCosmosShelf, useCosmosUnread } from "./sidebar/SidebarCosmosTab";
+import { SidebarCosmosShelf } from "./sidebar/SidebarCosmosTab";
 import { cosmosGroupResolverAtom, cosmosViewAtom } from "../cosmos/cosmosView";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -51,7 +51,11 @@ import {
   THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
 } from "@t3tools/client-runtime/state/thread-list";
-import { activeSortKeys, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  activeSortKeys,
+  resolveThreadActivityTimestamp,
+  sortSettledThreads,
+} from "@t3tools/client-runtime/state/thread-sort";
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import {
   filterSearchableThreads,
@@ -628,6 +632,7 @@ function useSidebarThreads(input: {
     coops: cosmosCoops,
     threadIdOf: (thread) => thread.id,
     projectOf: (thread) => cosmosGroups.resolve(thread)?.project ?? null,
+    activityOf: (thread) => resolveThreadActivityTimestamp(thread) ?? thread.updatedAt,
   }).map((row) => row.thread);
   const visibleCosmosThreads = cosmosShelfExpanded
     ? cosmosThreads
@@ -2516,7 +2521,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ),
   );
   const cosmosConsole = useAtomValue(cosmosConsoleAtom);
-  const isCosmosUnread = useCosmosUnread();
   const sidebarListItemsFresh = ((): readonly SidebarListItem[] => {
     const rowsOf = (
       list: readonly EnvironmentThreadShell[],
@@ -4493,7 +4497,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               marker="cosmos-header"
                               label={cosmosConsole?.config.category ?? COSMOS_CATEGORY_LABEL}
                               count={cosmosThreads.length}
-                              unread={cosmosThreads.some(isCosmosUnread)}
                               toggle={{
                                 expanded: cosmosShelfExpanded,
                                 onToggle: toggleCosmosShelf,
