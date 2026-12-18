@@ -10,6 +10,7 @@ import { openUrlInPreview } from "~/browser/openFileInPreview";
 import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
 import { recordVisitForThread } from "~/browserHistoryStore";
 import { cosmosConsoleAtom, cosmosProjectKeysAtom, isCosmosThread } from "~/cosmos/cosmosConsole";
+import { isCoopThread } from "../Sidebar.logic";
 import { decisionCountStore, pickDecisionDeckHost } from "~/cosmos/cosmosDecisions";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { previewEnvironment } from "~/state/preview";
@@ -54,7 +55,7 @@ export function SidebarDecisionsItem(props: { readonly onOpen?: () => void }) {
       routeThread,
       cosmosThreads: appAtomRegistry
         .get(environmentThreadShells.threadShellsAtom)
-        .filter((thread) => isCosmosThread(cosmosKeys, thread))
+        .filter((thread) => isCoopThread(thread) || isCosmosThread(cosmosKeys, thread))
         .map((thread) => ({
           environmentId: thread.environmentId,
           threadId: thread.id,

@@ -470,7 +470,7 @@ const deviceLabel = () =>
  * Fork (COSM-674): while HQ refuses this device's Spark key, open HQ's page that binds it to the
  * operator's Actor. The sessions store reads HQ again when the operator comes back to Tao Code.
  */
-function useBindDevice(unbound: boolean): (() => void) | null {
+export function useBindDevice(unbound: boolean): (() => void) | null {
   const gt = useGT();
   const console = useAtomValue(cosmosConsoleAtom);
   const openInSystemBrowser = useOpenInSystemBrowser(null);

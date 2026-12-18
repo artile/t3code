@@ -645,9 +645,8 @@ function useSidebarThreads(input: {
     projectOf: (thread) => cosmosGroups.resolve(thread)?.project ?? null,
     activityOf: (thread) => resolveThreadActivityTimestamp(thread) ?? thread.updatedAt,
   }).map((row) => row.thread);
-  const visibleCosmosThreads = cosmosShelfExpanded
-    ? cosmosThreads
-    : routeThreadOnly(cosmosThreads, shelfRouteThreadKey);
+  // Collapsed, the shelf keeps even the open Cooperator thread inside.
+  const visibleCosmosThreads = cosmosShelfExpanded ? cosmosThreads : EMPTY_THREADS;
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
@@ -2607,7 +2606,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // Boring mode keeps a pinned open project or one the user filtered to, so it can start a thread.
     if (
       !hasProjectFolders &&
-      pinnedThreads.length +
+      cosmosThreads.length +
+        pinnedThreads.length +
         activeThreads.length +
         workingThreads.length +
         snoozedThreads.length +
