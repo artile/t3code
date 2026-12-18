@@ -2201,7 +2201,7 @@ function OpenCommandPaletteDialog(props: {
         ? {
             allOptions: {
               rootGroups,
-              nestedItems: buildNestedSearchItems(actionItems, deferredQuery),
+              nestedItems: buildNestedSearchItems(actionItems, deferredQuery.replace(/^>/u, "")),
             },
           }
         : {}),

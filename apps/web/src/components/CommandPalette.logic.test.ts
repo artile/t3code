@@ -78,7 +78,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
 }
 
 describe("buildThreadActionItems", () => {
-  it("orders groups by their best match, so a strong thread is not under a weak action", () => {
+  it("searches only threads at the root; a leading > searches commands", () => {
     const action = (value: string, title: string) => ({
       kind: "action" as const,
       value,
@@ -105,7 +105,9 @@ describe("buildThreadActionItems", () => {
       }).map((group) => group.label);
 
     expect(labels("upgrade")).toEqual(["Threads"]);
-    expect(labels("upl")).toEqual(["Actions"]);
+    expect(labels("upl")).toEqual([]);
+    expect(labels(">upl")).toEqual(["Actions"]);
+    expect(labels(">upgrade")).toEqual([]);
     // A short query still finds a command by a keyword it equals.
     const prGroups = filterCommandPaletteGroups({
       activeGroups: [
@@ -125,7 +127,7 @@ describe("buildThreadActionItems", () => {
           ],
         },
       ],
-      query: "pr",
+      query: ">pr",
       isInSubmenu: false,
       projectSearchItems: [],
       threadSearchItems: [],
@@ -134,8 +136,21 @@ describe("buildThreadActionItems", () => {
       "action:open-prs",
       "action:project",
     ]);
-    expect(labels("up")).toEqual(["Actions", "Threads"]);
+    expect(labels("up")).toEqual(["Threads"]);
     expect(labels("pnpm up")).toEqual(["Threads"]);
+    const empty = (query: string) =>
+      filterCommandPaletteGroups({
+        activeGroups: [
+          { value: "actions", label: "Actions", items: [action("action:upload", "Upload file")] },
+          { value: "recent-threads", label: "Recent Threads", items: threadSearchItems },
+        ],
+        query,
+        isInSubmenu: false,
+        projectSearchItems: [],
+        threadSearchItems,
+      }).map((group) => group.label);
+    expect(empty("")).toEqual(["Recent Threads"]);
+    expect(empty(">")).toEqual(["Actions"]);
   });
 
   it("labels a thread by its latest run, not only its last message", () => {
