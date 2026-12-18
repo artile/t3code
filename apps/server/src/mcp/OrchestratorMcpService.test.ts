@@ -2747,6 +2747,125 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
+  it.effect(
+    "delegates locally into another registered project when target.projectId differs from the parent project",
+    () =>
+      Effect.gen(function* () {
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        const otherProjectId = ProjectId.make("project-web-app");
+        const otherWorkspaceRoot = "/work/orgs/myremotely/web-app";
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          childThreadId,
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service
+            .delegateTask(scope, {
+              task: "Fix bug in shared web-app.",
+              isolation: "worktree",
+              mode: "async",
+              target: { projectId: otherProjectId },
+              clientRequestId: "cross-project-local-worktree",
+            })
+            .pipe(Effect.result);
+          assert.isTrue(
+            Result.isSuccess(result),
+            `cross-project local delegate_task failed: ${Result.isFailure(result) ? result.failure.message : ""}`,
+          );
+          const dispatched = commands[0] as {
+            readonly type?: string;
+            readonly projectId?: string;
+            readonly workspaceStrategy?: {
+              readonly type?: string;
+              readonly baseRef?: string;
+              readonly startFromOrigin?: boolean;
+            };
+          };
+          assert.equal(dispatched.type, "delegated_task.request");
+          assert.equal(dispatched.projectId, otherProjectId);
+          assert.deepEqual(dispatched.workspaceStrategy, {
+            type: "worktree",
+            baseRef: "deadbeef1234",
+            startFromOrigin: false,
+          });
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              providers: [
+                providerSnapshot({
+                  instanceId: codexInstanceId,
+                  driver: ProviderDriverKind.make("codex"),
+                  model: "gpt-5.4",
+                }),
+              ],
+              adapterInstanceIds: [codexInstanceId],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(
+                      threadId === parentThreadId
+                        ? parentProjection(commands.length > 0 ? [task] : [])
+                        : childProjection,
+                    ),
+                  dispatch: (command) =>
+                    Effect.sync(() => {
+                      commands.push(command);
+                      return {
+                        sequence: 1,
+                        storedEvents: [subagentUpdatedEvent(1, task)],
+                      };
+                    }),
+                }),
+              wrapProjects: (real) =>
+                ProjectService.ProjectService.of({
+                  ...real,
+                  getById: (id) =>
+                    Effect.succeedSome(
+                      id === otherProjectId
+                        ? makeProject({
+                            id: otherProjectId,
+                            title: "web-app",
+                            workspaceRoot: otherWorkspaceRoot,
+                          })
+                        : makeProject({
+                            id: projectId,
+                            title: "parent",
+                            workspaceRoot: "/work/orgs/myremotely/projects/vhr",
+                          }),
+                    ),
+                }),
+              wrapThreadLaunch: (real) =>
+                ThreadLaunchService.ThreadLaunchService.of({
+                  ...real,
+                  isNonGitProject: (id) => Effect.succeed(id !== otherProjectId),
+                }),
+              wrapGit: (real) =>
+                GitVcsDriver.GitVcsDriver.of({
+                  ...real,
+                  resolveCommit: ({ cwd }) =>
+                    cwd === otherWorkspaceRoot
+                      ? Effect.succeed({ commitSha: "deadbeef1234" })
+                      : Effect.fail(
+                          new GitCommandError({
+                            operation: "GitVcsDriver.resolveCommit",
+                            command: "git rev-parse --verify HEAD^{commit}",
+                            cwd,
+                            detail: "fatal: not a git repository",
+                          }),
+                        ),
+                }),
+            }),
+          ),
+        );
+      }),
+  );
+
   // docs/user/multi-repo-projects.md: each repository starts from the thread's base branch
   // where it has one, so the child's launch has to carry the parent's branch, not only its commit.
   it.effect(
