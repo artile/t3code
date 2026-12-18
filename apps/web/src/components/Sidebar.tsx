@@ -4139,8 +4139,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
                       );
+                      // Fork: CosmOS rows show model and server icons, like Active.
                       const isCard =
-                        section === "active" || section === "pinned" || section === "working";
+                        section === "active" ||
+                        section === "pinned" ||
+                        section === "working" ||
+                        section === "cosmos";
                       const outline = outlines.get(threadKey);
                       const rowVariant = outline
                         ? "outline"
