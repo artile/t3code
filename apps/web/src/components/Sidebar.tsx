@@ -695,14 +695,15 @@ function useSidebarThreads(input: {
             canShowLess: showAll && hidden.length > 0,
           };
         });
+  // Fork: the CosmOS category leads the list, so its first row takes Mod+1.
   const orderedThreads = [
+    ...visibleCosmosThreads,
     ...pinnedThreads,
     ...(projectFolders === null
       ? activeThreads
       : projectFolders.flatMap((folder) => folder.threads)),
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
-    ...visibleCosmosThreads,
     ...renderedSettledThreads,
   ];
   const sectionByThreadKey = new Map<string, SidebarSection>();
@@ -724,11 +725,11 @@ function useSidebarThreads(input: {
       optimisticDrop === null && cosmosThreads.length === 0
         ? partition.searchableThreads
         : [
+            ...cosmosThreads,
             ...pinnedThreads,
             ...activeThreads,
             ...workingThreads,
             ...snoozedThreads,
-            ...cosmosThreads,
             ...settledThreads,
           ],
     cosmosThreads,
@@ -1556,11 +1557,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
     useSidebarOutlines({
       sections: [
+        // Fork: the CosmOS category leads, as it does on screen.
+        ["cosmos", cosmosShelfExpanded ? visibleCosmosThreads : []],
         ["pinned", pinnedThreads],
         ["active", projectFolders === null ? activeThreads : []],
         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
-        ["cosmos", cosmosShelfExpanded ? visibleCosmosThreads : []],
         ["settled", settledShelfExpanded ? renderedSettledThreads : []],
       ],
       routeKey: routeRowThreadKey,
