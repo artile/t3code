@@ -58,7 +58,9 @@ import {
   delegatedTaskReportRuns,
 } from "@t3tools/provider-core/server/subagentProjection";
 import {
+  backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
+  isPullRequestWatchTask,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -2097,6 +2099,19 @@ const make = Effect.gen(function* () {
       }
       const latest = latestRun(records);
       if (latest === undefined) return true;
+      // Fork: the settle command lets delegated tasks run on, since they live in their own
+      // threads, but the agent still waits on them. Work it waits on keeps the thread in Working;
+      // the settle lands once none is left. A pull request watch waits on people, not the agent.
+      const shell =
+        input.action === "settle" ? yield* orchestrator.getThreadShell(input.threadId) : null;
+      if (
+        shell !== null &&
+        (backgroundWorkHoldsCompletion(
+          (shell.pendingBackgroundTasks ?? []).filter((task) => !isPullRequestWatchTask(task)),
+        ) ||
+          (shell.runningSubagentCount ?? 0) > 0)
+      )
+        return false;
       return yield* orchestrator
         .closeThreadIfUnchanged({
           action: input.action,
@@ -2119,24 +2134,31 @@ const make = Effect.gen(function* () {
     // Work that ends by itself can still owe a follow-up turn, which archiving now would drop.
     // Stop drops those, so only after it does an ended item leave nothing to wait for.
     let stopRequested = false;
+    // Background work can end without a run update, so its own events re-check too.
+    const recheckOn = (
+      eventType:
+        | "run.updated"
+        | "provider-thread.updated"
+        | "subagent.updated"
+        | "turn-item.updated",
+    ) =>
+      orchestrator.streamStoredEventsFrom({ threadId: input.threadId, afterSequence, eventType });
     yield* Stream.fromEffect(tryAction).pipe(
       Stream.concat(
         Stream.mergeAll(
-          // Background work can end without another run, and nothing else archives the thread later.
-          (input.action === "archive"
-            ? (["run.updated", "provider-thread.updated", "turn-item.updated"] as const)
-            : (["run.updated"] as const)
-          ).map((eventType) =>
-            orchestrator.streamStoredEventsFrom({
-              threadId: input.threadId,
-              afterSequence,
-              eventType,
-            }),
-          ),
+          [
+            recheckOn("run.updated"),
+            recheckOn("provider-thread.updated"),
+            recheckOn("subagent.updated"),
+            recheckOn("turn-item.updated"),
+          ],
           { concurrency: "unbounded" },
         ).pipe(
           Stream.filter(({ event }) => {
             if (event.type !== "turn-item.updated") return true;
+            // Fork: a delegated task's row tracks its child thread.
+            if (event.payload.type === "subagent") return true;
+            if (input.action !== "archive") return false;
             if (event.payload.type === "run_interrupt_request") stopRequested = true;
             return stopRequested && turnItemUpdateCanEndBackgroundWork(event.payload);
           }),
