@@ -402,7 +402,8 @@ export const make = Effect.gen(function* () {
               ]
             : []),
           { type: "separator" },
-          { label: m(msg("Actual Size")), accelerator: "CmdOrCtrl+0", click: zoomClick("reset") },
+          // Fork: Mod+0 opens the CosmOS category, so Actual Size has no shortcut.
+          { label: m(msg("Actual Size")), click: zoomClick("reset") },
           { label: m(msg("Zoom In")), accelerator: "CmdOrCtrl+=", click: zoomClick("in") },
           {
             label: m(msg("Zoom In")),

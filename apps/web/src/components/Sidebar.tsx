@@ -3739,6 +3739,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadByKey,
   ]);
 
+  // Fork: Mod+0 opens or closes the CosmOS category.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener for the CosmOS shortcut
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || isCommandPaletteOpen()) return;
+      if (isInsideKeybindingCapture(event.target)) return;
+      const command = resolveShortcutCommand(event, keybindings, {
+        platform: navigator.platform,
+        readContext: () => threadShortcutContext(routeThreadRef),
+      });
+      if (command !== "view.toggleCosmos") return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleCosmosShelf();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [keybindings, routeThreadRef, toggleCosmosShelf]);
+
   const showJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);
   const draftJumpLabelById = showJumpHints
     ? new Map(
