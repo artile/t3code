@@ -141,7 +141,8 @@ describe("CommandPalette open intents", () => {
     });
     await using screen = await render(<CommandPalette>{null}</CommandPalette>);
 
-    openCommandPalette({ query: "Acme" });
+    // Projects are searched in command mode (a leading ">").
+    openCommandPalette({ query: ">Acme" });
     await page.getByRole("option", { name: /Acme/ }).first().click();
 
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/parent"));
@@ -170,19 +171,52 @@ describe("CommandPalette open intents", () => {
     setup({ projects: [makeProject("server"), makeProject("lima")] });
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
-    openCommandPalette({ query: "lima" });
+    openCommandPalette({ query: ">lima" });
     const input = page.getByRole("combobox");
-    await expect.element(input).toHaveValue("lima");
+    await expect.element(input).toHaveValue(">lima");
     await expect.element(page.getByRole("option", { name: /lima/ }).first()).toBeVisible();
     const element = input.element() as HTMLInputElement;
-    element.setSelectionRange(4, 4);
+    element.setSelectionRange(5, 5);
 
     await userEvent.keyboard("{Shift>}{Home}{/Shift}");
-    expect([element.selectionStart, element.selectionEnd]).toEqual([0, 4]);
+    expect([element.selectionStart, element.selectionEnd]).toEqual([0, 5]);
 
     element.setSelectionRange(0, 0);
     await userEvent.keyboard("{Shift>}{End}{/Shift}");
-    expect([element.selectionStart, element.selectionEnd]).toEqual([0, 4]);
+    expect([element.selectionStart, element.selectionEnd]).toEqual([0, 5]);
+  });
+
+  it("searches threads only, and ArrowDown moves from the first match to the second", async () => {
+    const environmentId = EnvironmentId.make("local");
+    const projectId = ProjectId.make("acme");
+    setup({
+      projects: [{ ...makeProject("acme"), title: "Alpha project" }],
+      threads: ["alpha-one", "alpha-two"].map((id, index) =>
+        makeThreadFixture({
+          id: ThreadId.make(id),
+          environmentId,
+          projectId,
+          title: `Alpha thread ${id}`,
+          latestUserMessageAt: `2026-03-0${index + 2}T00:00:00.000Z`,
+        }),
+      ),
+    });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette();
+    // Typing clears the highlight; the first row still shows as the Enter target.
+    await userEvent.type(page.getByRole("combobox"), "alpha");
+    await expect.element(page.getByRole("option", { name: /Alpha thread/ }).nth(1)).toBeVisible();
+    // The project matches too, but only the two threads are listed.
+    const options = Array.from(document.querySelectorAll('[role="option"]'));
+    expect(options).toHaveLength(2);
+    const secondId = options[1]!.textContent!.includes("alpha-two") ? "alpha-two" : "alpha-one";
+
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+
+    await vi.waitFor(() =>
+      expect(screen.router?.state.location.pathname).toBe(`/local/${secondId}`),
+    );
   });
 
   it("shows the environment label on scratch threads without a project", async () => {

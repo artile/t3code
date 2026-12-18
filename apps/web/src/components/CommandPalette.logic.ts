@@ -641,9 +641,17 @@ export function filterCommandPaletteGroups(
   const searchQuery = isActionsFilter ? input.query.slice(1) : input.query;
   const normalizedQuery = foldSearchQuery(searchQuery);
 
+  // Fork: the root palette searches threads only; a leading ">" searches commands,
+  // their submenu options, projects and settings.
+  const threadsOnly = !input.isInSubmenu && !isActionsFilter;
+  const commandsOnly = !input.isInSubmenu && isActionsFilter;
+
   if (normalizedQuery.length === 0) {
     if (isActionsFilter) {
       return input.activeGroups.filter((group) => group.value === "actions");
+    }
+    if (threadsOnly) {
+      return input.activeGroups.filter((group) => group.value === "recent-threads");
     }
     return [...input.activeGroups];
   }
@@ -651,27 +659,24 @@ export function filterCommandPaletteGroups(
   let baseGroups = [...input.activeGroups];
   if (isActionsFilter) {
     baseGroups = baseGroups.filter((group) => group.value === "actions");
-  } else if (!input.isInSubmenu) {
-    baseGroups = baseGroups.filter((group) => group.value !== "recent-threads");
+  } else if (threadsOnly) {
+    baseGroups = [];
   }
 
   const searchableGroups = [...baseGroups];
-  const searchesEverything = !input.isInSubmenu && !isActionsFilter;
-  // On equal match classes, groups keep this order: threads, what people search
-  // for most, right after commands.
-  if (searchesEverything) {
+  if (threadsOnly && input.threadSearchItems.length > 0) {
+    searchableGroups.push({
+      value: "threads-search",
+      label: resolve(msg("Threads")),
+      items: input.threadSearchItems,
+    });
+  }
+  if (commandsOnly) {
     if (input.allOptions && input.allOptions.nestedItems.length > 0) {
       searchableGroups.push({
         value: "nested-search",
         label: resolve(msg("Suggestions")),
         items: input.allOptions.nestedItems,
-      });
-    }
-    if (input.threadSearchItems.length > 0) {
-      searchableGroups.push({
-        value: "threads-search",
-        label: resolve(msg("Threads")),
-        items: input.threadSearchItems,
       });
     }
     if (input.projectSearchItems.length > 0) {
@@ -690,7 +695,7 @@ export function filterCommandPaletteGroups(
     }
   }
 
-  const messageItems = searchesEverything ? (input.threadMessageItems ?? []) : [];
+  const messageItems = threadsOnly ? (input.threadMessageItems ?? []) : [];
   const currentQuery = searchQuery.trim();
   const phraseItems = messageItems.filter(
     (item) =>
@@ -722,7 +727,7 @@ export function filterCommandPaletteGroups(
     const limit =
       group.value === "threads-search"
         ? PALETTE_THREAD_LIMIT
-        : group.value === "nested-search" || (searchesEverything && threadsMatch)
+        : group.value === "nested-search" || (threadsOnly && threadsMatch)
           ? PALETTE_SECONDARY_LIMIT
           : entries.length;
     // Hints are built only for the rows shown.
@@ -898,7 +903,7 @@ export function getCommandPaletteInputPlaceholder(
 ): string {
   switch (mode) {
     case "root":
-      return resolve(msg("Search commands, projects, and threads..."));
+      return resolve(msg("Search threads... Type > for commands"));
     case "root-browse":
       return resolve(msg("Enter project path (e.g. ~/projects/my-app)"));
     case "submenu":

@@ -2255,7 +2255,7 @@ function OpenCommandPaletteDialog(props: {
         ? {
             allOptions: {
               rootGroups,
-              nestedItems: buildNestedSearchItems(actionItems, deferredQuery),
+              nestedItems: buildNestedSearchItems(actionItems, deferredQuery.replace(/^>/u, "")),
             },
           }
         : {}),
@@ -3373,14 +3373,16 @@ function OpenCommandPaletteDialog(props: {
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
       event.preventDefault();
       highlightClearedRef.current = false;
-      setHighlightedItemValue(firstItemValue);
+      // Fork: the first row already shows as the Enter target, so Down moves to the second.
+      const nextIndex = resultRows.itemValues.length > 1 ? 1 : 0;
+      setHighlightedItemValue(resultRows.itemValues[nextIndex] ?? firstItemValue);
       if (threadSearchQuery.length > 0) {
         setInteractedSearchQuery(threadSearchQuery);
       }
       scrollCommandPaletteRowIntoView(
         resultListRef.current,
-        resultRows.rowIndexByItemIndex[0] ?? 0,
-        true,
+        resultRows.rowIndexByItemIndex[nextIndex] ?? 0,
+        nextIndex === 0,
       );
       return;
     }
