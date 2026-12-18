@@ -161,3 +161,22 @@ export function isCosmosThread(
 ): boolean {
   return keys.has(`${thread.environmentId}:${thread.projectId}`);
 }
+
+const EMPTY_COOPS: readonly { readonly project: string; readonly threadId: string }[] = [];
+let previousCoops = EMPTY_COOPS;
+
+/** Fork: each `[project.*]` Cooperator (`t3_thread`) of every console, in console order. */
+export const cosmosCoopsAtom = Atom.make((get) => {
+  const coops = new Map<string, { readonly project: string; readonly threadId: string }>();
+  for (const { config } of get(environmentCosmosConsolesAtom).values()) {
+    for (const project of config.projects ?? []) {
+      if (project.t3Thread !== undefined && !coops.has(project.t3Thread)) {
+        coops.set(project.t3Thread, { project: project.slug, threadId: project.t3Thread });
+      }
+    }
+  }
+  const next = [...coops.values()];
+  if (JSON.stringify(next) === JSON.stringify(previousCoops)) return previousCoops;
+  previousCoops = next.length === 0 ? EMPTY_COOPS : next;
+  return previousCoops;
+}).pipe(Atom.withLabel("web-cosmos-coops"));

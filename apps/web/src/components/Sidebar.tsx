@@ -12,7 +12,8 @@ import {
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
-import { cosmosConsoleAtom, cosmosProjectKeysAtom } from "../cosmos/cosmosConsole";
+import { cosmosConsoleAtom, cosmosCoopsAtom, cosmosProjectKeysAtom } from "../cosmos/cosmosConsole";
+import { orderCosmosCoopList } from "../cosmos/cosmosTab";
 import { SidebarCosmosShelf, useCosmosUnread } from "./sidebar/SidebarCosmosTab";
 import { cosmosGroupResolverAtom, cosmosViewAtom } from "../cosmos/cosmosView";
 import * as Option from "effect/Option";
@@ -589,6 +590,7 @@ function useSidebarThreads(input: {
   );
   const cosmosProjectKeys = useAtomValue(cosmosProjectKeysAtom);
   const cosmosView = useAtomValue(cosmosViewAtom);
+  const cosmosCoops = useAtomValue(cosmosCoopsAtom);
   const cosmosGroups = useAtomValue(cosmosGroupResolverAtom);
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
@@ -620,8 +622,13 @@ function useSidebarThreads(input: {
     }),
     cosmosProjectKeys,
   );
-  // Fork: the category has no filter: every Cooperator and its sessions.
-  const cosmosThreads = boundCosmosThreads;
+  // Fork: the category has no filter: each Cooperator leads, its sessions follow it.
+  const cosmosThreads = orderCosmosCoopList({
+    threads: boundCosmosThreads.map((thread) => ({ ...thread, key: threadShellKey(thread) })),
+    coops: cosmosCoops,
+    threadIdOf: (thread) => thread.id,
+    projectOf: (thread) => cosmosGroups.resolve(thread)?.project ?? null,
+  }).map((row) => row.thread);
   const visibleCosmosThreads = cosmosShelfExpanded
     ? cosmosThreads
     : routeThreadOnly(cosmosThreads, shelfRouteThreadKey);
@@ -2557,8 +2564,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // sessions they run. Expanded, it shows one plain list.
     if (cosmosThreads.length > 0) {
       items.push({ kind: "marker", marker: "cosmos-header" });
-      if (cosmosShelfExpanded) items.push({ kind: "marker", marker: "cosmos-panel" });
-      else items.push(...rowsOf(visibleCosmosThreads, "cosmos"));
+      // Plain thread rows, like every other section.
+      items.push(...rowsOf(visibleCosmosThreads, "cosmos"));
     }
     items.push({ kind: "marker", marker: "pinned-header" });
     const pinnedRows = rowsOf(pinnedThreads, "pinned");
