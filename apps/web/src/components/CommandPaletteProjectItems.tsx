@@ -16,7 +16,6 @@ import {
   type CommandPaletteItemPin,
   type CommandPaletteProject,
   ITEM_ICON_CLASS,
-  newThreadNoProjectIndex,
 } from "./CommandPalette.logic";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { ProjectFavicon } from "./ProjectFavicon";
@@ -154,7 +153,8 @@ export function buildNewThreadInProjectItems(
     ...(input.pin ? { pin: input.pin } : {}),
   });
   if (input.noProject === null) return items;
-  return items.toSpliced(newThreadNoProjectIndex(entries), 0, {
+  // Fork: No project is always the first row, so Mod+N then Enter starts a fresh thread.
+  return items.toSpliced(0, 0, {
     kind: "action",
     value: NEW_THREAD_NO_PROJECT_VALUE,
     searchTerms: ["no project", "without project", "none"],
