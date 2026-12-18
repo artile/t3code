@@ -41,6 +41,7 @@ import type {
   SourceControlRepositoryInfo,
 } from "@t3tools/contracts/sourceControl";
 import { filterFilesystemBrowseEntries } from "@t3tools/client-runtime/state/filesystem";
+import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import { type ReactNode } from "react";
 import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
@@ -392,6 +393,24 @@ export function enumerateCommandPaletteItems(
   });
 }
 
+/** Fork: the first nine thread rows, in the order shown, take Mod+1 to Mod+9. */
+export function numberThreadRows(
+  groups: ReadonlyArray<CommandPaletteGroup>,
+): CommandPaletteGroup[] {
+  let next = 0;
+  return groups.map((group) => ({
+    ...group,
+    items: group.items.map((item) => {
+      if (item.kind !== "action" || !item.threadRef) return item;
+      const shortcutCommand = THREAD_JUMP_KEYBINDING_COMMANDS[next];
+      next += 1;
+      if (shortcutCommand) return { ...item, shortcutCommand };
+      const { shortcutCommand: _shortcutCommand, ...rest } = item;
+      return rest;
+    }),
+  }));
+}
+
 export type CommandPaletteMode = "root" | "root-browse" | "submenu" | "submenu-browse";
 
 export type CommandPaletteProject = Project & { readonly displayName: string };
@@ -481,6 +500,7 @@ export type BuildThreadActionItemsThread = Pick<
       | "handoff"
       | "settledOverride"
       | "pinnedAt"
+      | "latestRun"
     >
   > & {
     updatedAt: string;
@@ -492,6 +512,8 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     activeThread?: Pick<Thread, "environmentId" | "id">;
     projectByKey: ReadonlyMap<string, Pick<Project, "title"> & { readonly isScratch?: boolean }>;
     icon: ReactNode;
+    /** Each thread's own icon, such as its project's; `icon` is the fallback. */
+    renderIcon?: (thread: TThread) => ReactNode;
     renderLeadingContent?: (thread: TThread) => ReactNode;
     renderTrailingContent?: (thread: TThread) => ReactNode;
     renderDescription?: (thread: TThread, meta: { projectTitle: string | undefined }) => ReactNode;
@@ -544,11 +566,12 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
         title: thread.title,
         description,
         descriptionBelow: true,
+        // Fork: when the thread last moved, as the sidebar shows it.
         timestamp: formatRelativeTimeLabel(
           resolveThreadActivityTimestamp(thread) ?? thread.createdAt,
           resolve,
         ),
-        icon: input.icon,
+        icon: input.renderIcon?.(thread) ?? input.icon,
       },
       leadingContent ? { titleLeadingContent: leadingContent } : {},
       trailingContent ? { titleTrailingContent: trailingContent } : {},
@@ -923,7 +946,7 @@ export function getCommandPaletteInputPlaceholder(
 ): string {
   switch (mode) {
     case "root":
-      return resolve(msg("Search threads... Type > for commands"));
+      return resolve(msg("Search threads..."));
     case "root-browse":
       return resolve(msg("Enter project path (e.g. ~/projects/my-app)"));
     case "submenu":
