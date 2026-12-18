@@ -2929,7 +2929,8 @@ html[data-focus-mode] [data-chat-header],
 html[data-focus-mode] [data-thread-details-panel],
 html[data-focus-mode] [data-sidebar-control],
 html[data-focus-mode] [data-testid="timeline-minimap"],
-html[data-focus-mode] div:has(> [data-chat-column]) > :not([data-chat-column]) {
+html[data-focus-mode] div:has(> [data-chat-column]) > :not([data-chat-column]),
+html[data-focus-mode] [data-slot="toast-viewport"] {
   display: none !important;
 }
 html[data-focus-mode] [data-chat-composer-overlay] {
