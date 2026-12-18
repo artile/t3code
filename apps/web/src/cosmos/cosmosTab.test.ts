@@ -1,7 +1,7 @@
 import type { CosmosRole } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { cosmosAccess, groupCosmosTab } from "./cosmosTab";
+import { cosmosAccess, groupCosmosTab, orderCosmosCoopList } from "./cosmosTab";
 
 const roles: CosmosRole[] = [
   {
@@ -68,6 +68,50 @@ describe("cosmosAccess", () => {
       { address: "coop@myremotely", reason: "own", threadCount: 2 },
       { address: "coop@fridman-properties", reason: "supervises", threadCount: 1 },
       { address: "coop@vhr", reason: "none", threadCount: 1 },
+    ]);
+  });
+});
+
+describe("orderCosmosCoopList", () => {
+  const thread = (
+    id: string,
+    project: string | null,
+    status: "running" | "completed",
+    updatedAt: string,
+  ) => ({
+    key: id,
+    id,
+    project,
+    title: id,
+    updatedAt,
+    source: { status },
+  });
+
+  it("leads with each Cooperator in console order, its sessions under it, the rest last", () => {
+    const rows = orderCosmosCoopList({
+      threads: [
+        thread("stray", null, "completed", "2026-12-18T09:00:00.000Z"),
+        thread("vhr-old", "vhr", "completed", "2026-12-18T01:00:00.000Z"),
+        thread("coop-vhr", "vhr", "completed", "2026-12-18T02:00:00.000Z"),
+        thread("mr-session", "mr", "completed", "2026-12-18T03:00:00.000Z"),
+        thread("vhr-live", "vhr", "running", "2026-12-18T00:30:00.000Z"),
+        thread("coop-mr", "mr", "completed", "2026-12-18T00:00:00.000Z"),
+      ],
+      coops: [
+        { project: "mr", threadId: "coop-mr" },
+        { project: "vhr", threadId: "coop-vhr" },
+        { project: "fp", threadId: "coop-fp" },
+      ],
+      threadIdOf: (row) => row.id,
+      projectOf: (row) => row.project,
+    });
+    expect(rows.map((row) => [row.thread.id, row.coop])).toEqual([
+      ["coop-mr", true],
+      ["mr-session", false],
+      ["coop-vhr", true],
+      ["vhr-live", false],
+      ["vhr-old", false],
+      ["stray", false],
     ]);
   });
 });

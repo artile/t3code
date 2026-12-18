@@ -41,6 +41,8 @@ const ConsoleFile = Schema.Struct({
         organization: Schema.String,
         t3: Schema.optionalKey(Schema.Boolean),
         t3_project: Schema.optionalKey(Schema.String),
+        t3_thread: Schema.optionalKey(Schema.String),
+        t3_title: Schema.optionalKey(Schema.String),
       }),
     ),
   ),
@@ -115,7 +117,12 @@ function compileBindings(file: ConsoleFile) {
     organizations: [...t3Organizations].map((id) => ({ id })),
     projects: projects
       .filter((project) => project.t3)
-      .map((project) => ({ slug: project.slug, organization: project.organization })),
+      .map((project) => ({
+        slug: project.slug,
+        organization: project.organization,
+        ...(project.t3_thread?.trim() ? { t3Thread: project.t3_thread.trim() } : {}),
+        ...(project.t3_title?.trim() ? { t3Title: project.t3_title.trim() } : {}),
+      })),
   };
 }
 

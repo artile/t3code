@@ -14,7 +14,7 @@ import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
 import { cosmosConsoleAtom, cosmosProjectKeysAtom } from "../cosmos/cosmosConsole";
 import { SidebarCosmosShelf, useCosmosUnread } from "./sidebar/SidebarCosmosTab";
-import { cosmosGroupResolverAtom, cosmosViewAtom, filterCosmosThreads } from "../cosmos/cosmosView";
+import { cosmosGroupResolverAtom, cosmosViewAtom } from "../cosmos/cosmosView";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -620,13 +620,8 @@ function useSidebarThreads(input: {
     }),
     cosmosProjectKeys,
   );
-  // Fork: the category view's filter; threads it leaves out show nowhere else.
-  const cosmosThreads = filterCosmosThreads(
-    boundCosmosThreads,
-    cosmosView,
-    cosmosGroups,
-    (thread) => threadShellKey(thread) === shelfRouteThreadKey,
-  );
+  // Fork: the category has no filter: every Cooperator and its sessions.
+  const cosmosThreads = boundCosmosThreads;
   const visibleCosmosThreads = cosmosShelfExpanded
     ? cosmosThreads
     : routeThreadOnly(cosmosThreads, shelfRouteThreadKey);
@@ -2557,7 +2552,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ) {
       return [];
     }
-    const items: SidebarListItem[] = [{ kind: "marker", marker: "pinned-header" }];
+    const items: SidebarListItem[] = [];
+    // Fork: the CosmOS category leads the list, right under search: the Cooperators and the
+    // sessions they run. Expanded, it shows one plain list.
+    if (cosmosThreads.length > 0) {
+      items.push({ kind: "marker", marker: "cosmos-header" });
+      if (cosmosShelfExpanded) items.push({ kind: "marker", marker: "cosmos-panel" });
+      else items.push(...rowsOf(visibleCosmosThreads, "cosmos"));
+    }
+    items.push({ kind: "marker", marker: "pinned-header" });
     const pinnedRows = rowsOf(pinnedThreads, "pinned");
     items.push(...pinnedRows);
     items.push({ kind: "marker", marker: "pinned-divider" });
@@ -2571,12 +2574,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (snoozedThreads.length > 0) {
       items.push({ kind: "marker", marker: "snoozed-header" });
       items.push(...rowsOf(visibleSnoozedThreads, "snoozed"));
-    }
-    // Fork: one CosmOS shelf; expanded, it folds Organization › Project › Role (COSM-670).
-    if (cosmosThreads.length > 0) {
-      items.push({ kind: "marker", marker: "cosmos-header" });
-      if (cosmosShelfExpanded) items.push({ kind: "marker", marker: "cosmos-panel" });
-      else items.push(...rowsOf(visibleCosmosThreads, "cosmos"));
     }
     items.push({ kind: "marker", marker: "settled-header" });
     const settledRows = rowsOf(renderedSettledThreads, "settled");
@@ -4485,9 +4482,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             <SidebarSectionHeader
                               key="cosmos-shelf-header"
                               marker="cosmos-header"
-                              className={cn(
-                                workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
-                              )}
                               label={cosmosConsole?.config.category ?? COSMOS_CATEGORY_LABEL}
                               count={cosmosThreads.length}
                               unread={cosmosThreads.some(isCosmosUnread)}
@@ -4504,10 +4498,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               key="settled-shelf-header"
                               marker="settled-header"
                               className={cn(
-                                workingThreads.length +
-                                  snoozedThreads.length +
-                                  cosmosThreads.length ===
-                                  0 && "mt-auto",
+                                workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
                               )}
                               label={gt({ context: "sidebar section" })`Settled`}
                               count={settledCount}

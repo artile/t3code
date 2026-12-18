@@ -155,3 +155,50 @@ export function cosmosAccess(
     };
   });
 }
+
+/** Fork: a Cooperator of the console: its Project and its T3 thread. */
+export interface CosmosCoop {
+  readonly project: string;
+  readonly threadId: string;
+}
+
+/**
+ * Fork: the CosmOS category as one plain list. Each Cooperator leads, in console order, and the
+ * sessions of its Project follow it: live Runs first, then the newest. Threads of no Cooperator's
+ * Project come last.
+ */
+export function orderCosmosCoopList<T extends CosmosTabThread>(input: {
+  readonly threads: readonly T[];
+  readonly coops: readonly CosmosCoop[];
+  readonly threadIdOf: (thread: T) => string;
+  readonly projectOf: (thread: T) => string | null;
+}): readonly { readonly thread: T; readonly coop: boolean }[] {
+  const byState = (left: T, right: T) =>
+    STATE_ORDER[cosmosTabState(left)] - STATE_ORDER[cosmosTabState(right)] ||
+    cosmosLastRunAt(right).localeCompare(cosmosLastRunAt(left));
+  const coopIds = new Set(input.coops.map((coop) => coop.threadId));
+  const listed = new Set<T>();
+  const rows: { thread: T; coop: boolean }[] = [];
+  for (const coop of input.coops) {
+    const own = input.threads.find((thread) => input.threadIdOf(thread) === coop.threadId);
+    if (own !== undefined) {
+      rows.push({ thread: own, coop: true });
+      listed.add(own);
+    }
+    const sessions = input.threads
+      .filter(
+        (thread) =>
+          !listed.has(thread) &&
+          !coopIds.has(input.threadIdOf(thread)) &&
+          input.projectOf(thread) === coop.project,
+      )
+      .toSorted(byState);
+    for (const thread of sessions) {
+      rows.push({ thread, coop: false });
+      listed.add(thread);
+    }
+  }
+  const rest = input.threads.filter((thread) => !listed.has(thread)).toSorted(byState);
+  for (const thread of rest) rows.push({ thread, coop: coopIds.has(input.threadIdOf(thread)) });
+  return rows;
+}

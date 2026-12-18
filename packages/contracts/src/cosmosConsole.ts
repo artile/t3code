@@ -26,6 +26,10 @@ export const CosmosProject = Schema.Struct({
   organization: TrimmedNonEmptyString,
   /** The Client the Project serves, shown next to the Project; absent for an own Project. */
   client: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Fork: `t3_thread`, the Project's Cooperator thread on its Box. */
+  t3Thread: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Fork: `t3_title`, that thread's title, such as `coop MR`. */
+  t3Title: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type CosmosProject = typeof CosmosProject.Type;
 
