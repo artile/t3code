@@ -6,7 +6,10 @@ import { resolveShortcutCommand } from "../keybindings";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { primaryServerKeybindingsAtom } from "../state/server";
 
-/** Mod+D keeps the conversation and a compact prompt; Escape restores the shell. */
+/**
+ * Mod+D keeps the conversation and a compact prompt, fills the screen, and mutes notifications;
+ * Escape restores the shell.
+ */
 export function FocusModeControl() {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const [active, setActive] = useState(false);
@@ -19,6 +22,26 @@ export function FocusModeControl() {
     return () => {
       document.documentElement.removeAttribute("data-focus-mode");
       if (active) void window.desktopBridge?.setWindowButtonsVisible?.(true);
+    };
+  }, [active]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fills the screen while focus mode is on
+  useEffect(() => {
+    if (!active) return;
+    const root = document.documentElement;
+    // A window that is already fullscreen stays so; only a fullscreen this mode asked for ends with it.
+    const owned =
+      document.fullscreenElement === null && typeof root.requestFullscreen === "function";
+    if (owned) void root.requestFullscreen().catch(() => undefined);
+    const onFullscreenChange = () => {
+      // Leaving fullscreen some other way (Escape, the green button) also leaves focus mode.
+      if (owned && document.fullscreenElement === null) setActive(false);
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      if (owned && document.fullscreenElement === root)
+        void document.exitFullscreen().catch(() => undefined);
     };
   }, [active]);
 
