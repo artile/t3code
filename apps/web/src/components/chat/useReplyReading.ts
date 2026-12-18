@@ -11,6 +11,11 @@ import type { TimelineEntry } from "../../session-logic";
 export interface ReplyReadingRequest extends ScopedThreadRef {
   readonly runId: RunId;
   readonly key: string;
+  /**
+   * Fork: the reader's last visit. The reading opens the first reply written after it, so
+   * several unseen replies are read from the first; `runId` is then only the newest run.
+   */
+  readonly unseenSince?: string;
 }
 
 declare module "@tanstack/react-router" {
@@ -94,6 +99,20 @@ export function replyStartIndices(rows: ReadonlyArray<MessagesTimelineRow>): num
   return [...starts].toSorted((a, b) => a - b);
 }
 
+/** Fork: the run of the first assistant message written after `since`, in timeline order. */
+export function firstUnseenReplyRunId(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+  since: string,
+): RunId | null {
+  const sinceMs = Date.parse(since);
+  if (Number.isNaN(sinceMs)) return null;
+  for (const row of rows) {
+    if (row.kind !== "message" || row.message.role !== "assistant" || !row.message.runId) continue;
+    if (Date.parse(row.message.createdAt) > sinceMs) return row.message.runId;
+  }
+  return null;
+}
+
 /** Fork: the row the reply anchor pins to the top: the same row the reading scroll targets. */
 export function replyAnchorRowId(
   rows: ReadonlyArray<MessagesTimelineRow>,
@@ -151,9 +170,14 @@ export function useReplyReading({
   if (markerExpired && visit.identity === identity)
     setVisit({ ...visit, marker: null, anchor: null });
   const pending = request !== null && visit.handled !== request.key;
-  const target = request ? finalReplyRow(rows, request.runId) : undefined;
+  const readingRunId = request
+    ? request.unseenSince === undefined
+      ? request.runId
+      : firstUnseenReplyRunId(rows, request.unseenSince)
+    : null;
+  const target = readingRunId ? finalReplyRow(rows, readingRunId) : undefined;
   // Fork: open the reply at its start, not at its last message, so the reader reads top-down.
-  const targetId = request ? (replyStartRow(rows, request.runId)?.id ?? target?.id) : undefined;
+  const targetId = readingRunId ? (replyStartRow(rows, readingRunId)?.id ?? target?.id) : undefined;
   const targetMessageId = target?.kind === "message" ? target.message.id : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- persists the notification reading marker across a browser reload
@@ -257,7 +281,8 @@ export function useReplyReading({
 
   return {
     anchorMessageId: pending ? targetMessageId : visit.anchor,
-    positioning: pending && (!listReady || targetId !== undefined),
+    // Fork: with rows shown and no unseen reply among them, the remembered position opens it.
+    positioning: pending && targetId !== undefined,
     targetId: pending ? targetId : undefined,
     markerId: markerExpired ? null : (marker?.messageId ?? null),
   };

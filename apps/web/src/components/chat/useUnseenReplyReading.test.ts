@@ -1,6 +1,8 @@
-import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
+import { firstUnseenReplyRunId } from "./useReplyReading";
 import { unseenReplyReadingRequest } from "./useUnseenReplyReading";
 
 const environmentId = EnvironmentId.make("env-1");
@@ -17,7 +19,7 @@ const run = (status: "completed" | "interrupted" | "running", completedAt: strin
 });
 
 describe("unseenReplyReadingRequest", () => {
-  it("opens a reply that finished after the last visit at its start", () => {
+  it("opens from the first reply after the last visit", () => {
     expect(
       unseenReplyReadingRequest(
         environmentId,
@@ -28,10 +30,16 @@ describe("unseenReplyReadingRequest", () => {
         },
         undefined,
       ),
-    ).toEqual({ environmentId, threadId, runId, key: `unseen:${runId}` });
+    ).toEqual({
+      environmentId,
+      threadId,
+      runId,
+      key: `unseen:${runId}:2026-12-07T10:00:00.000Z`,
+      unseenSince: "2026-12-07T10:00:00.000Z",
+    });
   });
 
-  it("leaves a seen reply to the remembered position", () => {
+  it("leaves a thread with nothing new to the remembered position", () => {
     expect(
       unseenReplyReadingRequest(
         environmentId,
@@ -39,28 +47,35 @@ describe("unseenReplyReadingRequest", () => {
         {
           latestRun: run("completed", "2026-12-07T10:05:00.000Z"),
           lastVisitedAt: "2026-12-07T10:06:00.000Z",
+          updatedAt: "2026-12-07T10:05:00.000Z",
         },
         undefined,
       ),
     ).toBeNull();
   });
 
-  it("ignores a run that is still going or was interrupted", () => {
-    const thread = (latestRun: ReturnType<typeof run>) => ({
-      latestRun,
-      lastVisitedAt: "2026-12-07T10:00:00.000Z",
-    });
-    expect(
-      unseenReplyReadingRequest(environmentId, threadId, thread(run("running", null)), undefined),
-    ).toBeNull();
+  it("counts a run that is still writing or was interrupted after the visit", () => {
+    const visited = "2026-12-07T10:00:30.000Z";
     expect(
       unseenReplyReadingRequest(
         environmentId,
         threadId,
-        thread(run("interrupted", "2026-12-07T10:05:00.000Z")),
+        {
+          latestRun: run("running", null),
+          lastVisitedAt: visited,
+          updatedAt: "2026-12-07T10:02:00.000Z",
+        },
         undefined,
-      ),
-    ).toBeNull();
+      )?.unseenSince,
+    ).toBe(visited);
+    expect(
+      unseenReplyReadingRequest(
+        environmentId,
+        threadId,
+        { latestRun: run("interrupted", "2026-12-07T10:05:00.000Z"), lastVisitedAt: visited },
+        undefined,
+      )?.unseenSince,
+    ).toBe(visited);
   });
 
   it("uses the local watermark only when the server sends none", () => {
@@ -74,9 +89,47 @@ describe("unseenReplyReadingRequest", () => {
     ).toBeNull();
   });
 
-  it("returns nothing for a thread without runs", () => {
+  it("returns nothing for a thread without runs or never visited", () => {
     expect(
       unseenReplyReadingRequest(environmentId, threadId, { latestRun: null }, undefined),
     ).toBeNull();
+    expect(
+      unseenReplyReadingRequest(
+        environmentId,
+        threadId,
+        { latestRun: run("completed", "2026-12-07T10:05:00.000Z") },
+        undefined,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("firstUnseenReplyRunId", () => {
+  const message = (id: string, role: "user" | "assistant", run: string | null, createdAt: string) =>
+    ({
+      kind: "message",
+      id: `message:${id}`,
+      message: {
+        id: MessageId.make(id),
+        role,
+        runId: run === null ? null : RunId.make(run),
+        createdAt,
+      },
+    }) as unknown as MessagesTimelineRow;
+  const rows = [
+    message("u1", "user", null, "2026-12-07T10:00:00.000Z"),
+    message("a1", "assistant", "run-a", "2026-12-07T10:01:00.000Z"),
+    message("u2", "user", null, "2026-12-07T10:02:00.000Z"),
+    message("a2", "assistant", "run-b", "2026-12-07T10:03:00.000Z"),
+    message("u3", "user", null, "2026-12-07T10:04:00.000Z"),
+    message("a3", "assistant", "run-c", "2026-12-07T10:05:00.000Z"),
+  ];
+
+  it("picks the first unseen reply, not the latest", () => {
+    expect(firstUnseenReplyRunId(rows, "2026-12-07T10:02:30.000Z")).toBe("run-b");
+  });
+
+  it("finds nothing when every reply is older than the visit", () => {
+    expect(firstUnseenReplyRunId(rows, "2026-12-07T10:06:00.000Z")).toBeNull();
   });
 });

@@ -1,4 +1,3 @@
-import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useState } from "react";
@@ -9,11 +8,16 @@ import type { ReplyReadingRequest } from "./useReplyReading";
 
 type UnseenReplyThread = Pick<EnvironmentThreadShell, "latestRun"> & {
   readonly lastVisitedAt?: string | null | undefined;
+  readonly updatedAt?: string | null | undefined;
 };
 
+const timeMs = (value: string | null | undefined) =>
+  value == null ? Number.NaN : Date.parse(value);
+
 /**
- * Fork: the reading request for a finished reply the reader has not seen yet. The key is
- * per run, so the reply opens at its start once; later visits keep the remembered place.
+ * Fork: the reading request for a thread that moved since the reader last saw it, finished or
+ * still running. The timeline opens it at the first reply written after `unseenSince`; with
+ * none there, the thread opens where the reader left it.
  */
 export function unseenReplyReadingRequest(
   environmentId: EnvironmentId,
@@ -24,8 +28,22 @@ export function unseenReplyReadingRequest(
   const latestRun = thread.latestRun;
   if (!latestRun) return null;
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
-  if (!hasUnseenCompletion({ latestRun, lastVisitedAt })) return null;
-  return { environmentId, threadId, runId: latestRun.runId, key: `unseen:${latestRun.runId}` };
+  if (!lastVisitedAt) return null;
+  const visitedMs = timeMs(lastVisitedAt);
+  if (Number.isNaN(visitedMs)) return null;
+  const activityMs = Math.max(
+    ...[thread.updatedAt, latestRun.completedAt, latestRun.startedAt]
+      .map(timeMs)
+      .filter((ms) => !Number.isNaN(ms)),
+  );
+  if (!(activityMs > visitedMs)) return null;
+  return {
+    environmentId,
+    threadId,
+    runId: latestRun.runId,
+    key: `unseen:${latestRun.runId}:${lastVisitedAt}`,
+    unseenSince: lastVisitedAt,
+  };
 }
 
 /**
