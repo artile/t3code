@@ -230,6 +230,7 @@ import {
   type CommandPaletteSubmenuItem,
   type CommandPaletteView,
   filterCommandPaletteGroups,
+  numberThreadRows,
   buildNestedSearchItems,
   filterPinnedBrowseEntries,
   getCommandPaletteInputPlaceholder,
@@ -3077,7 +3078,8 @@ function OpenCommandPaletteDialog(props: {
           },
         ];
 
-  let displayedGroups: CommandPaletteView["groups"] = filteredGroups;
+  let displayedGroups: CommandPaletteView["groups"] =
+    currentView === null && !isActionsOnly ? numberThreadRows(filteredGroups) : filteredGroups;
   if (newProjectFlow !== null) {
     displayedGroups = [
       ...(newProjectMachineGroup ? [newProjectMachineGroup] : []),
@@ -3781,7 +3783,11 @@ function OpenCommandPaletteDialog(props: {
         <CommandPaletteVirtualizedResults
           rows={resultRows.rows}
           listRef={resultListRef}
-          highlightedItemValue={highlightedItemValue}
+          // Fork: until the user moves, the first row shows as highlighted; Enter runs it.
+          highlightedItemValue={
+            highlightedItemValue ??
+            (autoHighlightsFirstRow ? (resultRows.itemValues[0] ?? null) : null)
+          }
           pendingItemValue={pendingBrowseItemValue}
           isActionsOnly={isActionsOnly}
           keybindings={keybindings}

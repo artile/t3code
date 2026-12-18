@@ -210,9 +210,47 @@ describe("CommandPalette open intents", () => {
     // The project matches too, but only the two threads are listed.
     const options = Array.from(document.querySelectorAll('[role="option"]'));
     expect(options).toHaveLength(2);
+    // The first row shows as highlighted, so Enter's target is visible.
+    expect(options[0]!.hasAttribute("data-active")).toBe(true);
+    expect(options[1]!.hasAttribute("data-active")).toBe(false);
     const secondId = options[1]!.textContent!.includes("alpha-two") ? "alpha-two" : "alpha-one";
 
     await userEvent.keyboard("{ArrowDown}{Enter}");
+
+    await vi.waitFor(() =>
+      expect(screen.router?.state.location.pathname).toBe(`/local/${secondId}`),
+    );
+  });
+
+  it("opens the second thread row with Mod+2", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const environmentId = EnvironmentId.make("local");
+    setup({
+      projects: [makeProject("acme")],
+      threads: ["beta-one", "beta-two", "beta-three"].map((id, index) =>
+        makeThreadFixture({
+          id: ThreadId.make(id),
+          environmentId,
+          projectId: ProjectId.make("acme"),
+          title: `Beta thread ${id}`,
+          latestUserMessageAt: `2026-03-0${index + 2}T00:00:00.000Z`,
+        }),
+      ),
+    });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette();
+    await userEvent.type(page.getByRole("combobox"), "beta");
+    await expect.element(page.getByRole("option", { name: /Beta thread/ }).nth(2)).toBeVisible();
+    const options = Array.from(document.querySelectorAll('[role="option"]'));
+    expect(options.map((option) => option.textContent?.match(/Ctrl\d/)?.[0])).toEqual([
+      "Ctrl1",
+      "Ctrl2",
+      "Ctrl3",
+    ]);
+    const secondId = options[1]!.textContent!.match(/beta-(one|two|three)/)![0];
+
+    await userEvent.keyboard("{Control>}2{/Control}");
 
     await vi.waitFor(() =>
       expect(screen.router?.state.location.pathname).toBe(`/local/${secondId}`),
@@ -239,6 +277,7 @@ describe("CommandPalette open intents", () => {
 
     const option = page.getByRole("option", { name: /Scratchpad investigation/ });
     await expect.element(option).toBeVisible();
-    await expect.element(option.getByText("Remote")).toBeVisible();
+    // The machine shows as its icon, named for screen readers.
+    await expect.element(option.getByRole("img", { name: "Remote" })).toBeInTheDocument();
   });
 });

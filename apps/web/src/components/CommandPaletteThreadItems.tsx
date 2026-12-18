@@ -25,7 +25,7 @@ import {
   type ProviderInstanceEntry,
 } from "../providerInstances";
 import { readThreadShell, usePaletteThreadShells } from "../state/entities";
-import { useEnvironments } from "../state/environments";
+import { useEnvironmentMachines, useEnvironments } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { useThreadSearch } from "../state/queries";
@@ -38,17 +38,23 @@ import { formatRelativeTimeLabel } from "../timestampFormat";
 import type { SidebarThreadSummary } from "../types";
 import { buildThreadActionItems, ITEM_ICON_CLASS } from "./CommandPalette.logic";
 import { useEnvironmentLookups, useProjectLookups } from "./CommandPaletteLookups";
-import { ThreadCommandSubtitle } from "./ThreadCommandSubtitle";
-import {
-  ThreadRowLeadingStatus,
-  ThreadRowTrailingStatus,
-  ThreadSearchPullRequestNumber,
-} from "./ThreadStatusIndicators";
+import { ThreadSearchPullRequestNumber } from "./ThreadStatusIndicators";
+import { formatModelSlugName } from "@t3tools/shared/model";
+import { resolveThreadLastVisitedAt } from "./Sidebar.logic";
+import { cn } from "~/lib/utils";
+import { useUiStateStore } from "../uiStateStore";
+import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
+import { ProviderInstanceIcon } from "./chat/ProviderInstanceIcon";
+import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
+import { ProjectFavicon } from "./ProjectFavicon";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { SidebarModelLogo } from "./sidebar/SidebarModelLogo";
+import { resolveSidebarThreadStatus, TopStatusIcon } from "./sidebar/SidebarThreadRow";
 import { threadOpens } from "~/state/threadOpens";
 
 type PaletteProviderEntry = Pick<
   ProviderInstanceEntry,
-  "driverKind" | "displayName" | "acpRegistryAgentId" | "acpRegistryIconUrl"
+  "driverKind" | "displayName" | "acpRegistryAgentId" | "acpRegistryIconUrl" | "models"
 >;
 
 function sameProviderEntries(
@@ -63,7 +69,8 @@ function sameProviderEntries(
       other.driverKind !== entry.driverKind ||
       other.displayName !== entry.displayName ||
       other.acpRegistryAgentId !== entry.acpRegistryAgentId ||
-      other.acpRegistryIconUrl !== entry.acpRegistryIconUrl
+      other.acpRegistryIconUrl !== entry.acpRegistryIconUrl ||
+      other.models !== entry.models
     ) {
       return false;
     }
@@ -91,6 +98,7 @@ const providerEntryByEnvironmentAndInstanceIdAtom = Atom.make((get) => {
         displayName: entry.displayName,
         acpRegistryAgentId: entry.acpRegistryAgentId,
         acpRegistryIconUrl: entry.acpRegistryIconUrl,
+        models: entry.models,
       });
     }
   }
@@ -110,6 +118,35 @@ function PaletteThreadPullRequestNumber({ thread }: { thread: SidebarThreadSumma
       query={use(CommandPaletteThreadQueryContext)}
       settled={thread.settledOverride === "settled"}
     />
+  );
+}
+
+/** The sidebar's status icon, without its label: the row keeps its time. */
+function PaletteThreadStatusIcon({ thread }: { thread: SidebarThreadSummary }) {
+  const gt = useGT();
+  const localLastVisitedAt = useUiStateStore(
+    (state) =>
+      state.threadLastVisitedAtById[
+        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
+      ],
+  );
+  const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
+  const { topStatus } = resolveSidebarThreadStatus(thread, lastVisitedAt, null, gt);
+  if (!topStatus) return null;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={topStatus.label}
+          className={cn("inline-flex shrink-0 items-center", topStatus.className)}
+        />
+      }
+      side="top"
+      label={topStatus.label}
+    >
+      <TopStatusIcon icon={topStatus.icon} className="size-3.5" />
+    </SharedTooltipTrigger>
   );
 }
 
@@ -159,6 +196,7 @@ function useThreadActionItems(input: {
     providerEntryByEnvironmentAndInstanceIdAtom,
   );
   const { projectByKey, projectIconFallbacksByKey } = useProjectLookups();
+  const environmentMachineById = useEnvironmentMachines();
   return buildThreadActionItems(
     {
       threads,
@@ -170,45 +208,71 @@ function useThreadActionItems(input: {
         : {}),
       ...(activeThread ? { activeThread } : {}),
       projectByKey,
+      // Fork: one line like the sidebar row: project icon, model, machine, title, then status and time.
       icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
-      renderLeadingContent: (thread) => <ThreadRowLeadingStatus thread={thread} />,
-      renderTrailingContent: (thread) => (
-        <>
-          <PaletteThreadPullRequestNumber thread={thread} />
-          <ThreadRowTrailingStatus thread={thread} />
-        </>
-      ),
-      renderDescription: (thread, { projectTitle }) => {
+      renderIcon: (thread) => {
         const projectKey = `${thread.environmentId}:${thread.projectId}`;
+        const project = projectByKey.get(projectKey);
+        return project ? (
+          <ProjectFavicon
+            project={project}
+            fallbackProjects={projectIconFallbacksByKey.get(projectKey) ?? []}
+            className="size-4 shrink-0"
+          />
+        ) : (
+          <MessageSquareIcon className={ITEM_ICON_CLASS} />
+        );
+      },
+      renderLeadingContent: (thread) => {
         const modelInstanceId =
           thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
         const providerEntry =
           providerEntryByEnvironmentAndInstanceId.get(
             `${thread.environmentId}:${modelInstanceId}`,
           ) ?? null;
+        const selectedModel = providerEntry?.models.find(
+          (model) => model.slug === thread.modelSelection.model,
+        );
+        const modelLabel = selectedModel
+          ? getTriggerDisplayModelName(selectedModel, providerEntry?.driverKind)
+          : formatModelSlugName(thread.modelSelection.model);
+        const environmentLabel =
+          projectEnvironmentLocationById.get(thread.environmentId)?.label ??
+          gt({ context: "machine location" })`Remote`;
         return (
-          <ThreadCommandSubtitle
-            project={projectByKey.get(projectKey) ?? null}
-            projectIconFallbacks={projectIconFallbacksByKey.get(projectKey) ?? []}
-            projectTitle={projectTitle ?? null}
-            environmentLabel={
-              projectEnvironmentLocationById.get(thread.environmentId)?.label ??
-              gt({ context: "machine location" })`Remote`
-            }
-            branch={thread.branch}
-            worktreePath={thread.worktreePath}
-            isCurrent={
-              thread.id === activeThread?.id && thread.environmentId === activeThread.environmentId
-            }
-            driverKind={providerEntry?.driverKind ?? null}
-            providerDisplayName={
-              thread.runtime?.providerName ?? providerEntry?.displayName ?? modelInstanceId
-            }
-            acpRegistryAgentId={providerEntry?.acpRegistryAgentId}
-            acpRegistryIconUrl={providerEntry?.acpRegistryIconUrl}
-          />
+          <span className="inline-flex shrink-0 items-center gap-1.5">
+            <SidebarModelLogo
+              modelSlug={thread.modelSelection.model}
+              modelLabel={modelLabel}
+              fallback={
+                providerEntry ? (
+                  <ProviderInstanceIcon
+                    driverKind={providerEntry.driverKind}
+                    displayName={providerEntry.displayName}
+                    acpRegistryAgentId={providerEntry.acpRegistryAgentId}
+                    acpRegistryIconUrl={providerEntry.acpRegistryIconUrl}
+                    iconClassName="size-3.5 shrink-0 opacity-80"
+                  />
+                ) : null
+              }
+            />
+            <span role="img" aria-label={environmentLabel} className="inline-flex shrink-0">
+              <EnvironmentMachineIcon
+                aria-hidden
+                kind={environmentMachineById.get(thread.environmentId) ?? "server"}
+                className="size-3.5 shrink-0 text-icon-muted"
+              />
+            </span>
+          </span>
         );
       },
+      renderTrailingContent: (thread) => (
+        <>
+          <PaletteThreadPullRequestNumber thread={thread} />
+          <PaletteThreadStatusIcon thread={thread} />
+        </>
+      ),
+      renderDescription: () => null,
       runThread,
     },
     messages,
