@@ -402,6 +402,7 @@ export function SidebarCosmosShelf(props: {
       const group = groups.resolve(thread);
       return group === null ? null : (group.project ?? null);
     },
+    activityOf: (thread) => cosmosLastRunAt(thread),
   });
   const segments: { coop: boolean; rows: (typeof rows)[number]["thread"][] }[] = [];
   for (const { thread, coop } of rows) {

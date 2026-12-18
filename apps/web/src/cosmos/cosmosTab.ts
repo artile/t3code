@@ -163,42 +163,53 @@ export interface CosmosCoop {
 }
 
 /**
- * Fork: the CosmOS category as one plain list. Each Cooperator leads, in console order, and the
- * sessions of its Project follow it: live Runs first, then the newest. Threads of no Cooperator's
- * Project come last.
+ * Fork: the CosmOS category as one plain list. Each Cooperator leads its sessions; the groups
+ * go newest activity first, like every other section. Threads of no Cooperator's Project come
+ * last.
  */
 export function orderCosmosCoopList<T extends CosmosTabThread>(input: {
   readonly threads: readonly T[];
   readonly coops: readonly CosmosCoop[];
   readonly threadIdOf: (thread: T) => string;
   readonly projectOf: (thread: T) => string | null;
+  /** When the thread last moved, as its row shows it. */
+  readonly activityOf: (thread: T) => string;
 }): readonly { readonly thread: T; readonly coop: boolean }[] {
-  const byState = (left: T, right: T) =>
-    STATE_ORDER[cosmosTabState(left)] - STATE_ORDER[cosmosTabState(right)] ||
-    cosmosLastRunAt(right).localeCompare(cosmosLastRunAt(left));
+  const newest = (left: T, right: T) =>
+    input.activityOf(right).localeCompare(input.activityOf(left));
   const coopIds = new Set(input.coops.map((coop) => coop.threadId));
   const listed = new Set<T>();
-  const rows: { thread: T; coop: boolean }[] = [];
+  const groups: { rows: { thread: T; coop: boolean }[]; latest: string }[] = [];
   for (const coop of input.coops) {
     const own = input.threads.find((thread) => input.threadIdOf(thread) === coop.threadId);
-    if (own !== undefined) {
-      rows.push({ thread: own, coop: true });
-      listed.add(own);
-    }
     const sessions = input.threads
       .filter(
         (thread) =>
+          thread !== own &&
           !listed.has(thread) &&
           !coopIds.has(input.threadIdOf(thread)) &&
           input.projectOf(thread) === coop.project,
       )
-      .toSorted(byState);
-    for (const thread of sessions) {
-      rows.push({ thread, coop: false });
-      listed.add(thread);
-    }
+      .toSorted(newest);
+    const rows = [
+      ...(own === undefined ? [] : [{ thread: own, coop: true }]),
+      ...sessions.map((thread) => ({ thread, coop: false })),
+    ];
+    if (rows.length === 0) continue;
+    for (const row of rows) listed.add(row.thread);
+    const latest = rows
+      .map((row) => input.activityOf(row.thread))
+      .reduce((max, at) => (at > max ? at : max), "");
+    groups.push({ rows, latest });
   }
-  const rest = input.threads.filter((thread) => !listed.has(thread)).toSorted(byState);
-  for (const thread of rest) rows.push({ thread, coop: coopIds.has(input.threadIdOf(thread)) });
-  return rows;
+  const rest = input.threads
+    .filter((thread) => !listed.has(thread))
+    .toSorted(newest)
+    .map((thread) => ({ thread, coop: coopIds.has(input.threadIdOf(thread)) }));
+  return [
+    ...groups
+      .toSorted((left, right) => right.latest.localeCompare(left.latest))
+      .flatMap((group) => group.rows),
+    ...rest,
+  ];
 }
