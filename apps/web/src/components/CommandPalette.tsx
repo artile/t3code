@@ -1163,7 +1163,8 @@ function OpenCommandPaletteDialog(props: {
   // Root search suggestions copy these numbers; the picker renumbers its shown rows below.
   const projectJumpItems = new Map(
     enumerateCommandPaletteItems(
-      openingOrderThreadItems.filter((item) => item.value !== NEW_THREAD_NO_PROJECT_VALUE),
+      // Fork: No project is row 1, so it takes Mod+1 and the numbers match the rows.
+      openingOrderThreadItems,
     ).map((item) => [item.value, item] as const),
   );
   const projectThreadItems = openingOrderThreadItems.map(
@@ -2289,9 +2290,7 @@ function OpenCommandPaletteDialog(props: {
       enumerateCommandPaletteItems(
         group.items.filter(
           (item): item is CommandPaletteActionItem =>
-            item.kind === "action" &&
-            item.value !== NEW_THREAD_NO_PROJECT_VALUE &&
-            item.value !== addProjectAction.value,
+            item.kind === "action" && item.value !== addProjectAction.value,
         ),
       ).map((item) => [item.value, item] as const),
     );
