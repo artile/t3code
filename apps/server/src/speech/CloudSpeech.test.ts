@@ -431,3 +431,46 @@ it.effect(
     }).pipe(Effect.provide(cloudLayer), Effect.provideService(FetchHttpClient.Fetch, upstream));
   },
 );
+
+it.effect("honors T3_SPEECH_OPENAI_URL and T3_SPEECH_OPENAI_MODEL overrides", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("T3_SPEECH_OPENAI_URL", "https://aplink.warmdevs.com/v1/audio/transcriptions");
+    vi.stubEnv("T3_SPEECH_OPENAI_MODEL", "fluid-speech-pro");
+    const upstream = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        text: "Привіт, Аплінк!",
+        segments: [],
+        model: "fluid-speech-pro",
+        backend: "macmax",
+        attempts: [{ backend: "macmax", ok: true, status: 200, durationMs: 420 }],
+      }),
+    );
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(SecretResolverLayer.layer),
+          Layer.provide(NodeCrypto.layerSecureRandom),
+          Layer.provide(NodeServices.layer),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+        ),
+      ),
+    );
+    yield* service.setKey("openai", Redacted.make("aplink-bearer"));
+    const result = yield* service
+      .transcribe("openai", new Uint8Array(new Float32Array([0, 0.5]).buffer), {
+        ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        speechLanguage: "uk",
+      })
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+    expect(result).toBe("Привіт, Аплінк!");
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(String(url)).toBe("https://aplink.warmdevs.com/v1/audio/transcriptions");
+    expect(sentKey(init)).toBe("aplink-bearer");
+    expect(new Headers(init?.headers).get("x-stt-lane")).toBe("realtime");
+    const form = init?.body as FormData;
+    expect(form.get("model")).toBe("fluid-speech-pro");
+    expect(form.get("language")).toBe("uk");
+    expect(form.get("languages[]")).toBeNull();
+  }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs()))),
+);

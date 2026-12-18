@@ -141,6 +141,16 @@ const endpoints = {
   openrouter: { url: "https://openrouter.ai/api/v1/audio/transcriptions" },
   elevenlabs: { url: "https://api.elevenlabs.io/v1/speech-to-text", model: "scribe_v3" },
 };
+
+function openAiEndpoint() {
+  const customUrl = process.env.T3_SPEECH_OPENAI_URL?.trim() || undefined;
+  const customModel = process.env.T3_SPEECH_OPENAI_MODEL?.trim() || undefined;
+  return {
+    url: customUrl ?? endpoints.openai.url,
+    model: customModel ?? endpoints.openai.model,
+    custom: customUrl !== undefined,
+  };
+}
 const ELEVENLABS_API = "https://api.elevenlabs.io";
 const ELEVENLABS_DEFAULT_MODEL = "eleven_multilingual_v2";
 // George, a premade voice every account has, as in ElevenLabs' own examples.
@@ -243,10 +253,17 @@ function audioBody(
   audio: ArrayBuffer,
   language: string,
   options: SpeechTranscriptionOptions,
+  openAi?: ReturnType<typeof openAiEndpoint>,
 ) {
   const form = new FormData();
-  form.set("model", endpoints[provider].model);
-  if (language !== "auto") form.set(provider === "openai" ? "languages[]" : "language", language);
+  const isCustomOpenAi = provider === "openai" && Boolean(openAi?.custom);
+  form.set(
+    "model",
+    provider === "openai" ? (openAi?.model ?? endpoints.openai.model) : endpoints[provider].model,
+  );
+  if (language !== "auto") {
+    form.set(provider === "openai" && !isCustomOpenAi ? "languages[]" : "language", language);
+  }
   for (const term of speechRecognitionWords(
     options.speechHints,
     options.speechCustomWords.map(({ term }) => term),
@@ -826,13 +843,15 @@ export const layer = Layer.effect(
           (reason, cause) => new CloudSpeechError({ provider, reason, cause }),
         );
         const audio = encodeSpeechWav(wavInput).buffer;
-        const request = HttpClientRequest.post(endpoints[provider].url).pipe(
+        const openAi = provider === "openai" ? openAiEndpoint() : undefined;
+        const request = HttpClientRequest.post(openAi ? openAi.url : endpoints[provider].url).pipe(
           authorize(provider, key),
+          openAi?.custom ? HttpClientRequest.setHeader("X-STT-Lane", "realtime") : (req) => req,
           provider === "openrouter"
             ? openRouterBody(model!, audio, language)
             : provider === "elevenlabs"
               ? elevenLabsAudioBody(audio, language, options)
-              : audioBody(provider, audio, language, options),
+              : audioBody(provider, audio, language, options, openAi),
         );
         const unavailable = (cause: unknown) =>
           new CloudSpeechError({ provider, reason: "unavailable", cause });
