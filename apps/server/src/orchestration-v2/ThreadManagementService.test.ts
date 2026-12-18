@@ -14,6 +14,7 @@ import {
   ProviderTurnId,
   ThreadId,
   TurnItemId,
+  NodeId,
 } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -739,5 +740,122 @@ it.effect("settleThread by own agent marks the completed run quiet and unsettle 
     const unsettledShell = yield* orchestrator.getThreadShell(threadId);
     expect(unsettledShell?.settledOverride).toBe("active");
     expect(unsettledShell?.latestRunQuiet).toBe(false);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("settleThread by own agent waits for a delegated task before settling", () => {
+  const projectId = ProjectId.make("project:self-settle-waits");
+  const threadId = ThreadId.make("thread:self-settle-waits");
+  const layer = makeLayer();
+
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const now = yield* DateTime.now;
+
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("self-settle-waits:create"),
+      threadId,
+      projectId,
+      title: "Coordinator",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "agent",
+      creationSource: "mcp",
+      initialMessage: {
+        messageId: MessageId.make("self-settle-waits:msg1"),
+        text: "Delegate and report.",
+        attachments: [],
+      },
+    });
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    expect(
+      yield* threads.settleThread({
+        threadId,
+        commandId: CommandId.make("self-settle-waits:settle"),
+        byOwnAgent: true,
+      }),
+    ).toEqual({ settlesWhenTurnEnds: true });
+
+    // A delegated task runs in its own thread; the settle command alone would let it run on.
+    const delegated = (status: "running" | "completed", at: DateTime.Utc) =>
+      ({
+        id: TurnItemId.make("self-settle-waits:delegated"),
+        threadId,
+        runId: run.id,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status,
+        startedAt: now,
+        completedAt: status === "completed" ? at : null,
+        updatedAt: at,
+        type: "subagent" as const,
+        subagentId: NodeId.make("self-settle-waits:child"),
+        origin: "app_owned" as const,
+        driver,
+        providerInstanceId: codexInstanceId,
+        childThreadId: ThreadId.make("thread:self-settle-waits:child"),
+        title: "Child task",
+        prompt: "Do the child part.",
+        result: null,
+      }) satisfies OrchestrationV2TurnItem;
+    const completedAt = DateTime.add(now, { seconds: 1 });
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("self-settle-waits:delegated-running"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: now,
+          payload: delegated("running", now),
+        },
+        {
+          id: EventId.make("self-settle-waits:run-complete"),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: completedAt,
+          payload: { ...run, status: "completed", completedAt },
+        },
+      ],
+    });
+    // Give the settle fiber turns to react to the completed run.
+    for (let step = 0; step < 200; step += 1) {
+      yield* TestClock.adjust("100 millis");
+      yield* Effect.yieldNow;
+    }
+    const waiting = yield* orchestrator.getThreadShell(threadId);
+    expect(waiting?.pendingBackgroundTasks?.map((task) => task.kind)).toEqual(["subagent"]);
+    expect(waiting?.settledOverride).not.toBe("settled");
+
+    const settled = yield* orchestrator
+      .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "thread.settled" })
+      .pipe(Stream.runHead, Effect.forkChild);
+    // The delegated task ends with no run update; nothing is left to wait on, so the settle lands.
+    const doneAt = DateTime.add(now, { seconds: 2 });
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("self-settle-waits:delegated-done"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: doneAt,
+          payload: delegated("completed", doneAt),
+        },
+      ],
+    });
+    yield* Fiber.join(settled);
+    const shell = yield* orchestrator.getThreadShell(threadId);
+    expect(shell?.settledOverride).toBe("settled");
+    expect(shell?.latestRunQuiet).toBe(true);
   }).pipe(Effect.provide(layer));
 });

@@ -49,7 +49,11 @@ import {
   type TurnItemId,
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
-import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  derivePendingBackgroundWork,
+  isPullRequestWatchTask,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -1655,6 +1659,18 @@ const make = Effect.gen(function* () {
       }
       const latest = latestRun(records);
       if (latest === undefined) return true;
+      // Fork: the settle command lets delegated tasks run on, since they live in their own
+      // threads, but the agent still waits on them. Work it waits on keeps the thread in Working;
+      // the settle lands once none is left. A pull request watch waits on people, not the agent.
+      const shell = yield* orchestrator.getThreadShell(input.threadId);
+      if (
+        shell !== null &&
+        (backgroundWorkHoldsCompletion(
+          (shell.pendingBackgroundTasks ?? []).filter((task) => !isPullRequestWatchTask(task)),
+        ) ||
+          (shell.runningSubagentCount ?? 0) > 0)
+      )
+        return false;
       return yield* dispatch({
         type: "thread.settle",
         commandId: CommandId.make(`server:settle-after-run:${input.runId}:${sequence}`),
@@ -1670,15 +1686,33 @@ const make = Effect.gen(function* () {
         }),
       );
     });
+    // Background work can end without a run update, so its own events re-check too.
+    const recheckOn = (
+      eventType:
+        | "run.updated"
+        | "provider-thread.updated"
+        | "subagent.updated"
+        | "turn-item.updated",
+    ) =>
+      orchestrator.streamStoredEventsFrom({ threadId: input.threadId, afterSequence, eventType });
     yield* Stream.fromEffect(trySettle).pipe(
       Stream.concat(
-        orchestrator
-          .streamStoredEventsFrom({
-            threadId: input.threadId,
-            afterSequence,
-            eventType: "run.updated",
-          })
-          .pipe(Stream.mapEffect(() => trySettle)),
+        Stream.mergeAll(
+          [
+            recheckOn("run.updated"),
+            recheckOn("provider-thread.updated"),
+            recheckOn("subagent.updated"),
+            // A delegated task's row tracks its child thread.
+            recheckOn("turn-item.updated").pipe(
+              Stream.filter(
+                (stored) =>
+                  stored.event.type === "turn-item.updated" &&
+                  stored.event.payload.type === "subagent",
+              ),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        ).pipe(Stream.mapEffect(() => trySettle)),
       ),
       Stream.filter((done) => done),
       Stream.runHead,
