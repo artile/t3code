@@ -580,6 +580,7 @@ const DEFAULT_KEYBINDINGS_BY_COMMAND: ReadonlyMap<
 /** Append fork defaults after older rules, but keep commands the user has rebound. */
 const FORK_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+d", command: "view.focusMode", when: "!terminalFocus" },
+  { key: "mod+0", command: "view.toggleCosmos", when: "!terminalFocus && !previewFocus" },
   { key: "ctrl+tab", command: "thread.switchRecent" },
   { key: "mod+arrowup", command: "thread.previousReply", when: "!terminalFocus && !previewFocus" },
   { key: "mod+arrowdown", command: "thread.nextReply", when: "!terminalFocus && !previewFocus" },
