@@ -61,7 +61,11 @@ export const environmentCosmosConsolesAtom = Atom.make(
   },
 ).pipe(Atom.withLabel("web-cosmos-environment-consoles"));
 
-/** `environmentId:projectId` of every project bound to a CosmOS Organization/Project. */
+/**
+ * Fork: `environmentId:projectId` of every T3 project bound to a CosmOS Project that has a
+ * Cooperator (`t3_thread`). The CosmOS category holds the Cooperators and the sessions they run in
+ * their Projects; an Organization's own folder (such as the CosmOS repo) stays in the plain list.
+ */
 export function resolveCosmosProjectKeys(
   projects: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -73,9 +77,14 @@ export function resolveCosmosProjectKeys(
   const keys = new Set<string>();
   for (const project of projects) {
     const console = consoles.get(project.environmentId)?.config;
-    if (findCosmosBinding(console, project) !== null) {
-      keys.add(`${project.environmentId}:${project.id}`);
-    }
+    const binding = findCosmosBinding(console, project);
+    const coop =
+      binding?.project === undefined
+        ? undefined
+        : console?.projects?.find(
+            (entry) => entry.slug === binding.project && entry.t3Thread !== undefined,
+          );
+    if (coop !== undefined) keys.add(`${project.environmentId}:${project.id}`);
   }
   return keys;
 }

@@ -37,6 +37,8 @@ t3_project = "/runs/citata"
 organization = "citata"
 t3 = true
 t3_project = "/runs/citata/fridman"
+t3_thread = "mcp:coop-fp"
+t3_title = "coop FP"
 
 [project.todoer]
 organization = "cosmos"
@@ -70,7 +72,12 @@ describe("parseCosmosConsole", () => {
       boxes: [{ id: "macmax" }, { id: "remo-dev", t3Environment: "env-remo" }],
       organizations: [{ id: "vhr" }, { id: "cosmos" }, { id: "citata" }],
       projects: [
-        { slug: "fridman", organization: "citata" },
+        {
+          slug: "fridman",
+          organization: "citata",
+          t3Thread: "mcp:coop-fp",
+          t3Title: "coop FP",
+        },
         { slug: "todoer", organization: "cosmos" },
       ],
     });

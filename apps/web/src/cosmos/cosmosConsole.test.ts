@@ -34,8 +34,24 @@ describe("resolveEnvironmentCosmosConsoles", () => {
     hqUrl: "https://hq.example.com",
     decisionsUrl: "https://hq.example.com/?tab=decisions",
     bindings: [
-      { organization: "cosmos", box: "macmax", t3Project: "/Users/admin/cosmos-runs/cosmos" },
-      { organization: "vhr", box: "remo-dev", t3Project: "/home/tao/cosmos-runs/vhr" },
+      {
+        organization: "cosmos",
+        project: "cosmos",
+        box: "macmax",
+        t3Project: "/Users/admin/cosmos-runs/cosmos",
+      },
+      {
+        organization: "myremotely",
+        project: "vhr",
+        box: "remo-dev",
+        t3Project: "/home/tao/cosmos-runs/vhr",
+      },
+      // An Organization's own folder holds the operator's own work, not a Cooperator's.
+      { organization: "myremotely", box: "remo-dev", t3Project: "/home/tao/orgs/myremotely" },
+    ],
+    projects: [
+      { slug: "cosmos", organization: "cosmos", t3Thread: "coop-cosmos", t3Title: "coop COSM" },
+      { slug: "vhr", organization: "myremotely", t3Thread: "coop-vhr", t3Title: "coop VHR" },
     ],
     boxes: [{ id: "macmax" }, { id: "remo-dev", t3Environment: remo }],
     operator: { t3User: "tao", actorId: "founder-tao" },
@@ -50,17 +66,19 @@ describe("resolveEnvironmentCosmosConsoles", () => {
     const consoles = resolveEnvironmentCosmosConsoles(configs, primary);
     expect(consoles.get(primary)).toEqual({ config: console, borrowed: false });
     expect(consoles.get(remo)?.borrowed).toBe(true);
-    expect(consoles.get(remo)?.config.bindings.map((binding) => binding.organization)).toEqual([
+    expect(consoles.get(remo)?.config.bindings.map((binding) => binding.project)).toEqual([
       "vhr",
+      undefined,
     ]);
     expect(consoles.get(remo)?.config.operator).toBeUndefined();
     expect(consoles.has(vps)).toBe(false);
   });
 
-  it("puts the projects of a borrowed host in the CosmOS keys, by its own Box paths", () => {
+  it("puts the Cooperator projects of a borrowed host in the CosmOS keys, by its own Box paths", () => {
     const keys = resolveCosmosProjectKeys(
       [
         { environmentId: remo, id: "r1", workspaceRoot: "/home/tao/cosmos-runs/vhr" },
+        { environmentId: remo, id: "r3", workspaceRoot: "/home/tao/orgs/myremotely" },
         { environmentId: remo, id: "r2", workspaceRoot: "/Users/admin/cosmos-runs/cosmos" },
         { environmentId: vps, id: "v1", workspaceRoot: "/home/tao/cosmos-runs/vhr" },
         { environmentId: primary, id: "m1", workspaceRoot: "/Users/admin/cosmos-runs/cosmos" },

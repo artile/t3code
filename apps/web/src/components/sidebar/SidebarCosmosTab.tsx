@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import * as Schema from "effect/Schema";
 
-import { cosmosConsoleAtom } from "~/cosmos/cosmosConsole";
+import { cosmosConsoleAtom, environmentCosmosConsolesAtom } from "~/cosmos/cosmosConsole";
 import { type CosmosTree, sessionsStore } from "~/cosmos/cosmosSessions";
 import { useCosmosTree } from "~/cosmos/useCosmosTree";
 import { type CosmosGroupResolver, cosmosGroupResolverAtom } from "~/cosmos/cosmosView";
@@ -30,6 +30,7 @@ import {
   type CosmosTabState,
   cosmosViewAsAtom,
   groupCosmosTab,
+  orderCosmosCoopList,
 } from "~/cosmos/cosmosTab";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
@@ -41,7 +42,6 @@ import { cn } from "~/lib/utils";
 import { formatRelativeTime } from "~/timestampFormat";
 import { useUiStateStore } from "~/uiStateStore";
 import { Button } from "../ui/button";
-import { SidebarCosmosViewMenu } from "./SidebarCosmosViewMenu";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
@@ -364,8 +364,9 @@ const withFacts = (
 };
 
 /**
- * Fork: the CosmOS shelf's content (COSM-670). Only CosmOS T3 threads, folded by Organization ›
- * Project › Role. Runs work silently: no sound, no OS notification; a finished Run leaves a dot.
+ * Fork: the CosmOS shelf's content: one plain list, no filters. Each Cooperator of the console
+ * leads, and the sessions it runs in its Project follow it. Runs work silently: no sound, no OS
+ * notification; a finished Run leaves a dot.
  */
 export function SidebarCosmosShelf(props: {
   readonly threads: readonly EnvironmentThreadShell[];
@@ -373,20 +374,88 @@ export function SidebarCosmosShelf(props: {
   readonly onSelect: (thread: EnvironmentThreadShell) => void;
 }) {
   const console = useAtomValue(cosmosConsoleAtom);
+  const consoles = useAtomValue(environmentCosmosConsolesAtom);
   const tree = useCosmosTree();
   const groups = useAtomValue(cosmosGroupResolverAtom);
   const bindDevice = useBindDevice(tree.unbound);
-  return (
-    <CosmosShelfTree
-      threads={props.threads.map((thread) => withFacts(thread, tree, groups))}
-      organizations={console?.config.organizations ?? []}
-      projects={tree.projects}
-      roles={tree.roles}
-      routeThreadKey={props.routeThreadKey}
-      onSelect={props.onSelect}
-      toolbar={<SidebarCosmosViewMenu />}
-      {...(bindDevice === null ? {} : { onBindDevice: bindDevice })}
+  const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
+  const isUnread = useCosmosUnread();
+  const coops = [
+    ...new Map(
+      [console?.config, ...[...consoles.values()].map((entry) => entry.config)]
+        .flatMap((config) => config?.projects ?? [])
+        .flatMap((project) =>
+          project.t3Thread === undefined
+            ? []
+            : [[project.t3Thread, { project: project.slug, threadId: project.t3Thread }] as const],
+        ),
+    ).values(),
+  ];
+  const rows = orderCosmosCoopList({
+    threads: props.threads.map((thread) => ({
+      ...withFacts(thread, tree, groups),
+      key: threadKeyOf(thread),
+    })),
+    coops,
+    threadIdOf: (thread) => thread.id,
+    projectOf: (thread) => {
+      const group = groups.resolve(thread);
+      return group === null ? null : (group.project ?? null);
+    },
+  });
+  const segments: { coop: boolean; rows: (typeof rows)[number]["thread"][] }[] = [];
+  for (const { thread, coop } of rows) {
+    const last = segments.at(-1);
+    if (!coop && last !== undefined && !last.coop) last.rows.push(thread);
+    else segments.push({ coop, rows: [thread] });
+  }
+  const renderRow = (thread: (typeof rows)[number]["thread"]) => (
+    <CosmosTabRow
+      key={thread.key}
+      thread={thread}
+      isActive={thread.key === props.routeThreadKey}
+      isUnread={isUnread(thread)}
+      nowMs={nowMs}
+      onSelect={() => props.onSelect(thread)}
     />
+  );
+  return (
+    <div
+      className="flex flex-col pb-1 text-xs text-sidebar-muted-foreground"
+      data-testid="cosmos-shelf"
+    >
+      {bindDevice === null ? null : <BindDeviceNotice onBindDevice={bindDevice} />}
+      <ul className="flex flex-col gap-px">
+        {segments.map((segment) =>
+          segment.coop ? (
+            renderRow(segment.rows[0]!)
+          ) : (
+            // A Cooperator's sessions sit under it.
+            <li key={`sessions:${segment.rows[0]!.key}`}>
+              <ul className="flex flex-col gap-px ps-3">{segment.rows.map(renderRow)}</ul>
+            </li>
+          ),
+        )}
+      </ul>
+    </div>
+  );
+}
+
+function BindDeviceNotice(props: { readonly onBindDevice: () => void }) {
+  const gt = useGT();
+  return (
+    <div
+      data-testid="cosmos-bind-device"
+      className="mx-2 mb-1 flex flex-col gap-1.5 rounded-md border border-sidebar-border px-2 py-1.5"
+    >
+      <span>
+        {gt`HQ does not know this device yet. Bind it to see Chat Posts, waiting reasons and Access.`}
+      </span>
+      <Button size="xs" variant="outline" className="self-start" onClick={props.onBindDevice}>
+        <KeyRoundIcon className="size-3" />
+        {gt`Bind device`}
+      </Button>
+    </div>
   );
 }
 
