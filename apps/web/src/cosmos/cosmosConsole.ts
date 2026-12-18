@@ -84,7 +84,14 @@ export function resolveCosmosProjectKeys(
         : console?.projects?.find(
             (entry) => entry.slug === binding.project && entry.t3Thread !== undefined,
           );
-    if (coop !== undefined) keys.add(`${project.environmentId}:${project.id}`);
+    // A Project in its Organization's own folder (`/root/cosmos`) shares it with the operator's
+    // threads, so only its Cooperator belongs to the category.
+    const sharesOrganizationFolder = console?.bindings.some(
+      (entry) => entry.project === undefined && entry.t3Project === binding?.t3Project,
+    );
+    if (coop !== undefined && sharesOrganizationFolder !== true) {
+      keys.add(`${project.environmentId}:${project.id}`);
+    }
   }
   return keys;
 }

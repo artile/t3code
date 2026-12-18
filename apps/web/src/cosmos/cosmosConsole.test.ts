@@ -88,6 +88,21 @@ describe("resolveEnvironmentCosmosConsoles", () => {
     expect([...keys].toSorted()).toEqual(["env-remo:r1", "macmax:m1"]);
   });
 
+  it("leaves out a Project that shares its Organization's own folder", () => {
+    const shared: CosmosConsoleConfig = {
+      ...console,
+      bindings: [
+        { organization: "cosmos", project: "cosmos", box: "macmax", t3Project: "/root/cosmos" },
+        { organization: "cosmos", box: "macmax", t3Project: "/root/cosmos" },
+      ],
+    };
+    const keys = resolveCosmosProjectKeys(
+      [{ environmentId: primary, id: "m1", workspaceRoot: "/root/cosmos" }],
+      new Map([[primary, { config: shared }]]),
+    );
+    expect(keys.size).toBe(0);
+  });
+
   it("lends nothing when no host has a console", () => {
     expect(resolveEnvironmentCosmosConsoles(new Map([[remo, {}]]), null).size).toBe(0);
   });
