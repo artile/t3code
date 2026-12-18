@@ -3,6 +3,7 @@ import type {
   AuthClientSession,
   AuthConnectDevice,
   AuthConnectDeviceRequest,
+  AuthMcpClientAccess,
   AuthPairingLink,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -144,6 +145,54 @@ export function formatIssuedSession(
       `Token: ${session.token}`,
       `Subject: ${session.subject}`,
       `Client: ${formatClientMetadata(session.client)}`,
+      `Expires at: ${toIsoString(session.expiresAt)}`,
+    ].join(newline) + newline
+  );
+}
+
+export function formatIssuedMcpSession(
+  session: {
+    readonly sessionId: string;
+    readonly token: string;
+    readonly access: AuthMcpClientAccess;
+    readonly peerLink: boolean;
+    readonly label: string;
+    readonly scopes: ReadonlyArray<string>;
+    readonly expiresAt: DateTime.DateTime;
+  },
+  options?: {
+    readonly json?: boolean;
+    readonly tokenOnly?: boolean;
+  },
+): string {
+  if (options?.tokenOnly) {
+    return `${session.token}${newline}`;
+  }
+
+  if (options?.json) {
+    return `${JSON.stringify(
+      {
+        sessionId: session.sessionId,
+        token: session.token,
+        access: session.access,
+        peerLink: session.peerLink,
+        label: session.label,
+        scopes: session.scopes,
+        expiresAt: toIsoString(session.expiresAt),
+      },
+      null,
+      2,
+    )}${newline}`;
+  }
+
+  return (
+    [
+      `Issued MCP client token ${session.sessionId}.`,
+      `Access: ${session.access}`,
+      `Peer link: ${session.peerLink ? "yes" : "no"}`,
+      `Scopes: ${session.scopes.join(" ")}`,
+      `Token: ${session.token}`,
+      `Label: ${session.label}`,
       `Expires at: ${toIsoString(session.expiresAt)}`,
     ].join(newline) + newline
   );

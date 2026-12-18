@@ -1,8 +1,10 @@
 import {
   AuthAccessWriteScope,
+  AuthMcpClientAccess,
   AuthRevokePairingLinkInput,
   AuthSessionId,
   AuthStandardClientScopes,
+  mcpClientScopes,
 } from "@t3tools/contracts";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
@@ -16,6 +18,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 
 import {
   formatConnectDeviceList,
+  formatIssuedMcpSession,
   formatIssuedPairingCredential,
   formatIssuedSession,
   formatPairingCredentialList,
@@ -98,6 +101,18 @@ const baseUrlFlag = Flag.String("base-url").pipe(
 const tokenOnlyFlag = Flag.Boolean("token-only").pipe(
   Flag.withDescription("Print only the issued bearer token."),
   Flag.withDefault(false),
+);
+
+const mcpAccessFlag = Flag.Literals("access", AuthMcpClientAccess.literals).pipe(
+  Flag.withDescription(
+    "MCP client access ceiling (`read-only`, `approval-required`, `auto-accept-edits`, `auto`, or `full-access`).",
+  ),
+  Flag.withDefault("full-access" as const),
+);
+
+const peerLinkFlag = Flag.Boolean("peer-link").pipe(
+  Flag.withDescription("Enable sliding 30-day peer-link session renewal on use."),
+  Flag.withDefault(true),
 );
 
 const pairingCreateCommand = Command.make("create", {
@@ -380,7 +395,108 @@ const sessionCommand = Command.make("session").pipe(
   Command.withSubcommands([sessionIssueCommand, sessionListCommand, sessionRevokeCommand]),
 );
 
+const mcpIssueCommand = Command.make("issue", {
+  ...authLocationFlags,
+  access: mcpAccessFlag,
+  peerLink: peerLinkFlag,
+  label: labelFlag,
+  tokenOnly: tokenOnlyFlag,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("Issue a bearer access token for a headless MCP client (`/mcp`)."),
+  Command.withHandler((flags) =>
+    runWithEnvironmentAuth(
+      flags,
+      (environmentAuth) =>
+        Effect.gen(function* () {
+          const label = Option.getOrElse(flags.label, () => "mcp-client");
+          const issued = yield* environmentAuth.issueMcpClientSession({
+            label,
+            access: flags.access,
+            peerLink: flags.peerLink,
+            client: { deviceType: "bot" },
+          });
+          yield* Console.log(
+            formatIssuedMcpSession(
+              {
+                ...issued,
+                access: flags.access,
+                peerLink: flags.peerLink,
+                label,
+                scopes: mcpClientScopes(flags.access),
+              },
+              {
+                json: flags.json,
+                tokenOnly: flags.tokenOnly,
+              },
+            ),
+          );
+        }),
+      {
+        quietLogs: flags.json || flags.tokenOnly,
+      },
+    ),
+  ),
+);
+
+const mcpListCommand = Command.make("list", {
+  ...authLocationFlags,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("List active MCP client sessions without revealing bearer tokens."),
+  Command.withHandler((flags) =>
+    runWithEnvironmentAuth(
+      flags,
+      (environmentAuth) =>
+        Effect.gen(function* () {
+          const sessions = yield* environmentAuth.listSessions();
+          const mcpSessions = sessions.filter(
+            (session) =>
+              session.subject === "mcp-client" && session.method === "bearer-access-token",
+          );
+          yield* Console.log(formatSessionList(mcpSessions, { json: flags.json }));
+        }),
+      {
+        quietLogs: flags.json,
+      },
+    ),
+  ),
+);
+
+const mcpRevokeCommand = Command.make("revoke", {
+  ...authLocationFlags,
+  sessionId: Argument.String("session-id").pipe(
+    Argument.withDescription("MCP client session id to revoke."),
+    Argument.withSchema(AuthSessionId),
+  ),
+}).pipe(
+  Command.withDescription("Revoke an active MCP client session."),
+  Command.withHandler((flags) =>
+    runWithEnvironmentAuth(flags, (environmentAuth) =>
+      Effect.gen(function* () {
+        const revoked = yield* changeAccess({
+          viaServer: (client) =>
+            client.auth
+              .revokeClient({ headers: {}, payload: { sessionId: flags.sessionId } })
+              .pipe(Effect.map((result) => result.revoked)),
+          locally: environmentAuth.revokeClient(flags.sessionId),
+        });
+        yield* Console.log(
+          revoked
+            ? `Revoked MCP client session ${flags.sessionId}.\n`
+            : `No active MCP client session found for ${flags.sessionId}.\n`,
+        );
+      }),
+    ),
+  ),
+);
+
+const mcpCommand = Command.make("mcp").pipe(
+  Command.withDescription("Manage headless MCP client bearer sessions."),
+  Command.withSubcommands([mcpIssueCommand, mcpListCommand, mcpRevokeCommand]),
+);
+
 export const authCommand = Command.make("auth").pipe(
   Command.withDescription("Manage the local auth control plane for headless deployments."),
-  Command.withSubcommands([pairingCommand, sessionCommand, connectDeviceCommand]),
+  Command.withSubcommands([pairingCommand, sessionCommand, mcpCommand, connectDeviceCommand]),
 );
