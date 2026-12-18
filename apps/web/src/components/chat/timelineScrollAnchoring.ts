@@ -109,8 +109,81 @@ export interface RememberedTimelinePosition {
 
 const rememberedTimelinePositions = new Map<string, RememberedTimelinePosition>();
 
-export function readTimelinePosition(threadKey: string) {
-  return rememberedTimelinePositions.get(threadKey);
+// Fork: positions outlive a reload, an app restart and an update. Disclosures stay in memory.
+const POSITIONS_STORAGE_KEY = "t3:timeline-positions";
+const POSITIONS_LIMIT = 100;
+type StoredPosition = Pick<
+  RememberedTimelinePosition,
+  "rowId" | "offsetWithinRow" | "scrollOffset" | "atEnd"
+>;
+let storedPositions: Map<string, StoredPosition> | null = null;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function loadStoredPositions(): Map<string, StoredPosition> {
+  if (storedPositions) return storedPositions;
+  storedPositions = new Map();
+  try {
+    const raw = localStorage.getItem(POSITIONS_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(parsed)) {
+      for (const entry of parsed) {
+        if (!Array.isArray(entry) || typeof entry[0] !== "string") continue;
+        const value = entry[1] as Partial<StoredPosition> | null;
+        if (
+          value &&
+          typeof value.rowId === "string" &&
+          typeof value.offsetWithinRow === "number" &&
+          typeof value.scrollOffset === "number" &&
+          typeof value.atEnd === "boolean"
+        ) {
+          storedPositions.set(entry[0], {
+            rowId: value.rowId,
+            offsetWithinRow: value.offsetWithinRow,
+            scrollOffset: value.scrollOffset,
+            atEnd: value.atEnd,
+          });
+        }
+      }
+    }
+  } catch {
+    /* Storage can be disabled or hold an old shape; positions then start empty. */
+  }
+  return storedPositions;
+}
+
+function persistPositions() {
+  persistTimer = null;
+  try {
+    localStorage.setItem(
+      POSITIONS_STORAGE_KEY,
+      JSON.stringify([...loadStoredPositions()].slice(-POSITIONS_LIMIT)),
+    );
+  } catch {
+    /* Storage can be full or disabled. */
+  }
+}
+
+function schedulePersist() {
+  if (persistTimer !== null) return;
+  persistTimer = setTimeout(persistPositions, 1000);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    if (persistTimer === null) return;
+    clearTimeout(persistTimer);
+    persistPositions();
+  });
+}
+
+/** Drops the in-memory positions, as an app restart does; storage stays. */
+export function forgetTimelinePositionsInMemory() {
+  rememberedTimelinePositions.clear();
+  storedPositions = null;
+}
+
+export function readTimelinePosition(threadKey: string): RememberedTimelinePosition | undefined {
+  return rememberedTimelinePositions.get(threadKey) ?? loadStoredPositions().get(threadKey);
 }
 
 export function rememberTimelinePosition(
@@ -127,4 +200,18 @@ export function rememberTimelinePosition(
     const oldest = rememberedTimelinePositions.keys().next().value;
     if (oldest !== undefined) rememberedTimelinePositions.delete(oldest);
   }
+  const stored = loadStoredPositions();
+  stored.delete(threadKey);
+  stored.set(threadKey, {
+    rowId: position.rowId,
+    offsetWithinRow: position.offsetWithinRow,
+    scrollOffset: position.scrollOffset,
+    atEnd: liveFollowEnabled || position.atEnd,
+  });
+  while (stored.size > POSITIONS_LIMIT) {
+    const oldest = stored.keys().next().value;
+    if (oldest === undefined) break;
+    stored.delete(oldest);
+  }
+  schedulePersist();
 }

@@ -839,10 +839,13 @@ export default function ChatView(props: ChatViewProps) {
     : (routeCitationKey ?? routeCitationHref ?? "");
   const notifiedReply = useLocation({ select: (location) => location.state.notifiedReply });
   const unseenReply = useUnseenReplyReading(environmentId, threadId, routeThreadKey, serverThread);
+  // Fork: one rule for every way in: the first unseen reply. A notification only adds a
+  // target when the thread has nothing unseen, such as a reply already read elsewhere.
   const replyReadingRequest =
-    notifiedReply?.environmentId === environmentId && notifiedReply.threadId === threadId
+    unseenReply ??
+    (notifiedReply?.environmentId === environmentId && notifiedReply.threadId === threadId
       ? notifiedReply
-      : unseenReply;
+      : null);
   const citationRequest = (
     locationCitation &&
     locationCitation.environmentId === environmentId &&
