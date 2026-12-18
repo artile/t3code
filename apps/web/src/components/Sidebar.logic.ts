@@ -279,7 +279,8 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
   for (let i = 0; i < index && i < items.length; i += 1) {
     const item = items[i]!;
     if (item.kind !== "marker") continue;
-    if (item.marker === "pinned-divider") section = "active";
+    if (item.marker === "pinned-header") section = "pinned";
+    else if (item.marker === "pinned-divider") section = "active";
     else if (item.marker === "working-header") section = "working";
     else if (item.marker === "snoozed-header") section = "snoozed";
     else if (item.marker === "cosmos-header") section = "cosmos";
@@ -366,16 +367,18 @@ export function resolveSidebarDropTarget(
   let currentSection: SidebarSection = "pinned";
   for (const item of moved) {
     if (item.kind === "marker") {
-      if (item.marker === "pinned-divider") currentSection = "active";
+      if (item.marker === "cosmos-header") currentSection = "cosmos";
+      else if (item.marker === "pinned-header") currentSection = "pinned";
+      else if (item.marker === "pinned-divider") currentSection = "active";
       else if (
         item.marker === "working-header" ||
         item.marker === "snoozed-header" ||
-        item.marker === "cosmos-header" ||
         item.marker === "settled-header"
       )
         break;
       continue;
     }
+    if (currentSection === "cosmos") continue;
     (currentSection === "pinned" ? pinnedRows : activeRows).push(item.key);
     if (item.kind === "thread")
       (currentSection === "pinned" ? pinnedOrder : activeOrder).push(item.key);
@@ -1641,7 +1644,12 @@ export function threadGroupDestinations(input: {
   }));
 }
 
-type CosmosSplitThread = { readonly environmentId: string; readonly projectId: string };
+type CosmosSplitThread = {
+  readonly environmentId: string;
+  readonly projectId: string;
+  readonly title?: string | null;
+  readonly source?: { readonly cosmos?: unknown };
+};
 interface CosmosSplitSections<T> {
   readonly pinnedThreads: readonly T[];
   readonly activeThreads: readonly T[];
@@ -1650,23 +1658,28 @@ interface CosmosSplitSections<T> {
   readonly settledThreads: readonly T[];
 }
 const EMPTY_COSMOS_THREADS: readonly never[] = [];
+const COOP_THREAD_TITLE_PATTERN = /^coop(?:\b|@)/i;
+
+/** Fork: true when a thread is a persistent CosmOS Cooperator (`coop`) thread. */
+export function isCoopThread(thread: CosmosSplitThread): boolean {
+  if (thread.source?.cosmos !== undefined) return true;
+  const title = thread.title?.trim();
+  return title !== undefined && COOP_THREAD_TITLE_PATTERN.test(title);
+}
 
 /**
- * Fork: moves threads of CosmOS-bound projects out of every section into the CosmOS category.
- * Without bound projects the partition passes through unchanged, so nothing re-renders.
+ * Fork: moves CosmOS Cooperator (`coop`) threads out of every section into the top CosmOS shelf,
+ * leaving ordinary coding threads in Working/Active/Settled.
  */
 export function splitCosmosThreads<T extends CosmosSplitThread, P extends CosmosSplitSections<T>>(
   partition: P & CosmosSplitSections<T>,
-  cosmosProjectKeys: ReadonlySet<string>,
+  _cosmosProjectKeys?: ReadonlySet<string>,
 ): { partition: P; cosmosThreads: readonly T[] } {
-  if (cosmosProjectKeys.size === 0) return { partition, cosmosThreads: EMPTY_COSMOS_THREADS };
-  const isCosmos = (thread: T) =>
-    cosmosProjectKeys.has(`${thread.environmentId}:${thread.projectId}`);
   const cosmosThreads: T[] = [];
   const take = (list: readonly T[]) => {
-    if (!list.some(isCosmos)) return list;
+    if (!list.some(isCoopThread)) return list;
     return list.filter((thread) => {
-      if (!isCosmos(thread)) return true;
+      if (!isCoopThread(thread)) return true;
       cosmosThreads.push(thread);
       return false;
     });
@@ -1677,6 +1690,7 @@ export function splitCosmosThreads<T extends CosmosSplitThread, P extends Cosmos
   const activeThreads = take(partition.activeThreads);
   const snoozedThreads = take(partition.snoozedThreads);
   const settledThreads = take(partition.settledThreads);
+  if (cosmosThreads.length === 0) return { partition, cosmosThreads: EMPTY_COSMOS_THREADS };
   return {
     partition: {
       ...partition,
@@ -1686,7 +1700,7 @@ export function splitCosmosThreads<T extends CosmosSplitThread, P extends Cosmos
       snoozedThreads,
       settledThreads,
     },
-    cosmosThreads: cosmosThreads.length === 0 ? EMPTY_COSMOS_THREADS : cosmosThreads,
+    cosmosThreads,
   };
 }
 

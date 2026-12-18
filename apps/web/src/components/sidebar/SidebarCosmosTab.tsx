@@ -41,7 +41,6 @@ import { cn } from "~/lib/utils";
 import { formatRelativeTime } from "~/timestampFormat";
 import { useUiStateStore } from "~/uiStateStore";
 import { Button } from "../ui/button";
-import { SidebarCosmosViewMenu } from "./SidebarCosmosViewMenu";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
@@ -364,29 +363,40 @@ const withFacts = (
 };
 
 /**
- * Fork: the CosmOS shelf's content (COSM-670). Only CosmOS T3 threads, folded by Organization ›
- * Project › Role. Runs work silently: no sound, no OS notification; a finished Run leaves a dot.
+ * Fork: the CosmOS shelf's content — flat list of all Cooperator (`coop`) threads without
+ * filters or folder nesting. Runs work silently: a finished Run leaves an unread dot.
  */
 export function SidebarCosmosShelf(props: {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly routeThreadKey: string | null;
   readonly onSelect: (thread: EnvironmentThreadShell) => void;
 }) {
-  const console = useAtomValue(cosmosConsoleAtom);
+  const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
+  const isUnread = useCosmosUnread();
   const tree = useCosmosTree();
   const groups = useAtomValue(cosmosGroupResolverAtom);
-  const bindDevice = useBindDevice(tree.unbound);
+  const threads = props.threads.map((thread) => withFacts(thread, tree, groups));
   return (
-    <CosmosShelfTree
-      threads={props.threads.map((thread) => withFacts(thread, tree, groups))}
-      organizations={console?.config.organizations ?? []}
-      projects={tree.projects}
-      roles={tree.roles}
-      routeThreadKey={props.routeThreadKey}
-      onSelect={props.onSelect}
-      toolbar={<SidebarCosmosViewMenu />}
-      {...(bindDevice === null ? {} : { onBindDevice: bindDevice })}
-    />
+    <div
+      className="flex flex-col pb-1 text-xs text-sidebar-muted-foreground"
+      data-testid="cosmos-shelf"
+    >
+      <ul className="flex flex-col gap-px px-1">
+        {threads.map((thread) => {
+          const key = threadKeyOf(thread);
+          return (
+            <CosmosTabRow
+              key={key}
+              thread={thread}
+              isActive={key === props.routeThreadKey}
+              isUnread={isUnread(thread)}
+              nowMs={nowMs}
+              onSelect={() => props.onSelect(thread)}
+            />
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 
@@ -400,7 +410,7 @@ const deviceLabel = () =>
  * Fork (COSM-674): while HQ refuses this device's Spark key, open HQ's page that binds it to the
  * operator's Actor. The sessions store reads HQ again when the operator comes back to Tao Code.
  */
-function useBindDevice(unbound: boolean): (() => void) | null {
+export function useBindDevice(unbound: boolean): (() => void) | null {
   const gt = useGT();
   const console = useAtomValue(cosmosConsoleAtom);
   const openInSystemBrowser = useOpenInSystemBrowser(null);
