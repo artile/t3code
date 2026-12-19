@@ -9,7 +9,9 @@ import * as Path from "effect/Path";
 
 import {
   cloneCopyArgs,
+  cloneCopyCommand,
   cloneFileArgs,
+  cloneSingleFileArgs,
   nestedRelativePaths,
   parseWorktreeListPaths,
   DEFAULT_CLONE_EXCLUDES,
@@ -149,5 +151,18 @@ describe("worktreeClone", () => {
     assert.deepStrictEqual(calls[0]!.slice(0, 3), ["-c", "-R", "-p"]);
     assert.equal(calls[0]!.at(-1), "/dest/");
     assert.equal(calls[0]!.length + calls[1]!.length, 300 + 2 * 4);
+  });
+
+  it("uses GNU cp -a --reflink=always on linux", () => {
+    assert.equal(cloneCopyCommand("linux"), "cp");
+    assert.equal(cloneCopyCommand("darwin"), "/bin/cp");
+    assert.deepStrictEqual(cloneSingleFileArgs("/src/index", "/dest/index", "linux"), [
+      "-a",
+      "--reflink=always",
+      "/src/index",
+      "/dest/index",
+    ]);
+    const calls = cloneCopyArgs({ sources: ["/src/a", "/src/b"], destination: "/dest" }, "linux");
+    assert.deepStrictEqual(calls, [["-a", "--reflink=always", "/src/a", "/src/b", "/dest/"]]);
   });
 });

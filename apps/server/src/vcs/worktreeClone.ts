@@ -5,9 +5,10 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
 /**
- * Helpers for the "clone" worktree strategy: a new worktree starts as an APFS
- * copy-on-write clone of the project checkout, and git then rewrites only the
- * files that differ from the worktree's commit.
+ * Helpers for the "clone" worktree strategy: a new worktree starts as a
+ * copy-on-write clone of the project checkout (APFS on macOS, XFS/Btrfs
+ * reflink on Linux), and git then rewrites only the files that differ from
+ * the worktree's commit.
  */
 
 /** A clone step failed; the caller falls back to a plain checkout. */
@@ -150,14 +151,32 @@ export function cloneFileArgs(batch: CloneBatch): string[][] {
   return calls;
 }
 
-/** Arguments for `/bin/cp`: clone (`-c`), recurse without following symlinks, keep times and modes. */
-export function cloneCopyArgs(batch: CloneBatch): string[][] {
+/** Copy binary for clone operations (`cp` via PATH on Linux/NixOS, `/bin/cp` on macOS). */
+export function cloneCopyCommand(platform: NodeJS.Platform = "darwin"): string {
+  return platform === "linux" ? "cp" : "/bin/cp";
+}
+
+/** Arguments for cloning a single file (`cp -a --reflink=always` on Linux, `cp -c` on macOS). */
+export function cloneSingleFileArgs(
+  source: string,
+  destination: string,
+  platform: NodeJS.Platform = "darwin",
+): string[] {
+  return platform === "linux"
+    ? ["-a", "--reflink=always", source, destination]
+    : ["-c", source, destination];
+}
+
+/**
+ * Arguments for `cp`: copy-on-write clone (`-c -R -p` on macOS, `-a --reflink=always` on Linux),
+ * recurse without following symlinks, keep times and modes.
+ */
+export function cloneCopyArgs(batch: CloneBatch, platform: NodeJS.Platform = "darwin"): string[][] {
+  const prefix = platform === "linux" ? ["-a", "--reflink=always"] : ["-c", "-R", "-p"];
   const calls: string[][] = [];
   for (let start = 0; start < batch.sources.length; start += MAX_SOURCES_PER_COPY) {
     calls.push([
-      "-c",
-      "-R",
-      "-p",
+      ...prefix,
       ...batch.sources.slice(start, start + MAX_SOURCES_PER_COPY),
       `${batch.destination}/`,
     ]);
