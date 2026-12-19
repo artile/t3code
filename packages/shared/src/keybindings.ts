@@ -590,6 +590,8 @@ const FORK_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
 const FORK_EXTRA_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+arrowup", command: "thread.previous", when: "!terminalFocus" },
   { key: "mod+shift+arrowdown", command: "thread.next", when: "!terminalFocus" },
+  // A second key for the CosmOS category, next to Mod+1. Mod+0 stays.
+  { key: "mod+`", command: "view.toggleCosmos", when: "!terminalFocus && !previewFocus" },
   // Mod+R toggles the right panel; in a focused preview it still refreshes the page.
   { key: "mod+r", command: "rightPanel.toggle", when: "!terminalFocus && !previewFocus" },
 ];
