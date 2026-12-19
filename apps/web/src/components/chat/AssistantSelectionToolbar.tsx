@@ -35,7 +35,7 @@ import { primaryServerKeybindingsAtom } from "~/state/server";
 import { AssistantSelectionMenu } from "./AssistantSelectionMenu";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
-import { chatMarkdownClipboardPayload } from "~/markdown-clipboard";
+import { chatMarkdownClipboardPayload } from "@t3tools/shared/markdownClipboard";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 
 /** Fork: citing a selection also copies it; read it before the cite clears the selection. */
