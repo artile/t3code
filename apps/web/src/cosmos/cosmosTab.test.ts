@@ -73,41 +73,34 @@ describe("cosmosAccess", () => {
 });
 
 describe("orderCosmosCoopList", () => {
-  const thread = (id: string, project: string | null, updatedAt: string) => ({
+  const thread = (id: string, updatedAt: string) => ({
     key: id,
     id,
-    project,
     title: id,
     updatedAt,
     source: { status: "completed" as const },
   });
 
-  it("puts the group with the newest activity first, each Cooperator above its sessions", () => {
+  it("sorts every thread by activity, also a Cooperator the console does not name", () => {
     const rows = orderCosmosCoopList({
       threads: [
-        thread("stray", null, "2026-12-18T09:00:00.000Z"),
-        thread("vhr-old", "vhr", "2026-12-18T01:00:00.000Z"),
-        thread("coop-vhr", "vhr", "2026-12-18T08:00:00.000Z"),
-        thread("mr-session", "mr", "2026-12-18T03:00:00.000Z"),
-        thread("vhr-new", "vhr", "2026-12-18T02:00:00.000Z"),
-        thread("coop-mr", "mr", "2026-12-18T00:00:00.000Z"),
+        thread("coop-fp", "2026-12-18T01:00:00.000Z"),
+        thread("coop-vhr", "2026-12-19T22:00:00.000Z"),
+        thread("vhr-session", "2026-12-18T02:00:00.000Z"),
+        thread("coop-mal", "2026-12-19T21:00:00.000Z"),
       ],
       coops: [
-        { project: "mr", threadId: "coop-mr" },
         { project: "vhr", threadId: "coop-vhr" },
         { project: "fp", threadId: "coop-fp" },
       ],
       threadIdOf: (row) => row.id,
-      projectOf: (row) => row.project,
       activityOf: (row) => row.updatedAt,
     });
     expect(rows.map((row) => [row.thread.id, row.coop])).toEqual([
       ["coop-vhr", true],
-      ["vhr-new", false],
-      ["vhr-old", false],
-      ["coop-mr", true],
-      ["mr-session", false],
-      ["stray", false],
+      ["coop-mal", false],
+      ["vhr-session", false],
+      ["coop-fp", true],
     ]);
   });
 });

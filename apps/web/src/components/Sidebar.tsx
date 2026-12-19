@@ -630,12 +630,11 @@ function useSidebarThreads(input: {
     }),
     cosmosProjectKeys,
   );
-  // Fork: the category has no filter: each Cooperator leads, its sessions follow it.
+  // Fork: the category has no filter and no groups: newest activity first.
   const cosmosThreads = orderCosmosCoopList({
     threads: boundCosmosThreads.map((thread) => ({ ...thread, key: threadShellKey(thread) })),
     coops: cosmosCoops,
     threadIdOf: (thread) => thread.id,
-    projectOf: (thread) => cosmosGroups.resolve(thread)?.project ?? null,
     activityOf: (thread) => resolveThreadActivityTimestamp(thread) ?? thread.updatedAt,
   }).map((row) => row.thread);
   // Collapsed, the shelf keeps even the open Cooperator thread inside.

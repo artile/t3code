@@ -398,10 +398,6 @@ export function SidebarCosmosShelf(props: {
     })),
     coops,
     threadIdOf: (thread) => thread.id,
-    projectOf: (thread) => {
-      const group = groups.resolve(thread);
-      return group === null ? null : (group.project ?? null);
-    },
     activityOf: (thread) => cosmosLastRunAt(thread),
   });
   const segments: { coop: boolean; rows: (typeof rows)[number]["thread"][] }[] = [];
