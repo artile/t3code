@@ -66,8 +66,8 @@ EOF
   i=0
   until curl -sf -o /dev/null http://127.0.0.1:3773/ || [ $i -gt 120 ]; do sleep 1; i=$((i + 1)); done
   echo "Fork on :3773: $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3773/)"
-  URL=$("$T3" pair --base-dir "$DATA" --ttl 30m --label "Arc (fork)" 2>/dev/null | grep -Eo 'https?://[^ ]+pair[^ ]*' | head -1 || true)
-  [ -n "$URL" ] && open -a Arc "$URL" || open -a Arc "https://macmax.airplane-searobin.ts.net/"
+  URL=$("$T3" pair --base-dir "$DATA" --ttl 30m --label "Browser (fork)" 2>/dev/null | grep -Eo 'https?://[^ ]+pair[^ ]*' | head -1 || true)
+  [ -n "$URL" ] && open "$URL" || open "https://macmax.airplane-searobin.ts.net/"
   ;;
 off)
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
