@@ -260,7 +260,11 @@ import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
-import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
+import {
+  blockConfirmationShortcut,
+  isInsideKeybindingCapture,
+  registerMenuAction,
+} from "../shortcuts/dispatcher";
 import { Button } from "./ui/button";
 import { SidebarContent, SidebarGroup, SidebarMenuButton, useSidebarMobile } from "./ui/sidebar";
 import { textDirection } from "../textDirection";
@@ -3739,7 +3743,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadByKey,
   ]);
 
-  // Fork: Mod+0 opens or closes the CosmOS category.
+  // Fork: Mod+0 and Mod+` open or close the CosmOS category.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener for the CosmOS shortcut
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -3755,7 +3759,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       toggleCosmosShelf();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    // On macOS Cmd+` arrives through the desktop View menu.
+    const unregisterMenuAction = registerMenuAction("view.toggleCosmos", () => {
+      if (!isCommandPaletteOpen()) toggleCosmosShelf();
+    });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      unregisterMenuAction();
+    };
   }, [keybindings, routeThreadRef, toggleCosmosShelf]);
 
   const showJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);

@@ -337,6 +337,25 @@ describe("DesktopApplicationMenu", () => {
     }),
   );
 
+  it.effect("toggles the CosmOS category with Cmd+` on macOS only", () =>
+    Effect.gen(function* () {
+      for (const platform of ["darwin", "linux"] as const) {
+        const selectedAction = yield* Deferred.make<string>();
+        const template = yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
+        yield* configureMenu(selectedAction, template, { platform });
+        const viewMenu = (yield* Deferred.await(template)).find((item) => item.label === "View");
+        const items = Array.isArray(viewMenu?.submenu) ? viewMenu.submenu : [];
+        const toggle = items.find((item) => item.accelerator === "Command+`");
+        if (platform !== "darwin") {
+          assert.isUndefined(toggle);
+          continue;
+        }
+        toggle?.click?.({} as Electron.MenuItem, {} as Electron.BrowserWindow, {} as KeyboardEvent);
+        assert.equal(yield* Deferred.await(selectedAction), "view.toggleCosmos");
+      }
+    }),
+  );
+
   it.effect("never binds Cmd/Ctrl+W to closing the window", () =>
     Effect.gen(function* () {
       for (const platform of ["darwin", "linux", "win32"] as const) {
