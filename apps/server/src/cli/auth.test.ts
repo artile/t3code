@@ -12,10 +12,9 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import { FetchHttpClient } from "effect/http";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
-import { cli } from "../binCli.ts";
+import { runCliWith } from "../binCli.ts";
 import * as ServerConfig from "../config.ts";
 
 const layerCliRuntime = Layer.mergeAll(
@@ -25,7 +24,7 @@ const layerCliRuntime = Layer.mergeAll(
   FetchHttpClient.layer,
 );
 
-const runCli = (args: ReadonlyArray<string>) => Command.runWith(cli, { version: "0.0.0" })(args);
+const runCli = (args: ReadonlyArray<string>) => runCliWith(args, { version: "0.0.0" });
 
 const captureStdout = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {

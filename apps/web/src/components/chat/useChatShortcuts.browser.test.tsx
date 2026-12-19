@@ -702,7 +702,8 @@ it("stops the run on bare Escape from an empty ProseMirror composer", async () =
   await userEvent.click(screen.getByLabelText("Composer"));
   await userEvent.keyboard("{Escape}");
   expect(stops).toEqual([]);
-  await userEvent.keyboard("{Escape}");
+  // Fork: the stop needs two Escapes, after the claimed one.
+  await userEvent.keyboard("{Escape}{Escape}");
   expect(stops).toEqual(["main"]);
 });
 

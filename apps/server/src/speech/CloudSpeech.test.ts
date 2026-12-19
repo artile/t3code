@@ -10,12 +10,19 @@ import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestClock from "effect/testing/TestClock";
-import { expect, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 
 // ElevenLabs takes its key in its own header; the others take a bearer token.
+// Fork: a server that sets these overrides passes them to its agents' shells.
+beforeEach(() => {
+  vi.stubEnv("T3_SPEECH_OPENAI_URL", "");
+  vi.stubEnv("T3_SPEECH_OPENAI_MODEL", "");
+});
+afterEach(() => void vi.unstubAllEnvs());
+
 const sentKey = (init: RequestInit | undefined) => {
   const headers = new Headers(init?.headers);
   return headers.get("xi-api-key") ?? headers.get("authorization")?.replace(/^Bearer /, "");

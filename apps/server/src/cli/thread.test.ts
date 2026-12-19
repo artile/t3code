@@ -1212,6 +1212,9 @@ const spySendSession = (delivery: string) => {
   const spy = vi.fn<typeof mcpToolSession>(() =>
     Effect.succeed({
       call: (tool, args) => {
+        // A plain send first asks whether the thread waits on a question.
+        if (tool === "t3_pending_request")
+          return Effect.succeed({ structuredContent: { requestIds: [] } });
         if (tool !== "t3_thread_send") return Effect.die(`unexpected ${tool} call`);
         sends.push(args);
         return Effect.succeed({ structuredContent: sentResult(delivery) });
@@ -1233,7 +1236,7 @@ it.effect("send passes --mode to t3_thread_send and still queues by default", ()
         { threadId, message: "go on", mode: "steer" },
         { threadId, message: "later", mode: "queue" },
       ]);
-      assert.strictEqual((yield* TestConsole.logLines).at(0), "Steered.");
+      assert.include(yield* TestConsole.logLines, "Steered.");
     }).pipe(Effect.provideService(ThreadToolSessionConnector, spy));
   }),
 );
@@ -1311,7 +1314,7 @@ it.effect("interrupt stops the thread as its Stop button does and asks for sessi
         baseDir,
       ]);
       assert.deepStrictEqual(calls, [{ "t3-session-detail": "1" }, { threadId, stop: true }]);
-      assert.strictEqual((yield* TestConsole.logLines).at(0), "Stopped.");
+      assert.strictEqual((yield* TestConsole.logLines).at(-1), "Stopped.");
     }).pipe(Effect.provideService(ThreadToolSessionConnector, session));
   }),
 );

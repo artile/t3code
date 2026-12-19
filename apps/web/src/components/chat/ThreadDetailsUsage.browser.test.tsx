@@ -7,6 +7,7 @@ import {
   type UsageLimitSourceAccount,
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { ThreadDetailsUsage } from "./ThreadDetailsUsage";
@@ -14,7 +15,23 @@ import { ThreadDetailsUsage } from "./ThreadDetailsUsage";
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork test written before this rule; isolates one browser module.
 vi.mock("../../hooks/useNowMinute", () => ({ useNowMinute: () => "2026-11-12T12:00" }));
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork test written before this rule; isolates one browser module.
-vi.mock("../../hooks/useSettings", () => ({ usePrimarySettings: () => "24h" }));
+vi.mock(import("../../hooks/useSettings"), async (original) => ({
+  ...(await original()),
+  usePrimarySettings: (() => "24h") as never,
+}));
+// The panel reads the environment's providers from server state; each test sets them here.
+const state = vi.hoisted(() => ({ providers: null as unknown }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork test written before this rule; isolates one browser module.
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      providersValueAtom: (() => state.providers) as never,
+    },
+  };
+});
 
 const checkedAt = "2026-11-12T12:00:00Z";
 const weekly = {
@@ -61,6 +78,7 @@ it.each(["codex", "claudeAgent"])(
   "shows both %s proxy accounts and their reset beside each name",
   async (driver) => {
     const selected = provider(driver);
+    state.providers = Atom.make([selected]);
     const secondWindow =
       driver === "codex"
         ? { ...weekly, id: "session", kind: "session" as const, label: "Session", usedPercent: 12 }
@@ -70,7 +88,7 @@ it.each(["codex", "claudeAgent"])(
         environmentId={EnvironmentId.make("environment-local")}
         providerInstanceId={selected.instanceId}
         model={null}
-        providers={[selected]}
+        cwd={null}
         sources={sources(
           ["first", "second"].map((name) => ({
             id: `${name}.json`,
@@ -100,12 +118,13 @@ it.each(["codex", "claudeAgent"])(
 
 it("keeps an unreadable proxy account visible without quota bars", async () => {
   const selected = provider("codex");
+  state.providers = Atom.make([selected]);
   await using screen = await render(
     <ThreadDetailsUsage
       environmentId={EnvironmentId.make("environment-local")}
       providerInstanceId={selected.instanceId}
       model={null}
-      providers={[selected]}
+      cwd={null}
       sources={sources([
         {
           id: "signed-out.json",
@@ -137,12 +156,13 @@ it("keeps an unreadable proxy account visible without quota bars", async () => {
 
 it("shows a hub failure even when it returns no accounts", async () => {
   const selected = provider("codex");
+  state.providers = Atom.make([selected]);
   await using screen = await render(
     <ThreadDetailsUsage
       environmentId={EnvironmentId.make("environment-local")}
       providerInstanceId={selected.instanceId}
       model={null}
-      providers={[selected]}
+      cwd={null}
       sources={sources([], "CLIProxyAPI authorization failed. Update the management key.")}
     />,
   );
