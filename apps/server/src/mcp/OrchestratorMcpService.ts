@@ -3461,9 +3461,7 @@ const make = Effect.gen(function* () {
         if (repositories === undefined) return {};
         // At the project root these are every repository, picked because the agent cannot name
         // them; a parent's task folder holds ones someone chose.
-        return startsAtProjectRoot
-          ? { repositories, discoveredOptional: true }
-          : { repositories };
+        return startsAtProjectRoot ? { repositories, discoveredOptional: true } : { repositories };
       });
       if (
         input.isolation === "worktree" &&
