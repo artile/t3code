@@ -73,7 +73,9 @@ import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemo
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
   cloneCopyArgs,
+  cloneCopyCommand,
   cloneFileArgs,
+  cloneSingleFileArgs,
   DEFAULT_CLONE_EXCLUDES,
   nestedRelativePaths,
   parseWorktreeListPaths,
@@ -10015,7 +10017,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     Effect.orElseSucceed(() => null),
   );
 
-  const runClonedCopy = (args: readonly string[], command = "/bin/cp") =>
+  const runClonedCopy = (args: readonly string[], command = cloneCopyCommand(hostPlatform)) =>
     commandSpawner
       .exitCode(
         ChildProcess.make(command, [...args], {
@@ -10026,15 +10028,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       )
       .pipe(
         Effect.timeoutOption(WORKTREE_CLONE_TIMEOUT_MS),
-        Effect.mapError((cause) => new WorktreeCloneError({ detail: "cp -c failed", cause })),
+        Effect.mapError(
+          (cause) => new WorktreeCloneError({ detail: `${command} clone failed`, cause }),
+        ),
         Effect.flatMap((exitCode) =>
           Option.isSome(exitCode) && exitCode.value === 0
             ? Effect.void
             : Effect.fail(
                 new WorktreeCloneError({
                   detail: Option.isSome(exitCode)
-                    ? `cp -c exited with code ${exitCode.value}`
-                    : "cp -c timed out",
+                    ? `${command} clone exited with code ${exitCode.value}`
+                    : `${command} clone timed out`,
                 }),
               ),
         ),
@@ -10076,18 +10080,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     for (const directory of plan.directories) {
       yield* fileSystem.makeDirectory(path.join(input.worktreePath, directory));
     }
+    const copyCommand = cloneCopyCommand(hostPlatform);
     for (const batch of plan.batches) {
-      // One clonefile(2) per folder first (fast); `cp -c -R` per file if python3 is missing or fails.
-      const fast = yield* Effect.forEach(cloneFileArgs(batch), (args) =>
-        runClonedCopy(args, "/usr/bin/python3"),
-      ).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      );
-      if (!fast) {
-        for (const args of cloneCopyArgs(batch)) {
-          yield* runClonedCopy(args);
-        }
+      if (hostPlatform === "darwin") {
+        // One clonefile(2) per folder first (fast); `cp -c -R` per file if python3 is missing or fails.
+        const fast = yield* Effect.forEach(cloneFileArgs(batch), (args) =>
+          runClonedCopy(args, "/usr/bin/python3"),
+        ).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+        if (fast) continue;
+      }
+      for (const args of cloneCopyArgs(batch, hostPlatform)) {
+        yield* runClonedCopy(args, copyCommand);
       }
     }
     const longGit = { timeoutMs: WORKTREE_CLONE_TIMEOUT_MS } as const;
@@ -10103,7 +10109,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ]).pipe(Effect.map((stdout) => stdout.trim()));
     const sourceIndex = yield* indexPath(input.sourceRoot);
     const worktreeIndex = yield* indexPath(input.worktreePath);
-    yield* runClonedCopy(["-c", sourceIndex, worktreeIndex]).pipe(
+    yield* runClonedCopy(
+      cloneSingleFileArgs(sourceIndex, worktreeIndex, hostPlatform),
+      copyCommand,
+    ).pipe(
       Effect.catch(() =>
         runGit("GitVcsDriver.createWorktree.cloneReadTree", input.worktreePath, [
           "read-tree",
@@ -10297,10 +10306,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         : undefined;
 
     const checkoutRef = newRefName ?? input.refName;
-    // The "clone" strategy fills the worktree from an APFS clone of the project checkout, ignored
-    // files included. It needs macOS and a full checkout, and takes precedence over the cache.
+    // The "clone" strategy fills the worktree from a copy-on-write clone of the project checkout
+    // (APFS on macOS, XFS/Btrfs reflink on Linux), ignored files included. It needs a full checkout
+    // and takes precedence over the cache.
     const cloneSource =
-      options?.createStrategy === "clone" && hostPlatform === "darwin" && sparsePatterns === null
+      options?.createStrategy === "clone" &&
+      (hostPlatform === "darwin" || hostPlatform === "linux") &&
+      sparsePatterns === null
         ? yield* resolveWorktreeCloneSource(input.cwd)
         : null;
     const progress = options?.progress;

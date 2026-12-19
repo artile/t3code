@@ -11430,25 +11430,25 @@ describe("worktree clone strategy", () => {
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
-  it.effect("uses a plain checkout off macOS and for repositories with submodules", () =>
+  it.effect("uses a plain checkout on Windows and for repositories with submodules", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const linuxLayer = GitVcsDriver.layer.pipe(
+      const winLayer = GitVcsDriver.layer.pipe(
         Layer.provideMerge(layerServerConfig),
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        Layer.provide(Layer.succeed(HostProcess.Platform, "linux")),
+        Layer.provide(Layer.succeed(HostProcess.Platform, "win32")),
       );
       const { cwd, initialBranch } = yield* makeDirtyCheckout().pipe(Effect.provide(layerTest));
-      const linuxPath = path.join(yield* makeTmpDir("git-clone-worktrees-"), "linux");
+      const winPath = path.join(yield* makeTmpDir("git-clone-worktrees-"), "win32");
       yield* GitVcsDriver.GitVcsDriver.use((driver) =>
         driver.createWorktree(
-          { cwd, path: linuxPath, refName: initialBranch, newRefName: "feature/linux" },
+          { cwd, path: winPath, refName: initialBranch, newRefName: "feature/win32" },
           { createStrategy: "clone" },
         ),
-      ).pipe(Effect.provide(linuxLayer));
-      assert.isTrue(yield* fs.exists(path.join(linuxPath, "src/kept.ts")));
-      assert.isFalse(yield* fs.exists(path.join(linuxPath, "node_modules")));
+      ).pipe(Effect.provide(winLayer));
+      assert.isTrue(yield* fs.exists(path.join(winPath, "src/kept.ts")));
+      assert.isFalse(yield* fs.exists(path.join(winPath, "node_modules")));
 
       // An empty .gitmodules is enough to mark the repository as having submodules.
       yield* writeTextFile(cwd, ".gitmodules", "");
