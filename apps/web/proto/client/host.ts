@@ -168,6 +168,66 @@ export function mountHost(): void {
   frame.title = "app";
   stage.append(frame);
 
+  // Minimal macOS Notch HUD (Surface 3): shows only un-acked fork & note counts; hidden at 0/0.
+  const notchHud = el(
+    "button",
+    "position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:30;display:none;align-items:center;justify-content:center;gap:10px;padding:7px 18px 9px;min-width:132px;background:#000;color:#fff;border:none;border-radius:0 0 16px 16px;box-shadow:0 8px 24px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.08);cursor:pointer;font:600 14px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;font-variant-numeric:tabular-nums;transition:transform .14s ease,box-shadow .14s ease",
+  );
+  notchHud.type = "button";
+  notchHud.title = "macOS Notch HUD — клік відкриває Decision Overlay";
+  notchHud.dataset.protoNotchHud = "";
+  const forkSvg =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-7"/><path d="M12 14l-6-6"/><path d="M12 14l6-6"/><path d="M6 12V8h4"/><path d="M18 12V8h-4"/></svg>';
+  const noteSvg =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>';
+  const renderNotchHud = (decisions: number, notes: number) => {
+    if (decisions <= 0 && notes <= 0) {
+      notchHud.style.display = "none";
+      notchHud.innerHTML = "";
+      return;
+    }
+    const parts: string[] = [];
+    if (decisions > 0) {
+      parts.push(
+        `<span style="display:inline-flex;align-items:center;gap:5px">${forkSvg}<span>${decisions}</span></span>`,
+      );
+    }
+    if (decisions > 0 && notes > 0) {
+      parts.push(`<span style="width:1px;height:13px;background:rgba(255,255,255,.24)"></span>`);
+    }
+    if (notes > 0) {
+      parts.push(
+        `<span style="display:inline-flex;align-items:center;gap:5px"><span>${notes}</span>${noteSvg}</span>`,
+      );
+    }
+    notchHud.innerHTML = parts.join("");
+    notchHud.style.display = "inline-flex";
+  };
+  notchHud.addEventListener("mouseenter", () => {
+    notchHud.style.transform = "translateX(-50%) translateY(1px) scale(1.03)";
+    notchHud.style.boxShadow = "0 12px 30px rgba(0,0,0,.65),0 0 0 1px rgba(125,211,252,.38)";
+  });
+  notchHud.addEventListener("mouseleave", () => {
+    notchHud.style.transform = "translateX(-50%)";
+    notchHud.style.boxShadow = "0 8px 24px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.08)";
+  });
+  notchHud.addEventListener("click", () => {
+    frame.contentWindow?.postMessage({ type: "t3:open-decision-overlay" }, "*");
+    frame.contentWindow?.focus();
+  });
+  window.addEventListener("message", (event) => {
+    if (event.source !== frame.contentWindow) return;
+    const data = event.data as { type?: unknown; decisions?: unknown; notes?: unknown } | null;
+    if (
+      data?.type === "t3:notch-hud" &&
+      typeof data.decisions === "number" &&
+      typeof data.notes === "number"
+    ) {
+      renderNotchHud(data.decisions, data.notes);
+    }
+  });
+  document.body.append(notchHud);
+
   const bar = el(
     "div",
     `position:fixed;left:50%;bottom:6px;transform:translateX(-50%);height:${BAR - 8}px;display:flex;align-items:center;gap:4px;padding:0 6px;background:#1b1b1b;border:1px solid #2f2f2f;border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.45);box-sizing:border-box;max-width:calc(100vw - 12px);z-index:20`,

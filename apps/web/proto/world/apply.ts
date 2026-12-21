@@ -30,8 +30,16 @@ const reply = (
 ) => {
   const runId = RunId.make(`${command.messageId}-run`);
   const ordinal = thread.items.length;
+  const nextCosmos =
+    thread.cosmos === undefined
+      ? undefined
+      : (() => {
+          const { decision: _decision, waitingFor: _waitingFor, ...rest } = thread.cosmos;
+          return { ...rest, state: "done" as const };
+        })();
   return {
     ...withoutSettled(withoutStatus(thread)),
+    ...(nextCosmos === undefined ? {} : { cosmos: nextCosmos }),
     runs: [...thread.runs, run(thread.id, runId, thread.runs.length + 1, command.messageId)],
     items: [
       ...thread.items,
@@ -41,7 +49,7 @@ const reply = (
         runId,
         `${command.messageId}-reply`,
         ordinal + 1,
-        `proto World: прийнято «${command.text.slice(0, 80)}». Тут відповідав би агент.`,
+        `proto World: прийнято «${command.text.slice(0, 80)}» (createdBy: "user"). Рішення виконано.`,
       ),
     ],
   } satisfies FakeThread;

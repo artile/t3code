@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
-import { parseDecisionCount, pickDecisionDeckHost } from "./cosmosDecisions";
+import { buildDecisionInbox, parseDecisionCount, pickDecisionDeckHost } from "./cosmosDecisions";
 
 const ref = (threadId: string) => ({
   environmentId: "env" as EnvironmentId,
@@ -27,5 +28,51 @@ describe("pickDecisionDeckHost", () => {
     expect(pickDecisionDeckHost({ routeThread: ref("open"), cosmosThreads })).toEqual(ref("open"));
     expect(pickDecisionDeckHost({ routeThread: null, cosmosThreads })).toEqual(ref("new"));
     expect(pickDecisionDeckHost({ routeThread: null, cosmosThreads: [] })).toBeNull();
+  });
+});
+
+describe("buildDecisionInbox", () => {
+  it("reads cosmos decisions and notes from thread.source without crashing on null runtime requests", () => {
+    const shell = {
+      environmentId: "env" as EnvironmentId,
+      id: "t-vhr" as ThreadId,
+      title: "Pilot pricing",
+      updatedAt: "2026-12-20T00:00:00Z",
+      archivedAt: null,
+      deletedAt: null,
+      hasActionableProposedPlan: false,
+      source: {
+        status: "waiting",
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: null,
+        cosmos: {
+          role: "coop@vhr",
+          organization: "myremotely",
+          project: "vhr",
+          runs: [],
+          decision: {
+            id: "d1",
+            channel: "Gmail",
+            trigger: "Sarah asked for 2 seats",
+            question: "Approve $490/mo?",
+            options: [{ id: "yes", label: "Approve", recommended: true }],
+            createdAt: "2026-12-19T23:40:00Z",
+          },
+          note: {
+            id: "n1",
+            kind: "alert" as const,
+            title: "Quota low",
+            body: "<10% remaining",
+            createdAt: "2026-12-19T23:50:00Z",
+          },
+        },
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const inbox = buildDecisionInbox([shell], new Set(), new Set());
+    expect(inbox.decisions).toHaveLength(1);
+    expect(inbox.decisions[0]?.roleLabel).toBe("coop vhr");
+    expect(inbox.notes).toHaveLength(1);
+    expect(inbox.notes[0]?.kind).toBe("alert");
   });
 });

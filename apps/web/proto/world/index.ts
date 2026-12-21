@@ -10,6 +10,11 @@ let active: WorldPreset = "normal";
 
 export function installWorld(preset: WorldPreset): void {
   active = preset;
+  try {
+    localStorage.removeItem("t3code:cosmos-acked-notes");
+  } catch {
+    // Ignore storage errors outside browser contexts.
+  }
   const world = buildWorld(preset);
   installCosmosWorld(world.cosmosConsole);
   installFakeEnvironment(world.threads, {
@@ -39,6 +44,14 @@ export const activeWorldPreset = (): WorldPreset => active;
 // POST /__proto/world/preset and /__proto/world/reset reach every open frame here.
 import.meta.hot?.on("proto:world", (data: { preset?: unknown }) => {
   installWorld(parseWorldPreset(data.preset) ?? active);
+  void Promise.all([
+    import("../../src/cosmos/cosmosDecisions"),
+    import("../../src/rpc/atomRegistry"),
+  ]).then(([decisions, { appAtomRegistry }]) => {
+    appAtomRegistry.set(decisions.ackedNoteIdsAtom, new Set());
+    appAtomRegistry.set(decisions.dispatchedDecisionKeysAtom, new Set());
+    appAtomRegistry.set(decisions.decisionDraftsAtom, new Map());
+  });
 });
 
 // POST /__proto/world/cosmos-incoming: a Chat Post tags @aplink_aibot (COSM-670).

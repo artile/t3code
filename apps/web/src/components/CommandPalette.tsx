@@ -73,6 +73,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  GitForkIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -89,6 +90,7 @@ import {
   WorkflowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
+import { toggleDecisionOverlay } from "../cosmos/cosmosDecisions";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
@@ -2053,6 +2055,18 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:decisions",
+    searchTerms: ["decisions", "notes", "inbox", "overlay", "forks", "acknowledge", "cosmos"],
+    title: gt`Open decisions`,
+    icon: <GitForkIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "decisions.toggle",
+    run: async () => {
+      toggleDecisionOverlay();
+    },
+  });
 
   actionItems.push({
     kind: "action",
