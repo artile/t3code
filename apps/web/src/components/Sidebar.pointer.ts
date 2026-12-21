@@ -4,6 +4,9 @@ import { type SensorProps } from "@dnd-kit/core";
 import { getOwnerDocument, getWindow } from "@dnd-kit/utilities";
 import { isPressMove } from "../lib/pressPointer";
 
+// Fork: index.css turns off pointer events on frames under this attribute.
+export const POINTER_DRAG_ATTRIBUTE = "data-pointer-drag";
+
 type Options = {
   distance: number;
   /** The handle is `touch-none`: the browser never scrolls with a finger that starts there. */
@@ -97,6 +100,7 @@ export class SidebarPointerSensor {
         return;
       }
       this.phase = "dragging";
+      this.document.documentElement.setAttribute(POINTER_DRAG_ATTRIBUTE, "");
       this.document.addEventListener("click", this.suppressClick, { capture: true });
       this.document.addEventListener("selectionchange", this.clearSelection);
       this.clearSelection();
@@ -137,6 +141,7 @@ export class SidebarPointerSensor {
     if (this.phase === "finished") return;
     const aborted = this.phase === "pending";
     this.phase = "finished";
+    this.document.documentElement.removeAttribute(POINTER_DRAG_ATTRIBUTE);
     this.document.removeEventListener("pointermove", this.move, { capture: true });
     this.document.removeEventListener("pointerup", this.end, { capture: true });
     this.document.removeEventListener("pointercancel", this.pointerCancel, { capture: true });
