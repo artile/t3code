@@ -64,11 +64,18 @@ export function useThreadContextDragGhost(): ThreadContextDragGhost | null {
 
 let overTarget: HTMLElement | null = null;
 
-function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
+// Fork: the whole chat pane takes the drop, so a short drag past the sidebar
+// edge reaches the composer of that pane.
+const DROP_AREA_SELECTOR = "[data-chat-workspace-drop-target]";
+
+export function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
+  const hit = document.elementFromPoint(point.x, point.y);
+  if (!hit) return null;
+  const direct = hit.closest<HTMLElement>(`[${DROP_TARGET_ATTRIBUTE}]`);
+  if (direct) return direct;
   return (
-    document
-      .elementFromPoint(point.x, point.y)
-      ?.closest<HTMLElement>(`[${DROP_TARGET_ATTRIBUTE}]`) ?? null
+    hit.closest(DROP_AREA_SELECTOR)?.querySelector<HTMLElement>(`[${DROP_TARGET_ATTRIBUTE}]`) ??
+    null
   );
 }
 

@@ -4,7 +4,13 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import { act, render } from "../../../test/render";
-import { THREAD_CONTEXT_DROP_EVENT, useThreadContextDrop } from "./threadContextDrag";
+import {
+  THREAD_CONTEXT_DROP_EVENT,
+  dropThreadContext,
+  findDropTarget,
+  useThreadContextDrop,
+} from "./threadContextDrag";
+import type { ThreadContextDropRef } from "./threadContextDrop.logic";
 
 const ENVIRONMENT_ID = "environment-local" as EnvironmentId;
 
@@ -47,5 +53,40 @@ describe("useThreadContextDrop", () => {
 
     expect(drafts.get("thread-b")).toEqual(["thread-dropped"]);
     expect(drafts.get("thread-a")).toEqual([]);
+  });
+});
+
+describe("dropThreadContext", () => {
+  it("sends a drop anywhere in the chat pane to that pane's composer", async () => {
+    await using screen = await render(
+      <div>
+        <div data-testid="outside" style={{ height: 40 }} />
+        <div data-chat-workspace-drop-target="true">
+          <div data-testid="timeline" style={{ height: 200 }} />
+          <form data-thread-context-drop="true" style={{ height: 40 }} />
+        </div>
+      </div>,
+    );
+    const pointOf = (testId: string) => {
+      const rect = screen.container
+        .querySelector(`[data-testid="${testId}"]`)!
+        .getBoundingClientRect();
+      return { x: rect.left + 5, y: rect.top + 5 };
+    };
+    const composer = screen.container.querySelector("form")!;
+    const received: Array<ReadonlyArray<ThreadContextDropRef>> = [];
+    composer.addEventListener(THREAD_CONTEXT_DROP_EVENT, (event) =>
+      received.push((event as CustomEvent<ReadonlyArray<ThreadContextDropRef>>).detail),
+    );
+    const dropped: ThreadContextDropRef = {
+      environmentId: ENVIRONMENT_ID,
+      threadId: "thread-dropped" as ThreadId,
+    };
+
+    expect(findDropTarget(pointOf("timeline"))).toBe(composer);
+    expect(dropThreadContext(pointOf("timeline"), [dropped])).toBe(true);
+    expect(received).toEqual([[dropped]]);
+    expect(findDropTarget(pointOf("outside"))).toBeNull();
+    expect(dropThreadContext(pointOf("outside"), [dropped])).toBe(false);
   });
 });
