@@ -65,6 +65,7 @@ import {
   allowThreadPopout,
   revealThreadPopout,
   setWindowButtonsVisible,
+  updateNotchHud,
   zoomMainWindow,
   pickFolder,
   toLocalBackendPath,
@@ -191,6 +192,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(revealThreadPopout);
   yield* ipc.handle(setWindowButtonsVisible);
   yield* ipc.handle(zoomMainWindow);
+  yield* ipc.handle(updateNotchHud);
   yield* ipc.handle(syncHtmlFullscreen);
   yield* ipc.handle(probeRemoteEditors);
   yield* ipc.handle(getUpdateState);

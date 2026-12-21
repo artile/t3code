@@ -1,22 +1,29 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import { mSource as m, msg } from "gt-react";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type {
+  CosmosDecisionFact,
+  CosmosDecisionOption,
+  CosmosDecisionPrompt,
+  CosmosHighSignalNote,
+  CosmosStatusLine,
+  EnvironmentId,
+  ScopedThreadRef,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { Atom } from "effect/reactivity";
 
-import { toastManager } from "../components/ui/toast";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentThreadShells } from "../state/threads";
 
-/** Within the 10 s the Decision deck promises for a new card. */
+/** Kept for compatibility with existing tests; HQ polling is retired in favor of live T3 threads. */
 export const DECISION_COUNT_POLL_MS = 5_000;
 
-/** Reads `{ "open": <number> }` from the HQ count endpoint. Anything else counts as unknown. */
 export function parseDecisionCount(body: unknown): number | null {
   if (typeof body !== "object" || body === null) return null;
   const open = (body as { readonly open?: unknown }).open;
   return typeof open === "number" && Number.isInteger(open) && open >= 0 ? open : null;
 }
 
-/**
- * The thread whose browser panel shows the deck: the open thread, else the CosmOS thread used
- * last. The deck is a page of HQ, so any thread's panel can host it.
- */
 export function pickDecisionDeckHost(input: {
   readonly routeThread: ScopedThreadRef | null;
   readonly cosmosThreads: ReadonlyArray<
@@ -34,81 +41,464 @@ export function pickDecisionDeckHost(input: {
     : { environmentId: latest.environmentId, threadId: latest.threadId };
 }
 
-type Listener = () => void;
+export type DecisionOverlayTab = "decisions" | "notes";
 
-/**
- * One poller for the open Decision card count, shared by every Decisions entry. A rise after the
- * first read raises one notification; the card itself is signed in HQ only.
- */
-function createDecisionCountStore() {
-  let count: number | null = null;
-  let url: string | null = null;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let generation = 0;
-  const listeners = new Set<Listener>();
+export interface DecisionDraft {
+  readonly selectedOptionIds: ReadonlyArray<string>;
+  readonly customText: string;
+}
 
-  const announce = (added: number) => {
-    const title = m(msg("New Decision card"));
-    const body =
-      added === 1 ? m(msg("One card waits in HQ.")) : m(msg`${{ added }} cards wait in HQ.`);
-    if (document.visibilityState === "visible" && document.hasFocus()) {
-      toastManager.add({ type: "info", title, description: body });
-      return;
+export interface LiveDecisionItem {
+  readonly key: string;
+  readonly decisionId: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly threadTitle: string;
+  readonly roleLabel: string;
+  readonly channel: string;
+  readonly author: string | null;
+  readonly trigger: string;
+  readonly details: ReadonlyArray<string>;
+  readonly statusLines: ReadonlyArray<CosmosStatusLine>;
+  readonly facts: ReadonlyArray<CosmosDecisionFact>;
+  readonly files: ReadonlyArray<string>;
+  readonly proposal: string | null;
+  readonly question: string;
+  readonly options: ReadonlyArray<CosmosDecisionOption>;
+  readonly createdAt: string;
+  readonly source: "cosmos" | "runtime-request" | "proposed-plan";
+  readonly thread: EnvironmentThreadShell;
+}
+
+export interface LiveHighSignalNote {
+  readonly key: string;
+  readonly noteId: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly threadTitle: string;
+  readonly roleLabel: string;
+  readonly kind: CosmosHighSignalNote["kind"];
+  readonly title: string;
+  readonly body: string;
+  readonly details: ReadonlyArray<string>;
+  readonly statusLines: ReadonlyArray<CosmosStatusLine>;
+  readonly facts: ReadonlyArray<CosmosDecisionFact>;
+  readonly files: ReadonlyArray<string>;
+  readonly nextActions: ReadonlyArray<CosmosDecisionOption>;
+  readonly createdAt: string;
+  readonly thread: EnvironmentThreadShell;
+}
+
+export interface SuppressedNoiseItem {
+  readonly threadTitle: string;
+  readonly reason: string;
+  readonly updatedAt: string;
+}
+
+export interface DecisionInboxSnapshot {
+  readonly decisions: ReadonlyArray<LiveDecisionItem>;
+  readonly notes: ReadonlyArray<LiveHighSignalNote>;
+  readonly suppressedNoise: ReadonlyArray<SuppressedNoiseItem>;
+}
+
+const ACKED_NOTES_STORAGE_KEY = "t3code:cosmos-acked-notes";
+
+function loadAckedNotes(): ReadonlySet<string> {
+  try {
+    const raw = localStorage.getItem(ACKED_NOTES_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((entry): entry is string => typeof entry === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+function saveAckedNotes(ids: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(ACKED_NOTES_STORAGE_KEY, JSON.stringify([...ids].slice(-200)));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+export const decisionOverlayOpenAtom = Atom.make(false).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("web-decision-overlay-open"),
+);
+
+export const decisionOverlayTabAtom = Atom.make<DecisionOverlayTab>("decisions").pipe(
+  Atom.keepAlive,
+  Atom.withLabel("web-decision-overlay-tab"),
+);
+
+export const ackedNoteIdsAtom = Atom.make<ReadonlySet<string>>(loadAckedNotes()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("web-decision-acked-notes"),
+);
+
+export const dispatchedDecisionKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("web-decision-dispatched-keys"),
+);
+
+export const decisionDraftsAtom = Atom.make<ReadonlyMap<string, DecisionDraft>>(
+  new Map<string, DecisionDraft>(),
+).pipe(Atom.keepAlive, Atom.withLabel("web-decision-drafts"));
+
+export function openDecisionOverlay(tab?: DecisionOverlayTab): void {
+  if (tab !== undefined) {
+    appAtomRegistry.set(decisionOverlayTabAtom, tab);
+  }
+  appAtomRegistry.set(decisionOverlayOpenAtom, true);
+}
+
+export function closeDecisionOverlay(): void {
+  appAtomRegistry.set(decisionOverlayOpenAtom, false);
+}
+
+export function toggleDecisionOverlay(): void {
+  const current = appAtomRegistry.get(decisionOverlayOpenAtom);
+  if (!current) {
+    const inbox = appAtomRegistry.get(decisionInboxAtom);
+    const nextTab: DecisionOverlayTab =
+      inbox.decisions.length === 0 && inbox.notes.length > 0 ? "notes" : "decisions";
+    appAtomRegistry.set(decisionOverlayTabAtom, nextTab);
+  }
+  appAtomRegistry.set(decisionOverlayOpenAtom, !current);
+}
+
+export function acknowledgeNote(noteKey: string): void {
+  appAtomRegistry.update(ackedNoteIdsAtom, (current) => {
+    if (current.has(noteKey)) return current;
+    const next = new Set(current);
+    next.add(noteKey);
+    saveAckedNotes(next);
+    return next;
+  });
+}
+
+export function acknowledgeAllNotes(noteKeys: ReadonlyArray<string>): void {
+  if (noteKeys.length === 0) return;
+  appAtomRegistry.update(ackedNoteIdsAtom, (current) => {
+    const next = new Set(current);
+    for (const key of noteKeys) next.add(key);
+    saveAckedNotes(next);
+    return next;
+  });
+}
+
+export function markDecisionDispatched(decisionKey: string): void {
+  appAtomRegistry.update(dispatchedDecisionKeysAtom, (current) => {
+    const next = new Set(current);
+    next.add(decisionKey);
+    return next;
+  });
+  appAtomRegistry.update(decisionDraftsAtom, (current) => {
+    if (!current.has(decisionKey)) return current;
+    const next = new Map(current);
+    next.delete(decisionKey);
+    return next;
+  });
+}
+
+export function updateDecisionDraft(
+  decisionKey: string,
+  updater: (draft: DecisionDraft) => DecisionDraft,
+): void {
+  appAtomRegistry.update(decisionDraftsAtom, (current) => {
+    const existing = current.get(decisionKey) ?? { selectedOptionIds: [], customText: "" };
+    const updated = updater(existing);
+    const next = new Map(current);
+    if (updated.selectedOptionIds.length === 0 && updated.customText.trim() === "") {
+      next.delete(decisionKey);
+    } else {
+      next.set(decisionKey, updated);
     }
-    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-    try {
-      const notification = new Notification(title, { body, tag: "t3code-cosmos-decisions" });
-      notification.addEventListener("click", () => window.focus());
-    } catch {
-      // Some browsers expose Notification but reject desktop presentation.
-    }
-  };
+    return next;
+  });
+}
 
-  const read = async (target: string, own: number) => {
-    let next: number | null = null;
-    try {
-      const response = await fetch(target, { headers: { accept: "application/json" } });
-      if (response.ok) next = parseDecisionCount(await response.json());
-    } catch {
-      next = null;
-    }
-    if (own !== generation) return;
-    if (next !== null && count !== null && next > count) announce(next - count);
-    if (next === count) return;
-    count = next;
-    for (const listener of listeners) listener();
-  };
+export function isDraftReady(draft: DecisionDraft | undefined): boolean {
+  if (draft === undefined) return false;
+  return draft.selectedOptionIds.length > 0 || draft.customText.trim().length > 0;
+}
 
-  const restart = () => {
-    clearInterval(timer);
-    timer = undefined;
-    generation += 1;
-    if (count !== null) {
-      count = null;
-      for (const listener of listeners) listener();
+export function formatDecisionReplyText(
+  decision: Pick<LiveDecisionItem, "question" | "options">,
+  draft: DecisionDraft | undefined,
+): string {
+  const picked =
+    draft === undefined
+      ? []
+      : decision.options.filter((opt) => draft.selectedOptionIds.includes(opt.id));
+  const lines: string[] = [];
+  for (const opt of picked) lines.push(`✓ ${opt.label}`);
+  const custom = draft?.customText.trim() ?? "";
+  if (custom.length > 0) {
+    lines.push(picked.length > 0 ? `Коментар: ${custom}` : custom);
+  }
+  if (lines.length === 0) {
+    const fallback = decision.options.find((opt) => opt.recommended) ?? decision.options[0];
+    if (fallback !== undefined) {
+      lines.push(`✓ ${fallback.label}`);
+    } else {
+      lines.push("Підтверджено");
     }
-    if (url === null || listeners.size === 0) return;
-    const target = url;
-    const own = generation;
-    void read(target, own);
-    timer = setInterval(() => void read(target, own), DECISION_COUNT_POLL_MS);
-  };
+  }
+  return lines.join("\n");
+}
 
+function toIsoString(value: DateTime.Utc | string | null | undefined, fallback: string): string {
+  if (value == null) return fallback;
+  return typeof value === "string" ? value : DateTime.formatIso(value);
+}
+
+function roleBadgeFor(thread: EnvironmentThreadShell): string {
+  const role = thread.source?.cosmos?.role;
+  if (role) {
+    if (role.startsWith("coop@")) return `coop ${role.slice(5)}`;
+    return role;
+  }
+  return thread.title;
+}
+
+function decisionFromCosmos(
+  thread: EnvironmentThreadShell,
+  prompt: CosmosDecisionPrompt,
+): LiveDecisionItem {
+  const cosmos = thread.source?.cosmos;
   return {
-    /** Polls `target` while anyone listens; the latest subscriber's URL wins. */
-    subscribe(target: string, listener: Listener) {
-      listeners.add(listener);
-      if (target !== url || listeners.size === 1) {
-        url = target;
-        restart();
-      }
-      return () => {
-        listeners.delete(listener);
-        if (listeners.size === 0) restart();
-      };
-    },
-    getSnapshot: () => count,
+    key: `${thread.environmentId}:${thread.id}:${prompt.id}`,
+    decisionId: prompt.id,
+    environmentId: thread.environmentId,
+    threadId: thread.id,
+    threadTitle: thread.title,
+    roleLabel: roleBadgeFor(thread),
+    channel: prompt.channel ?? cosmos?.chatPost?.channel ?? "T3",
+    author: prompt.author ?? cosmos?.chatPost?.author ?? null,
+    trigger: prompt.trigger,
+    details: prompt.details ?? [],
+    statusLines: prompt.statusLines ?? [],
+    facts: prompt.facts ?? [],
+    files: prompt.files ?? [],
+    proposal: prompt.proposal ?? null,
+    question: prompt.question,
+    options: prompt.options,
+    createdAt: prompt.createdAt,
+    source: "cosmos",
+    thread,
   };
 }
 
-export const decisionCountStore = createDecisionCountStore();
+function fallbackWaitingDecision(thread: EnvironmentThreadShell): LiveDecisionItem | null {
+  const src = thread.source;
+  const req = src?.pendingRuntimeRequest;
+  if (req != null) {
+    return {
+      key: `${thread.environmentId}:${thread.id}:req:${req.id}`,
+      decisionId: req.id,
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+      threadTitle: thread.title,
+      roleLabel: roleBadgeFor(thread),
+      channel: src.cosmos?.chatPost?.channel ?? "T3",
+      author: src.cosmos?.chatPost?.author ?? null,
+      trigger:
+        src.latestVisibleMessage?.text ??
+        src.cosmos?.waitingFor ??
+        "Агент чекає підтвердження для продовження роботи.",
+      details: [],
+      statusLines: [],
+      facts: [],
+      files: [],
+      proposal: null,
+      question: "Підтвердити запит агента?",
+      options: [
+        {
+          id: "approve",
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- sent verbatim as agent reply text
+          label: "Підтвердити і продовжити",
+          why: "Розблоковує поточний run у треді",
+          recommended: true,
+        },
+        {
+          id: "stop",
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- sent verbatim as agent reply text
+          label: "Зупинити й уточнити деталі",
+          why: "Поверне контроль агенту без виконання дії",
+        },
+      ],
+      createdAt: toIsoString(req.createdAt, thread.updatedAt),
+      source: "runtime-request",
+      thread,
+    };
+  }
+  if (thread.hasActionableProposedPlan) {
+    return {
+      key: `${thread.environmentId}:${thread.id}:plan:${src?.latestRunId ?? thread.updatedAt}`,
+      decisionId: `plan:${src?.latestRunId ?? thread.updatedAt}`,
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+      threadTitle: thread.title,
+      roleLabel: roleBadgeFor(thread),
+      channel: "Plan",
+      author: null,
+      trigger: src?.latestVisibleMessage?.text ?? "Агент підготував план і чекає схвалення.",
+      details: [],
+      statusLines: [],
+      facts: [],
+      files: [],
+      proposal: null,
+      question: "Схвалити план та перейти до реалізації?",
+      options: [
+        {
+          id: "implement",
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- sent verbatim as agent reply text
+          label: "Схвалити план і виконати",
+          why: "Переводить тред до імплементації",
+          recommended: true,
+        },
+      ],
+      createdAt: toIsoString(src?.latestRunCompletedAt, thread.updatedAt),
+      source: "proposed-plan",
+      thread,
+    };
+  }
+  return null;
+}
+
+export function buildDecisionInbox(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  ackedNotes: ReadonlySet<string>,
+  dispatchedKeys: ReadonlySet<string>,
+): DecisionInboxSnapshot {
+  const decisions: LiveDecisionItem[] = [];
+  const notes: LiveHighSignalNote[] = [];
+  const suppressedNoise: SuppressedNoiseItem[] = [];
+
+  for (const thread of threads) {
+    if (thread.archivedAt != null || thread.deletedAt != null) continue;
+    const src = thread.source;
+    const cosmos = src?.cosmos;
+
+    let matchedSignal = false;
+    const cosmosDecision = src?.pendingDecision ?? cosmos?.decision;
+    if (cosmosDecision != null) {
+      const item = decisionFromCosmos(thread, cosmosDecision);
+      if (!dispatchedKeys.has(item.key)) {
+        decisions.push(item);
+        matchedSignal = true;
+      }
+    } else {
+      const fallback = fallbackWaitingDecision(thread);
+      if (fallback !== null && !dispatchedKeys.has(fallback.key)) {
+        decisions.push(fallback);
+        matchedSignal = true;
+      }
+    }
+
+    const cosmosNote = src?.pendingNote ?? cosmos?.note;
+    if (cosmosNote != null) {
+      const noteKey = `${thread.environmentId}:${thread.id}:${cosmosNote.id}`;
+      if (!ackedNotes.has(noteKey)) {
+        notes.push({
+          key: noteKey,
+          noteId: cosmosNote.id,
+          environmentId: thread.environmentId,
+          threadId: thread.id,
+          threadTitle: thread.title,
+          roleLabel: roleBadgeFor(thread),
+          kind: cosmosNote.kind,
+          title: cosmosNote.title,
+          body: cosmosNote.body,
+          details: cosmosNote.details ?? [],
+          statusLines: cosmosNote.statusLines ?? [],
+          facts: cosmosNote.facts ?? [],
+          files: cosmosNote.files ?? [],
+          nextActions: cosmosNote.nextActions ?? [],
+          createdAt: cosmosNote.createdAt,
+          thread,
+        });
+        matchedSignal = true;
+      }
+    }
+
+    if (!matchedSignal) {
+      if (src?.latestRunQuiet) {
+        suppressedNoise.push({
+          threadTitle: roleBadgeFor(thread),
+          reason: "тихий cron / без відповіді",
+          updatedAt: thread.updatedAt,
+        });
+      } else if (src?.latestRunBackgroundWake) {
+        suppressedNoise.push({
+          threadTitle: roleBadgeFor(thread),
+          reason: "фоновий heartbeat / wake",
+          updatedAt: thread.updatedAt,
+        });
+      } else if (cosmos !== undefined) {
+        suppressedNoise.push({
+          threadTitle: `${roleBadgeFor(thread)} · ${thread.title}`,
+          reason: src?.status === "running" ? "в роботі (не блокує)" : "звичайний хід без питання",
+          updatedAt: thread.updatedAt,
+        });
+      }
+    }
+  }
+
+  decisions.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  notes.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  return { decisions, notes, suppressedNoise };
+}
+
+/**
+ * Live zero-HQ Decision & High-Signal Notes inbox derived directly from T3 thread shells.
+ * Low-signal runs (quiet, background wakes, ordinary done turns without a note/decision) are filtered out.
+ */
+export const decisionInboxAtom = Atom.make((get): DecisionInboxSnapshot =>
+  buildDecisionInbox(
+    get(environmentThreadShells.threadShellsAtom),
+    get(ackedNoteIdsAtom),
+    get(dispatchedDecisionKeysAtom),
+  ),
+).pipe(Atom.withLabel("web-decision-inbox"));
+
+/** Publishes minimal un-acked counts to the desktop shell (Electron Notch HUD) or proto host. */
+export function publishNotchHudCounts(input: {
+  readonly decisions: number;
+  readonly notes: number;
+}): void {
+  if (typeof window === "undefined") return;
+  try {
+    void window.desktopBridge?.updateNotchHud?.({
+      decisions: input.decisions,
+      notes: input.notes,
+    });
+  } catch {
+    // Desktop bridge unavailable or older preload.
+  }
+  try {
+    if (window.parent !== window) {
+      window.parent.postMessage(
+        { type: "t3:notch-hud", decisions: input.decisions, notes: input.notes },
+        "*",
+      );
+    }
+  } catch {
+    // Cross-origin parent frames ignore postMessage silently.
+  }
+}
+
+export function formatWaitingAge(isoTime: string, now: number | string = Date.now()): string {
+  const nowMs = typeof now === "number" ? now : Date.parse(now);
+  const diffSec = Math.max(0, Math.floor((nowMs - Date.parse(isoTime)) / 1000));
+  if (Number.isNaN(diffSec) || diffSec < 60) return "<1m";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}

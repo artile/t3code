@@ -118,6 +118,71 @@ export const CosmosThreadReply = Schema.Struct({
 });
 export type CosmosThreadReply = typeof CosmosThreadReply.Type;
 
+/** One selectable answer option on a thread Decision prompt (OpenUI `@questions` / `@turn ?`). */
+export const CosmosDecisionOption = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  why: Schema.optionalKey(Schema.String),
+  recommended: Schema.optionalKey(Schema.Boolean),
+});
+export type CosmosDecisionOption = typeof CosmosDecisionOption.Type;
+
+/** Key/value fact shown in a Decision card context block (e.g. Client, Budget, Ticket). */
+export const CosmosDecisionFact = Schema.Struct({
+  label: TrimmedNonEmptyString,
+  value: TrimmedNonEmptyString,
+});
+export type CosmosDecisionFact = typeof CosmosDecisionFact.Type;
+
+/** One line from an OpenUI `@status` block (`+` done, `>` active, `~` waiting, `!` blocked, `-` todo). */
+export const CosmosStatusLine = Schema.Struct({
+  state: Schema.Literals(["+", ">", "~", "!", "-"]),
+  text: Schema.String,
+  indent: Schema.optionalKey(Schema.Number),
+});
+export type CosmosStatusLine = typeof CosmosStatusLine.Type;
+
+/** A live operator decision pending in a T3 thread (parsed from OpenUI `@turn ?`, `@questions`, or runtime ask). */
+export const CosmosDecisionPrompt = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  channel: Schema.optionalKey(TrimmedNonEmptyString),
+  author: Schema.optionalKey(Schema.String),
+  trigger: Schema.String,
+  /** Additional background lines, quotes, or what the agent already did before asking. */
+  details: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** OpenUI `@status` checklist lines from the latest turn. */
+  statusLines: Schema.optionalKey(Schema.Array(CosmosStatusLine)),
+  /** Compact structured facts (client, ticket, amount, deadline, link). */
+  facts: Schema.optionalKey(Schema.Array(CosmosDecisionFact)),
+  /** Folded OpenUI `@files` paths touched or referenced in the turn. */
+  files: Schema.optionalKey(Schema.Array(Schema.String)),
+  proposal: Schema.optionalKey(Schema.String),
+  question: Schema.String,
+  options: Schema.Array(CosmosDecisionOption),
+  createdAt: Schema.String,
+});
+export type CosmosDecisionPrompt = typeof CosmosDecisionPrompt.Type;
+
+/** A high-signal thread completion or alert (OpenUI Verdict + `@status` + `@files` + optional `Form("next")` actions). */
+export const CosmosHighSignalNote = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  kind: Schema.Literals(["result", "alert"]),
+  title: TrimmedNonEmptyString,
+  body: Schema.String,
+  /** Additional context bullets, links, or concrete outcomes. */
+  details: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** OpenUI `@status` checklist lines showing what was done / what remains. */
+  statusLines: Schema.optionalKey(Schema.Array(CosmosStatusLine)),
+  /** Structured key/value facts (commit, quota, impact, deadline). */
+  facts: Schema.optionalKey(Schema.Array(CosmosDecisionFact)),
+  /** Folded OpenUI `@files` paths touched or referenced in the turn. */
+  files: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Selectable next-step actions from OpenUI `Form("next")` (optional: Enter with none ticked just Acks). */
+  nextActions: Schema.optionalKey(Schema.Array(CosmosDecisionOption)),
+  createdAt: Schema.String,
+});
+export type CosmosHighSignalNote = typeof CosmosHighSignalNote.Type;
+
 /** What a CosmOS T3 thread is a view of: the Role, its Project, the Chat Post and the Runs. */
 export const CosmosThreadFacts = Schema.Struct({
   role: TrimmedNonEmptyString,
@@ -132,6 +197,10 @@ export const CosmosThreadFacts = Schema.Struct({
   reply: Schema.optionalKey(CosmosThreadReply),
   /** Set while the latest Run waits: what it waits for, such as a Decision card or a reply. */
   waitingFor: Schema.optionalKey(Schema.String),
+  /** Active operator decision prompt awaiting Tao's reply in this T3 thread. */
+  decision: Schema.optionalKey(CosmosDecisionPrompt),
+  /** Latest high-signal note (result or critical alert) awaiting 1-click Acknowledge. */
+  note: Schema.optionalKey(CosmosHighSignalNote),
 });
 export type CosmosThreadFacts = typeof CosmosThreadFacts.Type;
 

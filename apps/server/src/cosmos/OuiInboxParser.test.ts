@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { extractOuiInboxFromHtml } from "./OuiInboxParser.ts";
+
+function wrapCfg(cfg: unknown, body = ""): string {
+  return `<!doctype html><html><body>${body}<script>const CFG = ${JSON.stringify(cfg)};</script></body></html>`;
+}
+
+describe("extractOuiInboxFromHtml", () => {
+  it("extracts a Decision from an OpenUI @turn card with questions", () => {
+    const html = wrapCfg({
+      parts: [
+        {
+          type: "turn",
+          cap: "Eugene @ MyRemotely team",
+          source: "telegram",
+          state: "ok",
+          context: "Женя надіслав 3 відео з правками по інспекціях.",
+          reply: "Женя, прийняв! Передав у Inspections.",
+          actions: [
+            { state: "+", text: "Створено MR-3412" },
+            { state: "~", text: "Чекає рішення" },
+          ],
+          questions: [
+            {
+              title: "Чи продублювати статус у WhatsApp?",
+              opts: [
+                { label: "Ні, тільки в Telegram", why: "Внутрішній чат", rec: true },
+                { label: "Так, продублювати в WhatsApp" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const parsed = extractOuiInboxFromHtml({
+      html,
+      attachmentId: "att-turn-1",
+      fallbackTitle: "Fallback",
+      createdAt: "2026-12-20T00:00:00Z",
+    });
+
+    expect(parsed?.pendingDecision).toMatchObject({
+      id: "att-turn-1",
+      channel: "telegram",
+      author: "Eugene @ MyRemotely team",
+      trigger: "Женя надіслав 3 відео з правками по інспекціях.",
+      proposal: "Женя, прийняв! Передав у Inspections.",
+      question: "Чи продублювати статус у WhatsApp?",
+      options: [
+        { id: "q-1", label: "Ні, тільки в Telegram", why: "Внутрішній чат", recommended: true },
+        { id: "q-2", label: "Так, продублювати в WhatsApp" },
+      ],
+      statusLines: [
+        { state: "+", text: "Створено MR-3412" },
+        { state: "~", text: "Чекає рішення" },
+      ],
+    });
+    expect(parsed?.pendingNote).toBeUndefined();
+  });
+
+  it("extracts a High-Signal Note with nested @status, @files, and Form(next) actions from a dev thread OUI page", () => {
+    const html = wrapCfg({
+      recs: ["Запушити гілку і відкрити PR"],
+      parts: [
+        {
+          type: "oui",
+          text: [
+            'head = CardHeader("Фікс ширини сайдбару")',
+            'verdict = Callout("success", "Готово локально", "Прибрав скрол і перевірив на 1440px і 390px.")',
+          ].join("\n"),
+        },
+        {
+          type: "status",
+          items: [
+            { state: "+", text: "Фікс ширини", indent: 0 },
+            { state: "+", text: "Додав min-w-0", indent: 1 },
+            { state: "~", text: "Чекає пуш", indent: 0 },
+          ],
+        },
+        {
+          type: "files",
+          paths: ["apps/web/src/components/Sidebar.tsx"],
+        },
+        {
+          type: "oui",
+          text: [
+            'next = Form("next", Buttons([]), [actions])',
+            'a1 = CheckBoxItem("Запушити гілку і відкрити PR", "Перевірки зелені", "push_pr", true)',
+            'a2 = CheckBoxItem("Додати E2E тест", "Опціонально", "add_e2e", false)',
+          ].join("\n"),
+        },
+      ],
+    });
+
+    const parsed = extractOuiInboxFromHtml({
+      html,
+      attachmentId: "att-note-1",
+      fallbackTitle: "Fallback",
+      createdAt: "2026-12-20T00:00:00Z",
+    });
+
+    expect(parsed?.pendingDecision).toBeUndefined();
+    expect(parsed?.pendingNote).toMatchObject({
+      id: "att-note-1",
+      kind: "result",
+      title: "Готово локально",
+      body: "Прибрав скрол і перевірив на 1440px і 390px.",
+      files: ["apps/web/src/components/Sidebar.tsx"],
+      statusLines: [
+        { state: "+", text: "Фікс ширини" },
+        { state: "+", text: "Додав min-w-0", indent: 1 },
+        { state: "~", text: "Чекає пуш" },
+      ],
+      nextActions: [
+        {
+          id: "push_pr",
+          label: "Запушити гілку і відкрити PR",
+          why: "Перевірки зелені",
+          recommended: true,
+        },
+        { id: "add_e2e", label: "Додати E2E тест", why: "Опціонально" },
+      ],
+    });
+  });
+
+  it("returns null for non-OUI HTML documents", () => {
+    const parsed = extractOuiInboxFromHtml({
+      html: "<!doctype html><html><body><div>Plain chart</div></body></html>",
+      attachmentId: "att-plain",
+      fallbackTitle: "Chart",
+      createdAt: "2026-12-20T00:00:00Z",
+    });
+    expect(parsed).toBeNull();
+  });
+});

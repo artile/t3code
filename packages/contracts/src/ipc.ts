@@ -1128,6 +1128,12 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export const DesktopNotchHudCountsSchema = Schema.Struct({
+  decisions: Schema.Int,
+  notes: Schema.Int,
+});
+export type DesktopNotchHudCounts = typeof DesktopNotchHudCountsSchema.Type;
+
 export interface DesktopBridge {
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
@@ -1158,6 +1164,10 @@ export interface DesktopBridge {
   setWindowButtonsVisible?: (visible: boolean) => Promise<void>;
   /** Fork: app zoom from a trackpad pinch, the same step as View > Zoom In / Out. */
   zoomMainWindow?: (direction: "in" | "out" | "reset") => Promise<void>;
+  /** Fork: pushes minimal un-acked Decisions/Notes counts to the macOS floating Notch HUD. */
+  updateNotchHud?: (counts: DesktopNotchHudCounts) => Promise<void>;
+  /** Fork: fired when the user clicks the macOS Notch HUD to open Decision Overlay. */
+  onOpenDecisionOverlay?: (listener: () => void) => () => void;
   /**
    * A thread pop-out is an empty window this page draws into. The main process refuses
    * `window.open`, so this lets the next `window.open("about:blank", name)` through.
