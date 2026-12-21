@@ -4,6 +4,24 @@ import { type RefObject, useEffect, useEffectEvent, useSyncExternalStore } from 
 import type { ThreadContextDropRef } from "./threadContextDrop.logic";
 
 export const THREAD_CONTEXT_DROP_EVENT = "t3-thread-context-drop";
+// Fork: fires when a drag first reaches a drop target, so the target can load what the drop needs.
+export const THREAD_CONTEXT_HOVER_EVENT = "t3-thread-context-hover";
+
+export function useThreadContextHover(
+  targetRef: RefObject<EventTarget | null>,
+  onHover: (refs: ReadonlyArray<ThreadContextDropRef>) => void,
+) {
+  const handleHover = useEffectEvent(onHover);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes the target element to thread-context hover events
+  useEffect(() => {
+    const target = targetRef.current;
+    if (!target) return;
+    const listener = (event: Event) =>
+      handleHover((event as CustomEvent<ReadonlyArray<ThreadContextDropRef>>).detail);
+    target.addEventListener(THREAD_CONTEXT_HOVER_EVENT, listener);
+    return () => target.removeEventListener(THREAD_CONTEXT_HOVER_EVENT, listener);
+  }, [targetRef]);
+}
 
 export function useThreadContextDrop(
   targetRef: RefObject<EventTarget | null>,
@@ -82,12 +100,16 @@ export function findDropTarget(point: { x: number; y: number }): HTMLElement | n
 export function moveThreadContextDrag(
   point: { x: number; y: number },
   label: { title: string; count: number },
+  threads?: () => ReadonlyArray<ThreadContextDropRef>,
 ) {
   const target = findDropTarget(point);
   if (target !== overTarget) {
     overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
     target?.setAttribute(DROP_OVER_ATTRIBUTE, "true");
     overTarget = target;
+    const refs = target && threads ? threads() : [];
+    if (target && refs.length > 0)
+      target.dispatchEvent(new CustomEvent(THREAD_CONTEXT_HOVER_EVENT, { detail: refs }));
   }
   setGhost({ x: point.x, y: point.y, ...label });
 }
