@@ -2979,3 +2979,10 @@ html[data-focus-mode] [data-workspace-area]:focus-visible {
 .focus-mode-drag-strip {
   height: 28px;
 }
+
+/* Fork: an iframe under the pointer takes the release of a sidebar or palette drag, so the
+   drop waits for the next mouse move. Frames ignore the pointer while such a drag runs. */
+html[data-pointer-drag] iframe,
+html[data-pointer-drag] webview {
+  pointer-events: none !important;
+}

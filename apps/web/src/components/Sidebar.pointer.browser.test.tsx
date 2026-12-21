@@ -1,7 +1,7 @@
 import type { SensorProps } from "@dnd-kit/core";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { fakeTimers } from "../../test/render";
-import { SidebarPointerSensor } from "./Sidebar.pointer";
+import { POINTER_DRAG_ATTRIBUTE, SidebarPointerSensor } from "./Sidebar.pointer";
 
 const sensors: SidebarPointerSensor[] = [];
 
@@ -54,6 +54,17 @@ function setup() {
 }
 
 describe("sidebar pointer lifecycle", () => {
+  // An iframe under the release would take the pointerup, and the drop would wait for a move.
+  it("turns off frame pointer events only while a drag runs", () => {
+    using _environment = setup();
+    gesture();
+    expect(document.documentElement.hasAttribute(POINTER_DRAG_ATTRIBUTE)).toBe(false);
+    document.dispatchEvent(pointer("pointermove", { clientX: 40 }));
+    expect(document.documentElement.hasAttribute(POINTER_DRAG_ATTRIBUTE)).toBe(true);
+    document.dispatchEvent(pointer("pointerup", { buttons: 0, clientX: 40 }));
+    expect(document.documentElement.hasAttribute(POINTER_DRAG_ATTRIBUTE)).toBe(false);
+  });
+
   it("drops context when a zero-button move precedes pointerup", () => {
     using _environment = setup();
     const onDrop = vi.fn((point: { x: number; y: number }) => point.x > 50);
