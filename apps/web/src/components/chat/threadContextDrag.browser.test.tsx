@@ -5,8 +5,11 @@ import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contract
 import { act, render } from "../../../test/render";
 import {
   THREAD_CONTEXT_DROP_EVENT,
+  THREAD_CONTEXT_HOVER_EVENT,
   dropThreadContext,
+  endThreadContextDrag,
   findDropTarget,
+  moveThreadContextDrag,
   useThreadContextDrop,
 } from "./threadContextDrag";
 import type { ThreadContextDropRef } from "./threadContextDrop.logic";
@@ -87,5 +90,34 @@ describe("dropThreadContext", () => {
     expect(received).toEqual([[dropped]]);
     expect(findDropTarget(pointOf("outside"))).toBeNull();
     expect(dropThreadContext(pointOf("outside"), [dropped])).toBe(false);
+  });
+
+  it("tells the composer once when a drag reaches the chat pane, so it can load early", async () => {
+    await using screen = await render(
+      <div data-chat-workspace-drop-target="true">
+        <div data-testid="timeline" style={{ height: 200 }} />
+        <form data-thread-context-drop="true" style={{ height: 40 }} />
+      </div>,
+    );
+    const rect = screen.container
+      .querySelector('[data-testid="timeline"]')!
+      .getBoundingClientRect();
+    const composer = screen.container.querySelector("form")!;
+    const hovered: Array<ReadonlyArray<ThreadContextDropRef>> = [];
+    composer.addEventListener(THREAD_CONTEXT_HOVER_EVENT, (event) =>
+      hovered.push((event as CustomEvent<ReadonlyArray<ThreadContextDropRef>>).detail),
+    );
+    const dragged: ThreadContextDropRef = {
+      environmentId: ENVIRONMENT_ID,
+      threadId: "thread-dragged" as ThreadId,
+    };
+    const label = { title: "Dragged", count: 1 };
+
+    moveThreadContextDrag({ x: rect.left + 5, y: rect.top + 5 }, label, () => [dragged]);
+    moveThreadContextDrag({ x: rect.left + 9, y: rect.top + 9 }, label, () => [dragged]);
+    endThreadContextDrag();
+
+    expect(hovered).toEqual([[dragged]]);
+    expect(composer.hasAttribute("data-thread-context-over")).toBe(false);
   });
 });

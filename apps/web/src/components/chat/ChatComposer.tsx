@@ -252,8 +252,12 @@ import {
   environmentContextReference,
 } from "~/lib/composerContextRecords";
 import { rememberCopiedComposerAttachments } from "~/lib/copiedComposerAttachments";
-import { useThreadContextDrop, threadContextDropTargetProps } from "./threadContextDrag";
-import { droppedThreadContextRecord } from "./threadContextDrop.logic";
+import {
+  useThreadContextDrop,
+  useThreadContextHover,
+  threadContextDropTargetProps,
+} from "./threadContextDrag";
+import { droppedThreadContextRecord, type ThreadContextDropRef } from "./threadContextDrop.logic";
 import { readThreadShell } from "~/state/entities";
 import { useLinkedEnvironments } from "~/state/peerLinks";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
@@ -4200,31 +4204,55 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const attachDroppedThreadFile = useEffectEvent(
     async (file: File) => (await stageComposerAttachments([file])).staged > 0,
   );
+  // Fork: another machine's thread loads while the drag hovers the chat, so the drop is instant.
+  const threadTranscriptLoadsRef = useRef<Map<string, Promise<File>>>(new Map());
+  const loadDroppedThreadTranscript = useEffectEvent((ref: ScopedThreadRef) => {
+    const key = `${ref.environmentId}:${ref.threadId}`;
+    const cached = threadTranscriptLoadsRef.current.get(key);
+    if (cached) return cached;
+    const load = (async () => {
+      const result = await loadThreadTranscript({
+        environmentId: ref.environmentId,
+        input: { threadId: ref.threadId },
+      });
+      if (result._tag !== "Success") {
+        throw squashAtomCommandFailure(result);
+      }
+      return threadContextAttachment(ref.environmentId, result.value);
+    })();
+    threadTranscriptLoadsRef.current.set(key, load);
+    // A later drop reads the thread again, so a long hover never attaches an old transcript.
+    const forget = () => {
+      if (threadTranscriptLoadsRef.current.get(key) === load)
+        threadTranscriptLoadsRef.current.delete(key);
+    };
+    load.then(() => setTimeout(forget, 30_000), forget);
+    return load;
+  });
+  const isOtherMachineThread = (ref: ScopedThreadRef) =>
+    ref.environmentId !== environmentId && !linkedEnvironments.has(ref.environmentId);
+  const [loadingDroppedThreads, setLoadingDroppedThreads] = useState<
+    ReadonlyArray<{ readonly key: string; readonly title: string }>
+  >([]);
+  useThreadContextHover(composerFormRef, (refs) => {
+    if (speechInput.freezesEditor) return;
+    for (const ref of refs) {
+      if (isOtherMachineThread(ref)) void loadDroppedThreadTranscript(ref).catch(() => undefined);
+    }
+  });
   const importDroppedThread = useEffectEvent(
-    async (ref: ScopedThreadRef, isActive: () => boolean) => {
+    async (ref: ThreadContextDropRef, isActive: () => boolean) => {
       const targetKey = attachmentTargetKey;
       pendingDraftWork.begin(targetKey);
-      const loadingToast = toastManager.add({
-        type: "loading",
-        title: gt`Loading thread context…`,
-        timeout: 0,
-        data: { threadRef: routeThreadRef, hideCopyButton: true },
-      });
+      const loadingKey = `${targetKey}:${ref.environmentId}:${ref.threadId}:${Date.now()}`;
+      const loadingTitle = ref.title ?? readThreadShell(ref)?.title ?? gt`Thread`;
+      setLoadingDroppedThreads((current) => [...current, { key: loadingKey, title: loadingTitle }]);
       const importResult = await settlePromise(() =>
         importComposerThreadAttachment({
           targetKey,
           pendingImports: pendingThreadImportsRef.current,
           countReservedAttachments: countReservedAttachmentsStable,
-          load: async () => {
-            const result = await loadThreadTranscript({
-              environmentId: ref.environmentId,
-              input: { threadId: ref.threadId },
-            });
-            if (result._tag !== "Success") {
-              throw squashAtomCommandFailure(result);
-            }
-            return threadContextAttachment(ref.environmentId, result.value);
-          },
+          load: () => loadDroppedThreadTranscript(ref),
           isActive,
           attach: attachDroppedThreadFile,
           onLimitReached: () => {
@@ -4257,7 +4285,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               : gt`Check that its environment is connected and up to date, then try again.`,
         });
       }
-      toastManager.close(loadingToast);
+      setLoadingDroppedThreads((current) => current.filter((row) => row.key !== loadingKey));
       pendingDraftWork.end(targetKey);
     },
   );
@@ -4267,7 +4295,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const records = refs.flatMap((ref) => {
       // The agent reads a linked machine's thread itself, like the `@` picker's; any other
       // machine's comes in as its transcript.
-      if (ref.environmentId !== environmentId && !linkedEnvironments.has(ref.environmentId)) {
+      if (isOtherMachineThread(ref)) {
         void importDroppedThread(
           ref,
           () => isActive() && attachmentTargetKeyRef.current === attachmentTargetKey,
@@ -4819,6 +4847,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onRemoveFile={removeComposerFileFromDraft}
       />
     ) : null;
+  const composerLoadingThreadRows =
+    loadingDroppedThreads.length > 0 ? (
+      <div className="mb-3 flex flex-col gap-1" data-testid="composer-loading-threads">
+        {loadingDroppedThreads.map((row) => (
+          <div
+            key={row.key}
+            className="flex min-w-0 items-center gap-2 py-1 text-sm text-muted-foreground"
+          >
+            <Spinner size="sm" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">{row.title}</span>
+            <span className="shrink-0 text-xs text-secondary-label">{gt`Loading…`}</span>
+          </div>
+        ))}
+      </div>
+    ) : null;
   const composerAttachButton =
     showComposerAttachAction && !speechInput.freezesEditor ? (
       <ComposerAttachButton
@@ -5134,6 +5177,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   />
                 )}
                 {composerAttachmentMediaRow}
+                {composerLoadingThreadRows}
                 {composerAttachmentFileList}
               </div>
 
