@@ -102,10 +102,13 @@ export interface DecisionInboxSnapshot {
 }
 
 const ACKED_NOTES_STORAGE_KEY = "t3code:cosmos-acked-notes";
+const DISMISSED_DECISIONS_STORAGE_KEY = "t3code:cosmos-dismissed-decisions";
+/** Stale fallback runtime-requests / plans older than 14 days are hidden as dead threads. */
+const STALE_FALLBACK_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
-function loadAckedNotes(): ReadonlySet<string> {
+function loadStoredIdSet(storageKey: string): ReadonlySet<string> {
   try {
-    const raw = localStorage.getItem(ACKED_NOTES_STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return new Set();
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return new Set();
@@ -115,9 +118,9 @@ function loadAckedNotes(): ReadonlySet<string> {
   }
 }
 
-function saveAckedNotes(ids: ReadonlySet<string>): void {
+function saveStoredIdSet(storageKey: string, ids: ReadonlySet<string>): void {
   try {
-    localStorage.setItem(ACKED_NOTES_STORAGE_KEY, JSON.stringify([...ids].slice(-200)));
+    localStorage.setItem(storageKey, JSON.stringify([...ids].slice(-300)));
   } catch {
     // Ignore storage quota or private-mode errors.
   }
@@ -133,10 +136,13 @@ export const decisionOverlayTabAtom = Atom.make<DecisionOverlayTab>("decisions")
   Atom.withLabel("web-decision-overlay-tab"),
 );
 
-export const ackedNoteIdsAtom = Atom.make<ReadonlySet<string>>(loadAckedNotes()).pipe(
-  Atom.keepAlive,
-  Atom.withLabel("web-decision-acked-notes"),
-);
+export const ackedNoteIdsAtom = Atom.make<ReadonlySet<string>>(
+  loadStoredIdSet(ACKED_NOTES_STORAGE_KEY),
+).pipe(Atom.keepAlive, Atom.withLabel("web-decision-acked-notes"));
+
+export const dismissedDecisionKeysAtom = Atom.make<ReadonlySet<string>>(
+  loadStoredIdSet(DISMISSED_DECISIONS_STORAGE_KEY),
+).pipe(Atom.keepAlive, Atom.withLabel("web-decision-dismissed-keys"));
 
 export const dispatchedDecisionKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
   Atom.keepAlive,
@@ -174,7 +180,7 @@ export function acknowledgeNote(noteKey: string): void {
     if (current.has(noteKey)) return current;
     const next = new Set(current);
     next.add(noteKey);
-    saveAckedNotes(next);
+    saveStoredIdSet(ACKED_NOTES_STORAGE_KEY, next);
     return next;
   });
 }
@@ -184,7 +190,17 @@ export function acknowledgeAllNotes(noteKeys: ReadonlyArray<string>): void {
   appAtomRegistry.update(ackedNoteIdsAtom, (current) => {
     const next = new Set(current);
     for (const key of noteKeys) next.add(key);
-    saveAckedNotes(next);
+    saveStoredIdSet(ACKED_NOTES_STORAGE_KEY, next);
+    return next;
+  });
+}
+
+export function dismissDecision(decisionKey: string): void {
+  appAtomRegistry.update(dismissedDecisionKeysAtom, (current) => {
+    if (current.has(decisionKey)) return current;
+    const next = new Set(current);
+    next.add(decisionKey);
+    saveStoredIdSet(DISMISSED_DECISIONS_STORAGE_KEY, next);
     return next;
   });
 }
@@ -292,10 +308,78 @@ function decisionFromCosmos(
   };
 }
 
-function fallbackWaitingDecision(thread: EnvironmentThreadShell): LiveDecisionItem | null {
+function toEpochMs(value: DateTime.Utc | string | null | undefined): number | null {
+  if (value == null) return null;
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+    return Number.isNaN(ms) ? null : ms;
+  }
+  return DateTime.toEpochMillis(value);
+}
+
+function cleanVisibleText(text: string | null | undefined): string | null {
+  const trimmed = (text ?? "").trim();
+  if (trimmed.length === 0 || trimmed === "↑") return null;
+  return trimmed;
+}
+
+function isThreadSettled(thread: EnvironmentThreadShell): boolean {
+  const src = thread.source;
+  if (src == null) return false;
+  if (src.settledOverride === "settled") return true;
+  if (src.settledOverride === "active") return false;
+  const settledMs = toEpochMs(src.settledAt);
+  if (settledMs === null) return false;
+  const unsettledMs = toEpochMs(src.unsettledAt);
+  return unsettledMs === null || settledMs >= unsettledMs;
+}
+
+function isThreadSnoozed(thread: EnvironmentThreadShell, nowMs: number): boolean {
+  const untilMs = toEpochMs(thread.source?.snoozedUntil);
+  return untilMs !== null && untilMs > nowMs;
+}
+
+function isThreadActivelyRunning(thread: EnvironmentThreadShell): boolean {
+  const src = thread.source;
+  if (src == null) return false;
+  return (
+    src.activeRunId != null ||
+    src.status === "running" ||
+    src.status === "starting" ||
+    src.status === "preparing"
+  );
+}
+
+function userRepliedAfter(thread: EnvironmentThreadShell, referenceIso: string): boolean {
+  const refMs = Date.parse(referenceIso);
+  if (Number.isNaN(refMs)) return false;
+  const src = thread.source;
+  const authoredMs = toEpochMs(src?.latestUserAuthoredMessageAt);
+  if (authoredMs !== null && authoredMs > refMs) return true;
+  const userMsgMs = toEpochMs(src?.latestUserMessageAt);
+  if (userMsgMs !== null && userMsgMs > refMs) return true;
+  const completedMs = toEpochMs(src?.latestRunCompletedAt);
+  if (completedMs !== null && authoredMs !== null && authoredMs > completedMs) return true;
+  return false;
+}
+
+function isStaleFallback(createdAtIso: string, nowMs: number): boolean {
+  const createdMs = Date.parse(createdAtIso);
+  if (Number.isNaN(createdMs)) return false;
+  return nowMs - createdMs > STALE_FALLBACK_MAX_AGE_MS;
+}
+
+function fallbackWaitingDecision(
+  thread: EnvironmentThreadShell,
+  nowMs: number,
+): LiveDecisionItem | null {
   const src = thread.source;
   const req = src?.pendingRuntimeRequest;
   if (req != null) {
+    const createdAt = toIsoString(req.createdAt, thread.updatedAt);
+    if (isStaleFallback(createdAt, nowMs) || userRepliedAfter(thread, createdAt)) {
+      return null;
+    }
     return {
       key: `${thread.environmentId}:${thread.id}:req:${req.id}`,
       decisionId: req.id,
@@ -306,7 +390,7 @@ function fallbackWaitingDecision(thread: EnvironmentThreadShell): LiveDecisionIt
       channel: src.cosmos?.chatPost?.channel ?? "T3",
       author: src.cosmos?.chatPost?.author ?? null,
       trigger:
-        src.latestVisibleMessage?.text ??
+        cleanVisibleText(src.latestVisibleMessage?.text) ??
         src.cosmos?.waitingFor ??
         "Агент чекає підтвердження для продовження роботи.",
       details: [],
@@ -330,12 +414,16 @@ function fallbackWaitingDecision(thread: EnvironmentThreadShell): LiveDecisionIt
           why: "Поверне контроль агенту без виконання дії",
         },
       ],
-      createdAt: toIsoString(req.createdAt, thread.updatedAt),
+      createdAt,
       source: "runtime-request",
       thread,
     };
   }
-  if (thread.hasActionableProposedPlan) {
+  if (thread.hasActionableProposedPlan && !isThreadActivelyRunning(thread)) {
+    const createdAt = toIsoString(src?.latestRunCompletedAt, thread.updatedAt);
+    if (isStaleFallback(createdAt, nowMs) || userRepliedAfter(thread, createdAt)) {
+      return null;
+    }
     return {
       key: `${thread.environmentId}:${thread.id}:plan:${src?.latestRunId ?? thread.updatedAt}`,
       decisionId: `plan:${src?.latestRunId ?? thread.updatedAt}`,
@@ -345,7 +433,9 @@ function fallbackWaitingDecision(thread: EnvironmentThreadShell): LiveDecisionIt
       roleLabel: roleBadgeFor(thread),
       channel: "Plan",
       author: null,
-      trigger: src?.latestVisibleMessage?.text ?? "Агент підготував план і чекає схвалення.",
+      trigger:
+        cleanVisibleText(src?.latestVisibleMessage?.text) ??
+        "Агент підготував план і чекає схвалення.",
       details: [],
       statusLines: [],
       facts: [],
@@ -361,7 +451,7 @@ function fallbackWaitingDecision(thread: EnvironmentThreadShell): LiveDecisionIt
           recommended: true,
         },
       ],
-      createdAt: toIsoString(src?.latestRunCompletedAt, thread.updatedAt),
+      createdAt,
       source: "proposed-plan",
       thread,
     };
@@ -373,6 +463,8 @@ export function buildDecisionInbox(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   ackedNotes: ReadonlySet<string>,
   dispatchedKeys: ReadonlySet<string>,
+  dismissedKeys: ReadonlySet<string> = new Set(),
+  nowMs: number = Date.now(),
 ): DecisionInboxSnapshot {
   const decisions: LiveDecisionItem[] = [];
   const notes: LiveHighSignalNote[] = [];
@@ -380,27 +472,36 @@ export function buildDecisionInbox(
 
   for (const thread of threads) {
     if (thread.archivedAt != null || thread.deletedAt != null) continue;
+    if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;
     const src = thread.source;
     const cosmos = src?.cosmos;
+    const running = isThreadActivelyRunning(thread);
 
     let matchedSignal = false;
     const cosmosDecision = src?.pendingDecision ?? cosmos?.decision;
     if (cosmosDecision != null) {
       const item = decisionFromCosmos(thread, cosmosDecision);
-      if (!dispatchedKeys.has(item.key)) {
+      const isRuntimeDecision = cosmosDecision.id.startsWith("req:");
+      const answered =
+        (!isRuntimeDecision && running) || userRepliedAfter(thread, cosmosDecision.createdAt);
+      if (!answered && !dispatchedKeys.has(item.key) && !dismissedKeys.has(item.key)) {
         decisions.push(item);
         matchedSignal = true;
       }
     } else {
-      const fallback = fallbackWaitingDecision(thread);
-      if (fallback !== null && !dispatchedKeys.has(fallback.key)) {
+      const fallback = fallbackWaitingDecision(thread, nowMs);
+      if (
+        fallback !== null &&
+        !dispatchedKeys.has(fallback.key) &&
+        !dismissedKeys.has(fallback.key)
+      ) {
         decisions.push(fallback);
         matchedSignal = true;
       }
     }
 
     const cosmosNote = src?.pendingNote ?? cosmos?.note;
-    if (cosmosNote != null) {
+    if (cosmosNote != null && !running && !userRepliedAfter(thread, cosmosNote.createdAt)) {
       const noteKey = `${thread.environmentId}:${thread.id}:${cosmosNote.id}`;
       if (!ackedNotes.has(noteKey)) {
         notes.push({
@@ -463,6 +564,7 @@ export const decisionInboxAtom = Atom.make((get): DecisionInboxSnapshot =>
     get(environmentThreadShells.threadShellsAtom),
     get(ackedNoteIdsAtom),
     get(dispatchedDecisionKeysAtom),
+    get(dismissedDecisionKeysAtom),
   ),
 ).pipe(Atom.withLabel("web-decision-inbox"));
 

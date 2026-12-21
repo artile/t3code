@@ -31,6 +31,7 @@ import {
   decisionInboxAtom,
   decisionOverlayOpenAtom,
   decisionOverlayTabAtom,
+  dismissDecision,
   formatDecisionReplyText,
   formatWaitingAge,
   isDraftReady,
@@ -592,6 +593,12 @@ export function DecisionOverlay() {
         event.stopPropagation();
         const prev = inbox.decisions[(idx - 1 + inbox.decisions.length) % inbox.decisions.length];
         if (prev) setSelectedKey(prev.key);
+      } else if (event.code === "KeyD" && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        const nextItem = inbox.decisions[idx + 1] ?? inbox.decisions[idx - 1] ?? null;
+        if (nextItem !== null) setSelectedKey(nextItem.key);
+        dismissDecision(selectedDecision.key);
       } else if (pressedDigit !== null) {
         const option = selectedDecision.options[pressedDigit - 1];
         if (option !== undefined) {
@@ -869,16 +876,33 @@ export function DecisionOverlay() {
                     ) : null}
                   </div>
 
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() =>
-                      openTargetThread(selectedDecision.environmentId, selectedDecision.threadId)
-                    }
-                  >
-                    <span>Відкрити тред</span>
-                    <ExternalLinkIcon className="size-3" />
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        const idx = inbox.decisions.findIndex(
+                          (item) => item.key === selectedDecision.key,
+                        );
+                        const nextItem =
+                          inbox.decisions[idx + 1] ?? inbox.decisions[idx - 1] ?? null;
+                        if (nextItem !== null) setSelectedKey(nextItem.key);
+                        dismissDecision(selectedDecision.key);
+                      }}
+                    >
+                      <span>Сховати</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() =>
+                        openTargetThread(selectedDecision.environmentId, selectedDecision.threadId)
+                      }
+                    >
+                      <span>Відкрити тред</span>
+                      <ExternalLinkIcon className="size-3" />
+                    </Button>
+                  </div>
                 </div>
 
                 {/* Spacious 2-column reading + deciding layout on wide screens */}

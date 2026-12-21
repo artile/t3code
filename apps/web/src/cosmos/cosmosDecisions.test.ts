@@ -75,4 +75,85 @@ describe("buildDecisionInbox", () => {
     expect(inbox.notes).toHaveLength(1);
     expect(inbox.notes[0]?.kind).toBe("alert");
   });
+
+  it("drops settled, answered-in-thread, stale (>14d) fallback, and dismissed decisions", () => {
+    const nowMs = Date.parse("2026-12-21T18:00:00Z");
+    const base = {
+      environmentId: "env" as EnvironmentId,
+      updatedAt: "2026-12-21T17:00:00Z",
+      archivedAt: null,
+      deletedAt: null,
+      hasActionableProposedPlan: false,
+    };
+    const answered = {
+      ...base,
+      id: "t-answered" as ThreadId,
+      title: "Already answered",
+      source: {
+        status: "idle",
+        pendingRuntimeRequest: null,
+        latestUserAuthoredMessageAt: "2026-12-21T17:30:00Z",
+        pendingDecision: {
+          id: "d-ans",
+          trigger: "Need answer",
+          question: "Ship?",
+          options: [{ id: "yes", label: "Yes", recommended: true }],
+          createdAt: "2026-12-21T17:00:00Z",
+        },
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const settled = {
+      ...base,
+      id: "t-settled" as ThreadId,
+      title: "Settled thread",
+      hasActionableProposedPlan: true,
+      source: {
+        status: "idle",
+        settledAt: "2026-12-21T17:10:00Z",
+        pendingRuntimeRequest: null,
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const stale = {
+      ...base,
+      id: "t-stale" as ThreadId,
+      title: "CFCI-4 old request",
+      source: {
+        status: "waiting",
+        pendingRuntimeRequest: {
+          id: "req-old",
+          kind: "user_input",
+          createdAt: "2026-10-25T10:00:00Z",
+        },
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const dismissed = {
+      ...base,
+      id: "t-dismissed" as ThreadId,
+      title: "Dismissed",
+      source: {
+        status: "idle",
+        pendingRuntimeRequest: null,
+        pendingDecision: {
+          id: "d-dis",
+          trigger: "Old ask",
+          question: "Do it?",
+          options: [{ id: "yes", label: "Yes", recommended: true }],
+          createdAt: "2026-12-21T17:00:00Z",
+        },
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const inbox = buildDecisionInbox(
+      [answered, settled, stale, dismissed],
+      new Set(),
+      new Set(),
+      new Set(["env:t-dismissed:d-dis"]),
+      nowMs,
+    );
+    expect(inbox.decisions).toHaveLength(0);
+    expect(inbox.notes).toHaveLength(0);
+  });
 });

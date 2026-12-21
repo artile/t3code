@@ -432,3 +432,227 @@ export function extractOuiInboxFromHtml(input: {
     },
   };
 }
+
+function cleanAgentMessage(text: string | null | undefined): string {
+  const trimmed = (text ?? "").trim();
+  if (trimmed.length === 0 || trimmed === "↑") return "";
+  return trimmed;
+}
+
+function truncateText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+/**
+ * Extracts readable context, key steps, and plan excerpt from an active `proposed_plan` markdown
+ * so Decision Overlay shows the real plan instead of a generic placeholder.
+ */
+export function buildDecisionFromProposedPlan(input: {
+  readonly planId: string;
+  readonly markdown: string;
+  readonly latestAssistantText?: string | null;
+  readonly fallbackTitle: string;
+  readonly createdAt: string;
+}): CosmosDecisionPrompt {
+  const normalized = input.markdown.replace(/\r\n/g, "\n").trim();
+  const lines = normalized.split("\n");
+  let firstHeading = "";
+  const introLines: string[] = [];
+  const stepDetails: string[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.length === 0) {
+      if (introLines.length > 0) break;
+      continue;
+    }
+    if (line.startsWith("#")) {
+      const heading = line.replace(/^#+\s*/, "").trim();
+      if (firstHeading.length === 0) {
+        firstHeading = heading;
+      } else if (stepDetails.length < 6) {
+        stepDetails.push(heading);
+      }
+      continue;
+    }
+    if (/^([-*]|\d+[.)])\s+/.test(line)) {
+      if (stepDetails.length < 6) {
+        stepDetails.push(line.replace(/^([-*]|\d+[.)])\s+/, "").trim());
+      }
+      continue;
+    }
+    if (introLines.length < 3) {
+      introLines.push(line);
+    }
+  }
+
+  // Collect remaining headings/bullets across the whole markdown if intro loop broke early.
+  if (stepDetails.length < 6) {
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (/^#{2,3}\s+/.test(line)) {
+        const heading = line.replace(/^#+\s*/, "").trim();
+        if (heading.length > 0 && heading !== firstHeading && !stepDetails.includes(heading)) {
+          stepDetails.push(heading);
+        }
+      } else if (/^(\d+[.)]|[-*])\s+/.test(line) && stepDetails.length < 6) {
+        const bullet = line.replace(/^(\d+[.)]|[-*])\s+/, "").trim();
+        if (bullet.length > 0 && !stepDetails.includes(bullet)) {
+          stepDetails.push(truncateText(bullet, 160));
+        }
+      }
+      if (stepDetails.length >= 6) break;
+    }
+  }
+
+  const assistantContext = cleanAgentMessage(input.latestAssistantText);
+  const trigger =
+    introLines.join(" ") ||
+    (firstHeading.length > 0 ? firstHeading : "") ||
+    assistantContext ||
+    input.fallbackTitle;
+
+  const proposal = normalized.length > 0 ? truncateText(normalized, 2200) : undefined;
+
+  return {
+    id: `plan:${input.planId}`,
+    channel: "Plan",
+    trigger: truncateText(trigger, 500),
+    ...(stepDetails.length > 0 ? { details: stepDetails } : {}),
+    ...(proposal !== undefined ? { proposal } : {}),
+    question: "Схвалити план та перейти до реалізації?",
+    options: [
+      {
+        id: "implement",
+        label: "Схвалити план і виконати",
+        why: "Переводить тред до імплементації за цим планом",
+        recommended: true,
+      },
+      {
+        id: "revise",
+        label: "Уточнити план перед виконанням",
+        why: "Додай правки в поле нижче або відкрий тред",
+      },
+    ],
+    createdAt: input.createdAt,
+  };
+}
+
+/**
+ * Extracts real question, options, and agent context from a pending `user_input_request` turn item.
+ */
+export function buildDecisionFromUserInputRequest(input: {
+  readonly requestId: string;
+  readonly questions: ReadonlyArray<{
+    readonly id: string;
+    readonly header: string;
+    readonly question: string;
+    readonly options: ReadonlyArray<{
+      readonly label: string;
+      readonly description: string;
+    }>;
+  }>;
+  readonly latestAssistantText?: string | null;
+  readonly fallbackTitle: string;
+  readonly createdAt: string;
+}): CosmosDecisionPrompt | null {
+  const first = input.questions[0];
+  if (first === undefined) return null;
+  const assistantContext = cleanAgentMessage(input.latestAssistantText);
+  const extraQuestions = input.questions
+    .slice(1)
+    .map((q) => `${q.header}: ${q.question}`)
+    .slice(0, 4);
+
+  const options: CosmosDecisionOption[] = first.options.map((opt, idx) => {
+    const isRecommended =
+      /\(recommended\)|рекомендовано/i.test(opt.label) ||
+      (idx === 0 && !first.options.some((o) => /\(recommended\)|рекомендовано/i.test(o.label)));
+    return {
+      id: `req-opt-${idx + 1}`,
+      label: opt.label.replace(/^\(Recommended\)\s*/i, "").trim() || opt.label,
+      ...(opt.description.trim().length > 0 ? { why: opt.description.trim() } : {}),
+      ...(isRecommended ? { recommended: true } : {}),
+    };
+  });
+
+  return {
+    id: `req:${input.requestId}`,
+    channel: "T3",
+    ...(first.header.trim().length > 0 ? { author: first.header.trim() } : {}),
+    trigger: truncateText(assistantContext || first.question || input.fallbackTitle, 600),
+    ...(extraQuestions.length > 0 ? { details: extraQuestions } : {}),
+    question: first.question.trim() || first.header.trim(),
+    options:
+      options.length > 0
+        ? options
+        : [
+            {
+              id: "approve",
+              label: "Підтвердити і продовжити",
+              recommended: true,
+            },
+          ],
+    createdAt: input.createdAt,
+  };
+}
+
+/**
+ * Extracts real prompt, reason, and options from a pending `approval_request` turn item.
+ */
+export function buildDecisionFromApprovalRequest(input: {
+  readonly requestId: string;
+  readonly requestKind: string;
+  readonly prompt?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly appName?: string | undefined;
+  readonly options?:
+    | ReadonlyArray<{
+        readonly decision: string;
+        readonly label: string;
+        readonly warning?: string | undefined;
+      }>
+    | undefined;
+  readonly latestAssistantText?: string | null;
+  readonly fallbackTitle: string;
+  readonly createdAt: string;
+}): CosmosDecisionPrompt {
+  const assistantContext = cleanAgentMessage(input.latestAssistantText);
+  const promptText = (input.prompt ?? "").trim();
+  const reasonText = (input.reason ?? "").trim();
+  const trigger = reasonText || assistantContext || promptText || input.fallbackTitle;
+  const proposal = promptText.length > 0 && promptText !== trigger ? promptText : undefined;
+
+  const mappedOptions: CosmosDecisionOption[] = (input.options ?? []).map((opt, idx) => ({
+    id: opt.decision || `approval-${idx + 1}`,
+    label: opt.label,
+    ...(opt.warning ? { why: opt.warning } : {}),
+    ...(idx === 0 ? { recommended: true } : {}),
+  }));
+
+  return {
+    id: `req:${input.requestId}`,
+    channel: input.appName ?? input.requestKind,
+    trigger: truncateText(trigger, 600),
+    ...(proposal !== undefined ? { proposal: truncateText(proposal, 1500) } : {}),
+    question: promptText || "Підтвердити запит агента?",
+    options:
+      mappedOptions.length > 0
+        ? mappedOptions
+        : [
+            {
+              id: "approve",
+              label: "Підтвердити і продовжити",
+              why: "Дозволяє виконання дії агента",
+              recommended: true,
+            },
+            {
+              id: "decline",
+              label: "Відхилити дію",
+              why: "Повертає контроль агенту без виконання",
+            },
+          ],
+    createdAt: input.createdAt,
+  };
+}
