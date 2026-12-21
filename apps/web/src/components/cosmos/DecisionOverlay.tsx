@@ -4,6 +4,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import type { CosmosDecisionOption, CosmosStatusLine } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import * as Option from "effect/Option";
 import {
   AlertTriangleIcon,
   ArrowRightCircleIcon,
@@ -34,6 +35,7 @@ import {
   dismissDecision,
   formatDecisionReplyText,
   formatWaitingAge,
+  hydrateDecisionFromProjection,
   isDraftReady,
   type LiveDecisionItem,
   type LiveHighSignalNote,
@@ -47,7 +49,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn, newMessageId } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerCommands } from "../../shortcuts/dispatcher";
-import { threadEnvironment } from "../../state/threads";
+import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
@@ -305,8 +307,24 @@ export function DecisionOverlay() {
   const customInputRef = useRef<HTMLTextAreaElement | null>(null);
   const noteReplyInputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const selectedDecision =
+  const rawSelectedDecision =
     inbox.decisions.find((item) => item.key === selectedKey) ?? inbox.decisions[0] ?? null;
+  const needsProjectionHydration =
+    open &&
+    activeTab === "decisions" &&
+    rawSelectedDecision !== null &&
+    rawSelectedDecision.source !== "cosmos";
+  const selectedThreadState = useEnvironmentThread(
+    needsProjectionHydration ? rawSelectedDecision.environmentId : null,
+    needsProjectionHydration ? rawSelectedDecision.threadId : null,
+  );
+  const selectedDecision =
+    rawSelectedDecision !== null
+      ? hydrateDecisionFromProjection(
+          rawSelectedDecision,
+          Option.getOrNull(selectedThreadState.data),
+        )
+      : null;
   const selectedNote =
     inbox.notes.find((item) => item.key === selectedNoteKey) ?? inbox.notes[0] ?? null;
 
@@ -957,8 +975,8 @@ export function DecisionOverlay() {
                           <BotIcon className="size-3.5" />
                           <span>Пропоноване рішення / чернетка</span>
                         </div>
-                        <p className="whitespace-pre-line text-sm leading-relaxed text-foreground/90">
-                          {selectedDecision.proposal}
+                        <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground/90">
+                          <InlineCodeText text={selectedDecision.proposal} />
                         </p>
                       </div>
                     ) : null}
