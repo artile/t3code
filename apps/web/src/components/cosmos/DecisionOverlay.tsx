@@ -299,6 +299,8 @@ export function DecisionOverlay() {
   const [noteReplyText, setNoteReplyText] = useState("");
   const [sendingKeys, setSendingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [noiseOpen, setNoiseOpen] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const customInputRef = useRef<HTMLTextAreaElement | null>(null);
   const noteReplyInputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -523,24 +525,29 @@ export function DecisionOverlay() {
 
   const onOverlayKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (!open) return;
+    const targetInsideOverlay =
+      event.target instanceof Node && (dialogRef.current?.contains(event.target) ?? false);
+    const editingInsideOverlay = targetInsideOverlay && isEditableElement(event.target);
+
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      if (isEditableElement(event.target) && event.target instanceof HTMLElement) {
+      if (editingInsideOverlay && event.target instanceof HTMLElement) {
         event.target.blur();
+        dialogRef.current?.focus({ preventScroll: true });
         return;
       }
       closeDecisionOverlay();
       return;
     }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
-      if (event.key === "1") {
+      if (event.key === "1" || event.code === "Digit1") {
         event.preventDefault();
         event.stopPropagation();
         appAtomRegistry.set(decisionOverlayTabAtom, "decisions");
         return;
       }
-      if (event.key === "2") {
+      if (event.key === "2" || event.code === "Digit2") {
         event.preventDefault();
         event.stopPropagation();
         appAtomRegistry.set(decisionOverlayTabAtom, "notes");
@@ -562,40 +569,55 @@ export function DecisionOverlay() {
         return;
       }
     }
-    if (isEditableElement(event.target)) return;
+    if (editingInsideOverlay) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+    const digitMatch = !event.shiftKey ? /^Digit([1-9])$/.exec(event.code) : null;
+    const pressedDigit =
+      digitMatch !== null
+        ? Number(digitMatch[1])
+        : /^[1-9]$/.test(event.key)
+          ? Number(event.key)
+          : null;
+
     if (activeTab === "decisions" && inbox.decisions.length > 0 && selectedDecision !== null) {
       const idx = inbox.decisions.findIndex((item) => item.key === selectedDecision.key);
-      if (event.key === "ArrowDown" || event.key === "j") {
+      if (event.key === "ArrowDown" || event.code === "KeyJ") {
         event.preventDefault();
+        event.stopPropagation();
         const next = inbox.decisions[(idx + 1) % inbox.decisions.length];
         if (next) setSelectedKey(next.key);
-      } else if (event.key === "ArrowUp" || event.key === "k") {
+      } else if (event.key === "ArrowUp" || event.code === "KeyK") {
         event.preventDefault();
+        event.stopPropagation();
         const prev = inbox.decisions[(idx - 1 + inbox.decisions.length) % inbox.decisions.length];
         if (prev) setSelectedKey(prev.key);
-      } else if (/^[1-9]$/.test(event.key)) {
-        const num = Number(event.key);
-        const option = selectedDecision.options[num - 1];
+      } else if (pressedDigit !== null) {
+        const option = selectedDecision.options[pressedDigit - 1];
         if (option !== undefined) {
           event.preventDefault();
+          event.stopPropagation();
           toggleOption(selectedDecision.key, option.id);
-        } else if (num === selectedDecision.options.length + 1) {
+        } else if (pressedDigit === selectedDecision.options.length + 1) {
           event.preventDefault();
+          event.stopPropagation();
           customInputRef.current?.focus();
         }
       }
     } else if (activeTab === "notes" && inbox.notes.length > 0 && selectedNote !== null) {
       const idx = inbox.notes.findIndex((item) => item.key === selectedNote.key);
-      if (event.key === "ArrowDown" || event.key === "j") {
+      if (event.key === "ArrowDown" || event.code === "KeyJ") {
         event.preventDefault();
+        event.stopPropagation();
         const next = inbox.notes[(idx + 1) % inbox.notes.length];
         if (next) {
           setSelectedNoteKey(next.key);
           setNoteSelectedActionIds([]);
           setNoteReplyText("");
         }
-      } else if (event.key === "ArrowUp" || event.key === "k") {
+      } else if (event.key === "ArrowUp" || event.code === "KeyK") {
         event.preventDefault();
+        event.stopPropagation();
         const prev = inbox.notes[(idx - 1 + inbox.notes.length) % inbox.notes.length];
         if (prev) {
           setSelectedNoteKey(prev.key);
@@ -604,30 +626,47 @@ export function DecisionOverlay() {
         }
       } else if (event.code === "KeyA" && event.shiftKey) {
         event.preventDefault();
+        event.stopPropagation();
         acknowledgeAllNotes(inbox.notes.map((n) => n.key));
       } else if (event.code === "KeyA") {
         event.preventDefault();
+        event.stopPropagation();
         ackOneNote(selectedNote);
-      } else if (/^[1-9]$/.test(event.key)) {
-        const num = Number(event.key);
-        const action = selectedNote.nextActions[num - 1];
+      } else if (pressedDigit !== null) {
+        const action = selectedNote.nextActions[pressedDigit - 1];
         if (action !== undefined) {
           event.preventDefault();
+          event.stopPropagation();
           toggleNoteAction(action.id);
-        } else if (num === selectedNote.nextActions.length + 1) {
+        } else if (pressedDigit === selectedNote.nextActions.length + 1) {
           event.preventDefault();
+          event.stopPropagation();
           noteReplyInputRef.current?.focus();
         }
       }
     }
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- captures overlay keyboard navigation only while the modal is open
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves focus out of the background composer and captures overlay hotkeys while open
   useEffect(() => {
     if (!open) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !dialogRef.current?.contains(active)) {
+      previousFocusRef.current = active;
+      active.blur();
+    }
+    window.focus();
+    dialogRef.current?.focus({ preventScroll: true });
     const handler = (event: KeyboardEvent) => onOverlayKeyDown(event);
     window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
+    return () => {
+      window.removeEventListener("keydown", handler, true);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev !== null && prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
+    };
   }, [open]);
 
   if (!open) return null;
@@ -651,11 +690,13 @@ export function DecisionOverlay() {
       data-testid="decision-overlay"
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         style={{
           height: "min(820px, calc(100dvh - 56px))",
           width: "min(1260px, calc(100vw - 40px))",
         }}
-        className="flex flex-col overflow-hidden rounded-xl border border-border bg-popover font-sans text-popover-foreground antialiased shadow-2xl"
+        className="flex flex-col overflow-hidden rounded-xl border border-border bg-popover font-sans text-popover-foreground antialiased shadow-2xl focus:outline-none"
       >
         {/* Header */}
         <header className="flex items-center justify-between gap-3 border-b border-border bg-card/70 px-5 py-3">
@@ -804,26 +845,28 @@ export function DecisionOverlay() {
 
               {/* Right Expanded Decision Card */}
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-card/30 px-5 py-3">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-md border border-border bg-secondary px-2 py-0.5 text-xs font-semibold">
+                <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-card/30 px-5 py-3">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span className="max-w-md truncate rounded-md border border-border bg-secondary px-2 py-0.5 text-xs font-semibold">
                       {selectedDecision.roleLabel}
                     </span>
                     <span
                       className={cn(
-                        "rounded-md border px-2 py-0.5 text-2xs font-medium",
+                        "shrink-0 rounded-md border px-2 py-0.5 text-2xs font-medium",
                         channelBadgeClass(selectedDecision.channel),
                       )}
                     >
                       {selectedDecision.channel}
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-md border border-border bg-background/60 px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background/60 px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
                       <ClockIcon className="size-3" />
                       {formatWaitingAge(selectedDecision.createdAt, nowMinute)}
                     </span>
-                    <span className="text-xs text-muted-foreground">
-                      {selectedDecision.threadTitle}
-                    </span>
+                    {selectedDecision.threadTitle !== selectedDecision.roleLabel ? (
+                      <span className="min-w-0 truncate text-xs text-muted-foreground">
+                        {selectedDecision.threadTitle}
+                      </span>
+                    ) : null}
                   </div>
 
                   <Button
@@ -1142,14 +1185,14 @@ export function DecisionOverlay() {
 
             {/* Right Note Detail Workspace */}
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-card/30 px-5 py-3">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="rounded-md border border-border bg-secondary px-2 py-0.5 text-xs font-semibold">
+              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-card/30 px-5 py-3">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="max-w-md truncate rounded-md border border-border bg-secondary px-2 py-0.5 text-xs font-semibold">
                     {selectedNote.roleLabel}
                   </span>
                   <span
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-semibold",
+                      "inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-semibold",
                       selectedNote.kind === "alert"
                         ? "bg-warning/20 text-warning"
                         : "bg-success/15 text-success",
@@ -1162,11 +1205,15 @@ export function DecisionOverlay() {
                     )}
                     <span>{selectedNote.kind === "alert" ? "Alert" : "Result"}</span>
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded-md border border-border bg-background/60 px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background/60 px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
                     <ClockIcon className="size-3" />
                     {formatWaitingAge(selectedNote.createdAt, nowMinute)}
                   </span>
-                  <span className="text-xs text-muted-foreground">{selectedNote.threadTitle}</span>
+                  {selectedNote.threadTitle !== selectedNote.roleLabel ? (
+                    <span className="min-w-0 truncate text-xs text-muted-foreground">
+                      {selectedNote.threadTitle}
+                    </span>
+                  ) : null}
                 </div>
 
                 <Button
