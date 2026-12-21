@@ -15,7 +15,13 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
-import { extractOuiInboxFromHtml, type ParsedOuiInbox } from "../cosmos/OuiInboxParser.ts";
+import {
+  buildDecisionFromApprovalRequest,
+  buildDecisionFromProposedPlan,
+  buildDecisionFromUserInputRequest,
+  extractOuiInboxFromHtml,
+  type ParsedOuiInbox,
+} from "../cosmos/OuiInboxParser.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
 import { makeThreadFind } from "./ThreadFind.ts";
@@ -117,6 +123,7 @@ import {
   deriveRunningSubagentCount,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12875,15 +12882,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }
       const forkRows = forkIds.length === 0 ? [] : yield* selectShellForkRows(forkIds);
       const htmlRenderEligibleRunIds: Array<string> = [];
-      if (Option.isSome(optionalServerConfig) && Option.isSome(optionalFileSystem)) {
-        for (const row of threadRows) {
-          if (
-            row.latest_run_id !== null &&
-            row.active_run_id === null &&
-            row.latest_run_background_wake !== 1
-          ) {
-            htmlRenderEligibleRunIds.push(row.latest_run_id);
-          }
+      const proposedPlanThreadIds: Array<string> = [];
+      const pendingRequestThreadIds: Array<string> = [];
+      for (const row of threadRows) {
+        if (
+          Option.isSome(optionalServerConfig) &&
+          Option.isSome(optionalFileSystem) &&
+          row.latest_run_id !== null &&
+          row.active_run_id === null &&
+          row.latest_run_background_wake !== 1
+        ) {
+          htmlRenderEligibleRunIds.push(row.latest_run_id);
+        }
+        if (row.has_actionable_proposed_plan === 1 && row.active_run_id === null) {
+          proposedPlanThreadIds.push(row.thread_id);
+        }
+        if (row.pending_request_payload_json !== null) {
+          pendingRequestThreadIds.push(row.thread_id);
         }
       }
       const latestHtmlRenderRows =
@@ -12902,6 +12917,40 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND i.payload_json LIKE '%htmlRender%'
               ORDER BY i.ordinal DESC
             `;
+      const activeProposedPlanRows =
+        proposedPlanThreadIds.length === 0
+          ? []
+          : yield* sql<{
+              readonly thread_id: string;
+              readonly plan_id: string;
+              readonly payload_json: string;
+            }>`
+              SELECT plan.thread_id, plan.plan_id, plan.payload_json
+              FROM orchestration_v2_projection_plans plan
+              WHERE plan.thread_id IN (SELECT value FROM json_each(${encodeIdList(proposedPlanThreadIds)}))
+                AND plan.kind = 'proposed_plan'
+                AND plan.status = 'active'
+              ORDER BY plan.rowid DESC
+            `;
+      const pendingRequestTurnItemRows =
+        pendingRequestThreadIds.length === 0
+          ? []
+          : yield* sql<{
+              readonly thread_id: string;
+              readonly request_id: string | null;
+              readonly payload_json: string;
+              readonly updated_at: string;
+            }>`
+              SELECT
+                i.thread_id,
+                json_extract(i.payload_json, '$.requestId') AS request_id,
+                i.payload_json,
+                i.updated_at
+              FROM orchestration_v2_projection_turn_items i
+              WHERE i.thread_id IN (SELECT value FROM json_each(${encodeIdList(pendingRequestThreadIds)}))
+                AND i.type IN ('approval_request', 'user_input_request')
+              ORDER BY i.ordinal DESC
+            `;
       return {
         threadRows,
         forkRows,
@@ -12910,6 +12959,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
         latestHtmlRenderRows,
+        activeProposedPlanRows,
+        pendingRequestTurnItemRows,
       };
     });
 
@@ -12934,6 +12985,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           });
         }
       }
+      const activePlanByThreadId = new Map<
+        string,
+        { readonly planId: string; readonly payloadJson: string }
+      >();
+      for (const planRow of rows.activeProposedPlanRows) {
+        if (!activePlanByThreadId.has(planRow.thread_id)) {
+          activePlanByThreadId.set(planRow.thread_id, {
+            planId: planRow.plan_id,
+            payloadJson: planRow.payload_json,
+          });
+        }
+      }
+      const pendingRequestItemByKey = new Map<
+        string,
+        { readonly payloadJson: string; readonly updatedAt: string }
+      >();
+      for (const reqRow of rows.pendingRequestTurnItemRows) {
+        if (reqRow.request_id !== null) {
+          const key = `${reqRow.thread_id}:${reqRow.request_id}`;
+          if (!pendingRequestItemByKey.has(key)) {
+            pendingRequestItemByKey.set(key, {
+              payloadJson: reqRow.payload_json,
+              updatedAt: reqRow.updated_at,
+            });
+          }
+        }
+      }
+      const nowEpochMs = yield* Clock.currentTimeMillis;
+      const STALE_FALLBACK_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
       const background = yield* pendingBackgroundDataByThreadId(rows);
       const shells: Array<OrchestrationV2ThreadShell> = [];
       for (const row of rows.threadRows) {
@@ -12954,25 +13034,44 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             id = fork.sourceId;
           }
         }
+        const isEffectivelySettled =
+          state.thread.settledOverride === "settled" ||
+          (state.thread.settledOverride !== "active" &&
+            state.thread.settledAt !== null &&
+            (state.thread.unsettledAt == null ||
+              DateTime.toEpochMillis(state.thread.settledAt) >=
+                DateTime.toEpochMillis(state.thread.unsettledAt)));
+        const latestUserMs = Math.max(
+          state.latestUserAuthoredMessageAt !== null
+            ? DateTime.toEpochMillis(state.latestUserAuthoredMessageAt)
+            : -1,
+          state.latestUserMessageAt !== null
+            ? DateTime.toEpochMillis(state.latestUserMessageAt)
+            : -1,
+        );
+        const repliedAfterMs = (refMs: number | null) => refMs !== null && latestUserMs > refMs;
+
         let ouiInbox: ParsedOuiInbox | null = null;
         if (
           state.thread.archivedAt === null &&
           state.thread.deletedAt === null &&
-          state.thread.settledOverride !== "settled" &&
-          state.activeRunId === null &&
-          state.latestRunId !== null &&
-          !state.latestRunQuiet &&
-          !state.latestRunBackgroundWake
+          !isEffectivelySettled
         ) {
-          const hr = latestHtmlRenderByThreadRun.get(`${row.thread_id}:${state.latestRunId}`);
-          if (hr !== undefined) {
-            const userAt = state.latestUserAuthoredMessageAt;
-            const runAt = state.latestRunCompletedAt;
-            const repliedAfter =
-              userAt !== null &&
-              runAt !== null &&
-              DateTime.toEpochMillis(userAt) > DateTime.toEpochMillis(runAt);
-            if (!repliedAfter) {
+          const runAtMs =
+            state.latestRunCompletedAt !== null
+              ? DateTime.toEpochMillis(state.latestRunCompletedAt)
+              : null;
+
+          // 1. Live OpenUI `html_render` attachment (`@questions`, `@turn ?`, or High-Signal Note)
+          if (
+            state.activeRunId === null &&
+            state.latestRunId !== null &&
+            !state.latestRunQuiet &&
+            !state.latestRunBackgroundWake &&
+            !repliedAfterMs(runAtMs)
+          ) {
+            const hr = latestHtmlRenderByThreadRun.get(`${row.thread_id}:${state.latestRunId}`);
+            if (hr !== undefined) {
               const item = yield* decodeTurnItemPayload(hr.payloadJson);
               const renderRef =
                 item.type === "dynamic_tool" ? htmlRenderFromToolItem(item) : undefined;
@@ -12982,6 +13081,81 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   title: renderRef.title,
                   createdAt: hr.updatedAt,
                 });
+              }
+            }
+          }
+
+          // 2. Real context from pending runtime request (`user_input_request` / `approval_request`)
+          if (ouiInbox?.pendingDecision === undefined && state.pendingRuntimeRequest !== null) {
+            const req = state.pendingRuntimeRequest;
+            const reqCreatedMs = DateTime.toEpochMillis(req.createdAt);
+            if (
+              nowEpochMs - reqCreatedMs <= STALE_FALLBACK_MAX_AGE_MS &&
+              !repliedAfterMs(reqCreatedMs)
+            ) {
+              const reqCard = pendingRequestItemByKey.get(`${row.thread_id}:${req.id}`);
+              if (reqCard !== undefined) {
+                const reqItem = yield* decodeTurnItemPayload(reqCard.payloadJson).pipe(
+                  Effect.orElseSucceed(() => null),
+                );
+                const createdAtIso = DateTime.formatIso(req.createdAt);
+                if (reqItem?.type === "user_input_request") {
+                  const built = buildDecisionFromUserInputRequest({
+                    requestId: req.id,
+                    questions: reqItem.questions,
+                    fallbackTitle: state.thread.title,
+                    createdAt: createdAtIso,
+                  });
+                  if (built !== null) {
+                    ouiInbox = { ...ouiInbox, pendingDecision: built };
+                  }
+                } else if (reqItem?.type === "approval_request") {
+                  const built = buildDecisionFromApprovalRequest({
+                    requestId: req.id,
+                    requestKind: reqItem.requestKind,
+                    prompt: reqItem.prompt,
+                    reason: reqItem.reason,
+                    appName: reqItem.appName,
+                    options: reqItem.options,
+                    fallbackTitle: state.thread.title,
+                    createdAt: createdAtIso,
+                  });
+                  ouiInbox = { ...ouiInbox, pendingDecision: built };
+                }
+              }
+            }
+          }
+
+          // 3. Real plan markdown from active `proposed_plan`
+          if (
+            ouiInbox?.pendingDecision === undefined &&
+            state.hasActionableProposedPlan &&
+            state.activeRunId === null &&
+            !repliedAfterMs(runAtMs) &&
+            (runAtMs === null || nowEpochMs - runAtMs <= STALE_FALLBACK_MAX_AGE_MS)
+          ) {
+            const planRow = activePlanByThreadId.get(row.thread_id);
+            if (planRow !== undefined) {
+              const planArtifact = yield* decodePlanJson(planRow.payloadJson).pipe(
+                Effect.orElseSucceed(() => null),
+              );
+              if (
+                planArtifact?.kind === "proposed_plan" &&
+                planArtifact.markdown.trim().length > 0
+              ) {
+                const createdAtIso =
+                  state.latestRunCompletedAt !== null
+                    ? DateTime.formatIso(state.latestRunCompletedAt)
+                    : DateTime.formatIso(state.thread.updatedAt);
+                ouiInbox = {
+                  ...ouiInbox,
+                  pendingDecision: buildDecisionFromProposedPlan({
+                    planId: planRow.planId,
+                    markdown: planArtifact.markdown,
+                    fallbackTitle: state.thread.title,
+                    createdAt: createdAtIso,
+                  }),
+                };
               }
             }
           }

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { extractOuiInboxFromHtml } from "./OuiInboxParser.ts";
+import {
+  buildDecisionFromProposedPlan,
+  buildDecisionFromUserInputRequest,
+  extractOuiInboxFromHtml,
+} from "./OuiInboxParser.ts";
 
 function wrapCfg(cfg: unknown, body = ""): string {
   return `<!doctype html><html><body>${body}<script>const CFG = ${JSON.stringify(cfg)};</script></body></html>`;
@@ -133,5 +137,52 @@ describe("extractOuiInboxFromHtml", () => {
       createdAt: "2026-12-20T00:00:00Z",
     });
     expect(parsed).toBeNull();
+  });
+
+  it("extracts real plan context and steps from a proposed_plan markdown", () => {
+    const decision = buildDecisionFromProposedPlan({
+      planId: "plan-1",
+      markdown: [
+        "# Move T3 threads from VPS to macmax",
+        "Export SQLite rows and shut down the old VPS server cleanly.",
+        "## Steps",
+        "1. Stop the VPS server",
+        "2. Copy statev2.sqlite to macmax",
+      ].join("\n"),
+      fallbackTitle: "Fallback",
+      createdAt: "2026-12-21T18:00:00Z",
+    });
+    expect(decision.trigger).toContain("Export SQLite rows");
+    expect(decision.details).toEqual([
+      "Steps",
+      "Stop the VPS server",
+      "Copy statev2.sqlite to macmax",
+    ]);
+    expect(decision.proposal).toContain("Move T3 threads from VPS to macmax");
+  });
+
+  it("extracts real question and options from a user_input_request", () => {
+    const decision = buildDecisionFromUserInputRequest({
+      requestId: "req-1",
+      questions: [
+        {
+          id: "q1",
+          header: "Deployment",
+          question: "Deploy to production now?",
+          options: [
+            { label: "(Recommended) Deploy now", description: "Rolls out immediately" },
+            { label: "Wait for tomorrow", description: "Keeps staging only" },
+          ],
+        },
+      ],
+      fallbackTitle: "Fallback",
+      createdAt: "2026-12-21T18:00:00Z",
+    });
+    expect(decision?.question).toBe("Deploy to production now?");
+    expect(decision?.options[0]).toMatchObject({
+      label: "Deploy now",
+      why: "Rolls out immediately",
+      recommended: true,
+    });
   });
 });
