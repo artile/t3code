@@ -10,7 +10,12 @@ import {
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import { resolveAttachmentPathById } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
+import { extractOuiInboxFromHtml, type ParsedOuiInbox } from "../cosmos/OuiInboxParser.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
 import { makeThreadFind } from "./ThreadFind.ts";
@@ -2695,6 +2700,7 @@ function shellStatusFromStoredRunStatus(status: string | null): OrchestrationV2S
 function shellFromState(input: {
   readonly state: ShellThreadState;
   readonly visibleItemCount: number;
+  readonly ouiInbox?: ParsedOuiInbox | null | undefined;
 }): OrchestrationV2ThreadShell {
   return {
     createdBy: input.state.thread.createdBy,
@@ -2793,6 +2799,12 @@ function shellFromState(input: {
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
     limitRecovery: input.state.thread.limitRecovery ?? null,
     deletedAt: input.state.thread.deletedAt,
+    ...(input.ouiInbox?.pendingDecision !== undefined
+      ? { pendingDecision: input.ouiInbox.pendingDecision }
+      : {}),
+    ...(input.ouiInbox?.pendingNote !== undefined
+      ? { pendingNote: input.ouiInbox.pendingNote }
+      : {}),
   };
 }
 
@@ -2823,6 +2835,51 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
+    const optionalServerConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+    const optionalFileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const parsedOuiInboxCache = new Map<string, ParsedOuiInbox | null>();
+    const MAX_PARSED_OUI_CACHE = 400;
+
+    const readCachedOuiInbox = (input: {
+      readonly attachmentId: string;
+      readonly title: string;
+      readonly createdAt: string;
+    }): Effect.Effect<ParsedOuiInbox | null> => {
+      if (parsedOuiInboxCache.has(input.attachmentId)) {
+        return Effect.succeed(parsedOuiInboxCache.get(input.attachmentId) ?? null);
+      }
+      if (Option.isNone(optionalServerConfig) || Option.isNone(optionalFileSystem)) {
+        return Effect.succeed(null);
+      }
+      const filePath = resolveAttachmentPathById({
+        attachmentsDir: optionalServerConfig.value.attachmentsDir,
+        attachmentId: input.attachmentId,
+      });
+      if (filePath === null) {
+        parsedOuiInboxCache.set(input.attachmentId, null);
+        return Effect.succeed(null);
+      }
+      return optionalFileSystem.value.readFileString(filePath).pipe(
+        Effect.map((html) =>
+          extractOuiInboxFromHtml({
+            html,
+            attachmentId: input.attachmentId,
+            fallbackTitle: input.title,
+            createdAt: input.createdAt,
+          }),
+        ),
+        Effect.orElseSucceed(() => null),
+        Effect.tap((parsed) =>
+          Effect.sync(() => {
+            if (parsedOuiInboxCache.size >= MAX_PARSED_OUI_CACHE) {
+              const oldest = parsedOuiInboxCache.keys().next().value;
+              if (oldest !== undefined) parsedOuiInboxCache.delete(oldest);
+            }
+            parsedOuiInboxCache.set(input.attachmentId, parsed);
+          }),
+        ),
+      );
+    };
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -12817,6 +12874,34 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }
       }
       const forkRows = forkIds.length === 0 ? [] : yield* selectShellForkRows(forkIds);
+      const htmlRenderEligibleRunIds: Array<string> = [];
+      if (Option.isSome(optionalServerConfig) && Option.isSome(optionalFileSystem)) {
+        for (const row of threadRows) {
+          if (
+            row.latest_run_id !== null &&
+            row.active_run_id === null &&
+            row.latest_run_background_wake !== 1
+          ) {
+            htmlRenderEligibleRunIds.push(row.latest_run_id);
+          }
+        }
+      }
+      const latestHtmlRenderRows =
+        htmlRenderEligibleRunIds.length === 0
+          ? []
+          : yield* sql<{
+              readonly thread_id: string;
+              readonly run_id: string;
+              readonly payload_json: string;
+              readonly updated_at: string;
+            }>`
+              SELECT i.thread_id, i.run_id, i.payload_json, i.updated_at
+              FROM orchestration_v2_projection_turn_items i
+              WHERE i.run_id IN (SELECT value FROM json_each(${encodeIdList(htmlRenderEligibleRunIds)}))
+                AND i.type = 'dynamic_tool'
+                AND i.payload_json LIKE '%htmlRender%'
+              ORDER BY i.ordinal DESC
+            `;
       return {
         threadRows,
         forkRows,
@@ -12824,6 +12909,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         shellItemCountRows: yield* selectShellItemCounts(threadIds),
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
+        latestHtmlRenderRows,
       };
     });
 
@@ -12835,6 +12921,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const itemCounts = new Map(
         rows.shellItemCountRows.map((row) => [row.thread_id, row.item_count]),
       );
+      const latestHtmlRenderByThreadRun = new Map<
+        string,
+        { readonly payloadJson: string; readonly updatedAt: string }
+      >();
+      for (const hr of rows.latestHtmlRenderRows) {
+        const key = `${hr.thread_id}:${hr.run_id}`;
+        if (!latestHtmlRenderByThreadRun.has(key)) {
+          latestHtmlRenderByThreadRun.set(key, {
+            payloadJson: hr.payload_json,
+            updatedAt: hr.updated_at,
+          });
+        }
+      }
       const background = yield* pendingBackgroundDataByThreadId(rows);
       const shells: Array<OrchestrationV2ThreadShell> = [];
       for (const row of rows.threadRows) {
@@ -12855,7 +12954,39 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             id = fork.sourceId;
           }
         }
-        shells.push(shellFromState({ state, visibleItemCount }));
+        let ouiInbox: ParsedOuiInbox | null = null;
+        if (
+          state.thread.archivedAt === null &&
+          state.thread.deletedAt === null &&
+          state.thread.settledOverride !== "settled" &&
+          state.activeRunId === null &&
+          state.latestRunId !== null &&
+          !state.latestRunQuiet &&
+          !state.latestRunBackgroundWake
+        ) {
+          const hr = latestHtmlRenderByThreadRun.get(`${row.thread_id}:${state.latestRunId}`);
+          if (hr !== undefined) {
+            const userAt = state.latestUserAuthoredMessageAt;
+            const runAt = state.latestRunCompletedAt;
+            const repliedAfter =
+              userAt !== null &&
+              runAt !== null &&
+              DateTime.toEpochMillis(userAt) > DateTime.toEpochMillis(runAt);
+            if (!repliedAfter) {
+              const item = yield* decodeTurnItemPayload(hr.payloadJson);
+              const renderRef =
+                item.type === "dynamic_tool" ? htmlRenderFromToolItem(item) : undefined;
+              if (renderRef !== undefined) {
+                ouiInbox = yield* readCachedOuiInbox({
+                  attachmentId: renderRef.attachmentId,
+                  title: renderRef.title,
+                  createdAt: hr.updatedAt,
+                });
+              }
+            }
+          }
+        }
+        shells.push(shellFromState({ state, visibleItemCount, ouiInbox }));
       }
       return shells;
     });

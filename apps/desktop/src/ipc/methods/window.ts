@@ -48,6 +48,8 @@ import * as ElectronMenu from "../../electron/ElectronMenu.ts";
 import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronTheme from "../../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
+import { DesktopNotchHudCountsSchema } from "@t3tools/contracts";
+import * as DesktopNotchHud from "../../window/DesktopNotchHud.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
@@ -690,6 +692,25 @@ export const zoomMainWindow = DesktopIpc.makeIpcMethod({
       return;
     }
     yield* (yield* DesktopWindow.DesktopWindow).zoomMain(direction);
+  }),
+});
+
+export const updateNotchHud = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.UPDATE_NOTCH_HUD_CHANNEL,
+  payload: DesktopNotchHudCountsSchema,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.updateNotchHud")(function* (counts, event) {
+    const electronWindow = yield* ElectronWindow.ElectronWindow;
+    const window = yield* electronWindow.main;
+    if (
+      event === undefined ||
+      Option.isNone(window) ||
+      window.value.isDestroyed() ||
+      window.value.webContents.id !== event.sender.id
+    ) {
+      return;
+    }
+    yield* (yield* DesktopNotchHud.DesktopNotchHud).updateCounts(counts);
   }),
 });
 

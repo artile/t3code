@@ -67,7 +67,7 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { CosmosThreadFacts } from "./cosmosConsole.ts";
+import { CosmosDecisionPrompt, CosmosHighSignalNote, CosmosThreadFacts } from "./cosmosConsole.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
   ThreadLinkedPullRequest,
@@ -2813,6 +2813,10 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
   /** Fork: set on a T3 thread that is a view of a CosmOS Thread (COSM-670). */
   cosmos: Schema.optional(CosmosThreadFacts),
+  /** Fork: live Decision extracted from the thread's latest OpenUI page (`@questions` / `@turn ?`). */
+  pendingDecision: Schema.optional(Schema.NullOr(CosmosDecisionPrompt)),
+  /** Fork: live High-Signal Note extracted from the thread's latest OpenUI page (`Verdict` + `@status` + `Form("next")`). */
+  pendingNote: Schema.optional(Schema.NullOr(CosmosHighSignalNote)),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
 
@@ -2897,6 +2901,8 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   lastTitleRegeneration: OrchestrationV2ThreadShell.fields.lastTitleRegeneration,
   deletedAt: Schema.optionalKey(OrchestrationV2ThreadShell.fields.deletedAt),
   cosmos: Schema.optionalKey(OrchestrationV2ThreadShell.fields.cosmos),
+  pendingDecision: Schema.optionalKey(OrchestrationV2ThreadShell.fields.pendingDecision),
+  pendingNote: Schema.optionalKey(OrchestrationV2ThreadShell.fields.pendingNote),
 } satisfies Record<Exclude<keyof typeof OrchestrationV2ThreadShell.fields, "id">, unknown>);
 export type OrchestrationV2ThreadShellPatch = typeof OrchestrationV2ThreadShellPatch.Type;
 

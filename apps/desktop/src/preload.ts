@@ -159,6 +159,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.invoke(IpcChannels.SET_WINDOW_BUTTONS_VISIBLE_CHANNEL, visible),
   zoomMainWindow: (direction) =>
     ipcRenderer.invoke(IpcChannels.ZOOM_MAIN_WINDOW_CHANNEL, direction),
+  updateNotchHud: (counts) => ipcRenderer.invoke(IpcChannels.UPDATE_NOTCH_HUD_CHANNEL, counts),
+  onOpenDecisionOverlay: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on(IpcChannels.OPEN_DECISION_OVERLAY_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(IpcChannels.OPEN_DECISION_OVERLAY_CHANNEL, handler);
+  },
   getSystemLocale: () => {
     const result = ipcRenderer.sendSync(IpcChannels.GET_SYSTEM_LOCALE_CHANNEL);
     return typeof result === "string" ? result : null;
