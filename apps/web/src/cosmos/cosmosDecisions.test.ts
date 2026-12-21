@@ -2,7 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
-import { buildDecisionInbox, parseDecisionCount, pickDecisionDeckHost } from "./cosmosDecisions";
+import {
+  buildDecisionInbox,
+  hydrateDecisionFromProjection,
+  parseDecisionCount,
+  pickDecisionDeckHost,
+} from "./cosmosDecisions";
 
 const ref = (threadId: string) => ({
   environmentId: "env" as EnvironmentId,
@@ -155,5 +160,54 @@ describe("buildDecisionInbox", () => {
     );
     expect(inbox.decisions).toHaveLength(0);
     expect(inbox.notes).toHaveLength(0);
+  });
+
+  it("hydrates fallback proposed-plan decision with real markdown from thread projection", () => {
+    const nowMs = Date.parse("2026-12-21T18:00:00Z");
+    const shell = {
+      environmentId: "env" as EnvironmentId,
+      id: "t-vhr-plan" as ThreadId,
+      title: "VHR: automatic lead emails from MR code",
+      updatedAt: "2026-12-21T17:00:00Z",
+      archivedAt: null,
+      deletedAt: null,
+      hasActionableProposedPlan: true,
+      source: {
+        status: "completed",
+        activeRunId: null,
+        latestRunCompletedAt: "2026-12-21T17:00:00Z",
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: null,
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const inbox = buildDecisionInbox([shell], new Set(), new Set(), new Set(), nowMs);
+    expect(inbox.decisions).toHaveLength(1);
+    const hydrated = hydrateDecisionFromProjection(inbox.decisions[0]!, {
+      messages: [],
+      plans: [
+        {
+          id: "plan-1",
+          kind: "proposed_plan",
+          status: "active",
+          markdown: [
+            "# VHR hourly lead email from web-app code",
+            "Replace the Gemini cron with deterministic web-app code sending hourly lead digests.",
+            "## Steps",
+            "1. Query prospects since watermark",
+            "2. Send digest via Gmail",
+          ].join("\n"),
+        },
+      ],
+      turnItems: [],
+    } as unknown as Parameters<typeof hydrateDecisionFromProjection>[1]);
+
+    expect(hydrated.trigger).toContain("Replace the Gemini cron");
+    expect(hydrated.details).toEqual([
+      "Steps",
+      "Query prospects since watermark",
+      "Send digest via Gmail",
+    ]);
+    expect(hydrated.proposal).toContain("VHR hourly lead email from web-app code");
   });
 });

@@ -6,6 +6,7 @@ import type {
   CosmosHighSignalNote,
   CosmosStatusLine,
   EnvironmentId,
+  OrchestrationV2ThreadProjection,
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
@@ -553,6 +554,207 @@ export function buildDecisionInbox(
   notes.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   return { decisions, notes, suppressedNoise };
+}
+
+function truncateOverlayText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function parsePlanMarkdownForOverlay(markdown: string): {
+  readonly trigger: string;
+  readonly details: ReadonlyArray<string>;
+  readonly proposal: string;
+} {
+  const normalized = markdown.replace(/\r\n/g, "\n").trim();
+  const lines = normalized.split("\n");
+  let firstHeading = "";
+  const introLines: string[] = [];
+  const details: string[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.length === 0) {
+      if (introLines.length > 0) break;
+      continue;
+    }
+    if (line.startsWith("#")) {
+      const heading = line.replace(/^#+\s*/, "").trim();
+      if (firstHeading.length === 0) {
+        firstHeading = heading;
+      } else if (details.length < 6) {
+        details.push(heading);
+      }
+      continue;
+    }
+    if (/^([-*]|\d+[.)])\s+/.test(line)) {
+      if (details.length < 6) {
+        details.push(truncateOverlayText(line.replace(/^([-*]|\d+[.)])\s+/, "").trim(), 160));
+      }
+      continue;
+    }
+    if (introLines.length < 3) {
+      introLines.push(line);
+    }
+  }
+
+  if (details.length < 6) {
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (/^#{2,3}\s+/.test(line)) {
+        const heading = line.replace(/^#+\s*/, "").trim();
+        if (heading.length > 0 && heading !== firstHeading && !details.includes(heading)) {
+          details.push(heading);
+        }
+      } else if (/^(\d+[.)]|[-*])\s+/.test(line) && details.length < 6) {
+        const bullet = truncateOverlayText(line.replace(/^(\d+[.)]|[-*])\s+/, "").trim(), 160);
+        if (bullet.length > 0 && !details.includes(bullet)) {
+          details.push(bullet);
+        }
+      }
+      if (details.length >= 6) break;
+    }
+  }
+
+  return {
+    trigger: truncateOverlayText(introLines.join(" ") || firstHeading, 500),
+    details,
+    proposal: truncateOverlayText(normalized, 3200),
+  };
+}
+
+/**
+ * Hydrates a fallback Decision card (from any remote environment, even older servers whose shell
+ * doesn't carry `pendingDecision`) with real plan markdown, user_input_request questions/options,
+ * approval prompts, and assistant context from the loaded thread projection.
+ */
+export function hydrateDecisionFromProjection(
+  decision: LiveDecisionItem,
+  projection: OrchestrationV2ThreadProjection | null | undefined,
+): LiveDecisionItem {
+  if (projection == null || decision.source === "cosmos") return decision;
+
+  const lastAssistantText =
+    [...projection.messages]
+      .reverse()
+      .map((msg) => (msg.role === "assistant" ? cleanVisibleText(msg.text) : null))
+      .find((text): text is string => text !== null) ?? null;
+
+  if (decision.source === "proposed-plan") {
+    const activePlan =
+      [...projection.plans]
+        .reverse()
+        .find((plan) => plan.kind === "proposed_plan" && plan.status === "active") ??
+      [...projection.plans].reverse().find((plan) => plan.kind === "proposed_plan");
+    const planItem = [...projection.turnItems]
+      .reverse()
+      .find((item) => item.type === "proposed_plan");
+    const markdown =
+      activePlan?.kind === "proposed_plan" && activePlan.markdown.trim().length > 0
+        ? activePlan.markdown
+        : planItem?.type === "proposed_plan"
+          ? planItem.markdown
+          : "";
+    if (markdown.trim().length > 0) {
+      const parsed = parsePlanMarkdownForOverlay(markdown);
+      return {
+        ...decision,
+        trigger: parsed.trigger || lastAssistantText || decision.trigger,
+        details: parsed.details.length > 0 ? parsed.details : decision.details,
+        proposal: parsed.proposal,
+        options: [
+          {
+            id: "implement",
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- sent verbatim as agent reply text
+            label: "Схвалити план і виконати",
+            why: "Переводить тред до імплементації за цим планом",
+            recommended: true,
+          },
+          {
+            id: "revise",
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- sent verbatim as agent reply text
+            label: "Уточнити план перед виконанням",
+            why: "Додай правки в поле нижче або відкрий тред",
+          },
+        ],
+      };
+    }
+    if (lastAssistantText !== null) {
+      return { ...decision, trigger: truncateOverlayText(lastAssistantText, 700) };
+    }
+    return decision;
+  }
+
+  if (decision.source === "runtime-request") {
+    const reqItem =
+      [...projection.turnItems]
+        .reverse()
+        .find(
+          (item) =>
+            (item.type === "user_input_request" || item.type === "approval_request") &&
+            item.requestId === decision.decisionId,
+        ) ??
+      [...projection.turnItems]
+        .reverse()
+        .find((item) => item.type === "user_input_request" || item.type === "approval_request");
+
+    if (reqItem?.type === "user_input_request") {
+      const firstQ = reqItem.questions[0];
+      if (firstQ !== undefined) {
+        const extraQuestions = reqItem.questions
+          .slice(1)
+          .map((q) => `${q.header}: ${q.question}`)
+          .slice(0, 4);
+        const options: CosmosDecisionOption[] = firstQ.options.map((opt, idx) => {
+          const isRecommended =
+            /\(recommended\)|рекомендовано/i.test(opt.label) ||
+            (idx === 0 &&
+              !firstQ.options.some((o) => /\(recommended\)|рекомендовано/i.test(o.label)));
+          return {
+            id: `req-opt-${idx + 1}`,
+            label: opt.label.replace(/^\(Recommended\)\s*/i, "").trim() || opt.label,
+            ...(opt.description.trim().length > 0 ? { why: opt.description.trim() } : {}),
+            ...(isRecommended ? { recommended: true } : {}),
+          };
+        });
+        return {
+          ...decision,
+          author: firstQ.header.trim() || decision.author,
+          trigger: truncateOverlayText(lastAssistantText || firstQ.question, 700),
+          details: extraQuestions,
+          question: firstQ.question.trim() || firstQ.header.trim(),
+          options: options.length > 0 ? options : decision.options,
+        };
+      }
+    }
+
+    if (reqItem?.type === "approval_request") {
+      const promptText = (reqItem.prompt ?? "").trim();
+      const reasonText = (reqItem.reason ?? "").trim();
+      const trigger = reasonText || lastAssistantText || promptText || decision.trigger;
+      const proposal = promptText.length > 0 && promptText !== trigger ? promptText : null;
+      const mappedOptions: CosmosDecisionOption[] = (reqItem.options ?? []).map((opt, idx) => ({
+        id: opt.decision || `approval-${idx + 1}`,
+        label: opt.label,
+        ...(opt.warning ? { why: opt.warning } : {}),
+        ...(idx === 0 ? { recommended: true } : {}),
+      }));
+      return {
+        ...decision,
+        channel: reqItem.appName ?? reqItem.requestKind,
+        trigger: truncateOverlayText(trigger, 700),
+        proposal: proposal !== null ? truncateOverlayText(proposal, 1500) : null,
+        question: promptText || decision.question,
+        options: mappedOptions.length > 0 ? mappedOptions : decision.options,
+      };
+    }
+
+    if (lastAssistantText !== null) {
+      return { ...decision, trigger: truncateOverlayText(lastAssistantText, 700) };
+    }
+  }
+
+  return decision;
 }
 
 /**
