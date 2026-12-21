@@ -185,4 +185,34 @@ describe("extractOuiInboxFromHtml", () => {
       recommended: true,
     });
   });
+
+  it("handles real oui @turn array context/reply and action kinds without throwing", () => {
+    const html = wrapCfg({
+      parts: [
+        {
+          type: "turn",
+          title: "VHR inbound",
+          source: "gmail",
+          tone: "warn",
+          verdict: "Needs pricing confirmation",
+          author: "Sarah",
+          context: ["Line 1 from email", "Line 2 about +2 inspectors"],
+          reply: ["Draft line 1", "Draft line 2"],
+          actions: [{ kind: "done", depth: 0, text: "Checked CRM" }],
+        },
+      ],
+    });
+    const parsed = extractOuiInboxFromHtml({
+      html,
+      attachmentId: "att-turn-arr",
+      fallbackTitle: "Fallback",
+      createdAt: "2026-12-21T19:00:00Z",
+    });
+    expect(parsed?.pendingNote).toMatchObject({
+      kind: "alert",
+      title: "Needs pricing confirmation",
+      body: "Line 1 from email\nLine 2 about +2 inspectors",
+      statusLines: [{ state: "+", text: "Checked CRM" }],
+    });
+  });
 });

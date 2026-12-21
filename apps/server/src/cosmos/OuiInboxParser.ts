@@ -13,12 +13,23 @@ export interface ParsedOuiInbox {
 interface OuiCfgPart {
   readonly type?: string;
   readonly cap?: string;
+  readonly title?: string;
   readonly text?: string;
   readonly source?: string;
+  readonly tone?: string;
+  readonly verdict?: string;
+  readonly channel?: string;
+  readonly author?: string;
   readonly state?: string;
-  readonly context?: string;
-  readonly reply?: string;
-  readonly actions?: ReadonlyArray<{ readonly state?: string; readonly text?: string }>;
+  readonly context?: unknown;
+  readonly reply?: unknown;
+  readonly actions?: ReadonlyArray<{
+    readonly state?: string;
+    readonly kind?: string;
+    readonly depth?: number;
+    readonly indent?: number;
+    readonly text?: string;
+  }>;
   readonly questions?: ReadonlyArray<{
     readonly title?: string;
     readonly hint?: string;
@@ -36,6 +47,40 @@ interface OuiCfgPart {
   }>;
   readonly paths?: ReadonlyArray<string>;
   readonly files?: ReadonlyArray<string | { readonly path?: string }>;
+}
+
+function asTextLines(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value)) {
+    return value
+      .map((entry) => {
+        if (typeof entry === "string") return entry.trim();
+        if (typeof entry === "object" && entry !== null) {
+          const obj = entry as Record<string, unknown>;
+          for (const key of ["text", "body", "summary", "title", "label"]) {
+            if (typeof obj[key] === "string" && obj[key].trim().length > 0) {
+              return obj[key].trim();
+            }
+          }
+        }
+        return "";
+      })
+      .filter((line) => line.length > 0)
+      .join("\n");
+  }
+  if (typeof value === "object" && value !== null) {
+    const obj = value as Record<string, unknown>;
+    for (const key of ["text", "body", "summary", "title"]) {
+      if (typeof obj[key] === "string" && obj[key].trim().length > 0) {
+        return obj[key].trim();
+      }
+    }
+  }
+  return "";
+}
+
+function asSingleLine(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
 }
 
 interface OuiCfg {
@@ -280,6 +325,19 @@ export function extractOuiInboxFromHtml(input: {
   readonly fallbackTitle: string;
   readonly createdAt: string;
 }): ParsedOuiInbox | null {
+  try {
+    return extractOuiInboxFromHtmlInner(input);
+  } catch {
+    return null;
+  }
+}
+
+function extractOuiInboxFromHtmlInner(input: {
+  readonly html: string;
+  readonly attachmentId: string;
+  readonly fallbackTitle: string;
+  readonly createdAt: string;
+}): ParsedOuiInbox | null {
   const cfg = extractConstCfg(input.html);
   if (cfg === null || !Array.isArray(cfg.parts) || cfg.parts.length === 0) return null;
 
@@ -329,22 +387,29 @@ export function extractOuiInboxFromHtml(input: {
           : {}),
         ...(opt.rec ? { recommended: true } : {}),
       }));
-    const turnStatus = (turnPart.actions ?? [])
+    const turnStatus: CosmosStatusLine[] = (turnPart.actions ?? [])
       .filter((a) => typeof a.text === "string" && a.text.trim().length > 0)
-      .map((a) => ({ state: normalizeStatusState(a.state), text: a.text!.trim() }));
+      .map((a) => {
+        const indent = a.depth ?? a.indent;
+        return {
+          state: normalizeStatusState(a.state ?? a.kind),
+          text: a.text!.trim(),
+          ...(typeof indent === "number" && indent > 0 ? { indent } : {}),
+        };
+      });
     const combinedStatus = turnStatus.length > 0 ? turnStatus : statusLines;
+    const turnChannel = asSingleLine(turnPart.source) || asSingleLine(turnPart.channel);
+    const turnAuthor = asSingleLine(turnPart.author) || asSingleLine(turnPart.cap);
+    const turnContext = asTextLines(turnPart.context) || asSingleLine(turnPart.verdict);
+    const turnReply = asTextLines(turnPart.reply);
     if (options.length > 0 && typeof firstQ.title === "string" && firstQ.title.trim().length > 0) {
       return {
         pendingDecision: {
           id: input.attachmentId,
-          ...(turnPart.source ? { channel: turnPart.source } : {}),
-          ...(turnPart.cap ? { author: turnPart.cap } : {}),
-          trigger:
-            (turnPart.context ?? "").trim() ||
-            callout?.description ||
-            headerTitle ||
-            input.fallbackTitle,
-          ...(turnPart.reply ? { proposal: turnPart.reply.trim() } : {}),
+          ...(turnChannel ? { channel: turnChannel } : {}),
+          ...(turnAuthor ? { author: turnAuthor } : {}),
+          trigger: turnContext || callout?.description || headerTitle || input.fallbackTitle,
+          ...(turnReply ? { proposal: turnReply } : {}),
           ...(combinedStatus.length > 0 ? { statusLines: combinedStatus } : {}),
           ...(files.length > 0 ? { files } : {}),
           question: firstQ.title.trim(),
@@ -361,7 +426,7 @@ export function extractOuiInboxFromHtml(input: {
     let options: CosmosDecisionOption[] = [];
     if (questionsPart.questions !== undefined && questionsPart.questions.length > 0) {
       const firstQ = questionsPart.questions[0]!;
-      questionText = (firstQ.title ?? "").trim();
+      questionText = asSingleLine(firstQ.title);
       options = (firstQ.opts ?? [])
         .filter((opt) => typeof opt.label === "string" && opt.label.trim().length > 0)
         .map((opt, idx) => ({
@@ -396,24 +461,48 @@ export function extractOuiInboxFromHtml(input: {
   }
 
   // 3. Finished OpenUI turn without blocking question -> High-Signal Note (Verdict + @status + Form("next"))
-  const turnState = turnPart?.state?.toLowerCase();
-  const hasBlockedStatus = statusLines.some((line) => line.state === "!");
+  const turnStatusLines: CosmosStatusLine[] = (turnPart?.actions ?? [])
+    .filter((a) => typeof a.text === "string" && a.text.trim().length > 0)
+    .map((a) => {
+      const indent = a.depth ?? a.indent;
+      return {
+        state: normalizeStatusState(a.state ?? a.kind),
+        text: a.text!.trim(),
+        ...(typeof indent === "number" && indent > 0 ? { indent } : {}),
+      };
+    });
+  const noteStatusLines = turnStatusLines.length > 0 ? turnStatusLines : statusLines;
+  const turnState = (asSingleLine(turnPart?.state) || asSingleLine(turnPart?.tone)).toLowerCase();
+  const hasBlockedStatus = noteStatusLines.some((line) => line.state === "!");
   const isAlert =
     callout?.variant === "warning" ||
     callout?.variant === "error" ||
     turnState === "alert" ||
     turnState === "warn" ||
+    turnState === "warning" ||
     turnState === "error" ||
+    turnState === "danger" ||
     hasBlockedStatus;
 
-  const title = callout?.title || headerTitle || turnPart?.cap || input.fallbackTitle.trim();
-  const body = callout?.description || turnPart?.context?.trim() || turnPart?.reply?.trim() || "";
+  const title =
+    callout?.title ||
+    headerTitle ||
+    asSingleLine(turnPart?.verdict) ||
+    asSingleLine(turnPart?.title) ||
+    asSingleLine(turnPart?.cap) ||
+    input.fallbackTitle.trim();
+  const body =
+    callout?.description ||
+    asTextLines(turnPart?.context) ||
+    asTextLines(turnPart?.reply) ||
+    asSingleLine(turnPart?.verdict) ||
+    "";
 
   if (title.length === 0) return null;
   if (
     callout === null &&
     turnPart === null &&
-    statusLines.length === 0 &&
+    noteStatusLines.length === 0 &&
     nextActions.length === 0
   ) {
     return null;
@@ -425,7 +514,7 @@ export function extractOuiInboxFromHtml(input: {
       kind: isAlert ? "alert" : "result",
       title,
       body: body || title,
-      ...(statusLines.length > 0 ? { statusLines } : {}),
+      ...(noteStatusLines.length > 0 ? { statusLines: noteStatusLines } : {}),
       ...(files.length > 0 ? { files } : {}),
       ...(nextActions.length > 0 ? { nextActions } : {}),
       createdAt: input.createdAt,
