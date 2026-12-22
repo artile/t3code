@@ -72,16 +72,18 @@ function notchHudShellHtml(): string {
     min-width: 120px;
     background: #000000;
     color: #ffffff;
-    border: none;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-top: none;
     border-radius: 0 0 16px 16px;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    box-shadow: none;
     cursor: pointer;
     font: 600 14px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
     font-variant-numeric: tabular-nums;
     outline: none;
   }
   #pill:hover {
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(125, 211, 252, 0.42);
+    background: #0b0d12;
+    border-color: rgba(125, 211, 252, 0.48);
   }
   .m {
     display: inline-flex;
