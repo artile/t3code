@@ -1603,11 +1603,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   const pinnedByGroup = pinnedThreadsByGroup(threads);
   const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
-    threadGroupPinTargets(
-      { section: outline.section, groupId: outline.group.id },
-      outline.members,
-      pinnedByGroup,
-    );
+    // Fork: the CosmOS shelf has no pinned twin, so its heading acts on its own members.
+    outline.section === "cosmos"
+      ? outline.members
+      : threadGroupPinTargets(
+          { section: outline.section, groupId: outline.group.id },
+          outline.members,
+          pinnedByGroup,
+        );
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.

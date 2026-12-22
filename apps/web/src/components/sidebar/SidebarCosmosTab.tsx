@@ -3,7 +3,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { CosmosOrganization, CosmosProject, CosmosRole } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import {
   BellOffIcon,
   ChevronRightIcon,
@@ -39,7 +39,7 @@ import { toastManager } from "../ui/toast";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
-import { formatRelativeTime } from "~/timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { useUiStateStore } from "~/uiStateStore";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
@@ -96,7 +96,8 @@ function CosmosTabRow(props: {
   const { thread } = props;
   const facts = thread.source.cosmos;
   const state = cosmosTabState(thread);
-  const lastRun = formatRelativeTime(cosmosLastRunAt(thread), props.nowMs);
+  const messages = useMessages();
+  const lastRun = formatRelativeTimeLabel(cosmosLastRunAt(thread), messages, props.nowMs);
   return (
     <li>
       <button
@@ -132,7 +133,7 @@ function CosmosTabRow(props: {
               {thread.title}
             </span>
             <span className="shrink-0 text-2xs text-sidebar-muted-foreground tabular-nums">
-              {lastRun?.label}
+              {lastRun}
             </span>
           </span>
           <span className="mt-0.5 flex items-center gap-1 text-2xs text-sidebar-muted-foreground">

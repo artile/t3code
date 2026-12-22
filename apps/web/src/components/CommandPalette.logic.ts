@@ -41,7 +41,6 @@ import type {
   SourceControlRepositoryInfo,
 } from "@t3tools/contracts/sourceControl";
 import { filterFilesystemBrowseEntries } from "@t3tools/client-runtime/state/filesystem";
-import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import { type ReactNode } from "react";
 import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
