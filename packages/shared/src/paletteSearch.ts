@@ -2987,3 +2987,33 @@ export function projectSearchPathTerm(workspaceRoot: string): string {
   }
   return segments.slice(start).join("/");
 }
+
+// Fork: a query typed in the wrong keyboard layout still finds its rows ("е3" finds "t3").
+// Keys of the Latin QWERTY layout and the Ukrainian layout (plus Russian ы э ъ ё) by position.
+const LATIN_KEYS = "qwertyuiop[]asdfghjkl;'zxcvbnm,.";
+const CYRILLIC_KEYS = "йцукенгшщзхїфівапролджєячсмитьбю";
+const OTHER_LAYOUT = new Map<string, string>();
+for (let index = 0; index < LATIN_KEYS.length; index += 1) {
+  OTHER_LAYOUT.set(LATIN_KEYS[index]!, CYRILLIC_KEYS[index]!);
+  OTHER_LAYOUT.set(CYRILLIC_KEYS[index]!, LATIN_KEYS[index]!);
+}
+for (const [cyrillic, latin] of [
+  ["ы", "s"],
+  ["э", "'"],
+  ["ъ", "]"],
+  ["ё", "`"],
+] as const) {
+  OTHER_LAYOUT.set(cyrillic, latin);
+}
+
+/**
+ * The query as the same keys give it in the other layout (Latin QWERTY ↔ Ukrainian), or
+ * null when no letter changes. Punctuation keys change only when the query holds a letter.
+ */
+export function swapKeyboardLayout(query: string): string | null {
+  const lower = query.toLowerCase();
+  if (!/[a-zа-яіїєґёъыэ]/u.test(lower)) return null;
+  let swapped = "";
+  for (const char of lower) swapped += OTHER_LAYOUT.get(char) ?? char;
+  return swapped === lower ? null : swapped;
+}

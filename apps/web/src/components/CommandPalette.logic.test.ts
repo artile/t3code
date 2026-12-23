@@ -78,6 +78,32 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
 }
 
 describe("buildThreadActionItems", () => {
+  it("finds a thread whatever the keyboard layout of the query", () => {
+    const threadSearchItems = buildThreadActionItems({
+      threads: [
+        makeThread({ title: "t3" }),
+        makeThread({ id: ThreadId.make("thread-ua"), title: "Звіти" }),
+      ],
+      projectByKey: new Map(),
+      icon: null,
+      runThread: async () => undefined,
+    });
+    const titles = (query: string) =>
+      filterCommandPaletteGroups({
+        activeGroups: [],
+        query,
+        isInSubmenu: false,
+        projectSearchItems: [],
+        threadSearchItems,
+      }).flatMap((group) => group.items.map((item) => item.title));
+
+    expect(titles("t3")).toEqual(["t3"]);
+    expect(titles("е3")).toEqual(["t3"]);
+    expect(titles("Е3")).toEqual(["t3"]);
+    // Latin keys typed for a Cyrillic title.
+    expect(titles("pdsnb")).toEqual(["Звіти"]);
+  });
+
   it("searches only threads at the root; a leading > searches commands", () => {
     const action = (value: string, title: string) => ({
       kind: "action" as const,

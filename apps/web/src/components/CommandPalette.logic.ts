@@ -13,6 +13,7 @@ import {
   type SearchMatchHint,
   type SearchRange,
   type ThreadSearchSubject,
+  swapKeyboardLayout,
 } from "@t3tools/shared/paletteSearch";
 import {
   filterSearchableThreads,
@@ -670,6 +671,9 @@ export function filterCommandPaletteGroups(
   const isActionsFilter = input.query.startsWith(">");
   const searchQuery = isActionsFilter ? input.query.slice(1) : input.query;
   const normalizedQuery = foldSearchQuery(searchQuery);
+  // Fork: the same keys in the other layout match too ("е3" finds "t3"); the better match wins.
+  const swappedQuery = swapKeyboardLayout(searchQuery);
+  const otherLayoutQuery = swappedQuery === null ? "" : foldSearchQuery(swappedQuery);
 
   // Fork: the root palette searches threads only; a leading ">" searches commands,
   // their submenu options, projects and settings.
@@ -747,7 +751,13 @@ export function filterCommandPaletteGroups(
         limit: PALETTE_THREAD_LIMIT + secondaryCount + phraseValues.size,
       };
     }),
-    (item, options) => rankPaletteItem(item, normalizedQuery, now, options),
+    (item, options) => {
+      const match = rankPaletteItem(item, normalizedQuery, now, options);
+      if (otherLayoutQuery.length === 0 || otherLayoutQuery === normalizedQuery) return match;
+      const other = rankPaletteItem(item, otherLayoutQuery, now, options);
+      if (!other) return match;
+      return !match || other.score > match.score ? other : match;
+    },
   );
   const threadsMatch = ranked.some(({ group }) => group.value === "threads-search");
   const namePhrases: CommandPaletteGroup[] = [];
