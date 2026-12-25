@@ -10,7 +10,7 @@ import {
   type CosmosRole,
   CosmosSessionsSnapshot,
   type CosmosThreadFacts,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/cosmosConsole";
 import * as Schema from "effect/Schema";
 
 import { hqReadHeaders, sparkKeyBindUrl, sparkKeyPair } from "./sparkSignature";

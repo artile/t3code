@@ -1,6 +1,7 @@
 // Applies the commands the real UI dispatches to the in-memory World, so a send, rename, settle
 // or archive shows its effect. Commands not handled here are accepted and change nothing.
-import { RunId, type OrchestrationV2Command } from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 
 import {
   assistantItem,

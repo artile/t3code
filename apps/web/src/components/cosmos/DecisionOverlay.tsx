@@ -2,7 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import type { CosmosDecisionOption, CosmosStatusLine } from "@t3tools/contracts";
+import type { CosmosDecisionOption, CosmosStatusLine } from "@t3tools/contracts/cosmosConsole";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import {

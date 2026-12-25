@@ -5,13 +5,12 @@
  */
 import * as NodeOS from "node:os";
 
+import { AuthSettingsWriteScope, type AuthEnvironmentScope } from "@t3tools/contracts/auth";
 import {
-  AuthSettingsWriteScope,
-  type AuthEnvironmentScope,
   CosmosOperatorInputResult,
   CosmosViewSettings,
   type CosmosOperatorInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/cosmosConsole";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

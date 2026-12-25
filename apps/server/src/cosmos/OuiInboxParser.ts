@@ -3,7 +3,7 @@ import type {
   CosmosDecisionPrompt,
   CosmosHighSignalNote,
   CosmosStatusLine,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/cosmosConsole";
 
 export interface ParsedOuiInbox {
   readonly pendingDecision?: CosmosDecisionPrompt | undefined;

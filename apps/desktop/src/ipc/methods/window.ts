@@ -45,7 +45,7 @@ import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronTheme from "../../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as WslImagePaste from "../../window/WslImagePaste.ts";
-import { DesktopNotchHudCountsSchema } from "@t3tools/contracts";
+import { DesktopNotchHudCountsSchema } from "@t3tools/contracts/ipc";
 import * as DesktopNotchHud from "../../window/DesktopNotchHud.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as Electron from "electron";

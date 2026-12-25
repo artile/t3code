@@ -5,10 +5,9 @@ import {
   type CosmosOperatorInput,
   type CosmosOperatorInputResult,
   cosmosRoleReach,
-  RunId,
-  ThreadId,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/cosmosConsole";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 
 import {

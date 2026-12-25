@@ -3,7 +3,7 @@
  * T3 projects to CosmOS Organizations/Projects and names the HQ control room. The path comes from
  * `T3CODE_COSMOS_CONSOLE`; with no path or an unreadable file, CosmOS features stay off.
  */
-import { CosmosConsoleConfig, type CosmosProjectBinding } from "@t3tools/contracts";
+import { CosmosConsoleConfig, type CosmosProjectBinding } from "@t3tools/contracts/cosmosConsole";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

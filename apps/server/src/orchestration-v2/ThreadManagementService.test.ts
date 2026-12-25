@@ -2380,7 +2380,8 @@ it.effect("settleThread by own agent marks the completed run quiet and unsettle 
 
     const initial = yield* orchestrator.getThreadProjection(threadId);
     const run = initial.runs[0]!;
-    const settleResult = yield* threads.settleThread({
+    const settleResult = yield* threads.closeThread({
+      action: "settle",
       threadId,
       commandId: CommandId.make("silent-self-settle:settle"),
       byOwnAgent: true,
@@ -2488,7 +2489,8 @@ it.effect("settleThread by own agent waits for a delegated task before settling"
     });
     const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
     expect(
-      yield* threads.settleThread({
+      yield* threads.closeThread({
+        action: "settle",
         threadId,
         commandId: CommandId.make("self-settle-waits:settle"),
         byOwnAgent: true,

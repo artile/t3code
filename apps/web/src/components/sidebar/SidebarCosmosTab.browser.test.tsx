@@ -1,5 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { CosmosThreadFacts, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { CosmosThreadFacts } from "@t3tools/contracts/cosmosConsole";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import "~/index.css";

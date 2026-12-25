@@ -2,7 +2,7 @@ import type { AssistantTextSelector } from "./assistantTextSelection";
 import {
   ASSISTANT_CITATION_CONTEXT_LENGTH,
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/assistantCitations";
 
 export type HtmlSelectionRect = { left: number; top: number; width: number; height: number };
 export type HtmlSelection = {

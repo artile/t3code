@@ -1,8 +1,8 @@
+import type { ServerProviderAuth } from "@t3tools/contracts/server";
 import type {
-  ServerProviderAuth,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerUsageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

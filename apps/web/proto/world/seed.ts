@@ -1,17 +1,17 @@
 // The proto World's data: projects, the CosmOS console and threads. Plain values, so an agent
 // adds a field here when the UI needs one (see proto/proto.md).
-import {
-  type CosmosConsoleConfig,
-  type CosmosDecisionPrompt,
-  type CosmosHighSignalNote,
-  type CosmosThreadFacts,
-  ProjectId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ShellThreadStatus,
-  type OrchestrationV2TurnItem,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type {
+  CosmosConsoleConfig,
+  CosmosDecisionPrompt,
+  CosmosHighSignalNote,
+  CosmosThreadFacts,
+} from "@t3tools/contracts/cosmosConsole";
+import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ShellThreadStatus,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 
 import {
   assistantItem,

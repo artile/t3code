@@ -1,4 +1,4 @@
-import { DEFAULT_COSMOS_VIEW_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_COSMOS_VIEW_SETTINGS } from "@t3tools/contracts/cosmosConsole";
 import { describe, expect, it } from "vite-plus/test";
 
 import "~/index.css";

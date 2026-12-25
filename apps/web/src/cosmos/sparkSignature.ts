@@ -8,7 +8,7 @@ import {
   HQ_READ_CONTEXT,
   SPARK_KEY_BIND_CONTEXT,
   SPARK_KEY_BIND_PATH,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/cosmosConsole";
 
 /** One operator input in a CosmOS T3 thread, as the operator signs it. */
 export interface T3OperatorInputClaim {

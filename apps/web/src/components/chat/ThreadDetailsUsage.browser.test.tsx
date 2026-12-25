@@ -1,13 +1,12 @@
-import {
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  UsageLimitSourceId,
-  type ServerProvider,
-  type UsageLimitSourceAccount,
-  type UsageLimitSourceSnapshots,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type {
+  UsageLimitSourceAccount,
+  UsageLimitSourceSnapshots,
+} from "@t3tools/contracts/providerUsageLimits";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { ThreadDetailsUsage } from "./ThreadDetailsUsage";

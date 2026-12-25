@@ -133,13 +133,11 @@ export function AssistantSelectionToolbar({
     const copyCited = readCitedSelection(next.citation, next.sourceAnchor);
     if (
       !backgroundThread &&
-      !next.tooLong &&
       next.citation.text.length <= ASSISTANT_CITATION_MAX_TEXT_LENGTH &&
       onCite?.(next.citation, next.sourceAnchor) === true
     ) {
       copyCited();
-      if (next.sourceAnchor.htmlRender) htmlSelectionCommand(next.sourceAnchor.htmlRender, "clear");
-      else view.getSelection()?.removeAllRanges();
+      view.getSelection()?.removeAllRanges();
       actionsRef.current?.cancel();
       setSelection(null);
     } else setSelection(next);

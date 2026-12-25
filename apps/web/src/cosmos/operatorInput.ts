@@ -1,7 +1,8 @@
-import type { CosmosOperatorInputResult, EnvironmentId, ThreadId } from "@t3tools/contracts";
-import type { AtomRegistry } from "effect/reactivity";
+import type { CosmosOperatorInputResult } from "@t3tools/contracts/cosmosConsole";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { mSource as m, msg } from "gt-react";
 
 import { serverEnvironment } from "../state/server";

@@ -1,4 +1,4 @@
-import type { CosmosThreadFacts } from "@t3tools/contracts";
+import type { CosmosThreadFacts } from "@t3tools/contracts/cosmosConsole";
 import { T, useGT } from "gt-react";
 import {
   BellOffIcon,

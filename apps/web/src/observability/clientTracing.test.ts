@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { afterEach, describe, expect, vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 
 import * as ClientTracer from "./clientTracer";

@@ -4,9 +4,9 @@ import {
   type CosmosRole,
   type CosmosThreadFacts,
   cosmosRoleReach,
-  type OrchestrationV2ShellThreadStatus,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+} from "@t3tools/contracts/cosmosConsole";
+import type { OrchestrationV2ShellThreadStatus } from "@t3tools/contracts/orchestrationV2";
+import * as Atom from "effect/reactivity/Atom";
 
 /** The Role the CosmOS shelf shows the threads of, as that Role sees them; null shows all. */
 export const cosmosViewAsAtom = Atom.make<string | null>(null).pipe(

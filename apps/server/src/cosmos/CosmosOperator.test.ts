@@ -6,7 +6,7 @@ import * as NodeFSP from "node:fs/promises";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import type { CosmosOperatorInput } from "@t3tools/contracts";
+import type { CosmosOperatorInput } from "@t3tools/contracts/cosmosConsole";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

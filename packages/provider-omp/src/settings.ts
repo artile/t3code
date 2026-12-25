@@ -1,8 +1,5 @@
-import {
-  makeBinaryPathSetting,
-  makeProviderSettingsSchema,
-  CustomModelSetting,
-} from "@t3tools/contracts";
+import { makeBinaryPathSetting, makeProviderSettingsSchema } from "@t3tools/contracts/settings";
+import { CustomModelSetting } from "@t3tools/contracts/model";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 export const OmpSettings = makeProviderSettingsSchema(

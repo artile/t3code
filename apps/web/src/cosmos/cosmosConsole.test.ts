@@ -1,4 +1,5 @@
-import type { CosmosConsoleConfig, EnvironmentId } from "@t3tools/contracts";
+import type { CosmosConsoleConfig } from "@t3tools/contracts/cosmosConsole";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

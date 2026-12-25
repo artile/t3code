@@ -2,7 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { CosmosOrganization, CosmosProject, CosmosRole } from "@t3tools/contracts";
+import type {
+  CosmosOrganization,
+  CosmosProject,
+  CosmosRole,
+} from "@t3tools/contracts/cosmosConsole";
 import { T, useGT, useMessages } from "gt-react";
 import {
   BellOffIcon,

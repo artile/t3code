@@ -3,10 +3,10 @@ import {
   type CosmosViewSettings,
   cosmosViewKeeps,
   DEFAULT_COSMOS_VIEW_SETTINGS,
-  type EnvironmentId,
   resolveCosmosThreadGroup,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+} from "@t3tools/contracts/cosmosConsole";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 
 import { cosmosConsoleAtom, environmentCosmosConsolesAtom } from "./cosmosConsole";
 import { environmentProjects } from "../state/projects";

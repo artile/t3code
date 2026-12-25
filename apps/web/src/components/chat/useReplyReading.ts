@@ -1,6 +1,7 @@
 import { createContext, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { MessageId, type RunId, type ScopedThreadRef } from "@t3tools/contracts";
+import { MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";

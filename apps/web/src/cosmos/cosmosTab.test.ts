@@ -1,4 +1,4 @@
-import type { CosmosRole } from "@t3tools/contracts";
+import type { CosmosRole } from "@t3tools/contracts/cosmosConsole";
 import { describe, expect, it } from "vite-plus/test";
 
 import { cosmosAccess, groupCosmosTab, orderCosmosCoopList } from "./cosmosTab";

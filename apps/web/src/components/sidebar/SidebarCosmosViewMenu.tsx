@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { CosmosViewFilter, CosmosViewSettings } from "@t3tools/contracts";
+import type { CosmosViewFilter, CosmosViewSettings } from "@t3tools/contracts/cosmosConsole";
 import { useGT } from "gt-react";
 import { ListFilterIcon } from "lucide-react";
 

@@ -1,4 +1,4 @@
-import { HTML_RENDER_SELECTION_SCRIPT } from "./htmlRenderSelectionScript.ts";
+import { HTML_RENDER_SELECTION_SCRIPT as HTML_SELECTION_BRIDGE_SCRIPT } from "./htmlRenderSelectionScript.ts";
 import {
   T3_CODE_DARK_THEME_COLORS,
   T3_CODE_LIGHT_THEME_COLORS,
@@ -706,7 +706,7 @@ export function injectHtmlRenderBootstrap(html: string): string {
 export function injectHtmlSelectionBridge(html: string): string {
   return injectHtmlRenderHead(
     html,
-    `<style>::highlight(t3-html-citation){background:color-mix(in srgb,var(--accent) 45%,transparent)}</style><script>${HTML_RENDER_SELECTION_SCRIPT}</script>`,
+    `<style>::highlight(t3-html-citation){background:color-mix(in srgb,var(--accent) 45%,transparent)}</style><script>${HTML_SELECTION_BRIDGE_SCRIPT}</script>`,
   );
 }
 

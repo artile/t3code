@@ -1,4 +1,5 @@
-import { findCosmosBinding, type ProjectId } from "@t3tools/contracts";
+import { findCosmosBinding } from "@t3tools/contracts/cosmosConsole";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
