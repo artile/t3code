@@ -1,12 +1,13 @@
 /* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork Optimus screen is intentionally authored in Ukrainian */
 import { useAtomValue } from "@effect/atom-react";
 import { ArrowUpIcon } from "lucide-react";
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { cardImagesAtom } from "../../cosmos/cardImages";
 import { cn } from "../../lib/utils";
 import { CardImageStrip } from "./CardImageStrip";
-import { OPTIMUS_SCENES, OptimusArt, type OptimusScene } from "./OptimusArt";
+import { OptimusHead } from "./OptimusHead";
+import "./optimusScreen.css";
 import { useImageTokens } from "./useImageTokens";
 
 export const OPTIMUS_KEY = "optimus";
@@ -21,42 +22,7 @@ const EMPTY_LINES = [
   "Це не збій. Це ти так швидко відповідаєш.",
 ] as const;
 
-const SCENE_KEY = "t3:optimus-scene";
-function storedScene(): OptimusScene {
-  try {
-    const stored = window.localStorage.getItem(SCENE_KEY);
-    return OPTIMUS_SCENES.find((scene) => scene === stored) ?? OPTIMUS_SCENES[0];
-  } catch {
-    return OPTIMUS_SCENES[0];
-  }
-}
-
 const TYPING_REST_MS = 1_200;
-const LINE_LENGTH = 100;
-
-/** He blinks now and then. A timer, since an endless CSS animation would keep the page drawing. */
-function useBlink(artRef: React.RefObject<HTMLElement | null>) {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- timer that touches only the picture's DOM
-  useEffect(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    let timer: ReturnType<typeof setTimeout>;
-    const later = () => {
-      timer = setTimeout(
-        () => {
-          const art = artRef.current?.querySelector("svg");
-          art?.setAttribute("data-blink", "");
-          timer = setTimeout(() => {
-            art?.removeAttribute("data-blink");
-            later();
-          }, 130);
-        },
-        3_500 + Math.random() * 4_000,
-      );
-    };
-    later();
-    return () => clearTimeout(timer);
-  }, [artRef]);
-}
 
 /** Highlight mode without a card in front: a message to Optimus, who routes the work. */
 export function OptimusComposer(props: {
@@ -73,14 +39,11 @@ export function OptimusComposer(props: {
   readonly onLeave: () => void;
 }) {
   const { text, sending, sent, waitingCount } = props;
-  const [scene, setScene] = useState(storedScene);
   const [typing, setTyping] = useState(false);
   const [rising, setRising] = useState<string | null>(null);
   const [emptyLine] = useState(() => EMPTY_LINES[Math.floor(Math.random() * EMPTY_LINES.length)]!);
-  const artRef = useRef<HTMLButtonElement>(null);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const restTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useBlink(artRef);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- he looks up again once the reader pauses
   useEffect(() => () => clearTimeout(restTimer.current), []);
 
@@ -99,35 +62,20 @@ export function OptimusComposer(props: {
     props.onSend();
   };
   const placeholder = sent ? "Прийняв. Веду." : waitingCount > 0 ? "Слухаю, Тао" : emptyLine;
-  const column = (text.length - text.lastIndexOf("\n") - 1) % LINE_LENGTH;
   const mood = sending ? "sending" : sent ? "sent" : typing ? "typing" : "listening";
 
   return (
     <div
       data-optimus="meeting"
       className="mx-auto flex min-h-full w-full max-w-220 flex-col justify-center pb-10"
-      data-mood={mood}
-      style={{ "--look": (column / LINE_LENGTH) * 2 - 1 } as CSSProperties}
     >
-      <button
-        ref={artRef}
-        type="button"
-        tabIndex={-1}
-        aria-label={`Змінити малюнок. Карток чекає: ${waitingCount}, у роботі: ${props.workingCount}`}
-        // The caret stays in the field.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => {
-          const next = OPTIMUS_SCENES[(OPTIMUS_SCENES.indexOf(scene) + 1) % OPTIMUS_SCENES.length]!;
-          setScene(next);
-          try {
-            window.localStorage.setItem(SCENE_KEY, next);
-          } catch {}
-        }}
-        data-optimus="picture"
-        className="relative z-1 block w-full outline-none"
-      >
-        <OptimusArt scene={scene} cards={waitingCount} work={props.workingCount} />
-      </button>
+      <OptimusHead
+        mood={mood}
+        text={text}
+        waitingCount={waitingCount}
+        workingCount={props.workingCount}
+        fieldRef={fieldRef}
+      />
       {props.reachable ? (
         <div
           data-optimus="box"
