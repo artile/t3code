@@ -42,7 +42,9 @@ function isThreadMessage(message: PromptMessage, opensThread: boolean) {
     !message.context?.records.length &&
     message.createdBy === "agent" &&
     (message.senderThreadId !== undefined || message.linkedSender !== undefined) &&
-    withMessageSenderNote(message, message.text) !== message.text
+    withMessageSenderNote(message, message.text) !== message.text &&
+    // The note of a command stands after it.
+    withMessageSenderNote(message, message.text).endsWith(message.text)
   );
 }
 

@@ -794,7 +794,8 @@ const LEADING_COMMAND = /^\s*(?:\/|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z])/u;
 /**
  * Who sent a message, in a line the model reads before its text, or the text unchanged when a
  * person typed it. Providers parse slash commands and skill mentions such as `$deploy` from the
- * start of a prompt, so those stay as sent.
+ * start of a prompt, so those stay as sent. When the agent is not
+ * in this environment the line then comes after them: its message must not pass for the user's.
  */
 export function withMessageSenderNote(
   message: {
@@ -817,7 +818,11 @@ export function withMessageSenderNote(
           : agent && message.creationSource === "mcp"
             ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
             : undefined;
-  if (note === undefined || LEADING_COMMAND.test(text)) return text;
+  if (note === undefined) return text;
+  if (LEADING_COMMAND.test(text))
+    return agent && message.creationSource === "mcp" && message.senderThreadId === undefined
+      ? `${text}\n\n${note}`
+      : text;
   return text === "" ? note : `${note}\n\n${text}`;
 }
 
