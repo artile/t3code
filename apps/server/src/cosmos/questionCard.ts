@@ -1,7 +1,10 @@
 /** The page of a question that a caller from outside puts into a thread. It works as an OUI page does. */
 
-/** A message to a client that PolicyGate holds: only a bare yes lets it go. */
-const isGateCard = (name: string) => name.startsWith("gate--");
+/**
+ * A message to a client that PolicyGate holds: only a bare yes lets it go. No agent may take its card
+ * away, for the reader would never learn that it waits.
+ */
+export const isGateCard = (name: string) => name.startsWith("gate--");
 
 /** Names that only Aplink gives. A page of an agent under one would replace the real question. */
 export const isReservedCardName = (name: string) => /^(?:gate--|ask-[0-9a-f]{32}$)/i.test(name);

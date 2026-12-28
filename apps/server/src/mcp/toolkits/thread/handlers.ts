@@ -20,6 +20,7 @@ import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
+import { isGateCard } from "../../../cosmos/questionCard.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -170,6 +171,12 @@ const required = <A>(value: A | undefined, name: string) =>
 const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
+
+/** An agent calls, here or through a linked environment, and not the CLI, Aplink or another client. */
+const isAgentCall = Effect.map(
+  McpInvocationContext.McpInvocationContext,
+  (scope) => McpInvocationContext.callerThread(scope) !== undefined,
+);
 
 // The tool is hidden while the setting is off. A call that still arrives is refused here too.
 const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
@@ -538,6 +545,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const nameOf = (card: (typeof open)[number]) => card.name ?? card.id;
         const wanted = new Set(input.cards?.map((name) => name.replace(/\.(?:oui|html)$/, "")));
         const closing = open.filter((card) => wanted.has(nameOf(card)));
+        const held = closing.map(nameOf).filter(isGateCard);
+        if (held.length > 0 && (yield* isAgentCall)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: `Only the user decides ${held.join(", ")}: a message to a client waits there. Leave it out of \`cards\`.`,
+          });
+        }
         if (closing.length > 0) {
           yield* threads
             .dispatch({

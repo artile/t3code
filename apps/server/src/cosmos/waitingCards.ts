@@ -2,6 +2,7 @@ import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 
 import type { ParsedOuiInbox } from "./OuiInboxParser.ts";
+import { isGateCard } from "./questionCard.ts";
 
 /** A page an agent showed in a thread, with what its document says about the card it is. */
 export interface ShownPage {
@@ -20,6 +21,7 @@ export const isReadersMessage = (message: OrchestrationV2ConversationMessage) =>
   (message.createdBy === "user" ||
     (message.creationSource === "mcp" &&
       message.senderThreadId === undefined &&
+      message.linkedSender === undefined &&
       message.text.includes(ANSWER_SIGNATURE)));
 
 export interface ReaderMessage {
@@ -68,7 +70,7 @@ export function waitingCards(
     const name = page.inbox.card?.name ?? page.attachmentId;
     if (gone.has(name)) continue;
     gone.add(name);
-    for (const closed of page.inbox.card?.closes ?? []) gone.add(closed);
+    for (const closed of page.inbox.card?.closes ?? []) if (!isGateCard(closed)) gone.add(closed);
     if (closedIds.has(page.attachmentId)) continue;
 
     const kind = cardKind(page.inbox);

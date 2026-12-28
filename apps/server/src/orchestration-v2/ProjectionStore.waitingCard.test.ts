@@ -206,6 +206,10 @@ it.layer(layerTest)("a thread with several cards", (it) => {
         ...agent,
         senderThreadId: ThreadId.make("other"),
       });
+      yield* say("several:linked-agent", 5, "— зі сторінки door", {
+        ...agent,
+        linkedSender: { environmentId: "env-other", threadId: "other", title: "Agent" },
+      });
       assert.strictEqual((yield* waiting)?.length, 3);
 
       yield* say("several:answer", 6, "✓ Yes\n\n— зі сторінки door", agent);

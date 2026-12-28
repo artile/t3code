@@ -96,6 +96,12 @@ describe("waitingCards", () => {
 
     expect(titles([...turn, later])).toEqual(["door", "done"]);
   });
+
+  it("does not let a page close a message that PolicyGate holds", () => {
+    const gate = page("gate--a1", 1, { ask: true });
+
+    expect(titles([gate, page("done", 7, { closes: ["gate--a1"] })])).toEqual(["gate--a1", "done"]);
+  });
 });
 
 describe("answeredPageNames", () => {

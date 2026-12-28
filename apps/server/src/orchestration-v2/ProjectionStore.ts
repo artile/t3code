@@ -14793,6 +14793,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   OR (
                     json_extract(message.payload_json, '$.creationSource') = 'mcp'
                     AND json_extract(message.payload_json, '$.senderThreadId') IS NULL
+                    AND json_extract(message.payload_json, '$.linkedSender') IS NULL
                     AND json_extract(message.payload_json, '$.text') LIKE ${`%${ANSWER_SIGNATURE}%`}
                   )
                 )

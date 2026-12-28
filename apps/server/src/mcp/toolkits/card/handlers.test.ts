@@ -180,6 +180,31 @@ it.effect("shows a card with no run, and the reader's answer takes it away", () 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("an agent cannot take away a held message", () =>
+  Effect.gen(function* () {
+    const { waiting, say } = yield* setup;
+    yield* say("go", "Go", "reader");
+    yield* TestClock.adjust("1 minute");
+    const ask = `ask-${"b2".repeat(16)}`;
+    yield* show();
+    yield* show({ name: ask });
+    const refusal = (action: string, cards?: ReadonlyArray<string>) =>
+      organize({ action, ...(cards === undefined ? {} : { cards }) }, agent).pipe(
+        Effect.map((result) => (result.isError ? JSON.stringify(result.content) : null)),
+      );
+
+    expect(yield* refusal("close_cards", [ask, GATE])).toContain(GATE);
+    expect(yield* waiting).toHaveLength(2);
+    expect(yield* refusal("close_cards", [ask])).toBeNull();
+    expect(yield* waiting).toMatchObject([{ name: GATE }]);
+
+    // Aplink may, and so may the reader.
+    expect((yield* organize({ action: "close_cards", threadId, cards: [GATE] })).isError).toBe(
+      false,
+    );
+  }).pipe(Effect.provide(layerWithThreadTools)),
+);
+
 it.effect("takes no name that spans lines and no option without words", () =>
   Effect.gen(function* () {
     yield* setup;
@@ -220,17 +245,27 @@ const mcpClient = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
+const organize = Effect.fn(function* (input: Record<string, unknown>, scope = aplink) {
+  const server = yield* McpServer.McpServer;
+  return yield* server
+    .callTool({ name: "t3_thread_organize", arguments: input })
+    .pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+      Effect.provideService(McpSchema.McpServerClient, mcpClient),
+    );
+});
+/** The agent of the thread itself. */
+const agent: McpInvocationContext.McpInvocationScope = {
+  ...aplink,
+  requestNamespace: "agent",
+  thread: { threadId, providerSessionId: "session", providerInstanceId: instanceId },
+  client: undefined,
+};
+
 it.effect("a caller with no thread closes its card by name, and can show it again", () =>
   Effect.gen(function* () {
     const { waiting } = yield* setup;
-    const server = yield* McpServer.McpServer;
-    const close = (input: Record<string, unknown>) =>
-      server
-        .callTool({ name: "t3_thread_organize", arguments: { action: "close_cards", ...input } })
-        .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, aplink),
-          Effect.provideService(McpSchema.McpServerClient, mcpClient),
-        );
+    const close = (input: Record<string, unknown>) => organize({ action: "close_cards", ...input });
     yield* show();
     yield* show({ name: "own" });
     expect((yield* close({ threadId, cards: [GATE] })).structuredContent).toEqual({
