@@ -40,14 +40,22 @@ export function listenForShortcuts() {
     "keydown",
     (event) => {
       const target = event.composedPath()[0];
+      const isEditable =
+        target?.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(target?.tagName);
       if (
         !event.isTrusted ||
         event.isComposing ||
-        (event.getModifierState("AltGraph") && !/^[a-z0-9]$/i.test(event.key)) ||
-        target?.isContentEditable ||
-        /^(?:INPUT|TEXTAREA|SELECT)$/.test(target?.tagName)
+        (event.getModifierState("AltGraph") && !/^[a-z0-9]$/i.test(event.key))
       )
         return;
+      if (isEditable) {
+        const lowerKey = (event.key || "").toLowerCase();
+        if (
+          (!event.metaKey && !event.ctrlKey) ||
+          /^(?:a|c|v|x|z|y|enter|backspace|delete|arrow.*)$/.test(lowerKey)
+        )
+          return;
+      }
 
       const keys = candidateKeys(event);
       const { key, code, metaKey, ctrlKey, shiftKey, altKey, repeat } = event;
