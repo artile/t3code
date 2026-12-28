@@ -2320,7 +2320,7 @@ export default function ChatView(props: ChatViewProps) {
         message: { messageId: newMessageId(), role: "user", text, attachments: [] },
         runtimeMode,
         interactionMode: DEFAULT_INTERACTION_MODE,
-        dispatchMode: "queue",
+        dispatchMode: composerRef.current?.resolveDispatchMode() ?? "auto",
       },
     });
     if (result._tag === "Failure") {

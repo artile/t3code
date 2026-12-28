@@ -23,6 +23,7 @@ import {
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT } from "gt-react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -41,7 +42,10 @@ import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/Fi
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
+import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../../lib/followUpBehavior";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { useCutWebViewLoad } from "../../lib/useCutWebViewLoad";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { refreshAssetUrl, useAssetUrlState, useNewSession } from "../../state/assets";
@@ -308,6 +312,10 @@ export function HtmlRenderWebView(props: {
                 postRpcReply(webView.current, rpc.id, { error: "thread_unavailable" });
                 return;
               }
+              const prefsResult = appAtomRegistry.get(mobilePreferencesAtom);
+              const followUpBehavior = AsyncResult.isSuccess(prefsResult)
+                ? (prefsResult.value.followUpBehavior ?? DEFAULT_FOLLOW_UP_BEHAVIOR)
+                : DEFAULT_FOLLOW_UP_BEHAVIOR;
               void enqueueThreadOutboxMessage({
                 environmentId: props.environmentId,
                 threadId: props.threadId,
@@ -315,7 +323,7 @@ export function HtmlRenderWebView(props: {
                 commandId: CommandId.make(uuidv4()),
                 text,
                 attachments: [],
-                dispatchMode: "queue",
+                dispatchMode: followUpBehavior,
                 createdAt: new Date().toISOString(),
               }).then(
                 () => postRpcReply(webView.current, rpc.id, { ok: true }),
