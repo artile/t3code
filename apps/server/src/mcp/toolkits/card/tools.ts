@@ -38,10 +38,18 @@ const CardShowTool = Tool.make("card_show", {
       }),
     ).check(Schema.isMaxLength(8)),
     urgent: Schema.optional(Schema.Boolean),
+    image: Schema.optional(
+      Schema.Struct({
+        mimeType: Schema.Literals(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+        base64: Schema.String,
+        name: text(200),
+      }),
+    ).annotate({ description: "Shown under the text. At most 3 MB before base64." }),
   }),
   success: Schema.Struct({
     shown: Schema.Boolean,
     attachmentId: Schema.optional(Schema.String),
+    image: Schema.optional(Schema.Boolean),
     reason: Schema.optional(Schema.String),
   }),
   failure: OrchestratorMcpFailure,

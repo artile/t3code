@@ -16,6 +16,14 @@ export interface QuestionCard {
   readonly context: string;
   readonly options: ReadonlyArray<{ readonly label: string; readonly why?: string | undefined }>;
   readonly urgent: boolean;
+  readonly image?: QuestionCardImage | undefined;
+}
+
+/** Its bytes are of the type it names. */
+export interface QuestionCardImage {
+  readonly mimeType: string;
+  readonly bytes: Uint8Array;
+  readonly name: string;
 }
 
 const ESCAPES: Readonly<Record<string, string>> = {
@@ -65,6 +73,9 @@ pre{margin:14px 0 0;padding:14px 16px;max-height:380px;overflow:auto;border:1px 
 .option[aria-checked=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
 .option[aria-checked=true]::before{border:5px solid var(--accent)}
 .option.at,.option:focus-visible,pre:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.shot{margin-top:14px;overflow:auto}
+.shot img{display:block;max-width:100%;height:auto;border:1px solid var(--border);border-radius:var(--radius);cursor:zoom-in}
+.shot img.whole{max-width:none;cursor:zoom-out}
 .send{display:flex;gap:8px;align-items:flex-end}
 textarea{flex:1;min-width:0;height:44px;max-height:180px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);color:inherit;font:inherit;font-size:16px;line-height:22px;resize:none}
 textarea:focus{outline:none;border-color:var(--ring)}
@@ -149,6 +160,8 @@ const SCRIPT = String.raw`
 
   options.forEach((option, index) => option.addEventListener("click", () => { at = index; choose(option); }));
   button.addEventListener("click", send);
+  const shot = document.querySelector(".shot img");
+  if (shot) shot.addEventListener("click", () => shot.classList.toggle("whole"));
   comment.addEventListener("input", () => { sent = false; say(""); refresh(); keep(); });
   document.addEventListener("keydown", (event) => {
     if (event.isComposing) return;
@@ -222,6 +235,10 @@ export function renderQuestionCard(card: QuestionCard): { html: string; text: st
     label: oneLine(label),
     why: oneLine(why ?? ""),
   }));
+  const image =
+    card.image === undefined
+      ? ""
+      : `\n<div class="shot"><img alt="${escapeHtml(oneLine(card.image.name))}" src="data:${card.image.mimeType};base64,${Buffer.from(card.image.bytes).toString("base64")}"></div>`;
   // The parser of OUI pages reads this first `CFG`; it must stand before any text from outside.
   const cfg = {
     parts: [{ type: "questions", questions: [{ title: question, opts: options }] }],
@@ -234,7 +251,7 @@ export function renderQuestionCard(card: QuestionCard): { html: string; text: st
 const OUI_SEVERAL_CARDS = true;</script>
 <title>${escapeHtml(title)}</title><style>${STYLE}</style></head><body><main>
 <div id="root"><h1>${card.urgent ? '<span class="urgent">Терміново</span>' : ""}${escapeHtml(title)}</h1>
-<h2>${escapeHtml(question)}</h2>${context === "" ? "" : `\n<pre tabindex="0">\n${escapeHtml(context)}</pre>`}</div>
+<h2>${escapeHtml(question)}</h2>${context === "" ? "" : `\n<pre tabindex="0">\n${escapeHtml(context)}</pre>`}${image}</div>
 <div id="oui-bar" style="display:contents">
 ${
   options.length === 0

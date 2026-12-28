@@ -21,6 +21,7 @@ import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import { resolveAttachmentPathById } from "../../../attachmentStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as QuestionCards from "../../../cosmos/QuestionCards.ts";
+import { readQuestionPage } from "../../../cosmos/questionPage.ts";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -95,7 +96,14 @@ const card = {
 };
 
 const show = Effect.fn(function* (
-  input: Partial<typeof card> & { readonly urgent?: boolean } = {},
+  input: Partial<typeof card> & {
+    readonly urgent?: boolean;
+    readonly image?: {
+      readonly mimeType: "image/png" | "image/jpeg";
+      readonly base64: string;
+      readonly name: string;
+    };
+  } = {},
   scope = aplink,
 ) {
   const toolkit = yield* CardToolkit;
@@ -110,6 +118,7 @@ const show = Effect.fn(function* (
   return result.encodedResult as {
     readonly shown?: boolean;
     readonly attachmentId?: string;
+    readonly image?: boolean;
     readonly reason?: string;
     readonly code?: string;
   };
@@ -237,6 +246,45 @@ it.effect("takes no name that spans lines and no option without words", () =>
       expect(yield* show(input)).toMatchObject({
         reason: { _tag: "ToolParameterValidationError" },
       });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("draws an image under the text, if its bytes are what it says", () =>
+  Effect.gen(function* () {
+    const { waiting } = yield* setup;
+    const png = (size: number) => {
+      const bytes = Buffer.alloc(size);
+      bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      return bytes.toString("base64");
+    };
+    const image = {
+      mimeType: "image/png",
+      base64: png(3 * 1024 * 1024),
+      name: `a"><b>.png`,
+    } as const;
+    for (const wrong of [
+      { ...image, mimeType: "image/jpeg" as const },
+      { ...image, base64: png(3 * 1024 * 1024 + 1) },
+      { ...image, base64: "<script>" },
+    ])
+      expect(yield* show({ image: wrong })).toMatchObject({ code: "invalid_request" });
+    expect(yield* waiting).toEqual([]);
+
+    expect(yield* show()).not.toHaveProperty("image");
+    const shown = yield* show({ image });
+    expect(shown).toMatchObject({ shown: true, image: true });
+    const config = yield* ServerConfig.ServerConfig;
+    const path = resolveAttachmentPathById({
+      attachmentsDir: config.attachmentsDir,
+      attachmentId: shown.attachmentId!,
+    });
+    const html = yield* (yield* FileSystem.FileSystem).readFileString(path!);
+    expect(html).toContain(
+      `</pre>\n<div class="shot"><img alt="a&quot;&gt;&lt;b&gt;.png" src="data:image/png;base64,${image.base64}"></div></div>\n<div id="oui-bar"`,
+    );
+    const read = readQuestionPage(html, card.question);
+    expect(read.options.map(({ label }) => label)).toEqual(["Так, надіслати", "Ні"]);
+    expect(read.context).not.toContain("base64");
   }).pipe(Effect.provide(layerTest)),
 );
 
