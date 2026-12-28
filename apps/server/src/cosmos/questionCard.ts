@@ -49,9 +49,18 @@ const scriptJson = (value: unknown) =>
   ).replaceAll(ESCAPE_MARK, "\\u");
 
 /** A label or a name that spans lines could put a second signature into the answer. */
-export const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, " ").trim();
-const cleanText = (text: string) =>
-  text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, " ").trim();
+/**
+ * Characters that show nothing or turn the direction of the text can hide what a letter says, so
+ * the reader sees each one by its code. Only line breaks and tabs stay as they are.
+ */
+const showHidden = (text: string) =>
+  text
+    .replace(/\r\n?/g, "\n")
+    .replace(
+      /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+      (char) => `⟨U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`,
+    );
 
 // The shade at the foot of a long text tells that it goes on; it leaves at the end of the text.
 const STYLE = `
@@ -224,18 +233,22 @@ const SCRIPT = String.raw`
 
 export const QUESTION_CARD_HEIGHT = 900;
 
-export function renderQuestionCard(card: QuestionCard): { html: string; text: string } {
-  const title = oneLine(card.title);
-  const question = cleanText(card.question).trim();
-  const context = cleanText(card.context).replace(/^\n+|\s+$/g, "");
+export function renderQuestionCard(card: QuestionCard): {
+  html: string;
+  text: string;
+  title: string;
+} {
+  const title = oneLine(showHidden(card.title));
+  const question = showHidden(card.question).trim();
+  const context = showHidden(card.context).replace(/^\n+|\s+$/g, "");
   const options = card.options.map(({ label, why }) => ({
     label: oneLine(label),
-    why: oneLine(why ?? ""),
+    why: oneLine(showHidden(why ?? "")),
   }));
   const image =
     card.image === undefined
       ? ""
-      : `\n<div class="shot"><img alt="${escapeHtml(oneLine(card.image.name))}" src="data:${card.image.mimeType};base64,${Buffer.from(card.image.bytes).toString("base64")}"></div>`;
+      : `\n<div class="shot"><img alt="${escapeHtml(oneLine(showHidden(card.image.name)))}" src="data:${card.image.mimeType};base64,${Buffer.from(card.image.bytes).toString("base64")}"></div>`;
   // The parser of OUI pages reads this first `CFG`; it must stand before any text from outside.
   const cfg = {
     parts: [{ type: "questions", questions: [{ title: question, opts: options }] }],
@@ -272,5 +285,6 @@ ${isGateCard(card.name) ? '<p class="note">Коментар замість «Т�
   ]
     .filter((line) => line !== "")
     .join("\n\n");
-  return { html, text };
+  // A card with no options is known by its title only.
+  return { html, text, title: options.length === 0 ? oneLine(question) : title };
 }

@@ -61,6 +61,25 @@ describe("renderQuestionCard", () => {
     }
   });
 
+  it("shows every character that would hide what the texts say", () => {
+    const hidden = "a\u200bb\u202ec\u2066d\ufeffe\u0000f\u0085g\u{e0041}h";
+    const seen = "a⟨U+200B⟩b⟨U+202E⟩c⟨U+2066⟩d⟨U+FEFF⟩e⟨U+0000⟩f⟨U+0085⟩g⟨U+E0041⟩h";
+    const { html, text, title } = renderQuestionCard({
+      name: "ask-1",
+      title: hidden,
+      question: hidden,
+      context: `${hidden}\r\n\tnext\rline`,
+      options: [{ label: "Так", why: hidden }],
+      urgent: false,
+      image: { mimeType: "image/png", bytes: new Uint8Array(), name: hidden },
+    });
+    expect(title).toBe(seen);
+    expect(text).toBe(`${seen}\n\n${seen}\n\n${seen}\n\tnext\nline\n\nТак\n${seen}`);
+    expect(html).toContain(`<pre tabindex="0">\n${seen}\n\tnext\nline</pre>`);
+    expect(html).toContain(`<img alt="${seen}"`);
+    expect(html).not.toMatch(/(?![\n\t])[\p{Cc}\p{Cf}]/u);
+  });
+
   it("asks for words when it has no options", () => {
     const { html } = renderQuestionCard({
       name: "ask-2",

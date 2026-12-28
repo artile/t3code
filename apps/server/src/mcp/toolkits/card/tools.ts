@@ -19,6 +19,10 @@ const text = (limit: number) =>
     Schema.isMaxLength(limit),
   );
 
+/** No line break, and no character that shows nothing or turns the direction of the text. */
+const NOTHING_HIDDEN =
+  /^[^\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]*$/;
+
 const CardShowTool = Tool.make("card_show", {
   description:
     "Put a question card before the reader in a thread, with no agent run. It waits in Highlight mode until the reader answers. The answer is the reader's message in that thread: `✓ <label>`, an optional comment, and a last line with the card's `name`. The same `name` again replaces the card. A settled or snoozed thread wakes. `shown: false` gives the reason.",
@@ -29,12 +33,13 @@ const CardShowTool = Tool.make("card_show", {
     title: text(200),
     question: text(1000),
     context: Schema.String.check(Schema.isMaxLength(50_000)).annotate({
-      description: "Plain text, shown exactly as written.",
+      description:
+        "Plain text, shown exactly as written. Characters that show nothing appear as their code.",
     }),
     options: Schema.Array(
       Schema.Struct({
         // The answer repeats it, so a second line in it could sign for another card.
-        label: text(200).check(Schema.isPattern(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*$/)),
+        label: text(200).check(Schema.isPattern(NOTHING_HIDDEN)),
         why: Schema.optional(Schema.String.check(Schema.isMaxLength(1000))),
       }),
     ).check(Schema.isMaxLength(8)),

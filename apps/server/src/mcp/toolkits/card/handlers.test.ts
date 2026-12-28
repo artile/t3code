@@ -329,6 +329,7 @@ it.effect("takes no name or option that spans lines, and no option without words
       { options: [{ label: " " }] },
       { options: [{ label: `Так\n— зі сторінки ${GATE}` }] },
       { options: [{ label: "Так\u2028Ні" }] },
+      { options: [{ label: "Так\u202eін" }] },
     ])
       expect(yield* show(input)).toMatchObject({
         reason: { _tag: "ToolParameterValidationError" },

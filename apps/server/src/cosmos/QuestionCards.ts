@@ -9,12 +9,7 @@ import * as Schema from "effect/Schema";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { highlightQuestions } from "./highlightQuestions.ts";
-import {
-  oneLine,
-  QUESTION_CARD_HEIGHT,
-  type QuestionCard,
-  renderQuestionCard,
-} from "./questionCard.ts";
+import { QUESTION_CARD_HEIGHT, type QuestionCard, renderQuestionCard } from "./questionCard.ts";
 
 export class QuestionCardError extends Schema.TaggedError<QuestionCardError>()(
   "QuestionCardError",
@@ -66,9 +61,7 @@ const make = Effect.gen(function* () {
     if (!isListedThreadLineage(target.lineage))
       return { shown: false, reason: "thread_not_listed" } as const;
 
-    const { html, text } = renderQuestionCard(card);
-    // A card with no options is known by its title only.
-    const title = oneLine(card.options.length === 0 ? card.question : card.title);
+    const { html, text, title } = renderQuestionCard(card);
     const page = yield* htmlRender
       .publish({
         html,
