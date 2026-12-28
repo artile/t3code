@@ -260,7 +260,6 @@ import {
 } from "./CommandPaletteLookups";
 import {
   buildNewThreadInProjectItems,
-  NEW_THREAD_NO_PROJECT_VALUE,
   buildProjectSearchItems,
 } from "./CommandPaletteProjectItems";
 import {
@@ -2059,8 +2058,18 @@ function OpenCommandPaletteDialog(props: {
   actionItems.push({
     kind: "action",
     value: "action:decisions",
-    searchTerms: ["decisions", "notes", "inbox", "overlay", "forks", "acknowledge", "cosmos"],
-    title: gt`Open decisions`,
+    searchTerms: [
+      "highlight",
+      "cards",
+      "decisions",
+      "notes",
+      "inbox",
+      "overlay",
+      "forks",
+      "acknowledge",
+      "cosmos",
+    ],
+    title: gt`Highlight mode`,
     icon: <GitForkIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "decisions.toggle",
     run: async () => {

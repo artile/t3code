@@ -1,5 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
@@ -18,6 +19,7 @@ import {
   dispatchedDecisionKeysAtom,
   type LiveDecisionItem,
   type LiveHighSignalNote,
+  markDecisionDispatched,
 } from "./cosmosDecisions";
 
 interface StackItemBase {
@@ -128,6 +130,26 @@ export function currentCardItem(
 }
 
 /**
+ * The stack with the open thread's last card in it, first, when the server does not list it. A card
+ * the reader answered in the chat, or whose thread is settled, has no place here: a second answer
+ * from here would reach the agent twice.
+ */
+export function withCurrentCard(
+  listed: CardStack,
+  current: StackItem | null,
+  answered: boolean,
+  asideKeys: ReadonlySet<string>,
+): CardStack {
+  if (current === null) return listed;
+  const others = (items: readonly StackItem[]) => items.filter((item) => item.key !== current.key);
+  if (answered) return { waiting: others(listed.waiting), aside: others(listed.aside) };
+  if ([...listed.waiting, ...listed.aside].some((item) => item.key === current.key)) return listed;
+  return asideKeys.has(current.key)
+    ? { waiting: listed.waiting, aside: [current, ...listed.aside] }
+    : { waiting: [current, ...listed.waiting], aside: listed.aside };
+}
+
+/**
  * The card that comes up when `left` leaves the stack: the first unseen one, else the nearest after
  * it, else the nearest before it. `order` is the stack as it was with `left` in it.
  */
@@ -230,6 +252,18 @@ export function markStackKeySeen(key: string) {
     store(SEEN_KEY, [...next].join("\n"));
     return next;
   });
+}
+
+/** Takes a thread's card off the stack at once when the reader answers it in the chat. */
+export function markThreadCardAnswered(threadRef: ScopedThreadRef) {
+  const { waiting, aside } = appAtomRegistry.get(cardStackAtom);
+  for (const item of [...waiting, ...aside])
+    if (
+      item.cardId !== null &&
+      item.threadId === threadRef.threadId &&
+      item.environmentId === threadRef.environmentId
+    )
+      markDecisionDispatched(item.key);
 }
 
 /** Folds a card away without an answer, or brings a folded one back. */

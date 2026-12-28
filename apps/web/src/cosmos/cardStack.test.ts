@@ -4,7 +4,14 @@ import { describe, expect, it } from "vite-plus/test";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import * as DateTime from "effect/DateTime";
 
-import { buildCardStack, selectThreadCard, type StackItem, successorOf } from "./cardStack";
+import {
+  buildCardStack,
+  currentCardItem,
+  selectThreadCard,
+  type StackItem,
+  successorOf,
+  withCurrentCard,
+} from "./cardStack";
 
 const NOW = Date.parse("2026-12-28T12:00:00.000Z");
 const shell = (id: string, source: object) =>
@@ -117,5 +124,33 @@ describe("selectThreadCard", () => {
   it("knows the reader answered, and finds none in a thread without a page", () => {
     expect(selectThreadCard([page, reply, message("user")])?.answered).toBe(true);
     expect(selectThreadCard([message("user"), reply])).toBeNull();
+  });
+});
+
+describe("withCurrentCard", () => {
+  const listed = buildCardStack(threads, NONE, NONE, NOW);
+  const cardOf = (id: string) =>
+    currentCardItem(shell(id, {}), {
+      cardId: `${id}-html`,
+      title: id,
+      createdAt: "2026-12-28T11:50:00.000Z",
+      answered: false,
+    });
+
+  it("puts the open thread's unlisted card first, or under the ones put aside", () => {
+    const here = cardOf("here");
+
+    expect(ids(withCurrentCard(listed, here, false, NONE).waiting)[0]).toBe("here");
+    expect(ids(withCurrentCard(listed, here, false, new Set([here.key])).aside)).toEqual(["here"]);
+    expect(withCurrentCard(listed, cardOf("early"), false, NONE)).toBe(listed);
+  });
+
+  it("drops a card the reader answered in the chat, also while the server still lists it", () => {
+    expect(withCurrentCard(listed, cardOf("here"), true, NONE)).toEqual(listed);
+    expect(ids(withCurrentCard(listed, cardOf("early"), true, NONE).waiting)).toEqual([
+      "ask",
+      "alert",
+      "late",
+    ]);
   });
 });

@@ -27,6 +27,7 @@ import {
   successorOf,
   toggleCardStack,
   toggleStackItemAside,
+  withCurrentCard,
 } from "../../cosmos/cardStack";
 import {
   ackedNoteIdsAtom,
@@ -159,7 +160,7 @@ function playArrival(card: HTMLElement) {
 }
 
 /**
- * Fork: every thread's unanswered card in one stack (Mod+G). The shown card is the agent's own page
+ * Fork: Highlight mode, every thread's unanswered card in one stack (Mod+G). The shown card is the agent's own page
  * and answers into its own thread; the thread behind the stack stays where the reader left it.
  */
 export function CardStackOverlay() {
@@ -187,23 +188,14 @@ export function CardStackOverlay() {
   const routeThread = useThreadShell(routeRef);
   const routeCard = useQuietThreadVisibleTurnItemsValue(routeRef, selectThreadCard);
 
-  // The open thread's own card always has a place here, also when the server does not list it.
-  const listedKeys = [...listed.waiting, ...listed.aside].map((item) => item.key);
+  // The server lists only a waiting card; the open thread's rows tell more, and sooner.
   const current = routeThread && routeCard ? currentCardItem(routeThread, routeCard) : null;
-  const unlisted = current !== null && !listedKeys.includes(current.key) ? current : null;
-  const unlistedAside = unlisted !== null && asideKeys.has(unlisted.key);
-  const unlistedAnswered =
-    unlisted !== null &&
+  const currentAnswered =
+    current !== null &&
     (routeCard?.answered === true ||
-      answeredKeys.has(unlisted.key) ||
-      unlisted.thread.settledOverride === "settled");
-  // An answered one stays only while the reader looks at it.
-  const unlistedShown =
-    unlisted !== null &&
-    !unlistedAside &&
-    (!unlistedAnswered || shownKey === null || shownKey === unlisted.key);
-  const waiting = unlistedShown ? [unlisted, ...listed.waiting] : listed.waiting;
-  const aside = unlistedAside ? [unlisted, ...listed.aside] : listed.aside;
+      answeredKeys.has(current.key) ||
+      current.thread.settledOverride === "settled");
+  const { waiting, aside } = withCurrentCard(listed, current, currentAnswered, asideKeys);
 
   // The stack as it was while the shown card was in it, for what comes after that card.
   const [order, setOrder] = useState<readonly string[]>([]);
@@ -417,7 +409,7 @@ export function CardStackOverlay() {
       role="dialog"
       // Keeps the composer from taking the typed keys (composerFocusRedirect.ts).
       aria-modal="true"
-      aria-label="Картки, що чекають на відповідь"
+      aria-label="Highlight mode"
       data-card-stack
       className="fixed inset-0 z-50 flex flex-col bg-background text-foreground"
       onClick={(event) => {
@@ -431,7 +423,7 @@ export function CardStackOverlay() {
           isElectron && "drag-region pl-(--desktop-window-controls-inset,90px)",
         )}
       >
-        <h2 className="shrink-0 font-semibold">Картки</h2>
+        <h2 className="shrink-0 font-semibold">Highlight</h2>
         <span className="shrink-0 text-muted-foreground tabular-nums">{waiting.length}</span>
         {unseenCount > 0 ? (
           <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-primary text-xs">
@@ -440,11 +432,6 @@ export function CardStackOverlay() {
         ) : null}
         <span className="min-w-0 flex-1 truncate text-center text-muted-foreground">
           {shown?.label}
-          {shown?.key === unlisted?.key && unlistedAnswered
-            ? unlisted?.thread.settledOverride === "settled"
-              ? " · виконано"
-              : " · ти вже відповів"
-            : ""}
         </span>
         {shown ? (
           <>

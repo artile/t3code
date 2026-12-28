@@ -285,6 +285,7 @@ import {
   type HtmlRenderThreadMessageDetail,
 } from "./files/BrowserDocumentFrame";
 import { claimHtmlRenderThreadMessage } from "./chat/htmlRenderThreadMessage";
+import { markThreadCardAnswered } from "../cosmos/cardStack";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
@@ -2358,7 +2359,9 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
   const onHtmlRenderThreadMessage = (event: Event) => {
-    const { frame } = (event as CustomEvent<HtmlRenderThreadMessageDetail>).detail;
+    const { frame, threadRef: cardThreadRef } = (
+      event as CustomEvent<HtmlRenderThreadMessageDetail>
+    ).detail;
     // The card stack answers for the page it shows.
     if (frame.closest("[data-oui-focus]")) return;
     const composer = composerRef.current;
@@ -2370,7 +2373,10 @@ export default function ChatView(props: ChatViewProps) {
             insertTextAtEnd: (text) => composer.insertTextAtEnd(text),
           }
         : null,
-      send: sendHtmlRenderMessage,
+      send: async (text) => {
+        await sendHtmlRenderMessage(text);
+        markThreadCardAnswered(cardThreadRef);
+      },
     });
   };
   const onHtmlRenderThreadMessageStable = useStableCallback(onHtmlRenderThreadMessage);
