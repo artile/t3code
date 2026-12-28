@@ -249,7 +249,7 @@ function TimelineListFooter({
           <div className="pointer-events-none absolute inset-x-0 top-0">{status}</div>
         )}
         <div aria-hidden style={{ height: composerInset }} />
-        <div aria-hidden className="h-1.5 sm:h-2" />
+        <div aria-hidden className="h-1" />
       </div>
     </div>
   );
@@ -2302,7 +2302,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
         isWorkLogRow || isWorkLogEvent || isSuppressedSentinelRow
           ? undefined
           : row.kind === "html-render"
-            ? "pb-0.5"
+            ? "pb-3"
             : row.kind === "turn-fold" ||
                 row.kind === "working" ||
                 (row.kind === "message" && row.message.role === "user")
