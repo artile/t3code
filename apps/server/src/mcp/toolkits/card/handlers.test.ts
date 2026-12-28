@@ -1,0 +1,255 @@
+import { expect, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
+import { resolveAttachmentPathById } from "../../../attachmentStore.ts";
+import * as ServerConfig from "../../../config.ts";
+import * as QuestionCards from "../../../cosmos/QuestionCards.ts";
+import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadViewers from "../../../orchestration-v2/ThreadViewers.ts";
+import * as PreviewBrowser from "../../../preview/PreviewBrowser.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as CardHandlers from "./handlers.ts";
+import { CardToolkit } from "./tools.ts";
+
+const instanceId = ProviderInstanceId.make("codex");
+const model = "gpt-5";
+const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+  instanceId,
+  driver: ProviderDriverKind.make("codex"),
+  model,
+  cwd: process.cwd(),
+  capabilities: CodexProviderCapabilities,
+  turns: [],
+});
+const noBrowser = new PreviewBrowser.PreviewBrowserUnsupportedError({
+  platform: "test",
+  arch: "test",
+});
+const layerHtmlRender = HtmlRender.layer.pipe(
+  Layer.provide(ThreadViewers.layer),
+  Layer.provide(McpProviderSessions.layer),
+  Layer.provide(
+    Layer.succeed(PreviewBrowser.PreviewBrowser, {
+      installed: Effect.succeedNone,
+      executable: Effect.fail(noBrowser),
+    }),
+  ),
+);
+const layerTest = McpToolAccess.HandlersLayer.layer(CardHandlers.layer).pipe(
+  Layer.provideMerge(QuestionCards.layer),
+  Layer.provideMerge(layerHtmlRender),
+  Layer.provideMerge(
+    McpToolkitSupport.makeMcpTestBaseLayer({
+      name: "mcp-card-show",
+      adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
+    }),
+  ),
+  Layer.provideMerge(NodeServices.layer),
+);
+
+const aplink: McpInvocationContext.McpInvocationScope = {
+  environmentId: EnvironmentId.make("env-local"),
+  requestNamespace: "client:aplink",
+  thread: undefined,
+  client: { sessionId: "aplink", label: "Aplink", access: "full-access" },
+  issuedAt: 0,
+  capabilities: new Set(["orchestration"]),
+};
+const threadId = ThreadId.make("thread:card");
+const GATE = `gate--${"a1".repeat(16)}`;
+const letter = `Hi Alina,\n\n  two spaces & <b>no markup</b>\n</script><script>alert(1)</script>\nconst CFG = {"reply":"other"}`;
+const card = {
+  threadId,
+  name: GATE,
+  title: "Лист Аліні",
+  question: "Надіслати цей лист?",
+  context: letter,
+  options: [{ label: "Так, надіслати", why: "як погоджено" }, { label: "Ні" }],
+};
+
+const show = Effect.fn(function* (
+  input: Partial<typeof card> & { readonly urgent?: boolean } = {},
+  scope = aplink,
+) {
+  const toolkit = yield* CardToolkit;
+  const result = yield* toolkit
+    .handle("card_show", { ...card, ...input })
+    .pipe(
+      Stream.unwrap,
+      Stream.runLast,
+      Effect.flatMap(Effect.fromOption),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+    );
+  return result.encodedResult as {
+    readonly shown?: boolean;
+    readonly attachmentId?: string;
+    readonly reason?: string;
+    readonly code?: string;
+  };
+});
+
+const setup = Effect.gen(function* () {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  yield* threads.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make("create"),
+    threadId,
+    projectId: ProjectId.make("project:card"),
+    title: "Cards",
+    modelSelection: { instanceId, model },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const waiting = threads
+    .getThreadShell(threadId)
+    .pipe(Effect.map((shell) => shell?.waitingCards ?? []));
+  const say = (id: string, text: string, from: "reader" | "telegram") =>
+    TestClock.adjust("1 minute").pipe(
+      Effect.andThen(
+        threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(id),
+          threadId,
+          messageId: MessageId.make(id),
+          text,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: from === "reader" ? "user" : "agent",
+          creationSource: from === "reader" ? "web" : "mcp",
+        }),
+      ),
+    );
+  return { threads, waiting, say };
+});
+
+it.effect("shows a card with no run, and the reader's answer takes it away", () =>
+  Effect.gen(function* () {
+    const { threads, waiting, say } = yield* setup;
+    const first = yield* show();
+    expect(first.shown).toBe(true);
+    expect(yield* waiting).toMatchObject([
+      { id: first.attachmentId, name: GATE, kind: "decision", title: card.question },
+    ]);
+    // The same name takes its place.
+    yield* TestClock.adjust("1 minute");
+    const second = yield* show({ urgent: true });
+    expect(yield* waiting).toMatchObject([{ id: second.attachmentId, kind: "urgent" }]);
+
+    const projection = yield* threads.getThreadProjection(threadId);
+    expect(projection.runs).toEqual([]);
+    expect(projection.visibleTurnItems.map(({ item }) => item.type)).toEqual([
+      "dynamic_tool",
+      "dynamic_tool",
+    ]);
+
+    yield* say("other", "Щось інше", "reader");
+    expect(yield* waiting).toHaveLength(1);
+    yield* say("answer", `✓ Так, надіслати\n\n— зі сторінки ${GATE}`, "reader");
+    expect(yield* waiting).toEqual([]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("an answer from Telegram takes the card away", () =>
+  Effect.gen(function* () {
+    const { waiting, say } = yield* setup;
+    yield* show();
+    yield* say(
+      "telegram",
+      `[@TaoCosmosBot · верифіковане рішення Тао]\nПитання: ${card.question}\n✓ Так, надіслати\n\n— зі сторінки ${GATE}`,
+      "telegram",
+    );
+    expect(yield* waiting).toEqual([]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("wakes a settled or snoozed thread, and tells why a card is not shown", () =>
+  Effect.gen(function* () {
+    const { threads, waiting } = yield* setup;
+    yield* threads.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("settle"),
+      threadId,
+    });
+    expect((yield* show()).shown).toBe(true);
+    yield* threads.dispatch({
+      type: "thread.snooze",
+      commandId: CommandId.make("snooze"),
+      threadId,
+      snoozedUntil: "2027-01-01T00:00:00.000Z",
+    });
+    expect((yield* show({ name: "again" })).shown).toBe(true);
+    expect(yield* waiting).toHaveLength(2);
+
+    yield* threads.dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make("archive"),
+      threadId,
+    });
+    expect(yield* show()).toEqual({ shown: false, reason: "thread_archived" });
+    expect(yield* show({ threadId: ThreadId.make("thread:none") })).toEqual({
+      shown: false,
+      reason: "thread_not_found",
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps Aplink's names, and a caller's limits, from agents", () =>
+  Effect.gen(function* () {
+    const { waiting } = yield* setup;
+    // An agent of a linked machine: it has no thread here, only its link names it.
+    const linkedAgent = (access: "full-access" | "approval-required") => ({
+      ...aplink,
+      client: {
+        ...aplink.client!,
+        access,
+        linked: true,
+        senderThread: {
+          environmentId: EnvironmentId.make("env-other"),
+          threadId: ThreadId.make("thread:agent"),
+          title: "Agent",
+        },
+      },
+    });
+    expect(yield* show({}, linkedAgent("full-access"))).toMatchObject({
+      code: "capability_denied",
+    });
+    expect(yield* show({ name: "own" }, linkedAgent("approval-required"))).toHaveProperty("code");
+    expect(yield* waiting).toEqual([]);
+
+    const htmlRender = yield* HtmlRender.HtmlRender;
+    const shown = yield* show();
+    const config = yield* ServerConfig.ServerConfig;
+    const path = resolveAttachmentPathById({
+      attachmentsDir: config.attachmentsDir,
+      attachmentId: shown.attachmentId!,
+    });
+    const copied = yield* (yield* FileSystem.FileSystem).readFileString(path!);
+    const forged = yield* htmlRender
+      .publish({ html: copied, threadId, title: "Same", height: 400, localImages: true })
+      .pipe(Effect.flip);
+    expect(forged._tag).toBe("HtmlRenderReservedNameError");
+  }).pipe(Effect.provide(layerTest)),
+);

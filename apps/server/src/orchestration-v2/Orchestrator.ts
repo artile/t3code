@@ -116,6 +116,7 @@ import {
   threadPullRequestKeysEqual,
   legacyThreadPullRequestKey,
 } from "../sourceControl/threadPullRequests.ts";
+import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
@@ -998,6 +999,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "thread.page.show":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -13726,6 +13728,81 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /** Fork: a shown page with no run behind it. It wakes a settled or snoozed thread as a send does. */
+  const dispatchPageShow = Effect.fn("orchestrationV2.dispatch.pageShow")(function* (
+    command: Extract<OrchestrationV2InternalCommand, { readonly type: "thread.page.show" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    let thread = yield* projectionStore
+      .getThread(command.threadId)
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+        ),
+      );
+    if (thread.deletedAt !== null || thread.archivedAt !== null) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId} is ${thread.deletedAt === null ? "archived" : "deleted"}.`,
+      });
+    }
+    const now = yield* DateTime.now;
+    const emitEvent = emit(events, command);
+    if (thread.settledOverride === "settled" || thread.settledAt !== null) {
+      thread = {
+        ...thread,
+        settledOverride: null,
+        settledAt: null,
+        unsettledAt: now,
+        updatedAt: now,
+      };
+      yield* emitEvent({
+        type: "thread.unsettled",
+        threadId: command.threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: thread,
+      });
+    }
+    if (thread.snoozedUntil != null) {
+      thread = { ...thread, snoozedUntil: null, snoozedAt: null, updatedAt: now };
+      yield* emitEvent({
+        type: "thread.unsnoozed",
+        threadId: command.threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: thread,
+      });
+    }
+    yield* emitEvent({
+      type: "turn-item.updated",
+      threadId: command.threadId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        id: command.turnItemId,
+        threadId: command.threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: yield* nextTurnItemOrdinal({ thread }),
+        status: "completed",
+        title: command.title,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "dynamic_tool",
+        toolName: `mcp__t3-code__${HTML_RENDER_TOOL_NAME}`,
+        input: { title: command.title },
+        output: { htmlRender: command.htmlRender },
+      },
+    });
+  });
+
   const dispatchSecretRequestRecord = Effect.fn("orchestrationV2.dispatch.secretRequestRecord")(
     function* (
       command: Extract<OrchestrationV2InternalCommand, { readonly type: "secret_request.record" }>,
@@ -20488,6 +20565,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "thread.created.record":
         yield* dispatchCreatedThreadRecord(command, events);
+        break;
+      case "thread.page.show":
+        yield* dispatchPageShow(command, events);
         break;
       case "secret_request.record":
         yield* dispatchSecretRequestRecord(command, events);

@@ -131,6 +131,9 @@ import {
   DeviceScreenshotToolkit,
   DeviceStandardToolkit,
 } from "./toolkits/device/tools.ts";
+import * as QuestionCards from "../cosmos/QuestionCards.ts";
+import * as CardHandlers from "./toolkits/card/handlers.ts";
+import { CardToolkit } from "./toolkits/card/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
@@ -1646,6 +1649,11 @@ export const layerHtmlToolkit = Layer.mergeAll(
   imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
 ).pipe(Layer.provide(HtmlRender.layer));
 
+const layerCardToolkit = servedToolkitRegistration(CardToolkit, CardHandlers.layer).pipe(
+  Layer.provide(QuestionCards.layer),
+  Layer.provide(HtmlRender.layer),
+);
+
 const layerPreviewStandardToolkitRegistration = servedToolkitRegistration(
   PreviewStandardToolkit,
   PreviewHandlers.layerStandard,
@@ -1792,6 +1800,7 @@ export const layerTools = Layer.mergeAll(
   layerIssuesToolkit,
   layerDeviceToolkit,
   layerHtmlToolkit,
+  layerCardToolkit,
   layerMessageToolkit,
 );
 

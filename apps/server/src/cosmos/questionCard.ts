@@ -1,0 +1,256 @@
+/** The page of a question that a caller from outside puts into a thread. It works as an OUI page does. */
+
+/** A message to a client that PolicyGate holds: only a bare yes lets it go. */
+const isGateCard = (name: string) => name.startsWith("gate--");
+
+/** Names that only Aplink gives. A page of an agent under one would replace the real question. */
+export const isReservedCardName = (name: string) => /^(?:gate--|ask-[0-9a-f]{32}$)/i.test(name);
+
+export interface QuestionCard {
+  readonly name: string;
+  readonly title: string;
+  readonly question: string;
+  readonly context: string;
+  readonly options: ReadonlyArray<{ readonly label: string; readonly why?: string | undefined }>;
+  readonly urgent: boolean;
+}
+
+const ESCAPES: Readonly<Record<string, string>> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => ESCAPES[char]!);
+
+const ESCAPE_MARK = "";
+/**
+ * JSON that a script can hold whatever its strings say. No character in them can end the script, or
+ * look like a style or a local file to the checks that `HtmlRender` makes on scripts.
+ */
+const scriptJson = (value: unknown) =>
+  JSON.stringify(value, (_key, entry: unknown) =>
+    typeof entry === "string"
+      ? entry.replace(/[^\p{L}\p{N} .,_-]/gu, (char) =>
+          [...Array(char.length).keys()]
+            .map((at) => ESCAPE_MARK + char.charCodeAt(at).toString(16).padStart(4, "0"))
+            .join(""),
+        )
+      : entry,
+  ).replaceAll(ESCAPE_MARK, "\\u");
+
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+const cleanText = (text: string) =>
+  text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+
+const STYLE = `
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 var(--font-sans);color:var(--foreground)}
+main{display:flex;flex-direction:column;gap:14px}
+h1{margin:0;font-size:13px;font-weight:500;line-height:1.4;color:var(--muted-foreground);overflow-wrap:anywhere}
+h2{margin:4px 0 0;font-size:19px;font-weight:600;line-height:1.35;overflow-wrap:anywhere;white-space:pre-line}
+.urgent{display:inline-block;margin-right:8px;padding:1px 8px;border-radius:999px;background:var(--warning-surface);color:var(--warning-foreground);font-weight:600}
+pre{margin:14px 0 0;padding:14px 16px;max-height:380px;overflow:auto;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);color:var(--card-foreground);font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+.options{display:grid;gap:8px}
+.option{display:grid;grid-template-columns:20px 1fr;gap:2px 10px;width:100%;padding:11px 14px;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);color:inherit;font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.option::before{content:"";width:16px;height:16px;margin-top:3px;border:1.5px solid var(--muted-foreground);border-radius:50%}
+.option b{font-weight:600}
+.option small{grid-column:2;font-size:13px;color:var(--muted-foreground)}
+.option[aria-checked=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.option[aria-checked=true]::before{border:5px solid var(--accent)}
+.option.at,.option:focus-visible,pre:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.send{display:flex;gap:8px;align-items:flex-end}
+textarea{flex:1;min-width:0;height:44px;max-height:180px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);color:inherit;font:inherit;font-size:16px;line-height:22px;resize:none}
+textarea:focus{outline:none;border-color:var(--ring)}
+.send button{height:44px;padding:0 18px;border:0;border-radius:var(--radius);background:var(--primary);color:var(--primary-foreground);font:inherit;font-weight:600;cursor:pointer}
+.send button:disabled{opacity:.45;cursor:default}
+.note{margin:-6px 0 0;font-size:13px;color:var(--muted-foreground)}
+.note:empty{display:none}
+.bad{color:var(--destructive)}
+`;
+
+// The page talks to its host as `shell.html` of oui does: `ui/message` sends the answer into the
+// thread, `oui/nav` moves the choice with the keys of Highlight mode, `oui/draft-*` keeps a draft.
+// oxlint-disable-next-line t3code/no-em-dash-copy -- the signature that closes the card
+const SCRIPT = String.raw`
+(() => {
+  const native = window.__T3_OUI_BRIDGE__ && window.ReactNativeWebView;
+  const framed = window.parent !== window;
+  const post = (message) => {
+    const payload = { jsonrpc: "2.0", ...message };
+    if (native) window.ReactNativeWebView.postMessage(JSON.stringify(payload));
+    else if (framed) window.parent.postMessage(payload, "*");
+  };
+  const tell = (method, params) => { if (framed && !native) post({ method, params: params || {} }); };
+  let calls = 0;
+  const ask = (method, params, wait) => new Promise((resolve) => {
+    if (!native && !framed) return resolve(null);
+    const id = "card-" + Date.now() + "-" + (calls += 1);
+    const done = (value) => { clearTimeout(timer); window.removeEventListener("message", hear); resolve(value); };
+    const hear = ({ source, data }) => {
+      if ((native || source === window.parent) && data && data.jsonrpc === "2.0" && data.id === id) done(data);
+    };
+    const timer = setTimeout(() => done(null), wait);
+    window.addEventListener("message", hear);
+    post({ id, method, params });
+  });
+
+  const options = [...document.querySelectorAll(".option")];
+  const comment = document.querySelector("textarea");
+  const button = document.querySelector(".send button");
+  const status = document.getElementById("status");
+  const say = (text, bad) => { status.textContent = text; status.classList.toggle("bad", !!bad); };
+  const isOn = (option) => option.getAttribute("aria-checked") === "true";
+  const DRAFT = "oui-draft:card:" + CFG.reply;
+  let images = 0, sending = false, sent = false, at = -1, next = false;
+
+  const refresh = () => {
+    const ready = options.some(isOn) || comment.value.trim() !== "" || images > 0;
+    button.disabled = !ready || sending || sent;
+    comment.style.height = "44px";
+    if (comment.value) comment.style.height = Math.min(180, comment.scrollHeight + 2) + "px";
+    tell("oui/nav-picked", { picked: ready });
+  };
+  const keep = () => post({ method: "oui/draft-set", params: { key: DRAFT, value: JSON.stringify({ option: options.findIndex(isOn), comment: comment.value }) } });
+  const choose = (option) => {
+    const on = !isOn(option);
+    options.forEach((other) => other.setAttribute("aria-checked", String(on && other === option)));
+    sent = false; say(""); refresh(); keep();
+  };
+  const send = async () => {
+    if (button.disabled) return;
+    const picked = options.findIndex(isOn);
+    const lines = [];
+    if (picked >= 0) lines.push("✓ " + CFG.parts[0].questions[0].opts[picked].label);
+    if (comment.value.trim()) lines.push(comment.value.trim());
+    if (!lines.length) lines.push("Дивись зображення.");
+    sending = true; refresh(); say("Надсилаю…");
+    const text = lines.join("\n") + "\n\n— зі сторінки " + CFG.reply;
+    const reply = await ask("ui/message", { role: "user", content: [{ type: "text", text }] }, 6000);
+    sending = false; sent = !!reply && !reply.error;
+    if (sent) {
+      say("✓ Надіслано в тред");
+      post({ method: "oui/draft-clear", params: { key: DRAFT } });
+      if (next) tell("oui/nav-next-thread");
+    } else say(reply ? "T3 не прийняв відповідь: " + reply.error.message : "T3 не відповів. Спробуй ще раз.", true);
+    next = false; refresh();
+  };
+
+  options.forEach((option, index) => option.addEventListener("click", () => { at = index; choose(option); }));
+  button.addEventListener("click", send);
+  comment.addEventListener("input", () => { sent = false; say(""); refresh(); keep(); });
+  document.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    const typing = event.target === comment;
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault(); next = true; tell("oui/nav-plan-next"); send(); return;
+    }
+    if (typing) {
+      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(); }
+      else if (event.key === "Escape") { event.preventDefault(); comment.blur(); tell("oui/nav-focus-composer"); }
+      return;
+    }
+    if (native || !framed || !event.isTrusted || event.metaKey || event.ctrlKey || event.altKey) return;
+    if ((event.key === " " || event.key === "Enter") && event.target === button) return;
+    if (!/^(?:KeyC|Arrow(?:Up|Down|Left|Right)|Tab|Escape|Backspace|PageUp|PageDown|Space|Enter)$/.test(event.code)) return;
+    event.preventDefault();
+    tell("oui/nav-key", { key: event.key, code: event.code, shiftKey: event.shiftKey });
+  }, true);
+
+  const show = (index) => {
+    at = index;
+    options.forEach((option, place) => option.classList.toggle("at", place === at));
+    if (at < 0) return;
+    const { top, bottom } = options[at].getBoundingClientRect();
+    tell("oui/nav-focus", { top, bottom });
+  };
+  const last = options.length - 1;
+  const moves = {
+    ping: () => tell("oui/nav-ready", { count: options.length, drawers: 0, commentText: true }),
+    images: (params) => { images = Number(params.count) || 0; refresh(); },
+    comment: ({ text }) => {
+      show(-1); comment.focus();
+      if (text) { comment.value = (comment.value ? comment.value.trimEnd() + " " : "") + text; refresh(); keep(); }
+    },
+    enter: () => show(Math.max(0, Math.min(at, last))),
+    resume: () => show(Math.max(0, Math.min(at, last))),
+    up: () => show(Math.max(0, at - 1)),
+    down: () => { if (at >= last) { show(-1); tell("oui/nav-exit"); } else show(at + 1); },
+    tab: () => show(at >= last ? 0 : at + 1),
+    "shift-tab": () => show(at <= 0 ? last : at - 1),
+    toggle: () => { show(Math.max(0, Math.min(at, last))); if (options[at]) choose(options[at]); },
+    submit: () => {
+      if (button.disabled && !sending && !sent && options[at]) choose(options[at]);
+      show(-1); send();
+    },
+    "submit-next": () => { next = true; moves.submit(); },
+    arm: () => show(-1),
+    exit: () => show(-1),
+  };
+  window.addEventListener("message", ({ source, data }) => {
+    if (source !== window.parent || !data || data.method !== "oui/nav" || !data.params) return;
+    const move = Object.hasOwn(moves, data.params.action) ? moves[data.params.action] : null;
+    if (move) move(data.params);
+  });
+  moves.ping(); refresh();
+  ask("oui/draft-get", { key: DRAFT }, 800).then((reply) => {
+    try {
+      const draft = JSON.parse(reply.result.value);
+      if (comment.value || options.some(isOn)) return;
+      comment.value = String(draft.comment || "");
+      if (options[draft.option]) options[draft.option].setAttribute("aria-checked", "true");
+      refresh();
+    } catch {}
+  });
+})();
+`;
+
+export const QUESTION_CARD_HEIGHT = 900;
+
+export function renderQuestionCard(card: QuestionCard): { html: string; text: string } {
+  const title = oneLine(card.title);
+  const question = cleanText(card.question).trim();
+  const context = cleanText(card.context).replace(/^\n+|\s+$/g, "");
+  const options = card.options.map(({ label, why }) => ({
+    label: oneLine(label),
+    why: oneLine(why ?? ""),
+  }));
+  // The parser of OUI pages reads this first `CFG`; it must stand before any text from outside.
+  const cfg = {
+    parts: [{ type: "questions", questions: [{ title: question, opts: options }] }],
+    reply: card.name,
+    ...(card.urgent ? { urgent: true } : {}),
+  };
+  const html = `<!doctype html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<script>const CFG = ${scriptJson(cfg)};
+const OUI_SEVERAL_CARDS = true;</script>
+<title>${escapeHtml(title)}</title><style>${STYLE}</style></head><body><main>
+<div id="root"><h1>${card.urgent ? '<span class="urgent">Терміново</span>' : ""}${escapeHtml(title)}</h1>
+<h2>${escapeHtml(question)}</h2>${context === "" ? "" : `\n<pre tabindex="0">\n${escapeHtml(context)}</pre>`}</div>
+<div id="oui-bar" style="display:contents">
+${
+  options.length === 0
+    ? ""
+    : `<div class="options" role="radiogroup" aria-label="Варіанти">${options
+        .map(
+          ({ label, why }) =>
+            `<button type="button" class="option" role="radio" aria-checked="false"><b>${escapeHtml(label)}</b>${why === "" ? "" : `<small>${escapeHtml(why)}</small>`}</button>`,
+        )
+        .join("")}</div>`
+}
+<div class="send"><textarea rows="1" aria-label="Коментар" placeholder="${options.length === 0 ? "Відповідь" : "Коментар"}"></textarea><button type="button" disabled>Надіслати</button></div>
+${isGateCard(card.name) ? '<p class="note">Коментар замість «Так» поверне лист на правку.</p>' : ""}
+<p class="note" id="status" role="status"></p></div>
+</main><script>${SCRIPT}</script></body></html>`;
+  const text = [
+    title,
+    question,
+    context,
+    ...options.map(({ label, why }) => (why === "" ? label : `${label}\n${why}`)),
+  ]
+    .filter((line) => line !== "")
+    .join("\n\n");
+  return { html, text };
+}

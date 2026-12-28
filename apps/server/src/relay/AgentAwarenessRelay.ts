@@ -137,6 +137,8 @@ function shouldPublishAgentAwarenessEvent(
       return false;
     case "turn-item.updated":
       return (
+        // Fork: a page with no run is a card that came between turns.
+        (event.payload.type === "dynamic_tool" && event.payload.runId === null) ||
         turnItemCanChangeUserWait(event.payload) ||
         (!foreground && turnItemUpdateCanEndBackgroundWork(event.payload))
       );
@@ -718,8 +720,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       phoneCards.set(thread.id, {
         id: fresh.id,
         phase: isQuestion(fresh) ? "waiting_for_input" : "completed",
-        // The relay drops news older than two minutes, and a card can be older than its turn's end.
-        at: turnState.updatedAt,
+        // The relay drops news older than two minutes. A card can be older than its turn's end, or
+        // come long after it.
+        at: fresh.createdAt > turnState.updatedAt ? fresh.createdAt : turnState.updatedAt,
       });
     } else if (cards.promise && hasGoneSilent({ ...cards, working: false }, now)) {
       phoneCards.set(thread.id, {

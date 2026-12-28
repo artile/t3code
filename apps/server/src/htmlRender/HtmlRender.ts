@@ -39,6 +39,7 @@ import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import { extractOuiInboxFromHtml } from "../cosmos/OuiInboxParser.ts";
+import { isReservedCardName } from "../cosmos/questionCard.ts";
 import { cardKind } from "../cosmos/waitingCards.ts";
 import { decodeHtmlAttribute } from "../project/ProjectFaviconResolver.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
@@ -197,6 +198,16 @@ const rejectViewportHeight = (html: string) => {
   return Effect.void;
 };
 
+/** Fork: the page would take the place of a question that a caller from outside put here. */
+export class HtmlRenderReservedNameError extends Schema.TaggedError<HtmlRenderReservedNameError>()(
+  "HtmlRenderReservedNameError",
+  { cardName: Schema.String },
+) {
+  override get message(): string {
+    return `The page is named ${this.cardName}, and names that start with gate-- or ask- and 32 hex digits belong to Aplink's questions. Give the page's file another name.`;
+  }
+}
+
 export class HtmlRenderStoreError extends Schema.TaggedError<HtmlRenderStoreError>()(
   "HtmlRenderStoreError",
   { cause: Schema.Defect() },
@@ -214,6 +225,12 @@ export type HtmlRenderPrepareError =
   | HtmlRenderViewportHeightError;
 
 export type HtmlRenderSource = { readonly html: string } | { readonly path: string };
+
+/** Fork: set for a page that this server drew itself, so no agent's tool call stands behind it. */
+export interface DrawnHere {
+  /** Its words for Find, also where no browser can read them from the page. */
+  readonly text: string;
+}
 
 export interface HtmlPreview {
   readonly png: string;
@@ -245,9 +262,11 @@ export class HtmlRender extends Context.Service<
         readonly title: string;
         readonly height: number;
         readonly localImages: boolean;
+        readonly drawnHere?: DrawnHere;
       },
     ) => Effect.Effect<
       HtmlRenderReference,
+      | HtmlRenderReservedNameError
       | HtmlRenderFileError
       | HtmlRenderFileNotFoundError
       | HtmlRenderFileTooLargeError
@@ -731,9 +750,19 @@ const make = Effect.gen(function* () {
       readonly title: string;
       readonly height: number;
       readonly localImages: boolean;
+      readonly drawnHere?: DrawnHere;
     },
   ) {
     const source = yield* readSource(input);
+    const card = extractOuiInboxFromHtml({
+      html: source,
+      attachmentId: "",
+      fallbackTitle: input.title,
+      createdAt: "",
+    })?.card;
+    if (input.drawnHere === undefined && card?.name != null && isReservedCardName(card.name)) {
+      return yield* new HtmlRenderReservedNameError({ cardName: card.name });
+    }
     const html = yield* prepare(source, input.localImages);
     // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
     const attachmentId = createAttachmentId(input.threadId, "html");
@@ -756,9 +785,10 @@ const make = Effect.gen(function* () {
       Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
       Effect.uninterruptible,
       Effect.andThen(measure(html)),
-      Effect.tap((measured) =>
-        measured?.text
-          ? fileSystem.writeFileString(extractedTextPath(filePath), measured.text).pipe(
+      Effect.tap((measured) => {
+        const text = measured?.text || input.drawnHere?.text;
+        return text
+          ? fileSystem.writeFileString(extractedTextPath(filePath), text).pipe(
               Effect.catch((cause) =>
                 Effect.logWarning("Could not save HTML render text for Find.", {
                   attachmentId,
@@ -766,15 +796,9 @@ const make = Effect.gen(function* () {
                 }),
               ),
             )
-          : Effect.void,
-      ),
+          : Effect.void;
+      }),
       Effect.andThen((measured) => {
-        const card = extractOuiInboxFromHtml({
-          html: source,
-          attachmentId,
-          fallbackTitle: baseReference.title,
-          createdAt: "",
-        })?.card;
         const reference: HtmlRenderReference = {
           ...baseReference,
           ...(measured === undefined ? {} : { heights: measured.heights }),
@@ -789,6 +813,7 @@ const make = Effect.gen(function* () {
               }
             : {}),
         };
+        if (input.drawnHere !== undefined) return Effect.succeed(reference);
         return mcpSessions
           .recordHtmlRender(
             input.threadId,

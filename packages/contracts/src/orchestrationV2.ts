@@ -4551,6 +4551,30 @@ const OrchestrationV2InternalCommand = Schema.Union([
     fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
     secretStatus: OrchestrationV2SecretRequestStatus,
   }),
+  /**
+   * Fork: shows a page that the server drew, in a thread where no agent runs for it. Internal so no
+   * client can name a page that is not stored.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.page.show"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    title: TrimmedNonEmptyString,
+    /** The page as `html_render` returns it. */
+    htmlRender: Schema.Struct({
+      attachmentId: TrimmedNonEmptyString,
+      title: Schema.String,
+      height: Schema.Number,
+      heights: Schema.optional(Schema.Array(Schema.Tuple([Schema.Number, Schema.Number]))),
+      card: Schema.optional(
+        Schema.Struct({
+          name: Schema.String,
+          asks: Schema.optional(Schema.Literals(["decision", "urgent"])),
+        }),
+      ),
+    }),
+  }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({
     type: Schema.Literal("feedback_request.record"),
