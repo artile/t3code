@@ -3296,10 +3296,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         attachmentsDir: optionalServerConfig.value.attachmentsDir,
         attachmentId: input.attachmentId,
       });
-      if (filePath === null) {
-        parsedOuiInboxCache.set(input.attachmentId, null);
-        return Effect.succeed(null);
-      }
+      // Also null while the file is not there.
+      if (filePath === null) return Effect.succeed(null);
       return optionalFileSystem.value.readFileString(filePath).pipe(
         Effect.map((html) =>
           extractOuiInboxFromHtml({
@@ -3309,7 +3307,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             createdAt: input.createdAt,
           }),
         ),
-        Effect.orElseSucceed(() => null),
         Effect.tap((parsed) =>
           Effect.sync(() => {
             if (parsedOuiInboxCache.size >= MAX_PARSED_OUI_CACHE) {
@@ -3319,6 +3316,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             parsedOuiInboxCache.set(input.attachmentId, parsed);
           }),
         ),
+        // After the cache, so that the next read tries again.
+        Effect.orElseSucceed(() => null),
       );
     };
 

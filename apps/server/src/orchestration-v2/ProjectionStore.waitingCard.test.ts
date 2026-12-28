@@ -332,6 +332,16 @@ it.layer(layerTest)("a question with many newer pages", (it) => {
       assert.deepStrictEqual(yield* questions, []);
     }),
   );
+
+  it.effect("comes back once its file can be read again", () =>
+    Effect.gen(function* () {
+      const { show, questions } = yield* showPages(ThreadId.make("unreadable"));
+      const { write } = yield* show("price", { asks: true, hasFile: false });
+      assert.deepStrictEqual(yield* questions, []);
+      yield* write;
+      assert.deepStrictEqual(yield* questions, ["price"]);
+    }),
+  );
 });
 
 it.layer(layerTest)("a thread that promised to come back", (it) => {
