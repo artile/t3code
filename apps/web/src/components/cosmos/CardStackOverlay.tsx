@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork card stack is intentionally authored in Ukrainian */
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
@@ -21,6 +22,7 @@ import {
   readStackMove,
   sameThread,
   settlesThread,
+  snoozesThread,
   seenStackKeysAtom,
   showStackKey,
   shownStackCardIdAtom,
@@ -230,9 +232,10 @@ export function CardStackOverlay() {
   const now = useNowMinute();
   const navigate = useNavigate();
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
-  const { settleThread } = useThreadActions();
+  const { settleThread, snoozeThread, unsnoozeThread } = useThreadActions();
   const [sendingKey, setSendingKey] = useState<string | null>(null);
   const [asideOpen, setAsideOpen] = useState(false);
+  const [workingOpen, setWorkingOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
@@ -369,6 +372,10 @@ export function CardStackOverlay() {
       });
   };
 
+  const goToThread = (threadRef: ReturnType<typeof refOf>) => {
+    closeCardStack();
+    void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
+  };
   const openThread = (item: StackItem, text?: string) => {
     const threadRef = refOf(item);
     if (text) {
@@ -376,8 +383,7 @@ export function CardStackOverlay() {
       const prompt = drafts.getComposerDraft(threadRef)?.prompt ?? "";
       drafts.setPrompt(threadRef, prompt ? `${prompt}\n${text}` : text);
     }
-    closeCardStack();
-    void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
+    goToThread(threadRef);
   };
   const step = (by: -1 | 1) => {
     if (waiting.length === 0) return;
@@ -394,6 +400,17 @@ export function CardStackOverlay() {
     const next = shownIsAside ? item : successorOf(waiting, waitingKeys, item.key, seen);
     if (next) showStackKey(next.key, shownIsAside ? "open" : "advance");
     toggleStackItemAside(item, shownIsAside);
+    const change = shownIsAside
+      ? item.thread.source?.snoozedUntil != null && unsnoozeThread(refOf(item))
+      : snoozesThread(item, { waiting }) && snoozeThread(refOf(item), INDEFINITE_SNOOZE_UNTIL);
+    if (!change) return;
+    void change.then((result) => {
+      if (result._tag === "Failure")
+        toastManager.add({
+          type: "error",
+          title: `Не вдалося ${shownIsAside ? "розбудити" : "приспати"} тред «${item.label}»`,
+        });
+    });
   };
 
   const markDone = async (item: StackItem) => {
@@ -561,6 +578,39 @@ export function CardStackOverlay() {
               places={false}
             />
           ) : null}
+          {listed.working.length > 0 ? (
+            <button
+              type="button"
+              aria-expanded={workingOpen}
+              onClick={() => setWorkingOpen(!workingOpen)}
+              className="mt-2 flex items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground"
+            >
+              {workingOpen ? (
+                <ChevronDownIcon className="size-3.5" />
+              ) : (
+                <ChevronRightIcon className="size-3.5" />
+              )}
+              У роботі {listed.working.length}
+            </button>
+          ) : null}
+          {workingOpen
+            ? listed.working.map((thread) => (
+                <button
+                  key={thread.key}
+                  type="button"
+                  onClick={() => goToThread(scopeThreadRef(thread.environmentId, thread.threadId))}
+                  className="flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground text-xs hover:bg-muted"
+                >
+                  <span className="flex w-full items-center gap-1.5">
+                    <span className="min-w-0 flex-1 truncate font-semibold">{thread.label}</span>
+                    <span className="shrink-0 font-mono text-2xs tabular-nums">
+                      {formatWaitingAge(thread.createdAt, now)}
+                    </span>
+                  </span>
+                  <span className="line-clamp-2">{thread.text}</span>
+                </button>
+              ))
+            : null}
         </nav>
 
         <div

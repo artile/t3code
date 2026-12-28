@@ -4,6 +4,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import {
   buildDecisionInbox,
+  formatWaitingAge,
   hydrateDecisionFromProjection,
   parseDecisionCount,
   pickDecisionDeckHost,
@@ -209,5 +210,11 @@ describe("buildDecisionInbox", () => {
       "Send digest via Gmail",
     ]);
     expect(hydrated.proposal).toContain("VHR hourly lead email from web-app code");
+  });
+});
+
+describe("formatWaitingAge", () => {
+  it("reads the minute clock as UTC in every time zone", () => {
+    expect(formatWaitingAge("2026-12-28T10:00:00.000Z", "2026-12-28T10:40")).toBe("40m");
   });
 });

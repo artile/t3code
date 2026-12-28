@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork card stack is intentionally authored in Ukrainian */
+import { minuteTick } from "@t3tools/client-runtime/clock";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -56,6 +58,8 @@ export type StackItem = StackItemBase &
 export interface CardStack {
   readonly waiting: readonly StackItem[];
   readonly aside: readonly StackItem[];
+  /** Work that goes on without the reader. */
+  readonly working: readonly WorkingThread[];
 }
 
 const KIND_RANK = { urgent: 0, decision: 1, alert: 2, result: 3, current: 4 } as const;
@@ -73,9 +77,22 @@ export const sameThread = (
  * Whether closing this card also settles its thread: only the thread's last card does, and not while
  * the agent works. T3 refuses to settle a working thread, and its next cards are still to come.
  */
-export const settlesThread = (item: StackItem, { waiting, aside }: CardStack) =>
+export const settlesThread = (
+  item: StackItem,
+  { waiting, aside }: Pick<CardStack, "waiting" | "aside">,
+) =>
   !isThreadActivelyRunning(item.thread) &&
   ![...waiting, ...aside].some((other) => other.key !== item.key && sameThread(other, item));
+
+/**
+ * Whether putting this card aside also snoozes its thread, until the reader brings the card back:
+ * only the thread's last waiting page does, and not while the agent works, since its next card
+ * would come to a snoozed thread.
+ */
+export const snoozesThread = (item: StackItem, { waiting }: Pick<CardStack, "waiting">) =>
+  item.cardId !== null &&
+  !isThreadActivelyRunning(item.thread) &&
+  !waiting.some((other) => other.key !== item.key && sameThread(other, item));
 
 const byNeed = (a: StackItem, b: StackItem) =>
   KIND_RANK[a.kind] - KIND_RANK[b.kind] || a.createdAt.localeCompare(b.createdAt);
@@ -86,6 +103,78 @@ function groupByThread(items: readonly StackItem[]): StackItem[] {
     cardKey(item.environmentId, item.threadId, ""),
   );
   return [...groups.values()].flat();
+}
+
+export interface WorkingThread {
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly label: string;
+  /** What the agent said it works on. */
+  readonly text: string;
+  readonly createdAt: string;
+}
+
+/**
+ * The results that agents said they will come back with. One whose time has passed in an idle
+ * thread with no card is overdue: the agent has gone silent, and only the reader can notice.
+ */
+function readPromises(threads: ReadonlyArray<EnvironmentThreadShell>, nowMs: number) {
+  const working: WorkingThread[] = [];
+  const silent: StackItem[] = [];
+  for (const thread of threads) {
+    const promise = thread.source?.promise;
+    if (!promise || thread.archivedAt != null || thread.deletedAt != null) continue;
+    if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;
+    const base = {
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+      label: roleBadgeFor(thread),
+      createdAt: promise.createdAt,
+    };
+    const key = cardKey(thread.environmentId, thread.id, `silent:${promise.createdAt}`);
+    const overdue =
+      Date.parse(promise.dueAt) <= nowMs &&
+      !isThreadActivelyRunning(thread) &&
+      (thread.source?.waitingCards ?? []).length === 0;
+    if (!overdue) {
+      working.push({ ...base, key, text: promise.text });
+      continue;
+    }
+    const title = "Агент замовк";
+    silent.push({
+      ...base,
+      key,
+      cardId: null,
+      kind: "alert",
+      summary: `${title}: ${promise.text}`,
+      thread,
+      note: {
+        ...base,
+        key,
+        noteId: `silent:${promise.createdAt}`,
+        threadTitle: thread.title,
+        roleLabel: base.label,
+        kind: "alert",
+        title,
+        body: `Він обіцяв повернутися: «${promise.text.replace(/\.$/, "")}». Час минув, картки немає, агент не працює.`,
+        details: [],
+        statusLines: [],
+        facts: [],
+        files: [],
+        nextActions: [
+          {
+            id: "resume",
+            label: "Перевір роботу, доведи до кінця і покажи результат",
+            recommended: true,
+          },
+          { id: "drop", label: "Уже не треба: зупини роботу і закрий тред" },
+        ],
+        thread,
+      },
+    });
+  }
+  return { working, silent };
 }
 
 /** Every card that waits, by thread: urgent questions, questions, alerts, results, oldest first. */
@@ -129,9 +218,14 @@ export function buildCardStack(
   }
   for (const thread of threads) {
     if (thread.archivedAt != null || thread.deletedAt != null) continue;
-    if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;
-    for (const card of thread.source?.waitingCards ?? []) {
-      const key = cardKey(thread.environmentId, thread.id, card.id);
+    if (isThreadSettled(thread)) continue;
+    const cards = thread.source?.waitingCards ?? [];
+    const keyOf = (id: string) => cardKey(thread.environmentId, thread.id, id);
+    // A thread that sleeps with a card put aside keeps it in that list, and shows its new ones.
+    if (isThreadSnoozed(thread, nowMs) && !cards.some((card) => asideKeys.has(keyOf(card.id))))
+      continue;
+    for (const card of cards) {
+      const key = keyOf(card.id);
       if (answeredKeys.has(key)) continue;
       items.push({
         key,
@@ -146,9 +240,12 @@ export function buildCardStack(
       });
     }
   }
+  const { working, silent } = readPromises(threads, nowMs);
+  items.push(...silent.filter((item) => !answeredKeys.has(item.key)));
   return {
     waiting: groupByThread(items.filter((item) => !asideKeys.has(item.key))),
     aside: groupByThread(items.filter((item) => asideKeys.has(item.key))),
+    working,
   };
 }
 
@@ -213,11 +310,11 @@ export function withCurrentCard(
     if (answered || all.some((item) => sameThread(item, current))) return listed;
   }
   const others = (items: readonly StackItem[]) => items.filter((item) => item.key !== current.key);
-  if (answered) return { waiting: others(listed.waiting), aside: others(listed.aside) };
+  if (answered) return { ...listed, waiting: others(listed.waiting), aside: others(listed.aside) };
   if (all.some((item) => item.key === current.key)) return listed;
   return asideKeys.has(current.key)
-    ? { waiting: listed.waiting, aside: [current, ...listed.aside] }
-    : { waiting: [current, ...listed.waiting], aside: listed.aside };
+    ? { ...listed, aside: [current, ...listed.aside] }
+    : { ...listed, waiting: [current, ...listed.waiting] };
 }
 
 /**
@@ -281,11 +378,19 @@ export const seenStackKeysAtom = Atom.make<ReadonlySet<string>>(
   new Set((readStored(SEEN_KEY) ?? "").split("\n").filter(Boolean)),
 ).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-seen"));
 
+/** Promises fall due with time alone. */
+const nowMinuteAtom = Atom.make((get): number => {
+  const read = () => Date.parse(`${minuteTick.getSnapshot()}Z`);
+  get.addFinalizer(minuteTick.subscribe(() => get.setSelf(read())));
+  return read();
+});
+
 export const cardStackAtom = Atom.make((get): CardStack =>
   buildCardStack(
     get(environmentThreadShells.threadShellsAtom),
     new Set([...get(ackedNoteIdsAtom), ...get(dismissedDecisionKeysAtom)]),
     new Set([...get(dispatchedDecisionKeysAtom), ...get(doneCardKeysAtom)]),
+    get(nowMinuteAtom),
   ),
 ).pipe(Atom.withLabel("web-card-stack"));
 
@@ -336,7 +441,7 @@ export function markCardAnswered(threadRef: ScopedThreadRef, cardId: string) {
 
 /** Whether a page of the chat still waits for the reader. */
 export function cardStateIn(
-  { waiting, aside }: CardStack,
+  { waiting, aside }: Pick<CardStack, "waiting" | "aside">,
   threadRef: ScopedThreadRef,
   cardId: string,
 ): "waiting" | "aside" | "closed" {

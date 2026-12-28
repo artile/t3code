@@ -129,6 +129,7 @@ import {
   extractOuiInboxFromHtml,
   type ParsedOuiInbox,
 } from "../cosmos/OuiInboxParser.ts";
+import { type ClosingMessage, openPromise, readPromise } from "../cosmos/openPromise.ts";
 import {
   ANSWER_SIGNATURE,
   type ReaderMessage,
@@ -1921,6 +1922,7 @@ type ShellThreadRow = {
   readonly latest_run_stop_requested: number;
   readonly latest_run_background_wake: number;
   readonly latest_run_quiet_tools_json: string | null;
+  readonly latest_run_promise: string | null;
   readonly latest_run_permission_denied: number;
   readonly active_run_id: string | null;
   readonly active_run_status: string | null;
@@ -2022,6 +2024,8 @@ const shellIndexLineage = (row: {
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 // Tool rows with inline output that a shell read checks per thread for pages that still wait.
 const WAITING_CARD_PAGE_WINDOW = 24;
+// Recent messages of a thread that a shell read checks for a promise to come back.
+const PROMISE_MESSAGE_WINDOW = 60;
 const encodeThreadsAfter = Schema.encodeSync(
   Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, after: Schema.String }))),
 );
@@ -2762,7 +2766,9 @@ export function threadShellFromProjection(
       ),
     latestRunBackgroundWake:
       latestRun != null && isBackgroundWakeRunForShell(latestRun, projection),
-    latestRunQuiet: latestRun != null && isQuietRunForShell(latestRun, projection),
+    latestRunQuiet:
+      latestRun != null &&
+      (isQuietRunForShell(latestRun, projection) || isPromiseRun(latestRun, projection)),
     latestRunPermissionDenied:
       latestRun?.status === "completed" && latestRun.permissionDenied === true,
     activeRunId: activeRun?.id ?? null,
@@ -2931,6 +2937,24 @@ export function isQuietRunForShell(
   );
 }
 
+/** Fork: the run ended with a promise to come back and showed nothing, so it has no result yet. */
+export function isPromiseRun(
+  run: OrchestrationV2ThreadProjection["runs"][number],
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+): boolean {
+  const last = projection.messages.findLast(
+    (message) => message.runId === run.id && message.role === "assistant",
+  );
+  return (
+    run.status === "completed" &&
+    last !== undefined &&
+    readPromise(last.text) !== null &&
+    !projection.turnItems.some(
+      (item) => item.runId === run.id && item.type === "dynamic_tool" && isToolReply(item),
+    )
+  );
+}
+
 /** A tool call that showed the user a message or page, which counts as the run's reply. */
 function isToolReply(item: { readonly toolName: string | null; readonly output?: unknown }) {
   return sentMessageFromToolItem(item) !== undefined || htmlRenderFromToolItem(item) !== undefined;
@@ -3024,6 +3048,7 @@ function shellFromState(input: {
   readonly visibleItemCount: number;
   readonly ouiInbox?: ParsedOuiInbox | null | undefined;
   readonly waitingCards?: OrchestrationV2ThreadShell["waitingCards"];
+  readonly promise?: OrchestrationV2ThreadShell["promise"];
 }): OrchestrationV2ThreadShell {
   return {
     createdBy: input.state.thread.createdBy,
@@ -3117,7 +3142,12 @@ function shellFromState(input: {
     ...(input.state.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: input.state.thread.toolOverrides }),
-    lastResultAt: input.state.thread.lastResultAt ?? null,
+    // A promise is no result. Without an earlier one to name, nothing is new since the last visit.
+    lastResultAt:
+      input.state.thread.lastResultAt ??
+      (input.promise && input.state.latestRunQuiet
+        ? (input.state.thread.lastVisitedAt ?? input.state.thread.createdAt)
+        : null),
     lastVisitedAt: input.state.thread.lastVisitedAt,
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
@@ -3131,6 +3161,7 @@ function shellFromState(input: {
       ? { pendingNote: input.ouiInbox.pendingNote }
       : {}),
     ...(input.waitingCards === undefined ? {} : { waitingCards: input.waitingCards }),
+    ...(input.promise === undefined ? {} : { promise: input.promise }),
   };
 }
 
@@ -13545,6 +13576,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ) AS latest_run_stop_requested,
               ${isBackgroundWakeShellRun("presented")} AS latest_run_background_wake,
               ${quietShellRunTools("presented")} AS latest_run_quiet_tools_json,
+              -- The last words of a completed run that showed nothing; isPromiseRun reads them.
+              CASE WHEN presented.status = 'completed'
+                AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+                AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_turn_items shown
+                WHERE shown.run_id = presented.run_id
+                  AND shown.inline_work_output = 1
+                  AND shown.type = 'dynamic_tool'
+                  AND shown.status = 'completed'
+                  AND (shown.payload_json LIKE '%sentMessage%' OR shown.payload_json LIKE '%htmlRender%')
+              ) THEN (
+                SELECT substr(json_extract(said.payload_json, '$.text'), 1, 600)
+                FROM orchestration_v2_projection_messages said
+                WHERE said.run_id = presented.run_id AND said.role = 'assistant'
+                ORDER BY said.created_at DESC, said.message_id DESC
+                LIMIT 1
+              ) END AS latest_run_promise,
               ${permissionDeniedShellRun("presented")} AS latest_run_permission_denied,
               active.run_id AS active_run_id,
               active.status AS active_run_status,
@@ -14396,7 +14444,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : DateTime.makeUnsafe(row.latest_run_completed_at);
         let latestRunStopRequested = row.latest_run_stop_requested === 1;
         let latestRunBackgroundWake = row.latest_run_background_wake === 1;
-        let latestRunQuiet = yield* quietRunFromToolsJson(row.latest_run_quiet_tools_json);
+        let latestRunQuiet =
+          (yield* quietRunFromToolsJson(row.latest_run_quiet_tools_json)) ||
+          (row.latest_run_promise !== null && readPromise(row.latest_run_promise) !== null);
         let latestRunPermissionDenied = row.latest_run_permission_denied === 1;
         if (row.blocking_run_id !== null && row.blocking_failure_payload_json !== null) {
           const blockingFailure = yield* decodeTurnItemPayload(
@@ -14637,6 +14687,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
               ORDER BY i.ordinal DESC
             `;
+      const isOnReadersDesk = sql`
+        t.archived_at IS NULL AND t.deleted_at IS NULL
+        AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+        AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+        AND (
+          json_extract(t.payload_json, '$.settledOverride') IS 'active'
+          OR json_extract(t.payload_json, '$.settledAt') IS NULL
+          OR json_extract(t.payload_json, '$.unsettledAt')
+            > json_extract(t.payload_json, '$.settledAt')
+        )
+      `;
       // The pages a thread showed last, also in a run that still works: each is a card of its own.
       const hasPageFiles = Option.isSome(optionalServerConfig) && Option.isSome(optionalFileSystem);
       const shownPageRows = !hasPageFiles
@@ -14663,15 +14724,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ) recent
             )) AS shown
             CROSS JOIN orchestration_v2_projection_turn_items i ON i.rowid = shown.value
-            WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
-              AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
-              AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
-              AND (
-                json_extract(t.payload_json, '$.settledOverride') IS 'active'
-                OR json_extract(t.payload_json, '$.settledAt') IS NULL
-                OR json_extract(t.payload_json, '$.unsettledAt')
-                  > json_extract(t.payload_json, '$.settledAt')
-              )
+            WHERE ${isOnReadersDesk}
               AND i.payload_json LIKE '%htmlRender%'
               AND (i.run_id IS NULL OR json_extract(t.payload_json, '$.quietRunId') IS NOT i.run_id)
               AND NOT EXISTS (
@@ -14680,9 +14733,45 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               )
             ORDER BY i.ordinal DESC
           `;
-      const oldestPageAt = new Map(shownPageRows.map((row) => [row.thread_id, row.updated_at]));
+      const recentAgentMessageRows = !hasPageFiles
+        ? []
+        : yield* sql<{
+            readonly thread_id: string;
+            readonly run_id: string | null;
+            readonly text: string | null;
+            readonly created_at: string;
+            readonly launches: number;
+          }>`
+            SELECT m.thread_id, m.run_id, m.created_at,
+              substr(json_extract(m.payload_json, '$.text'), 1, 600) AS text,
+              EXISTS (
+                SELECT 1 FROM launch_notices notice WHERE notice.caller_thread_id = t.thread_id
+              ) AS launches
+            FROM json_each(${encodeIdList(threadIds)}) AS wanted
+            CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = wanted.value
+            CROSS JOIN json_each((
+              SELECT json_group_array(recent.message_row) FROM (
+                SELECT message.rowid AS message_row
+                FROM orchestration_v2_projection_messages message
+                WHERE message.thread_id = t.thread_id
+                ORDER BY message.created_at DESC, message.message_id DESC
+                LIMIT ${PROMISE_MESSAGE_WINDOW}
+              ) recent
+            )) AS shown
+            CROSS JOIN orchestration_v2_projection_messages m ON m.rowid = shown.value
+            WHERE ${isOnReadersDesk}
+              AND m.role = 'assistant' AND m.streaming = 0
+            ORDER BY m.created_at DESC, m.message_id DESC
+          `;
+      const readSince = new Map(shownPageRows.map((row) => [row.thread_id, row.updated_at]));
+      for (const row of recentAgentMessageRows) {
+        if (!row.text?.trimStart().startsWith("⏳")) continue;
+        const page = readSince.get(row.thread_id);
+        if (page === undefined || row.created_at < page)
+          readSince.set(row.thread_id, row.created_at);
+      }
       const readerMessageRows =
-        oldestPageAt.size === 0
+        readSince.size === 0
           ? []
           : yield* sql<{
               readonly thread_id: string;
@@ -14692,7 +14781,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT message.thread_id, json_extract(message.payload_json, '$.text') AS text,
                 message.created_at
               FROM json_each(${encodeThreadsAfter(
-                [...oldestPageAt].map(([id, after]) => ({ id, after })),
+                [...readSince].map(([id, after]) => ({ id, after })),
               )}) AS wanted
               CROSS JOIN orchestration_v2_projection_messages message
                 ON message.thread_id = json_extract(wanted.value, '$.id')
@@ -14757,6 +14846,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         hasPageFiles,
         shownPageRows,
         readerMessageRows,
+        recentAgentMessageRows,
         activeProposedPlanRows,
         pendingRequestTurnItemRows,
       };
@@ -14796,6 +14886,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }
       }
       const shownPagesByThread = Map.groupBy(rows.shownPageRows, (row) => row.thread_id);
+      const closingMessagesByThread = new Map<string, Array<ClosingMessage>>();
+      const threadsAwaitingLaunches = new Set<string>();
+      for (const row of rows.recentAgentMessageRows) {
+        if (row.launches === 1) threadsAwaitingLaunches.add(row.thread_id);
+        const closing = closingMessagesByThread.get(row.thread_id) ?? [];
+        closingMessagesByThread.set(row.thread_id, closing);
+        if (row.run_id === null || closing.some((message) => message.runId === row.run_id))
+          continue;
+        closing.push({ runId: row.run_id, text: row.text ?? "", sentAt: row.created_at });
+      }
       const readerMessagesByThread = Map.groupBy(
         rows.readerMessageRows.map((row): ReaderMessage & { readonly threadId: string } => ({
           threadId: row.thread_id,
@@ -15000,6 +15100,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               inbox,
             });
         }
+        const readerMessages = readerMessagesByThread.get(row.thread_id) ?? [];
         shells.push(
           shellFromState({
             state,
@@ -15007,10 +15108,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ouiInbox,
             ...(rows.hasPageFiles
               ? {
-                  waitingCards: waitingCards(
-                    shownPages,
-                    readerMessagesByThread.get(row.thread_id) ?? [],
-                  ),
+                  waitingCards: waitingCards(shownPages, readerMessages),
+                  promise: openPromise({
+                    closingMessages: closingMessagesByThread.get(row.thread_id) ?? [],
+                    lastPageAt: shownPages[0]?.shownAt ?? null,
+                    readerMessages,
+                    zone: DateTime.zoneMakeLocal(),
+                    followed:
+                      state.activeRunId !== null ||
+                      state.runningSubagentCount > 0 ||
+                      (state.pendingBackgroundTasks?.length ?? 0) > 0 ||
+                      threadsAwaitingLaunches.has(row.thread_id) ||
+                      threadPullRequestsOf(state.thread).some((link) => link.watch !== undefined),
+                  }),
                 }
               : {}),
           }),

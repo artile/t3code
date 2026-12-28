@@ -419,6 +419,64 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
   ),
 );
 
+it.effect.each([
+  ["refuses a report", "agent", 2, {}, true],
+  ["shows a question", "agent", 2, { urgent: true }, false],
+  ["shows a report in the reader's own turn", "user", 2, {}, false],
+  ["shows a report when no subagent works", "agent", 0, {}, false],
+] as const)("html_render while subagents work: %s", ([, createdBy, subagents, card, refused]) => {
+  const runId = RunId.make("mcp-core-run");
+  const html = `<script>const CFG = ${JSON.stringify({
+    parts: [{ type: "oui", text: 'Callout("success", "L1 is ready", "6 more to go")' }],
+    ...card,
+  })};</script>`;
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const result = yield* server
+      .callTool({ name: "html_render", arguments: { html, title: "L1", height: 240 } })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    if (refused)
+      expect(declaredFailure(result)).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("subagents still work"),
+      });
+    else expect(result.isError).not.toBe(true);
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerHtmlToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpProviderSessions.layer),
+        Layer.provide(ThreadViewers.layer),
+        Layer.provide(PreviewBrowser.layer),
+        Layer.provide(
+          layerCoreSupport({
+            prefix: "t3-mcp-html-on-the-way-",
+            wrapThreads: (real) => ({
+              getThreadShell: () =>
+                Effect.succeed({
+                  ...McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: runId }),
+                  runningSubagentCount: subagents,
+                }),
+              getThreadRecords: (id, fields, filter) =>
+                real
+                  .getThreadRecords(id, fields, filter)
+                  .pipe(
+                    Effect.map(
+                      (records) => ({ ...records, messages: [{ createdBy, text: "" }] }) as never,
+                    ),
+                  ),
+            }),
+            seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: runId })],
+          }),
+        ),
+      ),
+    ),
+  );
+});
+
 it.effect("captures send_to_user results for providers that drop MCP outputs", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;

@@ -70,6 +70,7 @@ import { ModelSelection } from "./modelSelection.ts";
 import {
   CosmosDecisionPrompt,
   CosmosHighSignalNote,
+  CosmosPromise,
   CosmosThreadFacts,
   CosmosWaitingCard,
 } from "./cosmosConsole.ts";
@@ -2946,6 +2947,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   pendingNote: Schema.optional(Schema.NullOr(CosmosHighSignalNote)),
   /** Fork: every card that waits for the reader, oldest first. Absent from older servers. */
   waitingCards: Schema.optional(Schema.Array(CosmosWaitingCard)),
+  /** Fork: null once the agent came back. Absent from older servers. */
+  promise: Schema.optional(Schema.NullOr(CosmosPromise)),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
 
@@ -3044,6 +3047,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   pendingDecision: Schema.optionalKey(OrchestrationV2ThreadShell.fields.pendingDecision),
   pendingNote: Schema.optionalKey(OrchestrationV2ThreadShell.fields.pendingNote),
   waitingCards: Schema.optionalKey(OrchestrationV2ThreadShell.fields.waitingCards),
+  promise: Schema.optionalKey(OrchestrationV2ThreadShell.fields.promise),
 } satisfies Record<Exclude<keyof typeof OrchestrationV2ThreadShell.fields, "id">, unknown>);
 export type OrchestrationV2ThreadShellPatch = typeof OrchestrationV2ThreadShellPatch.Type;
 

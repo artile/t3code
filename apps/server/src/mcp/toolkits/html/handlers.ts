@@ -4,7 +4,8 @@ import * as Effect from "effect/Effect";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { loadCaller } from "../../threadAccess.ts";
+import { isReadersMessage } from "../../../cosmos/waitingCards.ts";
+import { loadCaller, unavailable } from "../../threadAccess.ts";
 import { HtmlPreviewToolkit, HtmlRenderToolkit, type HtmlToolkit } from "./tools.ts";
 
 const INVALID_PAGE_ERRORS = new Set([
@@ -57,6 +58,37 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   return { path: input.path, localImages };
 });
 
+/**
+ * A report on the way is noise for the reader: the thread woke by itself, its subagents still work,
+ * and the card asks and warns of nothing. The reader's own turn is let through, since its card may
+ * answer a question while other work goes on.
+ */
+const refuseReportOnTheWay = Effect.fn("HtmlToolkit.refuseReportOnTheWay")(function* (
+  source: HtmlRender.HtmlRenderSource,
+) {
+  const { caller, threads } = yield* loadCaller();
+  if (caller === undefined || caller.activeRunId === null) return;
+  const subagentsWork =
+    (caller.runningSubagentCount ?? 0) > 0 ||
+    (caller.pendingBackgroundTasks ?? []).some((task) => task.kind === "subagent");
+  if (!subagentsWork) return;
+  const htmlRender = yield* HtmlRender.HtmlRender;
+  if ((yield* htmlRender.readCardKind(source).pipe(Effect.mapError(toFailure))) !== "result")
+    return;
+  const { messages } = yield* threads
+    .getThreadRecords(caller.id, ["messages"], {
+      messageRunIds: [caller.activeRunId],
+      messageRoles: ["user"],
+    })
+    .pipe(Effect.mapError(unavailable));
+  if (messages.some(isReadersMessage)) return;
+  return yield* new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message:
+      "Not shown: your subagents still work, and this card neither asks nor warns. Show no page now. End the turn with one line, `⏳ <what runs, when you come back>`, and show one card when all the work is done. A question (`--ask`) or a failure (`--warn`, `--err`) is shown at once.",
+  });
+});
+
 const handlers = {
   // Local-file access limits this host browser to T3-launched agents.
   html_preview: McpToolAccess.readsAsCaller((input) =>
@@ -89,6 +121,7 @@ const handlers = {
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_render");
       const htmlRender = yield* HtmlRender.HtmlRender;
       const source = yield* pageSource(input);
+      yield* refuseReportOnTheWay(source);
       const reference = yield* htmlRender
         .publish({ ...source, threadId: thread.threadId, title: input.title, height: input.height })
         .pipe(Effect.mapError(toFailure));

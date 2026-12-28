@@ -750,7 +750,8 @@ export function hydrateDecisionFromProjection(
 }
 
 export function formatWaitingAge(isoTime: string, now: number | string = Date.now()): string {
-  const nowMs = typeof now === "number" ? now : Date.parse(now);
+  // The minute clock gives UTC without its mark, which would read as local time.
+  const nowMs = typeof now === "number" ? now : Date.parse(now.endsWith("Z") ? now : `${now}Z`);
   const diffSec = Math.max(0, Math.floor((nowMs - Date.parse(isoTime)) / 1000));
   if (Number.isNaN(diffSec) || diffSec < 60) return "<1m";
   const mins = Math.floor(diffSec / 60);

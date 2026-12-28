@@ -218,3 +218,50 @@ it.layer(layerTest)("a thread with several cards", (it) => {
     }),
   );
 });
+
+it.layer(layerTest)("a thread that promised to come back", (it) => {
+  it.effect("shows the promise until the reader writes", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("promise");
+      const runId = RunId.make("promise:run");
+      const message = (id: string, minute: number, role: "user" | "assistant", text: string) =>
+        store.apply(
+          messageUpdatedEvent(
+            `${id}:updated`,
+            makeMessage(threadId, MessageId.make(id), at(minute), { role, text, runId }),
+          ),
+        );
+      const shellNow = store
+        .getShellSnapshot()
+        .pipe(Effect.map(({ threads }) => threads.find((thread) => thread.id === threadId)));
+      const promise = Effect.map(shellNow, (thread) => thread?.promise);
+      yield* store.apply(threadCreatedEvent("promise:created", makeThread(threadId, at(0))));
+      yield* message("promise:ask", 1, "user", "Research this");
+      yield* store.apply(
+        runEvent(
+          `${runId}:created`,
+          "run.created",
+          makeRun(threadId, runId, at(1), {
+            userMessageId: MessageId.make("promise:ask"),
+            completedAt: at(3),
+          }),
+        ),
+      );
+      yield* message("promise:progress", 2, "assistant", "⏳ Working");
+      assert.isNotNull(yield* promise);
+      yield* message("promise:line", 3, "assistant", "⏳ Started 7 agents");
+      assert.deepStrictEqual(yield* promise, {
+        text: "Started 7 agents",
+        createdAt: "2026-12-28T10:03:00.000Z",
+        dueAt: "2026-12-28T10:18:00.000Z",
+      });
+
+      // A promise is no result to announce.
+      assert.isTrue((yield* shellNow)?.latestRunQuiet);
+
+      yield* message("promise:chat", 5, "user", "Never mind");
+      assert.isNull(yield* promise);
+    }),
+  );
+});

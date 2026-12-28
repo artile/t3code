@@ -132,6 +132,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   pendingDecision: "keep",
   pendingNote: "keep",
   waitingCards: "keep",
+  promise: "keep",
 } as const satisfies ShellWirePolicy<ThreadShellEncoded, ThreadShellDerivedKey>;
 
 export const PROJECT_SHELL_WIRE_POLICY = {

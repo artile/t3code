@@ -1,4 +1,5 @@
 import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 
 import type { ParsedOuiInbox } from "./OuiInboxParser.ts";
 
@@ -10,6 +11,17 @@ export interface ShownPage {
   readonly shownAt: string;
   readonly inbox: ParsedOuiInbox;
 }
+
+/**
+ * Whether the reader wrote a message: in T3, or on a page that cannot reach T3 and answers through
+ * cosmohub, which has no thread. ProjectionStore spells the same test in SQL.
+ */
+export const isReadersMessage = (message: OrchestrationV2ConversationMessage) =>
+  message.scheduledTaskId === undefined &&
+  (message.createdBy === "user" ||
+    (message.creationSource === "mcp" &&
+      message.senderThreadId === undefined &&
+      message.text.includes(ANSWER_SIGNATURE)));
 
 export interface ReaderMessage {
   readonly text: string;
@@ -25,7 +37,7 @@ const ANSWERED_PAGE = new RegExp(`^\\s*${ANSWER_SIGNATURE}(\\S+)\\s*$`, "gm");
 export const answeredPageNames = (text: string) =>
   [...text.matchAll(ANSWERED_PAGE)].map((match) => match[1]!);
 
-const cardKind = ({ card, pendingNote }: ParsedOuiInbox) =>
+export const cardKind = ({ card, pendingNote }: ParsedOuiInbox) =>
   card?.urgent === true
     ? ("urgent" as const)
     : card?.asks === true

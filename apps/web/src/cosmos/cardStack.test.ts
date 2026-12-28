@@ -10,6 +10,7 @@ import {
   selectThreadCard,
   type StackItem,
   settlesThread,
+  snoozesThread,
   successorOf,
   withCurrentCard,
 } from "./cardStack";
@@ -107,6 +108,53 @@ describe("buildCardStack", () => {
   });
 });
 
+describe("a promise to come back", () => {
+  const promising = (source: object = {}) =>
+    shell("p", {
+      waitingCards: [],
+      promise: {
+        text: "7 напрямів",
+        createdAt: "2026-12-28T11:00:00.000Z",
+        dueAt: "2026-12-28T11:15:00.000Z",
+      },
+      ...source,
+    });
+  const before = Date.parse("2026-12-28T11:14:00.000Z");
+
+  it("is only work that goes on until it falls due, then a card", () => {
+    const early = buildCardStack([promising()], NONE, NONE, before);
+    const late = buildCardStack([promising()], NONE, NONE, NOW);
+
+    expect(early.waiting).toEqual([]);
+    expect(early.working.map(({ text }) => text)).toEqual(["7 напрямів"]);
+    expect(late.working).toEqual([]);
+    expect(late.waiting).toMatchObject([{ kind: "alert", cardId: null }]);
+  });
+
+  it.each([
+    ["the agent works", { activeRunId: "run-1" }],
+    [
+      "a card of the thread waits",
+      {
+        waitingCards: [
+          { id: "c-html", kind: "result", title: "c", createdAt: "2026-12-28T11:20:00Z" },
+        ],
+      },
+    ],
+  ])("does not raise a card while %s", (_name, source) => {
+    const { waiting, working } = buildCardStack([promising(source)], NONE, NONE, NOW);
+
+    expect(waiting.filter((item) => item.kind === "alert")).toEqual([]);
+    expect(working).toHaveLength(1);
+  });
+
+  it("stays away once the reader closed it", () => {
+    const [card] = buildCardStack([promising()], NONE, NONE, NOW).waiting;
+
+    expect(buildCardStack([promising()], NONE, new Set([card!.key]), NOW).waiting).toEqual([]);
+  });
+});
+
 describe("an answer to a card", () => {
   const after = "2026-12-28T11:30:00.000Z";
   const card = (times: object) =>
@@ -127,6 +175,51 @@ describe("an answer to a card", () => {
 
     expect(ids(buildCardStack([agent], NONE, NONE, NOW).waiting)).toEqual(["t"]);
     expect(buildCardStack([reader], NONE, NONE, NOW).waiting).toEqual([]);
+  });
+});
+
+describe("a snoozed thread", () => {
+  const snoozed = (names: readonly string[]) =>
+    shell("z", {
+      snoozedUntil: "9999-12-31T23:59:59.000Z",
+      waitingCards: names.map((name) => ({
+        id: `${name}-html`,
+        kind: "decision",
+        title: name,
+        createdAt: "2026-12-28T09:30:00.000Z",
+      })),
+    });
+  const aside = new Set(["local:z:a-html"]);
+
+  it("keeps the card that put it to sleep in the list, and shows a new one", () => {
+    const stack = buildCardStack([snoozed(["a", "new"])], aside, NONE, NOW);
+
+    expect(stack.aside.map((item) => item.summary)).toEqual(["a"]);
+    expect(stack.waiting.map((item) => item.summary)).toEqual(["new"]);
+  });
+
+  it("stays out of the way when the reader snoozed it from the sidebar", () => {
+    const { waiting, aside: put } = buildCardStack([snoozed(["b"])], aside, NONE, NOW);
+
+    expect([...waiting, ...put]).toEqual([]);
+  });
+});
+
+describe("snoozesThread", () => {
+  const page = {
+    id: "a-html",
+    kind: "decision",
+    title: "a",
+    createdAt: "2026-12-28T09:30:00.000Z",
+  };
+  it.each([
+    ["the last card of an idle thread", { waitingCards: [page] }, true],
+    ["a card with others beside it", { waitingCards: [page, { ...page, id: "b-html" }] }, false],
+    ["the last card while the agent works", { waitingCards: [page], activeRunId: "run-1" }, false],
+  ])("for %s", (_name, source, expected) => {
+    const stack = buildCardStack([shell("t", source)], NONE, NONE, NOW);
+
+    expect(snoozesThread(stack.waiting[0]!, stack)).toBe(expected);
   });
 });
 

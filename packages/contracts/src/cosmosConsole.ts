@@ -194,6 +194,15 @@ export const CosmosWaitingCard = Schema.Struct({
 });
 export type CosmosWaitingCard = typeof CosmosWaitingCard.Type;
 
+/** A result an agent said it will come back with. */
+export const CosmosPromise = Schema.Struct({
+  text: Schema.String,
+  createdAt: Schema.String,
+  /** From then on an idle thread has gone silent. */
+  dueAt: Schema.String,
+});
+export type CosmosPromise = typeof CosmosPromise.Type;
+
 /** What a CosmOS T3 thread is a view of: the Role, its Project, the Chat Post and the Runs. */
 export const CosmosThreadFacts = Schema.Struct({
   role: TrimmedNonEmptyString,

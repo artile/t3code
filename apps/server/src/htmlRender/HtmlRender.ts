@@ -1,4 +1,5 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
@@ -38,6 +39,7 @@ import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import { extractOuiInboxFromHtml } from "../cosmos/OuiInboxParser.ts";
+import { cardKind } from "../cosmos/waitingCards.ts";
 import { decodeHtmlAttribute } from "../project/ProjectFaviconResolver.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
@@ -225,6 +227,13 @@ export interface HtmlPreview {
 export class HtmlRender extends Context.Service<
   HtmlRender,
   {
+    /** Fork: what kind of card the page is for the reader; null for any other page. */
+    readonly readCardKind: (
+      input: HtmlRenderSource,
+    ) => Effect.Effect<
+      CosmosWaitingCard["kind"] | null,
+      HtmlRenderFileError | HtmlRenderFileNotFoundError | HtmlRenderFileTooLargeError
+    >;
     /** `localImages`: whether the caller may have local image files read for it. */
     readonly prepare: (
       html: string,
@@ -861,7 +870,17 @@ const make = Effect.gen(function* () {
     } satisfies HtmlPreview;
   });
 
-  return HtmlRender.of({ prepare, publish, preview });
+  const readCardKind = Effect.fn("HtmlRender.readCardKind")(function* (input: HtmlRenderSource) {
+    const inbox = extractOuiInboxFromHtml({
+      html: yield* readSource(input),
+      attachmentId: "",
+      fallbackTitle: "",
+      createdAt: "",
+    });
+    return inbox === null ? null : cardKind(inbox);
+  });
+
+  return HtmlRender.of({ readCardKind, prepare, publish, preview });
 });
 
 export const layer = Layer.effect(HtmlRender, make);
