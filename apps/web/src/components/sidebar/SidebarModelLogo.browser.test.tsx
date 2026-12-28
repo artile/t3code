@@ -10,6 +10,7 @@ it.each([
   ["claude-opus-5-5", "Opus 5.5", "anthropic"],
   ["gpt-6-luna", "GPT-6 Luna", "openai"],
   ["gemini-3-pro", "Gemini 3 Pro", "google"],
+  ["deepseek-v4p1-flash-1214", "DS V4.1 Flash 1214", "deepseek"],
 ])("shows the %s maker's logo", async (slug, label, vendor) => {
   await using screen = await render(
     <SidebarModelLogo

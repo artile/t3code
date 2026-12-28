@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 import { resolveModelVendor, type ModelVendor } from "@t3tools/client-runtime/model-vendor";
 
-import { ClaudeAI, GeminiIcon, OpenAI, type Icon } from "../Icons";
+import { ClaudeAI, DeepSeekIcon, GeminiIcon, OpenAI, type Icon } from "../Icons";
 
 const VENDOR_ICONS: Record<ModelVendor, Icon> = {
   anthropic: ClaudeAI,
   openai: OpenAI,
   google: GeminiIcon,
+  deepseek: DeepSeekIcon,
 };
 
 /**
