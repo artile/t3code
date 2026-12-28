@@ -187,7 +187,7 @@ describe("sidebarUsageMeter.logic", () => {
     expect(claude!.paceTickPercent).toBe(43);
 
     expect(fireworks).toMatchObject({
-      label: "Fireworks",
+      label: "DeepSeek",
       sublabel: "nexus",
       windowCode: "M",
       remainingPercent: 98,
@@ -206,7 +206,7 @@ describe("sidebarUsageMeter.logic", () => {
     expect(codex!.lagDelta).toBeLessThan(-10);
 
     expect(antigravity).toMatchObject({
-      label: "Antigravity",
+      label: "Gemini",
       windowCode: "W",
       remainingPercent: 76,
       isStale: true,

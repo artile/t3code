@@ -1627,6 +1627,14 @@ describe("sidebar thread card layout", () => {
     const badge = withBadgeRow.querySelector('[role="img"][aria-label="4 subagents running"]');
     expect(badge).not.toBeNull();
     expect(badge?.textContent).toBe("4");
+    // Fork: the badge shares the status line, just left of the status.
+    const status = withBadgeRow.querySelector(".text-info-foreground")!;
+    const badgeBox = badge!.getBoundingClientRect();
+    const statusBox = status.getBoundingClientRect();
+    expect(badgeBox.right).toBeLessThanOrEqual(statusBox.left);
+    expect(
+      Math.abs((badgeBox.top + badgeBox.bottom) / 2 - (statusBox.top + statusBox.bottom) / 2),
+    ).toBeLessThan(2);
     expect(withoutBadgeRow.querySelector('[role="img"][aria-label*="subagent"]')).toBeNull();
   });
 });

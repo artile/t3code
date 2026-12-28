@@ -3899,7 +3899,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
-      <div className="shrink-0 px-2 pb-1 empty:hidden">
+      {/* Fork: starts right under the 28px title bar controls, over the rest of the bar. */}
+      <div className="relative z-10 shrink-0 px-2 pb-1 empty:hidden md:mt-[calc((1.75rem-var(--workspace-topbar-height))/2)] [-webkit-app-region:no-drag]">
         <SidebarUsageMeter />
       </div>
       <SidebarContent

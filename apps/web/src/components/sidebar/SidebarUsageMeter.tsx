@@ -37,6 +37,82 @@ function paceAccentClass(row: SidebarUsageMeterRow): string {
   return "text-foreground/85";
 }
 
+/** The percentage stays neutral; only a nearly empty limit or old data changes its color. */
+function percentClass(row: SidebarUsageMeterRow): string {
+  if (row.isStale) return "text-muted-foreground/75";
+  return row.remainingPercent <= 10 ? "text-destructive-foreground" : "text-foreground/90";
+}
+
+const ARC_STEP_DEGREES = 6;
+
+/** SVG strokes have no conic gradient, so the ring is short arcs, each in the color of its angle. */
+function GradientArc({
+  stops,
+  percent,
+  center,
+  radius,
+  strokeWidth,
+  opacity,
+}: {
+  readonly stops: ReadonlyArray<string>;
+  readonly percent: number;
+  readonly center: number;
+  readonly radius: number;
+  readonly strokeWidth: number;
+  readonly opacity: number;
+}) {
+  const end = (percent / 100) * 360;
+  if (end <= 0) return null;
+  const colorAt = (degrees: number) => {
+    const position = ((degrees % 360) / 360) * stops.length;
+    const index = Math.floor(position);
+    const mix = Math.round((position - index) * 100);
+    return `color-mix(in srgb, ${stops[(index + 1) % stops.length]} ${mix}%, ${stops[index]})`;
+  };
+  const pointAt = (degrees: number) => {
+    const angle = ((degrees - 90) * Math.PI) / 180;
+    return { x: center + Math.cos(angle) * radius, y: center + Math.sin(angle) * radius };
+  };
+  const arcs = Array.from({ length: Math.ceil(end / ARC_STEP_DEGREES) }, (_, index) => {
+    const from = index * ARC_STEP_DEGREES;
+    const to = Math.min(end, from + ARC_STEP_DEGREES);
+    const start = pointAt(from);
+    // Each arc runs a little under the next one, so no seam shows between them.
+    const stop = pointAt(Math.min(end, to + 1));
+    return {
+      from,
+      color: colorAt((from + to) / 2),
+      path: `M ${start.x} ${start.y} A ${radius} ${radius} 0 0 1 ${stop.x} ${stop.y}`,
+    };
+  });
+  const caps = percent >= 99.5 ? [] : [0, end];
+  return (
+    <g opacity={opacity}>
+      {caps.map((degrees) => {
+        const point = pointAt(degrees);
+        return (
+          <circle
+            key={`cap-${degrees}`}
+            cx={point.x}
+            cy={point.y}
+            r={strokeWidth / 2}
+            fill={colorAt(degrees)}
+          />
+        );
+      })}
+      {arcs.map((arc) => (
+        <path
+          key={arc.from}
+          d={arc.path}
+          fill="none"
+          stroke={arc.color}
+          strokeWidth={strokeWidth}
+        />
+      ))}
+    </g>
+  );
+}
+
 function UsageDonut({
   row,
   size = 32,
@@ -86,7 +162,16 @@ function UsageDonut({
         strokeOpacity={0.22}
         strokeWidth={strokeWidth}
       />
-      {clamped > 0 ? (
+      {row.ringStops ? (
+        <GradientArc
+          stops={row.ringStops}
+          percent={clamped}
+          center={center}
+          radius={radius}
+          strokeWidth={strokeWidth}
+          opacity={row.isStale ? 0.55 : 1}
+        />
+      ) : clamped > 0 ? (
         <circle
           cx={center}
           cy={center}
@@ -225,7 +310,7 @@ export function SidebarUsageMeterView({
                 }
               >
                 <UsageDonut row={row} size={18} />
-                <span className={cn("text-2xs font-semibold tabular-nums", paceAccentClass(row))}>
+                <span className={cn("text-2xs font-semibold tabular-nums", percentClass(row))}>
                   {row.displayedPercent}%
                 </span>
               </TooltipTrigger>
@@ -355,7 +440,12 @@ export function SidebarUsageMeterView({
                     </div>
                   ) : null}
                 </div>
-                <span className={cn("shrink-0 font-mono text-sm font-bold tabular-nums", accent)}>
+                <span
+                  className={cn(
+                    "shrink-0 font-mono text-sm font-bold tabular-nums",
+                    percentClass(row),
+                  )}
+                >
                   {row.displayedPercent}%
                 </span>
               </TooltipTrigger>

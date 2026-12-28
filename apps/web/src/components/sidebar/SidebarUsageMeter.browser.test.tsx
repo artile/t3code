@@ -219,7 +219,8 @@ describe("SidebarUsageMeter", () => {
     expect(rows[2]!.textContent).toContain("prolite");
     expect(rows[2]!.textContent).toContain("швидко");
     expect(rows[2]!.querySelectorAll("svg line").length).toBe(2);
-    expect(rows[3]!.textContent).toContain("Antigravity");
+    expect(rows[3]!.textContent).toContain("Gemini");
+    expect(rows[3]!.querySelectorAll("svg path").length).toBeGreaterThan(30);
     expect(rows[3]!.textContent).toContain("дані 4г тому");
     expect(rows[3]!.querySelectorAll("svg line").length).toBe(0);
 

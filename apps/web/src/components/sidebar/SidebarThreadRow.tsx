@@ -867,7 +867,8 @@ export function ThreadTopStatusLabel(props: {
       {/* Not a live region: a collapsed sidebar is inert, so
           BackgroundThreadAnnouncer and the open thread's
           timeline speak status changes instead. */}
-      {topStatus.label}
+      {/* Fork: the icon and its running time say "Working"; the title gets the word's room. */}
+      {status === "working" ? <span className="sr-only">{topStatus.label}</span> : topStatus.label}
       {durationStart !== null ? (
         <span aria-hidden>
           <WorkingDuration environmentId={thread.environmentId} startedAt={durationStart} />
@@ -1675,6 +1676,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   ) : topStatus ? (
     <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
   ) : null;
+  // Fork: a card shows its running subagents left of the status, not on a line of their own.
+  const subagentsBesideStatus =
+    variant === "card" &&
+    statusNode !== null &&
+    !props.layout.hidden.some((token) => token.id === "subagents");
   const itemNode = (token: SidebarRowToken): ReactNode => {
     switch (token.id) {
       case "projectIcon":
@@ -1726,7 +1732,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "terminals":
         return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
       case "subagents":
-        return subagentsBadge;
+        return subagentsBesideStatus ? null : subagentsBadge;
       case "pullRequest":
         return prBadge;
       case "issues":
@@ -1761,10 +1767,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         );
       case "time":
         return (
-          // Inline, the status shrinks last rather than spilling, and its icon matches the line's text.
-          <span className="min-w-0 shrink-[0.01] truncate text-secondary-label text-xs tabular-nums [&_svg]:size-3.5">
-            {statusNode ?? activityTime}
-          </span>
+          <>
+            {subagentsBesideStatus ? subagentsBadge : null}
+            {/* Inline, the status shrinks last rather than spilling, and its icon matches the line's text. */}
+            <span className="min-w-0 shrink-[0.01] truncate text-secondary-label text-xs tabular-nums [&_svg]:size-3.5">
+              {statusNode ?? activityTime}
+            </span>
+          </>
         );
       case "title":
         return (
@@ -2285,6 +2294,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}
             </div>
+            {subagentsBesideStatus && statusInSlot ? subagentsBadge : null}
             {sortable?.isDragging ? (
               dragDestination
             ) : (

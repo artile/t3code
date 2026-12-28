@@ -17,6 +17,8 @@ export interface SidebarUsageMeterRow {
   readonly label: string;
   readonly sublabel: string | null;
   readonly ringColor: string;
+  /** Clockwise from the top; null for a ring of one color. */
+  readonly ringStops: ReadonlyArray<string> | null;
   readonly windowCode: "W" | "M" | "5h";
   readonly remainingPercent: number;
   readonly displayedPercent: number;
@@ -41,12 +43,35 @@ const DRIVER_PRIORITY: ReadonlyArray<string> = ["claudeAgent", "codex", "antigra
 const DRIVER_LABELS: Record<string, string> = {
   claudeAgent: "Claude",
   codex: "Codex",
-  antigravity: "Antigravity",
-  fireworks: "Fireworks",
+  antigravity: "Gemini",
+  // The operator buys the Fireworks Nexus plan for DeepSeek models.
+  fireworks: "DeepSeek",
   cursor: "Grok Build",
   opencode: "OpenCode",
   githubCopilot: "Copilot",
 };
+
+const RING_COLORS: Record<string, string> = {
+  claudeAgent: "#cd7f5e",
+  codex: "color-mix(in oklab, var(--foreground) 88%, transparent)",
+  fireworks: "#4d6bfe",
+};
+
+// One color every 30 degrees: coral at the top, blue at the right, green below, yellow at the left.
+const GEMINI_RING_STOPS: ReadonlyArray<string> = [
+  "#e36c63",
+  "#bc859a",
+  "#9194ca",
+  "#589cf5",
+  "#56abd0",
+  "#56b5ab",
+  "#59be82",
+  "#93c274",
+  "#c0c562",
+  "#ecc549",
+  "#eba854",
+  "#e98a5b",
+];
 
 function driverRank(driver: string): number {
   const index = DRIVER_PRIORITY.indexOf(driver);
@@ -179,7 +204,8 @@ export function buildSidebarUsageMeterRows(input: {
       driver: pool.driver,
       label: DRIVER_LABELS[String(pool.driver)] ?? String(pool.driver),
       sublabel: compactPlanSublabel(pool),
-      ringColor: barColor(pool.driver),
+      ringColor: RING_COLORS[String(pool.driver)] ?? barColor(pool.driver),
+      ringStops: pool.driver === "antigravity" ? GEMINI_RING_STOPS : null,
       windowCode: windowCodeFor(selectedWindow),
       remainingPercent: remaining,
       displayedPercent: displayed,
