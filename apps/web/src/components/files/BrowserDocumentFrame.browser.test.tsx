@@ -350,6 +350,43 @@ describe("HtmlRenderDocument", () => {
     await vi.waitFor(() => expect(forwarded).toHaveBeenCalledWith("}"));
   });
 
+  it("passes Cmd+W on only from a page in the card stack", async () => {
+    // Pages pass on their field's shortcuts as this message (shell.html of the OUI cards).
+    const html = injectHtmlRenderBootstrap(`<!doctype html><html><body><button>Go</button><script>
+      document.querySelector("button").onclick = () => {
+        const params = { key: "w", code: "KeyW", metaKey: true };
+        parent.postMessage({ jsonrpc: "2.0", method: "t3/notifications/keydown", params }, "*");
+        parent.postMessage("pressed", "*");
+      };
+    </script></body></html>`);
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    const pressed = vi.fn();
+    window.addEventListener("message", ({ data }) => data === "pressed" && pressed(), listener);
+    const passedOn = vi.fn();
+    window.addEventListener(
+      "keydown",
+      ({ target }) => target instanceof HTMLIFrameElement && passedOn(target.title),
+      listener,
+    );
+    await using screen = await render(
+      <>
+        <HtmlRenderDocument src={src} title="Chat" />
+        <div data-card-stack>
+          <HtmlRenderDocument src={src} title="Stack" />
+        </div>
+      </>,
+    );
+
+    for (const title of ["Chat", "Stack"])
+      await page.frameLocator(screen.getByTitle(title)).getByRole("button").click();
+
+    await vi.waitFor(() => expect(pressed).toHaveBeenCalledTimes(2));
+    expect(passedOn.mock.calls).toEqual([["Stack"]]);
+  });
+
   it("forwards Ctrl+F from a focused HTML render inside a thread pop-out", async () => {
     using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     const html = injectHtmlRenderBootstrap(`<!doctype html><html><body><p>Ready</p><script>

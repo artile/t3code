@@ -2,7 +2,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useEffect } from "react";
 
 import { planAdvanceToNextThread } from "../advanceToNextThread";
-import { askCardStack, CARD_SHOWN_EVENT } from "../cosmos/cardStack";
+import { askCardStack, CARD_SHOWN_EVENT, isCardDoneKey } from "../cosmos/cardStack";
 
 /**
  * Fork: keyboard control for OUI pages. An empty composer arms the last card; Card Mode then ends
@@ -300,14 +300,12 @@ export function OuiNavControl() {
         event.stopPropagation();
       };
 
-      // Not Mod+O: that opens the project in the favorite editor, also behind a card.
-      // The settle keys of T3 would settle the thread behind the stack; here they mean this card's.
-      const settles = event.shiftKey ? event.code === "KeyS" : event.code === "KeyW";
-      if (event.metaKey && !event.altKey && settles && cardInFront()) {
+      if (isCardDoneKey(event) && cardInFront()) {
         consume();
         if (!event.repeat) askCardStack({ type: "done" });
         return;
       }
+      // Not Mod+O: that opens the project in the favorite editor, also behind a card.
       if (event.metaKey && event.code === "KeyI" && !event.shiftKey && cardInFront()) {
         consume();
         askCardStack({ type: "open-thread" });
@@ -356,6 +354,12 @@ export function OuiNavControl() {
           consume();
           const card = latestFrame();
           if (card) activate(card, "enter");
+          return;
+        }
+        const front = action === "comment" && !active ? latestFrame() : null;
+        if (front) {
+          consume();
+          runInCardMode(front, "comment");
           return;
         }
         if (action === "submit" && !active) {

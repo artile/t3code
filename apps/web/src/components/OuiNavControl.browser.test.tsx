@@ -226,6 +226,18 @@ describe("OuiNavControl with a card in front of the chat", () => {
     },
   );
 
+  it("opens the comment on c, with no Space before it and no letter in the field", async () => {
+    await using oui = await openFrontCard();
+    oui.actions.length = 0;
+
+    await userEvent.keyboard("c");
+
+    // The page may still be told that it is armed.
+    await vi.waitFor(() =>
+      expect(oui.actions.filter((action) => action !== "arm")).toEqual(["comment"]),
+    );
+  });
+
   it("marks the card done on the settle keys, which must not reach the thread behind it", async () => {
     await using oui = await openFrontCard();
 

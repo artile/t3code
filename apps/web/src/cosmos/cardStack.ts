@@ -355,6 +355,10 @@ export type CardStackRequest =
   | { readonly type: "done" }
   /** `text`: typed words the page could not take; they go to the thread's composer. */
   | { readonly type: "open-thread"; readonly text?: string };
+/** The settle keys of T3, Mod+W and Shift+Mod+S: over a card they mean only that card. */
+export const isCardDoneKey = (
+  key: Pick<KeyboardEvent, "code" | "metaKey" | "altKey" | "shiftKey">,
+) => key.metaKey && !key.altKey && key.code === (key.shiftKey ? "KeyS" : "KeyW");
 export const askCardStack = (detail: CardStackRequest) =>
   window.dispatchEvent(new CustomEvent(CARD_STACK_EVENT, { detail }));
 /** Another page is in front, or the stack closed. */
