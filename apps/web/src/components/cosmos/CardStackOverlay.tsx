@@ -259,7 +259,7 @@ export function CardStackOverlay() {
   const shown =
     found ??
     (shownKey === null
-      ? ([...waiting, ...aside].find((item) => item.key === current?.key) ?? routeItem)
+      ? (routeItem ?? [...waiting, ...aside].find((item) => item.key === current?.key))
       : null) ??
     successorOf(waiting, order, shownKey, seen);
   const shownIndex = waiting.findIndex((item) => item.key === shown?.key);
