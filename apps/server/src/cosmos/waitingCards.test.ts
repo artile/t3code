@@ -106,5 +106,8 @@ describe("answeredPageNames", () => {
       "b",
     ]);
     expect(answeredPageNames("ти писав — зі сторінки a")).toEqual([]);
+    expect(answeredPageNames("✓ Так\n\n— зі сторінки Ціна для Аліни \n")).toEqual([
+      "Ціна для Аліни",
+    ]);
   });
 });

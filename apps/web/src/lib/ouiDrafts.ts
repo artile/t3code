@@ -9,7 +9,7 @@ export const ouiDraftPrefix = (threadRef: ScopedThreadRef | undefined) =>
  */
 export function readOuiDrafts(threadRef: ScopedThreadRef, answer: string): Record<string, string> {
   const prefix = ouiDraftPrefix(threadRef);
-  const name = /— зі сторінки (\S+)\s*$/.exec(answer)?.[1];
+  const name = /— зі сторінки (\S(?:.*\S)?)\s*$/.exec(answer)?.[1];
   const suffix = name === undefined ? "" : `:${name}.oui`;
   const drafts: Record<string, string> = {};
   try {

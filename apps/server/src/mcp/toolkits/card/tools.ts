@@ -13,7 +13,11 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const text = (limit: number) =>
-  Schema.String.check(Schema.isPattern(/\S/), Schema.isMaxLength(limit));
+  Schema.String.check(
+    // More than spaces and control characters, which the card leaves out.
+    Schema.isPattern(/[^\s\u0000-\u001f\u007f-\u009f]/),
+    Schema.isMaxLength(limit),
+  );
 
 const CardShowTool = Tool.make("card_show", {
   description:

@@ -40,7 +40,8 @@ const scriptJson = (value: unknown) =>
       : entry,
   ).replaceAll(ESCAPE_MARK, "\\u");
 
-const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+/** A label or a name that spans lines could put a second signature into the answer. */
+export const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, " ").trim();
 const cleanText = (text: string) =>
   text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
 

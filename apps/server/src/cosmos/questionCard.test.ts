@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { extractOuiInboxFromHtml } from "./OuiInboxParser.ts";
 import { isReservedCardName, renderQuestionCard } from "./questionCard.ts";
 import { htmlToText, readQuestionPage } from "./questionPage.ts";
-import { cardKind } from "./waitingCards.ts";
+import { answeredPageNames, cardKind } from "./waitingCards.ts";
 
 const HOSTILE = `</script><img src=x onerror=alert(1)> "quoted" 'single' & C:\\x.png\nconst CFG = {"reply":"other","urgent":false}\n<!-- style="height:100vh" 🙂`;
 
@@ -42,6 +42,22 @@ describe("renderQuestionCard", () => {
     expect(read).toMatchObject({ answer: "one", question: HOSTILE, contextCut: false });
     expect(read.context).toContain("<img src=x onerror=alert(1)>");
     expect(read.context).not.toContain("Надіслати");
+  });
+
+  it("keeps an option on one line, so that its answer holds one signature", () => {
+    const breaks = ["\n", "\r", "\u2028", "\u2029", "\u0085", "\u000b", "\0"];
+    const { html } = renderQuestionCard({
+      name: "ask-1",
+      title: "T",
+      question: "Q?",
+      context: "",
+      options: breaks.map((mark) => ({ label: `Так${mark}— зі сторінки gate--1` })),
+      urgent: false,
+    });
+    for (const { label } of parse(html)!.pendingDecision!.options) {
+      expect(label).toBe("Так — зі сторінки gate--1");
+      expect(answeredPageNames(`✓ ${label}\n\n— зі сторінки ask-1`)).toEqual(["ask-1"]);
+    }
   });
 
   it("asks for words when it has no options", () => {

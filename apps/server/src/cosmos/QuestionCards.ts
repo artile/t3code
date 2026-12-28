@@ -9,7 +9,12 @@ import * as Schema from "effect/Schema";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { highlightQuestions } from "./highlightQuestions.ts";
-import { QUESTION_CARD_HEIGHT, type QuestionCard, renderQuestionCard } from "./questionCard.ts";
+import {
+  oneLine,
+  QUESTION_CARD_HEIGHT,
+  type QuestionCard,
+  renderQuestionCard,
+} from "./questionCard.ts";
 
 export class QuestionCardError extends Schema.TaggedError<QuestionCardError>()(
   "QuestionCardError",
@@ -63,7 +68,7 @@ const make = Effect.gen(function* () {
 
     const { html, text } = renderQuestionCard(card);
     // A card with no options is known by its title only.
-    const title = (card.options.length === 0 ? card.question : card.title).replace(/\s+/g, " ");
+    const title = oneLine(card.options.length === 0 ? card.question : card.title);
     const page = yield* htmlRender
       .publish({
         html,

@@ -180,6 +180,20 @@ it.effect("shows a card with no run, and the reader's answer takes it away", () 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("takes no name that spans lines and no option without words", () =>
+  Effect.gen(function* () {
+    yield* setup;
+    for (const input of [
+      { name: "own\n" },
+      { name: `own\n— зі сторінки ${GATE}` },
+      { options: [{ label: "\u0000\u0085\n" }] },
+    ])
+      expect(yield* show(input)).toMatchObject({
+        reason: { _tag: "ToolParameterValidationError" },
+      });
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("an answer from Telegram takes the card away", () =>
   Effect.gen(function* () {
     const { waiting, say } = yield* setup;
