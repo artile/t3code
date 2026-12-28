@@ -1,0 +1,124 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+
+import * as ServerConfig from "../config.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import {
+  makeDynamicToolItem,
+  makeMessage,
+  makeRun,
+  makeThread,
+  messageUpdatedEvent,
+  runEvent,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+
+const layerTest = ProjectionStore.layer.pipe(
+  Layer.provide(NodeCrypto.layerDigest),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-waiting-card-" })),
+  Layer.provideMerge(NodeServices.layer),
+);
+
+const PAGE = `<script>const CFG = ${JSON.stringify({
+  parts: [{ type: "oui", text: 'CardHeader("Plan")\nCallout("success", "Ready", "Pick one")' }],
+})}</script>`;
+
+const at = (minute: number) =>
+  DateTime.makeUnsafe(`2026-12-28T10:${String(minute).padStart(2, "0")}:00.000Z`);
+
+/** A thread whose first run showed a page, then one more run that `secondAuthor` started. */
+const seed = Effect.fn(function* (
+  name: string,
+  secondAuthor: "agent" | "user",
+  settled: boolean = false,
+) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const config = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const threadId = ThreadId.make(name);
+  const attachmentId = `${name}-00000000-0000-4000-8000-000000000001-html`;
+  yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+  yield* fs.writeFileString(path.join(config.attachmentsDir, `${attachmentId}.html`), PAGE);
+  yield* store.apply(
+    threadCreatedEvent(
+      `${name}:created`,
+      makeThread(threadId, at(0), settled ? { settledOverride: "settled", settledAt: at(9) } : {}),
+    ),
+  );
+  for (const [ordinal, createdBy] of [
+    [1, "user"],
+    [2, secondAuthor],
+  ] as const) {
+    const runId = RunId.make(`${name}:run:${ordinal}`);
+    const messageId = MessageId.make(`${name}:message:${ordinal}`);
+    const now = at(ordinal * 2);
+    yield* store.apply(
+      messageUpdatedEvent(
+        `${messageId}:updated`,
+        makeMessage(threadId, messageId, now, { role: "user", createdBy, runId }),
+      ),
+    );
+    yield* store.apply(
+      runEvent(
+        `${runId}:created`,
+        "run.created",
+        makeRun(threadId, runId, now, {
+          ordinal,
+          userMessageId: messageId,
+          completedAt: at(ordinal * 2 + 1),
+        }),
+      ),
+    );
+    if (ordinal === 1)
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          `${name}:page`,
+          makeDynamicToolItem(threadId, TurnItemId.make(`${name}:page`), at(3), {
+            runId,
+            ordinal: 1_000_001,
+            toolName: "mcp__t3-code__html_render",
+            output: JSON.stringify({ htmlRender: { attachmentId, title: "Plan", height: 200 } }),
+          }),
+        ),
+      );
+  }
+  const { threads } = yield* store.getShellSnapshot();
+  return {
+    attachmentId,
+    waiting: threads.find((thread) => thread.id === threadId)?.pendingNote?.id,
+  };
+});
+
+it.layer(layerTest)("a thread's waiting card", (it) => {
+  it.effect("still waits after another agent's message started a run without a page", () =>
+    Effect.gen(function* () {
+      const { waiting, attachmentId } = yield* seed("agent-wrote", "agent");
+      assert.strictEqual(waiting, attachmentId);
+    }),
+  );
+
+  it.effect("is gone once the reader wrote", () =>
+    Effect.gen(function* () {
+      const { waiting } = yield* seed("reader-wrote", "user");
+      assert.isUndefined(waiting);
+    }),
+  );
+
+  it.effect("is not looked for in a settled thread", () =>
+    Effect.gen(function* () {
+      const { waiting } = yield* seed("settled", "agent", true);
+      assert.isUndefined(waiting);
+    }),
+  );
+});

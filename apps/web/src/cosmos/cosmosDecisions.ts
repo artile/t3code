@@ -333,8 +333,11 @@ function userRepliedAfter(thread: EnvironmentThreadShell, referenceIso: string):
   const src = thread.source;
   const authoredMs = toEpochMs(src?.latestUserAuthoredMessageAt);
   if (authoredMs !== null && authoredMs > refMs) return true;
-  const userMsgMs = toEpochMs(src?.latestUserMessageAt);
-  if (userMsgMs !== null && userMsgMs > refMs) return true;
+  // Another agent's message is no answer. Servers before the authored time tell only this one.
+  if (src?.latestUserAuthoredMessageAt === undefined) {
+    const userMsgMs = toEpochMs(src?.latestUserMessageAt);
+    if (userMsgMs !== null && userMsgMs > refMs) return true;
+  }
   const completedMs = toEpochMs(src?.latestRunCompletedAt);
   if (completedMs !== null && authoredMs !== null && authoredMs > completedMs) return true;
   return false;

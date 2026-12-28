@@ -2014,6 +2014,9 @@ const shellIndexLineage = (row: {
 });
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+const encodeThreadsAfter = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, after: Schema.String }))),
+);
 const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));
 // Bucket sizes must match the `>> 10` / `>> 26` trigger shifts in 161_TimelineHistoryReadIndexes.ts.
 const ORDINAL_FINE_BUCKET_SIZE = 1024;
@@ -14579,6 +14582,51 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND i.payload_json LIKE '%htmlRender%'
               ORDER BY i.ordinal DESC
             `;
+      // A message from another agent or a schedule starts a run with no page of its own. The page
+      // the reader has not answered then still waits, so take the newest one after their last words.
+      const runsWithPage = new Set(latestHtmlRenderRows.map((row) => row.run_id));
+      const earlierPageThreads = threadRows.flatMap((row) =>
+        Option.isSome(optionalServerConfig) &&
+        row.latest_run_id !== null &&
+        row.active_run_id === null &&
+        !runsWithPage.has(row.latest_run_id)
+          ? [{ id: row.thread_id, after: row.latest_user_authored_message_at ?? "" }]
+          : [],
+      );
+      const earlierHtmlRenderRows =
+        earlierPageThreads.length === 0
+          ? []
+          : yield* sql<{
+              readonly thread_id: string;
+              readonly payload_json: string;
+              readonly updated_at: string;
+            }>`
+              SELECT i.thread_id, i.payload_json, i.updated_at
+              FROM json_each(${encodeThreadsAfter(earlierPageThreads)}) AS wanted
+              CROSS JOIN orchestration_v2_projection_threads t
+                ON t.thread_id = json_extract(wanted.value, '$.id')
+              CROSS JOIN orchestration_v2_projection_turn_items i
+                INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+                ON i.thread_id = t.thread_id
+                AND i.type = 'dynamic_tool'
+                AND i.status = 'completed'
+              WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
+                AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+                AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+                AND (
+                  json_extract(t.payload_json, '$.settledOverride') IS 'active'
+                  OR json_extract(t.payload_json, '$.settledAt') IS NULL
+                  OR json_extract(t.payload_json, '$.unsettledAt')
+                    > json_extract(t.payload_json, '$.settledAt')
+                )
+                AND i.updated_at > json_extract(wanted.value, '$.after')
+                AND i.payload_json LIKE '%htmlRender%'
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runs run
+                  WHERE run.run_id = i.run_id AND (${isBackgroundWakeShellRun("run")})
+                )
+              ORDER BY i.ordinal DESC
+            `;
       const activeProposedPlanRows =
         proposedPlanThreadIds.length === 0
           ? []
@@ -14621,6 +14669,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
         latestHtmlRenderRows,
+        earlierHtmlRenderRows,
         activeProposedPlanRows,
         pendingRequestTurnItemRows,
       };
@@ -14642,6 +14691,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const key = `${hr.thread_id}:${hr.run_id}`;
         if (!latestHtmlRenderByThreadRun.has(key)) {
           latestHtmlRenderByThreadRun.set(key, {
+            payloadJson: hr.payload_json,
+            updatedAt: hr.updated_at,
+          });
+        }
+      }
+      const earlierHtmlRenderByThread = new Map<
+        string,
+        { readonly payloadJson: string; readonly updatedAt: string }
+      >();
+      for (const hr of rows.earlierHtmlRenderRows) {
+        if (!earlierHtmlRenderByThread.has(hr.thread_id)) {
+          earlierHtmlRenderByThread.set(hr.thread_id, {
             payloadJson: hr.payload_json,
             updatedAt: hr.updated_at,
           });
@@ -14725,25 +14786,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               : null;
 
           // 1. Live OpenUI `html_render` attachment (`@questions`, `@turn ?`, or High-Signal Note)
-          if (
-            state.activeRunId === null &&
+          const latestRunPage =
             state.latestRunId !== null &&
             !state.latestRunQuiet &&
             !state.latestRunBackgroundWake &&
             !repliedAfterMs(runAtMs)
-          ) {
-            const hr = latestHtmlRenderByThreadRun.get(`${row.thread_id}:${state.latestRunId}`);
-            if (hr !== undefined) {
-              const item = yield* decodeTurnItemPayload(hr.payloadJson);
-              const renderRef =
-                item.type === "dynamic_tool" ? htmlRenderFromToolItem(item) : undefined;
-              if (renderRef !== undefined) {
-                ouiInbox = yield* readCachedOuiInbox({
-                  attachmentId: renderRef.attachmentId,
-                  title: renderRef.title,
-                  createdAt: hr.updatedAt,
-                });
-              }
+              ? latestHtmlRenderByThreadRun.get(`${row.thread_id}:${state.latestRunId}`)
+              : undefined;
+          const hr =
+            state.activeRunId === null
+              ? (latestRunPage ?? earlierHtmlRenderByThread.get(row.thread_id))
+              : undefined;
+          if (hr !== undefined) {
+            const item = yield* decodeTurnItemPayload(hr.payloadJson);
+            const renderRef =
+              item.type === "dynamic_tool" ? htmlRenderFromToolItem(item) : undefined;
+            if (renderRef !== undefined) {
+              ouiInbox = yield* readCachedOuiInbox({
+                attachmentId: renderRef.attachmentId,
+                title: renderRef.title,
+                createdAt: hr.updatedAt,
+              });
             }
           }
 

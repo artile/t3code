@@ -52,6 +52,29 @@ describe("buildCardStack", () => {
   });
 });
 
+describe("an answer to a card", () => {
+  const after = "2026-12-28T11:30:00.000Z";
+  const card = (times: object) =>
+    shell("t", {
+      pendingNote: {
+        id: "t-html",
+        kind: "result",
+        title: "t",
+        body: "t",
+        createdAt: "2026-12-28T11:00:00.000Z",
+      },
+      ...times,
+    });
+
+  it("is only what the reader wrote, not another agent's message", () => {
+    const agent = card({ latestUserMessageAt: after, latestUserAuthoredMessageAt: null });
+    const reader = card({ latestUserMessageAt: after, latestUserAuthoredMessageAt: after });
+
+    expect(ids(buildCardStack([agent], NONE, NONE, NOW).waiting)).toEqual(["t"]);
+    expect(buildCardStack([reader], NONE, NONE, NOW).waiting).toEqual([]);
+  });
+});
+
 describe("successorOf", () => {
   const { waiting } = buildCardStack(threads, NONE, NONE, NOW);
   const order = waiting.map((item) => item.key);
