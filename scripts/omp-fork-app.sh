@@ -3,8 +3,11 @@
 #   omp-fork-app.sh install   copy release-fork app to /Applications/Tao Code.app (auto-update off)
 #   omp-fork-app.sh switch    stop the fork-main server and the official app, open the fork app
 #   omp-fork-app.sh back      quit the fork app, open the official app
-#   omp-fork-app.sh server    run the fork server alone under launchd (com.artile.t3code-server),
-#                             turn off the app's own server, open the fork app as a client
+#   omp-fork-app.sh server    stage dist-live, run the fork server alone under launchd
+#                             (com.artile.t3code-server), turn off the app's own server, open client
+#   omp-fork-app.sh stage-server    snapshot apps/server/dist -> apps/server/dist-live-<ts>
+#                                   without disturbing any currently running server process
+#   omp-fork-app.sh restart-server  stage dist-live and restart com.artile.t3code-server
 #   omp-fork-app.sh update    client mode: quit the fork app, install the new build, open it;
 #                             the server and its agents keep running
 #   switch, back and server first copy settings to ~/.t3/settings-backups (last 10 kept)
@@ -71,28 +74,78 @@ rename_helpers() {
     mv "$old" "$new"
   done
 }
+# Snapshot apps/server/dist into an immutable sibling directory (apps/server/dist-live-<ts>)
+# and flip the apps/server/dist-live symlink. Rebuilding apps/server/dist (clean: true) then
+# cannot delete lazy-loaded ESM chunks out from under a running server.
+stage_server_dist() {
+  SERVER_DIR="$ROOT/apps/server"
+  [ -f "$SERVER_DIR/dist/bin.mjs" ] || { echo "Build the server first (apps/server: vp pack)." >&2; exit 1; }
+  SNAP_NAME="dist-live-$(date +%Y%m%d-%H%M%S)-$$"
+  SNAP_PATH="$SERVER_DIR/$SNAP_NAME"
+  LIVE_LINK="$SERVER_DIR/dist-live"
+  if ! cp -Rc "$SERVER_DIR/dist" "$SNAP_PATH" 2>/dev/null; then
+    rm -rf "$SNAP_PATH"
+    cp -R "$SERVER_DIR/dist" "$SNAP_PATH"
+  fi
+  ln -sfn "$SNAP_NAME" "$LIVE_LINK"
+  # Prune old snapshots not referenced by the live symlink or any running process (keep last 2 idle).
+  ACTIVE_CMDS=$(ps -axww -o command= 2>/dev/null || true)
+  KEEP_IDLE=0
+  for dir in $(ls -1dt "$SERVER_DIR"/dist-live-* 2>/dev/null || true); do
+    [ -d "$dir" ] || continue
+    base=$(basename "$dir")
+    [ "$base" = "$SNAP_NAME" ] && continue
+    if printf '%s\n' "$ACTIVE_CMDS" | grep -Fq "$base"; then
+      continue
+    fi
+    KEEP_IDLE=$((KEEP_IDLE + 1))
+    if [ "$KEEP_IDLE" -gt 2 ]; then
+      rm -rf "$dir"
+    fi
+  done
+  echo "Staged server snapshot: $SNAP_PATH"
+}
+
 write_server_plist() {
   mkdir -p "$ROOT/.t3/service-server"
-  cat > "$SERVER_PLIST" <<PL
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>$SERVER_LABEL</string>
-<key>ProgramArguments</key><array>
-<string>/opt/homebrew/bin/node</string><string>$ROOT/apps/server/dist/bin.mjs</string><string>serve</string>
-<string>--base-dir</string><string>$HOME/.t3</string>
-<string>--port</string><string>3773</string>
-<string>--host</string><string>0.0.0.0</string>
-<string>--no-browser</string>
-</array>
-<key>WorkingDirectory</key><string>$ROOT</string>
-<key>EnvironmentVariables</key><dict><key>PATH</key><string>$PATH</string><key>HOME</key><string>$HOME</string><key>LANG</key><string>en_US.UTF-8</string></dict>
-<key>RunAtLoad</key><true/>
-<key>KeepAlive</key><true/>
-<key>StandardOutPath</key><string>$ROOT/.t3/service-server/stdout.log</string>
-<key>StandardErrorPath</key><string>$ROOT/.t3/service-server/stderr.log</string>
-</dict></plist>
-PL
+  /usr/bin/python3 - "$SERVER_PLIST" "$SERVER_LABEL" "$ROOT" "$HOME" "$PATH" <<'PY'
+import os, plistlib, sys
+
+plist_path, label, root, home, path_env = sys.argv[1:6]
+existing = {}
+if os.path.exists(plist_path):
+    with open(plist_path, "rb") as f:
+        existing = plistlib.load(f)
+
+env = dict(existing.get("EnvironmentVariables") or {})
+env.setdefault("PATH", path_env)
+env.setdefault("HOME", home)
+env.setdefault("LANG", "en_US.UTF-8")
+
+data = {
+    "Label": label,
+    "ProgramArguments": [
+        os.path.join(root, "scripts", "omp-fork-server-run.sh"),
+        "serve",
+        "--base-dir",
+        os.path.join(home, ".t3"),
+        "--port",
+        "3773",
+        "--host",
+        "0.0.0.0",
+        "--no-browser",
+    ],
+    "WorkingDirectory": root,
+    "EnvironmentVariables": env,
+    "RunAtLoad": True,
+    "KeepAlive": True,
+    "StandardOutPath": os.path.join(root, ".t3", "service-server", "stdout.log"),
+    "StandardErrorPath": os.path.join(root, ".t3", "service-server", "stderr.log"),
+}
+with open(plist_path, "wb") as f:
+    plistlib.dump(data, f, fmt=plistlib.FMT_XML, sort_keys=True)
+PY
+  plutil -lint "$SERVER_PLIST" >/dev/null
 }
 
 # Copy settings and keybindings before a switch: a new version may rewrite them. Keep the last 10 copies.
@@ -145,9 +198,25 @@ switch)
   wait_free
   open "$DEST"
   ;;
+stage-server)
+  stage_server_dist
+  ;;
+restart-server)
+  stage_server_dist
+  write_server_plist
+  launchctl bootout "$DOMAIN/$SERVER_LABEL" 2>/dev/null || true
+  wait_free
+  i=0
+  until launchctl bootstrap "$DOMAIN" "$SERVER_PLIST" 2>/dev/null || [ $i -ge 5 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  i=0; until port_busy || [ $i -ge 90 ]; do sleep 1; i=$((i + 1)); done
+  port_busy && echo "Server is up on :3773" || echo "Server did not start; see $ROOT/.t3/service-server/stderr.log" >&2
+  ;;
 server)
   backup_settings server
-  [ -f "$ROOT/apps/server/dist/bin.mjs" ] || { echo "Build the server first (apps/server: vp pack)." >&2; exit 1; }
+  stage_server_dist
   quit_apps
   osascript -e "tell application \"$OFFICIAL\" to quit" >/dev/null 2>&1 || true
   wait_free
@@ -181,5 +250,5 @@ back)
   wait_free
   open -a "/Applications/$OFFICIAL.app"
   ;;
-*) echo "Use install, switch, server, update or back." >&2; exit 2 ;;
+*) echo "Use install, switch, server, stage-server, restart-server, update or back." >&2; exit 2 ;;
 esac

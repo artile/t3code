@@ -56,5 +56,9 @@ node_modules/
 release-fork/
 release-fork.prev/
 
+# Fork live server snapshots (scripts/omp-fork-app.sh)
+apps/server/dist-live
+apps/server/dist-live-*/
+
 # Proto (apps/web/proto): comment log, pid and server log
 .scratch/
