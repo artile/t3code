@@ -98,6 +98,12 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
       title: Schema.String,
       height: Schema.Number,
       heights: Schema.optional(Schema.Array(Schema.Tuple([Schema.Int, Schema.Int]))),
+      card: Schema.optional(
+        Schema.Struct({
+          name: Schema.String,
+          asks: Schema.optional(Schema.Literals(["decision", "urgent"])),
+        }),
+      ),
     }),
     message: Schema.String,
   }),

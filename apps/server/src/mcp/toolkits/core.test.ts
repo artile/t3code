@@ -312,6 +312,27 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     expect(
       htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output: result.content }),
     ).toEqual(reference);
+    // The chat folds a turn's further cards by the name and question that the result carries.
+    const cfg = { parts: [{ type: "questions" }], reply: "door.oui", urgent: true };
+    const card = yield* server
+      .callTool({
+        name: "html_render",
+        arguments: {
+          html: `<script>const CFG = ${JSON.stringify(cfg)};\nconst OUI_SEVERAL_CARDS = true;</script>`,
+          title: "Door",
+          height: 240,
+        },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(
+      htmlRenderFromToolItem({
+        toolName: "t3-code.html_render",
+        output: card.structuredContent,
+      })?.card,
+    ).toEqual({ name: "door", asks: "urgent" });
     // Only a full-access thread may have the server read a file for it.
     const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope, html?: string) =>
       server
