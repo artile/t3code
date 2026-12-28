@@ -177,6 +177,10 @@ function extractConstCfg(html: string): OuiCfg | null {
   }
 }
 
+/** The parts of a page as `oui` wrote them, before it drew them. */
+export const readOuiParts = (html: string): ReadonlyArray<OuiCfgPart> =>
+  extractConstCfg(html)?.parts ?? [];
+
 function stripTags(html: string): string {
   return html
     .replace(/<[^>]+>/g, " ")

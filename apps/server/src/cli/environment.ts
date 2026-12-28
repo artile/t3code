@@ -38,6 +38,7 @@ import {
   type CliAuthLocationFlags,
   resolveCliAuthConfig,
 } from "./config.ts";
+import { questionsCommand } from "./questions.ts";
 import { readSettingsObject, resolveSettingsPaths, updateSettingsFile } from "./theme.ts";
 
 /**
@@ -409,5 +410,6 @@ export const environmentCommand = Command.make("environment").pipe(
     environmentLinkCommand,
     environmentListCommand,
     environmentUnlinkCommand,
+    questionsCommand,
   ]),
 );

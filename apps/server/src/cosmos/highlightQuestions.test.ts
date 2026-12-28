@@ -1,0 +1,99 @@
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
+import { expect, it } from "vite-plus/test";
+
+import { highlightQuestions } from "./highlightQuestions.ts";
+
+const NOW = Date.parse("2026-12-28T12:00:00.000Z");
+const at = (time: string) => DateTime.makeUnsafe(`2026-12-28T${time}:00.000Z`);
+const card = (id: string, kind: "urgent" | "decision" | "alert" | "result", name?: string) => ({
+  id: `${id}-html`,
+  ...(name === undefined ? {} : { name }),
+  kind,
+  title: `${id}?`,
+  createdAt: "2026-12-28T10:00:00.000Z",
+});
+const request = { id: "r1", kind: "user_input", createdAt: at("10:00"), blocking: true };
+
+const shell = (overrides: object) =>
+  ({
+    id: "thread",
+    title: "Thread",
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread" },
+    status: "completed",
+    activeRunId: null,
+    latestRunId: "run",
+    latestRunCompletedAt: at("10:05"),
+    latestUserAuthoredMessageAt: at("09:00"),
+    latestVisibleMessage: null,
+    pendingRuntimeRequest: null,
+    hasActionableProposedPlan: false,
+    updatedAt: at("10:05"),
+    archivedAt: null,
+    deletedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    unsettledAt: null,
+    snoozedUntil: null,
+    ...overrides,
+  }) as unknown as OrchestrationV2ThreadShell;
+
+const waitingCards = [card("a", "decision", "price"), card("b", "urgent")];
+const subagent = { parentThreadId: "p", relationshipToParent: "subagent", rootThreadId: "p" };
+
+// The rule of the web: `buildCardStack` in apps/web/src/cosmos/cardStack.ts.
+it.each([
+  [
+    "questions only",
+    { waitingCards: [...waitingCards, card("c", "alert"), card("d", "result")] },
+    ["a-html", "b-html"],
+  ],
+  [
+    "a running thread too",
+    { waitingCards, activeRunId: "run", status: "running" },
+    ["a-html", "b-html"],
+  ],
+  ["not archived", { waitingCards, archivedAt: at("11:00") }, []],
+  ["not deleted", { waitingCards, deletedAt: at("11:00") }, []],
+  ["not settled", { waitingCards, settledOverride: "settled" }, []],
+  ["not settled by itself", { waitingCards, settledAt: at("11:00") }, []],
+  [
+    "unsettled since",
+    { waitingCards, settledAt: at("10:00"), unsettledAt: at("11:00") },
+    ["a-html", "b-html"],
+  ],
+  ["not snoozed", { waitingCards, snoozedUntil: at("13:00") }, []],
+  ["a snooze that ended", { waitingCards, snoozedUntil: at("11:00") }, ["a-html", "b-html"]],
+  ["no subagent", { waitingCards, lineage: subagent, latestUserAuthoredMessageAt: null }, []],
+  [
+    "a subagent that the reader wrote to",
+    { waitingCards, lineage: subagent },
+    ["a-html", "b-html"],
+  ],
+  ["a request", { pendingRuntimeRequest: request, status: "running" }, ["req:r1"]],
+  [
+    "a request the reader wrote after",
+    { pendingRuntimeRequest: request, latestUserAuthoredMessageAt: at("11:00") },
+    [],
+  ],
+  ["a plan", { hasActionableProposedPlan: true }, ["plan:run"]],
+  ["no plan of a running thread", { hasActionableProposedPlan: true, activeRunId: "run" }, []],
+  [
+    "the page before the request behind it",
+    {
+      waitingCards: [card("a", "decision")],
+      pendingDecision: { id: "a-html", createdAt: "2026-12-28T10:00:00.000Z" },
+      pendingRuntimeRequest: request,
+    },
+    ["a-html"],
+  ],
+])("lists %s", (_name, overrides, ids) => {
+  expect(highlightQuestions(shell(overrides), NOW).map(({ id }) => id)).toEqual(ids);
+});
+
+it("signs a card with its name, else its id", () => {
+  expect(highlightQuestions(shell({ waitingCards }), NOW)).toMatchObject([
+    { name: "price", urgent: false },
+    { name: "b-html", urgent: true },
+  ]);
+});
