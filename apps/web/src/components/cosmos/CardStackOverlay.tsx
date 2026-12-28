@@ -214,12 +214,11 @@ function StackRows(props: {
   });
 }
 
-/** Threads that need nothing from the reader: at work now (a solid dot), or back later (a ring). */
+/** Threads that need nothing from the reader: the agent runs (a solid dot) or waits (a ring). */
 function WorkRows(props: {
   readonly title: string;
   readonly threads: readonly WorkingThread[];
   readonly now: string | number;
-  readonly running?: boolean;
   readonly open: boolean;
   readonly onToggle: () => void;
   readonly onOpen: (thread: WorkingThread) => void;
@@ -250,13 +249,13 @@ function WorkRows(props: {
                 <span
                   className={cn(
                     "size-1.5 shrink-0 rounded-full",
-                    props.running ? "bg-info" : "border border-muted-foreground",
+                    thread.running ? "bg-info" : "border border-muted-foreground",
                   )}
                 />
                 <span
                   className={cn(
                     "min-w-0 flex-1 truncate font-semibold",
-                    props.running && "text-foreground",
+                    thread.running && "text-foreground",
                   )}
                 >
                   {thread.label}
@@ -760,13 +759,12 @@ export function CardStackOverlay() {
             title="У роботі"
             threads={listed.working}
             now={now}
-            running
             open={workingOpen}
             onToggle={() => setWorkingOpen(!workingOpen)}
             onOpen={(thread) => goToThread(refOf(thread))}
           />
           <WorkRows
-            title="Повернуться самі"
+            title="Повернуться пізніше"
             threads={listed.later}
             now={now}
             open={laterOpen}

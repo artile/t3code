@@ -4,7 +4,10 @@ import {
   type EnvironmentThreadShell,
   resolveThreadWorkingStartedAt,
 } from "@t3tools/client-runtime/state/models";
-import { sortWorkingThreadsBySend } from "@t3tools/client-runtime/state/thread-inbox";
+import {
+  isThreadWorking,
+  sortWorkingThreadsBySend,
+} from "@t3tools/client-runtime/state/thread-inbox";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -65,9 +68,9 @@ export type StackItem = StackItemBase &
 export interface CardStack {
   readonly waiting: readonly StackItem[];
   readonly aside: readonly StackItem[];
-  /** At work right now, as T3's sidebar shows it. */
+  /** At work, as T3's sidebar counts it. */
   readonly working: readonly WorkingThread[];
-  /** Idle, but will come back without the reader. */
+  /** Idle, but the agent promised to come back. */
   readonly later: readonly WorkingThread[];
 }
 
@@ -122,6 +125,8 @@ export interface WorkingThread {
   /** What the agent said it works on, or what it waits for. */
   readonly text: string | null;
   readonly since: string;
+  /** The agent runs now. Else it waits: for its own work in the background, or to come back. */
+  readonly running: boolean;
 }
 
 /** A command line says nothing to the reader; a description that the agent wrote does. */
@@ -137,52 +142,52 @@ function waitText(thread: EnvironmentThreadShell): string {
 }
 
 /**
- * The threads that T3's sidebar shows as at work, and those that sit idle but come back by
- * themselves: T3 follows their work, or the agent promised a result. A subagent and a delegated
- * thread stay with their parent, as in the sidebar.
+ * `working`: what T3's sidebar counts as Working, plus a snoozed thread whose agent runs. `later`:
+ * T3 follows nothing there, only the agent's promise says that a result will come. A subagent and
+ * a delegated thread stay with their parent, as in the sidebar.
  */
 function readWork(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   delegatedUnderParent: ReadonlySet<string>,
   nowMs: number,
 ): Pick<CardStack, "working" | "later"> {
-  const working: WorkingThread[] = [];
+  const running: WorkingThread[] = [];
+  const waiting: WorkingThread[] = [];
   const later: WorkingThread[] = [];
   const listed = filterVisibleThreadListThreads(threads, { delegatedUnderParent });
   for (const thread of sortWorkingThreadsBySend(listed)) {
     if (thread.deletedAt != null) continue;
     const promise = thread.source?.promise ?? null;
     const status = resolveThreadListStatus(thread);
+    const label = roleBadgeFor(thread);
     const row = {
       key: cardKey(thread.environmentId, thread.id, "work"),
       environmentId: thread.environmentId,
       threadId: thread.id,
-      label: roleBadgeFor(thread),
+      label,
+      running: status === "working" || status === "preparing",
     };
-    if (status === "working" || status === "preparing") {
-      const name = row.label === thread.title ? null : thread.title;
-      working.push({
+    if (row.running) {
+      running.push({
         ...row,
-        text: promise?.text ?? name,
+        text: promise?.text ?? (label === thread.title ? null : thread.title),
         since: resolveThreadWorkingStartedAt(thread) ?? thread.updatedAt,
       });
       continue;
     }
     if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;
-    const offline = status === "connecting" || status === "reconnecting" || status === "offline";
-    if (offline) {
-      later.push({
+    if (isThreadWorking(thread)) {
+      waiting.push({
         ...row,
-        text: "Немає зв'язку з машиною",
+        text:
+          status === "waiting" ? (promise?.text ?? waitText(thread)) : "Немає зв'язку з машиною",
         since: promise?.createdAt ?? thread.updatedAt,
       });
     } else if (promise !== null && !isOverdue(thread, promise, nowMs)) {
       later.push({ ...row, text: promise.text, since: promise.createdAt });
-    } else if (status === "waiting") {
-      later.push({ ...row, text: waitText(thread), since: thread.updatedAt });
     }
   }
-  return { working, later };
+  return { working: [...running, ...waiting], later };
 }
 
 /** The time of a promise has passed in an idle thread with no card. */

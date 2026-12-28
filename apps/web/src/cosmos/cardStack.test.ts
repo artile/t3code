@@ -196,7 +196,7 @@ describe("threads that need nothing from the reader", () => {
     });
   });
 
-  it("come back later when idle with a promise, or while T3 follows their work", () => {
+  it("wait at work while T3 follows them, and come back later when only a promise says so", () => {
     const waits = (description: string) => ({
       pendingBackgroundTasks: [{ kind: "command", description }],
     });
@@ -205,16 +205,17 @@ describe("threads that need nothing from the reader", () => {
         shell("a", { promise }),
         shell("b", waits("Тести на CI"), at("idle")),
         shell("c", waits("cd /x && make"), at("idle")),
+        shell("run", {}, at("running")),
         shell("d", {}, { ...at("running"), connectionPhase: "offline" }),
       ]),
     ).toEqual({
-      working: [],
-      later: [
-        ["a", "7 напрямів"],
+      working: [
+        ["run", null],
         ["b", "Чекає: Тести на CI"],
         ["c", "Чекає на команду у фоні"],
         ["d", "Немає зв'язку з машиною"],
       ],
+      later: [["a", "7 напрямів"]],
     });
   });
 
