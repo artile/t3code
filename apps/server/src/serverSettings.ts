@@ -302,6 +302,9 @@ export function applyProviderInstanceMutation(
     ...cleared,
     providerInstances,
     projectSettingsOverrides,
+    modelFallbackChains: settings.modelFallbackChains
+      .filter((chain) => !names(chain.primary))
+      .map((chain) => ({ ...chain, fallbacks: chain.fallbacks.filter((next) => !names(next)) })),
     favorites:
       settings.favorites?.filter((favorite) => favorite.provider !== mutation.instanceId) ?? null,
     providerModelPreferences:

@@ -357,6 +357,14 @@ const SETTINGS_ROWS = [
     environmentOnly: true,
   },
   {
+    id: "model-fallback-chains",
+    title: msg("Replacement models"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("model fails error limit switch replacement chain")],
+    environmentOnly: true,
+  },
+  {
     id: "default-permissions",
     title: msg("Permissions"),
     to: "/settings/threads",
@@ -1956,6 +1964,7 @@ const SETTINGS_SUBSECTIONS = {
       "project-defaults",
       "default-model",
       "fallback-model",
+      "model-fallback-chains",
       "new-threads",
       "default-permissions",
     ],

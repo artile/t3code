@@ -9301,6 +9301,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.dispatchMode.type !== "start_immediately" ||
         source === undefined ||
         (source.status !== "interrupted" &&
+          !(command.automaticFallback !== undefined && source.status === "failed") &&
           failure?.class !== "usage_limit" &&
           failure?.code !== WORKSPACE_MISSING_ERROR_CODE) ||
         latestExecutedRun(projection.runs)?.id !== source.id ||
@@ -10023,12 +10024,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     const notification =
-      command.manualContinuationOfRunId === undefined
+      command.manualContinuationOfRunId === undefined && command.automaticFallback === undefined
         ? command.notification
         : {
             source: { kind: "system" as const },
             outcome: "updated" as const,
-            summary: "Resumed thread",
+            summary: command.automaticFallback?.summary ?? "Resumed thread",
           };
     const dispatchText =
       command.manualContinuationOfRunId !== undefined

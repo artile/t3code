@@ -1733,6 +1733,33 @@ it("⌘L, arrows and Enter continue the open thread with another provider", asyn
   );
 });
 
+// Fork: the replacements of each model.
+it("shows each model with its replacements in Threads settings", async () => {
+  const claude = { instanceId: CLAUDE, model: "claude-opus-4-6" };
+  const codex = { instanceId: CODEX_PROVIDER.instanceId, model: "gpt-5.4" };
+  const thread = threadWithHistory("thread-chains", 1);
+  using _environment = installFakeEnvironment([thread], {
+    providers: [CLAUDE_PROVIDER, CODEX_PROVIDER],
+    settings: {
+      modelFallbackChains: [
+        { primary: claude, fallbacks: [codex, { ...codex, model: "gpt-5.5" }] },
+        { primary: codex, fallbacks: [claude] },
+      ],
+    },
+  });
+  await page.viewport(1200, 900);
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await app.router.navigate({ href: "/settings/threads" });
+  await expect.element(page.getByText("Replacement models")).toBeVisible();
+  const row = (model: string) =>
+    document.querySelector<HTMLElement>(`[data-model-fallback-chain="${model}"]`);
+  await expect
+    .poll(() => row("claude-opus-4-6")?.textContent)
+    .toMatch(/Opus 4\.6.*GPT-5\.4.*GPT-5\.5/s);
+  expect(row("gpt-5.4")?.textContent).toMatch(/GPT-5\.4.*Opus 4\.6/s);
+});
+
 it("the context meter drops Claude's limit when Codex is picked, before any message is sent", async () => {
   const thread = coldClaudeThread("thread-context-meter");
   using _environment = installFakeEnvironment([thread], {
