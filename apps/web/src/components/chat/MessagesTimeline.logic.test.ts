@@ -4474,9 +4474,26 @@ it("folds pre-html-render narration into turn-fold and collapses active working 
     },
   ];
 
-  // While working + collapseActiveWorking: only user + one clickable working row.
+  // While working + collapseActiveWorking: even after a steer message, working stays pinned at the very bottom.
+  const withSteer: TimelineEntry[] = [
+    ...entries,
+    {
+      id: "u2",
+      kind: "message",
+      createdAt: at,
+      message: {
+        id: MessageId.make("u2"),
+        role: "user",
+        text: "follow-up steer",
+        createdAt: at,
+        updatedAt: at,
+        runId,
+        streaming: false,
+      },
+    },
+  ];
   const collapsed = deriveMessagesTimelineRows({
-    timelineEntries: entries,
+    timelineEntries: withSteer,
     latestRun: { runId, status: "running", startedAt: at, completedAt: null },
     runningRunId: runId,
     isWorking: true,
@@ -4485,8 +4502,8 @@ it("folds pre-html-render narration into turn-fold and collapses active working 
     supportsConversationRollback: false,
     collapseActiveWorking: true,
   });
-  expect(collapsed.map((r) => r.kind)).toEqual(["message", "working"]);
-  expect(collapsed[1]).toMatchObject({ kind: "working", foldRunId: runId, expanded: false });
+  expect(collapsed.map((r) => r.kind)).toEqual(["message", "message", "working"]);
+  expect(collapsed.at(-1)).toMatchObject({ kind: "working", foldRunId: runId, expanded: false });
 
   // Expanding active working via expandedRunIds reveals narration and live work.
   const expanded = deriveMessagesTimelineRows({

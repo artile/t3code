@@ -401,10 +401,8 @@ export function WorkDisclosure({
 
 export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
   const ctx = use(TimelineRowCtx);
-  const gt = useGT();
-  const m = useMessages();
   const { onToggleWorkGroup, onToggleTurnFold } = ctx;
-  const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup, liveAnswerPreview } =
+  const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
     use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
   const shimmer = isPreparingWorktree || compacting || row.foldRunId !== undefined;
@@ -413,58 +411,35 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   const agents = row.agents;
 
   if (foldRunId !== undefined && !isPreparingWorktree && !compacting) {
-    const liveEntry = row.liveWorkEntry;
-    const iconName: WorkEntryIconName = liveEntry ? workEntryIconName(liveEntry) : "brain";
-    const statusText = liveEntry
-      ? liveWorkEntryLabel(liveEntry, ctx.workspaceRoot, true, m, ctx.windowsHost)
-      : (liveAnswerPreview ?? gt`Thinking`);
-    const rawDetail =
-      liveEntry?.itemType === "reasoning"
-        ? liveEntry.detail
-          ? liveThoughtLine(liveEntry.detail)
-          : undefined
-        : liveEntry?.detail?.trim().split(/\r?\n/)[0]?.trim();
-    const detail =
-      rawDetail && rawDetail !== statusText
-        ? rawDetail.length > 64
-          ? `${rawDetail.slice(0, 63)}…`
-          : rawDetail
-        : undefined;
     const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
     return (
-      <div className="pb-1.5 pt-1 select-none">
+      <div className="pb-1 pt-0.5 select-none">
         <div className="flex min-w-0 items-center gap-2 text-sm leading-relaxed text-muted-foreground tabular-nums">
           <button
             type="button"
             aria-expanded={expanded}
             data-scroll-anchor-ignore
             onClick={() => onToggleTurnFold(foldRunId)}
-            className="group/ai-status inline-flex min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-0.5 text-start transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+            className="group/ai-status inline-flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-0.5 text-start transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
           >
-            <ToolActivityIconView
-              icon={liveEntry?.toolIcon}
-              fallbackName={iconName}
-              className="size-3.5 shrink-0 stroke-2 text-muted-foreground group-hover/ai-status:text-foreground"
-              muted
-            />
+            <Spinner className="size-3.5 shrink-0" />
             <span
               ref={observeVisibleAnimation}
-              className="relative shrink-0 overflow-hidden whitespace-nowrap font-medium text-foreground/90"
+              className="relative shrink-0 overflow-hidden whitespace-nowrap font-medium text-foreground/85"
             >
-              {statusText}
-              <ActivityShimmerOverlay>{statusText}</ActivityShimmerOverlay>
+              <T>Working</T>
+              <ActivityShimmerOverlay>
+                <T>Working</T>
+              </ActivityShimmerOverlay>
             </span>
-            {detail ? (
-              <span className="min-w-0 truncate text-muted-foreground/80">{detail}</span>
-            ) : null}
             {row.createdAt ? (
-              <span className="shrink-0 text-xs text-muted-foreground/75">
+              <span className="shrink-0 text-xs text-muted-foreground/80">
                 <WorkingTimer createdAt={row.createdAt} />
               </span>
             ) : null}
             <Chevron
               aria-hidden="true"
-              className="size-3.5 shrink-0 text-muted-foreground/70 transition-transform group-hover/ai-status:text-foreground"
+              className="size-3.5 shrink-0 text-muted-foreground/70 group-hover/ai-status:text-foreground"
             />
           </button>
           {agents ? (
