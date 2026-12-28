@@ -181,7 +181,8 @@ const make = Effect.gen(function* () {
     const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
       params,
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
-    const { environmentId: _target, ...args } = encoded;
+    // This side follows what it sent; an older peer refuses a field it does not know.
+    const { environmentId: _target, reportInMinutes: _reportIn, ...args } = encoded;
     yield* assertWithinLinkAccess(environmentId, args.runtimeMode);
     // A pending upload lives here, so it cannot go with the call.
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {

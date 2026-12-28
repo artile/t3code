@@ -1,4 +1,4 @@
-import type { CosmosPromise } from "@t3tools/contracts/cosmosConsole";
+import type { CosmosOpenWork, CosmosPromise } from "@t3tools/contracts/cosmosConsole";
 import * as DateTime from "effect/DateTime";
 
 import { answeredPageNames } from "@t3tools/shared/cardSignature";
@@ -41,11 +41,15 @@ export function openPromise(input: {
   readonly readerMessages: readonly ReaderMessage[];
   /** T3 wakes the thread when its work ends. */
   readonly followed: boolean;
+  /** What T3 itself knows of the work says more than the line. */
+  readonly openWork?: CosmosOpenWork | undefined;
   /** Of the clock that the agent reads. */
   readonly zone: DateTime.TimeZone;
 }): CosmosPromise | null {
+  if ((input.openWork?.items.length ?? 0) > 0) return null;
   for (const { text, sentAt } of input.closingMessages) {
     if (input.lastPageAt !== null && input.lastPageAt >= sentAt) return null;
+    if ((input.openWork?.clearedAt ?? "") >= sentAt) return null;
     const match = readPromise(text);
     if (match === null) continue;
     const released = input.readerMessages.some(

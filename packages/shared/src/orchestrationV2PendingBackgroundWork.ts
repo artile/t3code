@@ -1,3 +1,4 @@
+import type { CosmosOpenWorkItem } from "@t3tools/contracts/cosmosConsole";
 import { type ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
   type OrchestrationV2PendingBackgroundTask,
@@ -10,6 +11,7 @@ import {
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as Predicate from "effect/Predicate";
 
+import { isOpenWorkTask, openWorkTaskId } from "./openWork.ts";
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 const BACKGROUND_TURN_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
@@ -133,7 +135,7 @@ export function monitorHoldsWakeCompletion(
   return (
     thread.latestRunBackgroundWake === true &&
     (thread.pendingBackgroundTasks ?? []).some(
-      (task) => task.kind === "monitor" && !isPullRequestWatchTask(task),
+      (task) => task.kind === "monitor" && !isPullRequestWatchTask(task) && !isOpenWorkTask(task),
     )
   );
 }
@@ -291,6 +293,8 @@ export function derivePendingBackgroundWork(input: {
   /** Excludes rolled-back runs; optional only when the caller already filtered them, as SQL shell reads do. */
   readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
   readonly pullRequests?: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined;
+  /** Fork: work in other threads that this one waits for. */
+  readonly openWork?: ReadonlyArray<CosmosOpenWorkItem> | undefined;
 }): ReadonlyArray<PendingBackgroundWorkTask> {
   const hasActiveRun =
     input.hasActiveRun ??
@@ -303,7 +307,7 @@ export function derivePendingBackgroundWork(input: {
   }
   // A rewind leaves the thread's pull request watches in place.
   if (input.latestRun == null || rollbackEndedBackgroundWork(input)) {
-    return pullRequestWatchTasks(input.pullRequests);
+    return [...pullRequestWatchTasks(input.pullRequests), ...openWorkTasks(input.openWork)];
   }
   if (!SETTLED_FOR_BACKGROUND_WAIT_RUN_STATUSES.has(input.latestRun.status)) {
     return [];
@@ -375,7 +379,11 @@ export function derivePendingBackgroundWork(input: {
     }
   }
 
-  for (const task of pullRequestWatchTasks(input.pullRequests)) byTaskId.set(task.taskId, task);
+  for (const task of [
+    ...pullRequestWatchTasks(input.pullRequests),
+    ...openWorkTasks(input.openWork),
+  ])
+    byTaskId.set(task.taskId, task);
 
   // Follow-up tasks can share a child thread; the pending list counts agents, not messages.
   const childKeys = new Set<string>();
@@ -445,6 +453,16 @@ export function deriveRunningSubagentCount(input: {
   }
   return count;
 }
+
+/** Not awaited: the sender's turn is over, and its thread can take a new message or rest. */
+const openWorkTasks = (
+  items: ReadonlyArray<CosmosOpenWorkItem> = [],
+): Array<PendingBackgroundWorkTask> =>
+  items.map((item) => ({
+    taskId: openWorkTaskId(item),
+    kind: "monitor",
+    ...(item.title.trim() === "" ? {} : { description: item.title.trim() }),
+  }));
 
 export function pullRequestWatchTaskId(
   link: Pick<ThreadPullRequestLink, "host" | "repository" | "number">,

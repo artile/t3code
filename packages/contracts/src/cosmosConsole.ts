@@ -205,6 +205,37 @@ export const CosmosPromise = Schema.Struct({
 });
 export type CosmosPromise = typeof CosmosPromise.Type;
 
+/** Work a thread sent to another thread and has no answer to yet. T3 keeps it, no agent writes it. */
+export const CosmosOpenWorkItem = Schema.Struct({
+  threadId: TrimmedNonEmptyString,
+  /** The linked environment the other thread is in. Absent: this one. */
+  environmentId: Schema.optional(TrimmedNonEmptyString),
+  title: Schema.String,
+  askedAt: Schema.String,
+  /** The newest message to that thread; only a report after it answers. */
+  lastAskedAt: Schema.String,
+  lastAskId: Schema.String,
+  /** Messages that asked for a turn of their own. One report may answer fewer than all of them. */
+  asks: Schema.Number,
+  /** When the sender expects the report, where it said so. */
+  dueAt: Schema.optional(Schema.String),
+  /** T3 told the sender that no report came. */
+  wokenAt: Schema.optional(Schema.String),
+  wokenFor: Schema.optional(Schema.Literals(["stopped", "late", "unreachable"])),
+  /** The sender did nothing about it, so the reader has to know. */
+  silentAt: Schema.optional(Schema.String),
+});
+export type CosmosOpenWorkItem = typeof CosmosOpenWorkItem.Type;
+
+export const CosmosOpenWork = Schema.Struct({
+  items: Schema.Array(CosmosOpenWorkItem),
+  /** Every thread this one sent work to, newest last: what they write here is a report. */
+  workers: Schema.Array(Schema.String),
+  /** When the last open item closed. */
+  clearedAt: Schema.optional(Schema.String),
+});
+export type CosmosOpenWork = typeof CosmosOpenWork.Type;
+
 /** What a CosmOS T3 thread is a view of: the Role, its Project, the Chat Post and the Runs. */
 export const CosmosThreadFacts = Schema.Struct({
   role: TrimmedNonEmptyString,

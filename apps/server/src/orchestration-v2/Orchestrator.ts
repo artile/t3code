@@ -118,6 +118,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { applyOpenWork } from "@t3tools/shared/openWork";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -1003,6 +1004,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "feedback_request.record":
     case "handoff_request.record":
     case "thread.page.show":
+      return command.threadId;
+    case "thread.open-work.record":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -5498,6 +5501,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? { closedCards: [...closedBefore, ...closing].slice(-CLOSED_CARDS_LIMIT) }
           : {}),
       },
+    });
+  });
+
+  /** Fork: rides on the visit event, which leaves the thread's place in the list as it was. */
+  const dispatchOpenWork = Effect.fn("orchestrationV2.dispatch.openWork")(function* (
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.open-work.record" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const thread = yield* projectionStore
+      .getThread(command.threadId)
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+        ),
+      );
+    const openWork = applyOpenWork(thread.openWork, command.change);
+    if (openWork === thread.openWork || thread.deletedAt !== null) return;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.visit-recorded",
+      threadId: command.threadId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: yield* DateTime.now,
+      payload: { lastVisitedAt: thread.lastVisitedAt, openWork },
     });
   });
 
@@ -20030,6 +20059,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       case "thread.visit":
         yield* dispatchThreadVisit(command, events);
+        break;
+      case "thread.open-work.record":
+        yield* dispatchOpenWork(command, events);
         break;
       case "thread.auto-settle": {
         // Recheck live state; changes and explicit overrides take precedence over the sweep snapshot.

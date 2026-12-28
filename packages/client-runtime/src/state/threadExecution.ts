@@ -986,6 +986,7 @@ export function deriveThreadPendingBackgroundTasks(
     hasActiveRun: false,
     runs: projection.runs,
     pullRequests: projection.thread.pullRequests,
+    openWork: projection.thread.openWork?.items,
   });
 }
 

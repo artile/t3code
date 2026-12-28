@@ -1,0 +1,200 @@
+import { assert, it } from "@effect/vitest";
+import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import {
+  makeDynamicToolItem,
+  makeMessage,
+  makeRun,
+  makeThread,
+  messageUpdatedEvent,
+  runEvent,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as OpenWork from "./OpenWork.ts";
+
+type Wake = Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>;
+
+/** Threads that write to each other, and the follower that hears of it. */
+const setUp = Effect.fn(function* (
+  name: string,
+  there: () => Effect.Effect<
+    Partial<OrchestratorMcpThreadReadResult>,
+    OrchestratorMcpFailure
+  > = () => Effect.die("No linked environment here"),
+) {
+  const { write } = yield* EventSink.EventSinkV2;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const forwarding = yield* PeerForwarding.PeerForwarding;
+  const boss = ThreadId.make(`${name}:boss`);
+  const worker = ThreadId.make(`${name}:worker`);
+  const wakes: Wake[] = [];
+  const start = OpenWork.makeFollower.pipe(
+    Effect.provideService(ThreadManagement.ThreadManagementService, {
+      ...threads,
+      dispatch: (command) =>
+        command.type === "message.dispatch"
+          ? Effect.sync(() => {
+              if (command.threadId === boss) wakes.push(command);
+              return { sequence: 0, storedEvents: [] };
+            })
+          : threads.dispatch(command),
+    }),
+    Effect.provideService(PeerForwarding.PeerForwarding, {
+      ...forwarding,
+      readThread: () => Effect.map(there(), (read) => read as OrchestratorMcpThreadReadResult),
+    }),
+    Effect.tap((follower) => follower.load),
+  );
+  for (const id of [boss, worker])
+    yield* write({
+      events: [threadCreatedEvent(`${id}:created`, makeThread(id, yield* DateTime.now))],
+    });
+  let ordinal = 0;
+  /** A message from one thread to the other, and the turn that it starts there. */
+  const send = Effect.fnUntraced(function* (from: ThreadId, to: ThreadId, id: string) {
+    ordinal += 1;
+    yield* TestClock.adjust("1 second");
+    const now = yield* DateTime.now;
+    const runId = RunId.make(`${name}:run:${id}`);
+    const message = makeMessage(to, MessageId.make(`${name}:${id}`), now, {
+      role: "user",
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: from,
+      runId,
+    });
+    yield* write({
+      events: [
+        messageUpdatedEvent(`${message.id}:sent`, message),
+        messageUpdatedEvent(
+          `${message.id}:answered`,
+          makeMessage(to, MessageId.make(`${name}:${id}:answer`), now, { runId, text: "Noted." }),
+        ),
+        runEvent(
+          `${runId}:ended`,
+          "run.created",
+          makeRun(to, runId, now, { ordinal, userMessageId: message.id, completedAt: now }),
+        ),
+      ],
+    });
+    return message;
+  });
+  const openWork = Effect.map(threads.getThreadRecords(boss, []), ({ thread }) => thread.openWork);
+  return { write, start, boss, worker, send, openWork, wakes, threads };
+});
+
+it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open work", (it) => {
+  it.effect("wakes the sender, then tells the reader, and a restart forgets nothing", () =>
+    Effect.gen(function* () {
+      const { start, boss, worker, send, openWork, wakes, threads } = yield* setUp("silent");
+      const first = yield* start;
+      yield* first.hear({ type: "message", message: yield* send(boss, worker, "ask") });
+      yield* first.look(null);
+      assert.deepEqual(
+        (yield* openWork)?.items.map((item) => item.threadId),
+        [worker],
+      );
+      const { pendingBackgroundTasks } = (yield* threads.getThreadShell(boss))!;
+      assert.deepEqual(
+        pendingBackgroundTasks?.map((task) => task.description),
+        [`Thread ${worker}`],
+      );
+      assert.lengthOf(wakes, 0);
+
+      yield* TestClock.adjust("6 minutes");
+      const restarted = yield* start;
+      yield* restarted.look(null);
+      yield* restarted.look(null);
+      assert.lengthOf(wakes, 1);
+      assert.strictEqual(wakes[0]!.threadId, boss);
+      assert.include(wakes[0]!.text, worker);
+
+      yield* TestClock.adjust("16 minutes");
+      yield* restarted.look(null);
+      assert.isDefined((yield* openWork)?.items[0]?.silentAt);
+
+      yield* send(worker, boss, "report");
+      yield* restarted.look(null);
+      assert.deepEqual((yield* openWork)?.items, []);
+    }),
+  );
+
+  it.effect("takes a worker's message for a report, and not for new work", () =>
+    Effect.gen(function* () {
+      const { start, boss, worker, send, openWork, threads } = yield* setUp("report");
+      const follower = yield* start;
+      yield* follower.hear({ type: "message", message: yield* send(boss, worker, "ask") });
+      yield* follower.hear({ type: "message", message: yield* send(worker, boss, "report") });
+      yield* follower.look(null);
+      assert.deepEqual((yield* openWork)?.items, []);
+      const { thread } = yield* threads.getThreadRecords(worker, []);
+      assert.isUndefined(thread.openWork);
+      // The turn that a report starts brings no news by itself.
+      assert.isTrue((yield* threads.getThreadShell(boss))?.latestRunQuiet);
+    }),
+  );
+
+  it.effect("finds what was sent while nobody listened", () =>
+    Effect.gen(function* () {
+      const { start, boss, worker, send, openWork } = yield* setUp("missed");
+      const message = yield* send(boss, worker, "ask");
+      const follower = yield* start;
+      const missed = (yield* follower.missedJobs(null)).filter(
+        (job) => job.type === "message" && job.message.id === message.id,
+      );
+      assert.lengthOf(missed, 1);
+      yield* follower.hear(missed[0]!);
+      assert.lengthOf((yield* openWork)?.items ?? [], 1);
+    }),
+  );
+
+  it.effect("follows work in a linked environment, also one that is out of reach", () =>
+    Effect.gen(function* () {
+      let answer: Effect.Effect<
+        Partial<OrchestratorMcpThreadReadResult>,
+        OrchestratorMcpFailure
+      > = Effect.fail(new OrchestratorMcpFailure({ code: "orchestration_error", message: "Away" }));
+      const { start, boss, openWork, wakes, write } = yield* setUp("linked", () => answer);
+      const follower = yield* start;
+      const now = yield* DateTime.now;
+      const item = makeDynamicToolItem(boss, TurnItemId.make("linked:send"), now, {
+        toolName: "mcp__t3-code__t3_thread_send",
+        input: { environmentId: "env-box", threadId: "there", message: "Go", reportInMinutes: 60 },
+        output: {
+          content:
+            '{"threadId":"there","link":"[Box coop](t3-thread://v2/env-box/there)","messageId":"m:there","delivery":"started"}',
+        },
+      });
+      yield* write({ events: [turnItemUpdatedEvent("linked:sent", item)] });
+      yield* follower.hear({ type: "tool", item });
+      assert.deepInclude((yield* openWork)?.items[0], {
+        threadId: "there",
+        environmentId: "env-box",
+        title: "Box coop",
+        dueAt: DateTime.formatIso(DateTime.add(now, { minutes: 60 })),
+      });
+      yield* follower.look(null);
+      yield* TestClock.adjust("59 minutes");
+      yield* follower.look(null);
+      assert.lengthOf(wakes, 0);
+      yield* TestClock.adjust("2 minutes");
+      yield* follower.look(null);
+      assert.include(wakes[0]?.text, "cannot be reached");
+      assert.include(wakes[0]?.text, "environmentId env-box");
+      answer = Effect.die("Not read again within two minutes");
+    }),
+  );
+});
