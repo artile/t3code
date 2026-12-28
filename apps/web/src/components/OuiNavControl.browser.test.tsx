@@ -223,10 +223,10 @@ describe("OuiNavControl with a card in front of the chat", () => {
     await vi.waitFor(() => expect(oui.actions).toEqual(["drawer-1"]));
   });
 
-  it("puts the card aside on Backspace and opens its thread on Cmd+O", async () => {
+  it("puts the card aside on Backspace and opens its thread on Cmd+I", async () => {
     await using oui = await openFrontCard();
 
-    await userEvent.keyboard("{Backspace}{Meta>}o{/Meta}");
+    await userEvent.keyboard("{Backspace}{Meta>}i{/Meta}");
 
     expect(oui.requests).toEqual([{ type: "aside" }, { type: "open-thread" }]);
   });

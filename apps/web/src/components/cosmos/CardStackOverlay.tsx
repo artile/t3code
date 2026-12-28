@@ -474,7 +474,7 @@ export function CardStackOverlay() {
                   {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
                 </Button>
                 <Button variant="ghost" size="xs" onClick={() => openThread(shown)}>
-                  Відкрити тред <ExternalLinkIcon className="size-3" /> <Kbd>⌘O</Kbd>
+                  Відкрити тред <ExternalLinkIcon className="size-3" /> <Kbd>⌘I</Kbd>
                 </Button>
               </>
             ) : null}

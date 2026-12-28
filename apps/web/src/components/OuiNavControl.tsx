@@ -272,7 +272,8 @@ export function OuiNavControl() {
         event.stopPropagation();
       };
 
-      if (event.metaKey && event.code === "KeyO" && !event.shiftKey && cardInFront()) {
+      // Not Mod+O: that opens the project in the favorite editor, also behind a card.
+      if (event.metaKey && event.code === "KeyI" && !event.shiftKey && cardInFront()) {
         consume();
         askCardStack({ type: "open-thread" });
         return;
