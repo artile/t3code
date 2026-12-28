@@ -16,6 +16,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { RelayAgentActivityState } from "@t3tools/contracts/relay";
@@ -172,6 +173,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly sharedSecrets?: ServerSecretStore.ServerSecretStore["Service"];
+    readonly readCards?: AgentAwarenessRelay.AgentAwarenessSource["readCards"];
   } = {},
 ) {
   const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -276,7 +278,11 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getById: () => Ref.get(currentProject).pipe(Effect.asSome),
   };
   const layerSecrets = Layer.succeed(ServerSecretStore.ServerSecretStore, secrets);
-  const relay = yield* AgentAwarenessRelay.makeWithSource({ threads, projects }).pipe(
+  const relay = yield* AgentAwarenessRelay.makeWithSource({
+    threads,
+    projects,
+    ...(options.readCards === undefined ? {} : { readCards: options.readCards }),
+  }).pipe(
     Effect.provide(
       Layer.mergeAll(
         EnvironmentKeys.layer,
@@ -786,6 +792,144 @@ describe("AgentAwarenessRelay", () => {
       assert.equal(publications[2]?.state, null);
     }),
   );
+
+  describe("while only new cards ring", () => {
+    const AT = (minutes: number) =>
+      DateTime.formatIso(DateTime.makeUnsafe(Date.parse(NOW) + minutes * 60_000));
+    const card = (over: Partial<CosmosWaitingCard> = {}): CosmosWaitingCard => ({
+      id: "a-html",
+      name: "reply-1",
+      kind: "result",
+      title: "Done",
+      createdAt: AT(1),
+      ...over,
+    });
+    type Cards = Pick<OrchestrationV2ThreadShell, "waitingCards" | "promise" | "limitRecovery">;
+    const setup = Effect.fnUntraced(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const cards = yield* Ref.make<Cards>({});
+      const test = yield* makeTestRelay({ readCards: () => Ref.get(cards) });
+      const publish = Effect.fnUntraced(function* (thread: OrchestrationV2ThreadShell) {
+        yield* Ref.set(test.currentShell, thread);
+        yield* test.relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* test.relay.drain;
+      });
+      const phases = () => test.publications.map(({ state }) => state?.phase ?? null);
+      /** One turn of the agent that leaves these cards. */
+      const turn = Effect.fnUntraced(function* (
+        next: Cards,
+        end: Parameters<typeof shell>[0] = {},
+      ) {
+        yield* publish(shell());
+        yield* Ref.set(cards, next);
+        yield* publish(shell({ status: "completed", ...end }));
+      });
+      const rings = () =>
+        phases().filter((phase, index) => {
+          const before = phases()[index - 1];
+          return phase !== null && phase !== "running" && phase !== "starting" && phase !== before;
+        });
+      return { ...test, cards, publish, turn, phases, rings };
+    });
+
+    it.effect("a turn with no card, a line or a quiet run says nothing", () =>
+      Effect.gen(function* () {
+        const { turn, rings } = yield* setup();
+        yield* turn({});
+        yield* turn({ promise: { text: "CI", createdAt: AT(0), dueAt: AT(600) } });
+        yield* turn({}, { latestRunQuiet: true });
+        assert.deepEqual(rings(), []);
+      }),
+    );
+
+    it.effect("a new result rings once, and not when it stays or comes back by its name", () =>
+      Effect.gen(function* () {
+        const { turn, rings } = yield* setup();
+        yield* turn({ waitingCards: [card()] });
+        assert.deepEqual(rings(), ["completed"]);
+        yield* turn({ waitingCards: [card()] });
+        yield* turn({ waitingCards: [card({ id: "b-html", createdAt: AT(5) })] });
+        assert.deepEqual(rings(), ["completed"]);
+        yield* turn({
+          waitingCards: [card({ id: "c-html", name: "reply-2", createdAt: AT(9) })],
+        });
+        assert.deepEqual(rings(), ["completed", "completed"]);
+      }),
+    );
+
+    it.effect("a question asks for input", () =>
+      Effect.gen(function* () {
+        const { turn, rings } = yield* setup();
+        yield* turn({
+          waitingCards: [card(), card({ id: "q-html", name: "q", kind: "decision" })],
+        });
+        assert.deepEqual(rings(), ["waiting_for_input"]);
+      }),
+    );
+
+    it.effect("a card from before the server started stays silent", () =>
+      Effect.gen(function* () {
+        const { turn, rings } = yield* setup();
+        yield* turn({ waitingCards: [card({ createdAt: AT(-30) })] });
+        assert.deepEqual(rings(), []);
+      }),
+    );
+
+    it.effect("a failed run rings unless T3 goes on by itself", () =>
+      Effect.gen(function* () {
+        const { turn, rings, relay } = yield* setup();
+        const wait = TestClock.adjust("31 seconds").pipe(Effect.andThen(relay.drain));
+        const failedAt = Effect.fnUntraced(function* (minute: number) {
+          yield* TestClock.setTime(Date.parse(AT(minute)));
+          const at = DateTime.makeUnsafe(AT(minute));
+          return { status: "failed" as const, updatedAt: at, latestRunCompletedAt: at };
+        });
+        yield* turn({ limitRecovery: { autoResume: true } as never }, yield* failedAt(1));
+        yield* wait;
+        assert.deepEqual(rings(), []);
+
+        yield* turn({}, yield* failedAt(5));
+        // A new run takes the place of the failed one before anyone hears of it.
+        yield* turn({});
+        yield* wait;
+        assert.deepEqual(rings(), []);
+
+        yield* turn({}, yield* failedAt(9));
+        yield* wait;
+        assert.deepEqual(rings(), ["failed"]);
+      }),
+    );
+
+    it.effect("a permission rings with no card of the agent", () =>
+      Effect.gen(function* () {
+        const { publish, rings } = yield* setup();
+        yield* publish(
+          shell({
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("request"),
+              kind: "command",
+              createdAt: DateTime.makeUnsafe(NOW),
+            },
+          }),
+        );
+        assert.deepEqual(rings(), ["waiting_for_approval"]);
+      }),
+    );
+
+    it.effect("an agent that went silent rings when its promise falls due", () =>
+      Effect.gen(function* () {
+        const { turn, rings, relay } = yield* setup();
+        yield* turn({ promise: { text: "CI", createdAt: AT(0), dueAt: AT(15) } });
+        assert.deepEqual(rings(), []);
+        yield* TestClock.adjust("16 minutes");
+        yield* relay.drain;
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepEqual(rings(), ["waiting_for_input"]);
+      }),
+    );
+  });
 
   it.effect("holds a completion through a continuation gap, then publishes it once", () =>
     Effect.gen(function* () {

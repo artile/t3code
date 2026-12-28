@@ -81,6 +81,7 @@ export function waitingCards(
     if (!answered)
       waiting.push({
         id: page.attachmentId,
+        ...(page.inbox.card?.name == null ? {} : { name: page.inbox.card.name }),
         kind,
         title: page.inbox.pendingDecision?.question ?? page.inbox.pendingNote?.title ?? page.title,
         createdAt: page.shownAt,

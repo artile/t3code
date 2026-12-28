@@ -1642,6 +1642,8 @@ export const ServerSettings = Schema.Struct({
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Fork: sounds and notifications, on this machine and the phone, only when a new card waits. */
+  notifyForCardsOnly: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   modelFallbackGroups: Schema.Array(ModelFallbackGroup).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -2454,6 +2456,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  notifyForCardsOnly: Schema.optionalKey(Schema.Boolean),
   modelFallbackGroups: Schema.optionalKey(Schema.Array(ModelFallbackGroup)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(

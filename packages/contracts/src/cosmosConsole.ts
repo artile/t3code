@@ -187,6 +187,8 @@ export type CosmosHighSignalNote = typeof CosmosHighSignalNote.Type;
 export const CosmosWaitingCard = Schema.Struct({
   /** The page's attachment. */
   id: TrimmedNonEmptyString,
+  /** The page's own name: a later card of this name replaces it. Absent on unnamed pages. */
+  name: Schema.optional(Schema.String),
   kind: Schema.Literals(["urgent", "decision", "alert", "result"]),
   /** Its question, or what a page without one says first. */
   title: Schema.String,

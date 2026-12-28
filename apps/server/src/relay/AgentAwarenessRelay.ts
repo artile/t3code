@@ -4,6 +4,7 @@ import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   isListedThreadLineage,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
 import {
@@ -19,6 +20,13 @@ import {
   subagentUserWait,
   turnItemCanChangeUserWait,
 } from "@t3tools/shared/agentAwareness";
+import {
+  FAILURE_GRACE_MS,
+  hasGoneSilent,
+  type HeardCards,
+  isQuestion,
+  newCards,
+} from "@t3tools/shared/cardAlerts";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
@@ -42,6 +50,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
+import * as ServerSettings from "../serverSettings.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
   AGENT_ACTIVITY_PENDING_REMOVALS_SECRET,
@@ -456,12 +465,26 @@ export interface AgentAwarenessSource {
     "getAgentAwarenessSnapshot" | "streamReactorEvents"
   >;
   readonly projects: Pick<ProjectService.ProjectService["Service"], "getById" | "snapshot">;
+  /** Fork: a thread's cards while phones ring only for cards; null when they ring for turns. */
+  readonly readCards?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Pick<
+    OrchestrationV2ThreadShell,
+    "waitingCards" | "promise" | "limitRecovery"
+  > | null>;
+}
+
+interface PhoneCard {
+  readonly id: string;
+  readonly phase: "waiting_for_input" | "completed";
+  readonly at: string;
 }
 
 /** @public */
 export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(function* ({
   threads,
   projects,
+  readCards,
 }: AgentAwarenessSource) {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
@@ -637,6 +660,92 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     );
   }).pipe(Effect.uninterruptible, Effect.withSpan("AgentAwarenessRelay.forgetLink"));
 
+  const heardCards = new Map<ThreadId, HeardCards>();
+  /** The card a phone rang for, while its thread rests on it. */
+  const phoneCards = new Map<ThreadId, PhoneCard>();
+  const publishAgain = new Map<ThreadId, number>();
+  /** Time alone changes what a thread says: a promise falls due, a failure becomes final. */
+  const publishAgainAt = Effect.fnUntraced(function* (threadId: ThreadId, at: number, now: number) {
+    if (publishAgain.get(threadId) === at) return;
+    publishAgain.set(threadId, at);
+    yield* Effect.sleep(at - now + 1_000).pipe(
+      Effect.andThen(
+        Effect.suspend(() => {
+          if (publishAgain.get(threadId) !== at) return Effect.void;
+          publishAgain.delete(threadId);
+          return enqueueTopLevelPublish(threadId);
+        }),
+      ),
+      Effect.forkIn(scope),
+    );
+  });
+  // The relay rings on a move into a result or a wait, so a turn that brings no new card must
+  // never look like one. `state` is what the turn alone would say.
+  const decideByCards = Effect.fnUntraced(function* (
+    thread: AgentAwarenessThread,
+    snapshot: ReturnType<typeof resolveAgentAwarenessRelayPublishSnapshot>,
+    turnState: RelayAgentActivityState | null,
+  ) {
+    const cards = readCards === undefined ? null : yield* readCards(thread.id);
+    if (cards === null) return snapshot;
+    if (turnState?.phase === "failed") {
+      if (cards.limitRecovery?.autoResume === true) return { ...snapshot, state: null };
+      const now = yield* Clock.currentTimeMillis;
+      const finalAt = Date.parse(turnState.updatedAt) + FAILURE_GRACE_MS;
+      if (finalAt <= now) return snapshot;
+      yield* publishAgainAt(thread.id, finalAt, now);
+      return {
+        ...snapshot,
+        state: { ...turnState, phase: "running" as const, headline: "Agent is working" },
+      };
+    }
+    if (turnState?.phase !== "completed") {
+      phoneCards.delete(thread.id);
+      return snapshot;
+    }
+    const waiting = cards.waitingCards ?? [];
+    const look = newCards(
+      waiting,
+      heardCards.get(thread.id) ?? {
+        keys: new Set(),
+        through: DateTime.formatIso(DateTime.makeUnsafe(startedAt)),
+      },
+    );
+    heardCards.set(thread.id, look.heard);
+    const now = yield* Clock.currentTimeMillis;
+    const fresh = look.fresh.find(isQuestion) ?? look.fresh.at(-1);
+    if (fresh !== undefined) {
+      phoneCards.set(thread.id, {
+        id: fresh.id,
+        phase: isQuestion(fresh) ? "waiting_for_input" : "completed",
+        // The relay drops news older than two minutes, and a card can be older than its turn's end.
+        at: turnState.updatedAt,
+      });
+    } else if (cards.promise && hasGoneSilent({ ...cards, working: false }, now)) {
+      phoneCards.set(thread.id, {
+        id: `silent:${cards.promise.createdAt}`,
+        phase: "waiting_for_input",
+        at: cards.promise.dueAt,
+      });
+    } else if (!waiting.some((card) => card.id === phoneCards.get(thread.id)?.id)) {
+      phoneCards.delete(thread.id);
+    }
+    if (cards.promise && Date.parse(cards.promise.dueAt) > now)
+      yield* publishAgainAt(thread.id, Date.parse(cards.promise.dueAt), now);
+    const card = phoneCards.get(thread.id);
+    if (card === undefined) return { ...snapshot, state: null };
+    return {
+      ...snapshot,
+      state: {
+        ...turnState,
+        phase: card.phase,
+        headline: card.phase === "completed" ? "Agent finished" : "Waiting for input",
+        updatedAt: card.at,
+      },
+      waitRequestId: card.id,
+    };
+  });
+
   const publishThreadUnsafe = Effect.fn("publishThreadUnsafe")(function* (threadId: ThreadId) {
     const publishAgentActivity = yield* readPublishAgentActivityEnabled;
     if (!publishAgentActivity) {
@@ -746,12 +855,24 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
-    const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
-      environmentId,
-      thread,
-      project,
-      pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
-    });
+    const pendingSubagentRequest = yield* currentSubagentRequestFor(threadId);
+    const snapshotOf = (shown: Option.Option<AgentAwarenessThread>) =>
+      resolveAgentAwarenessRelayPublishSnapshot({
+        environmentId,
+        thread: shown,
+        project,
+        pendingSubagentRequest,
+      });
+    const turnSnapshot = snapshotOf(thread);
+    // A quiet turn says nothing itself, but its thread can still owe a card.
+    const snapshot = Option.isNone(thread)
+      ? turnSnapshot
+      : yield* decideByCards(
+          thread.value,
+          turnSnapshot,
+          turnSnapshot.state ??
+            snapshotOf(Option.some({ ...thread.value, latestRunQuiet: false })).state,
+        );
     const publishIdentity = agentAwarenessPublishIdentity(
       snapshot.state,
       snapshot.waitRequestId,
@@ -1271,7 +1392,20 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
 export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
-  return yield* makeWithSource({ threads, projects });
+  const settings = yield* ServerSettings.ServerSettingsService;
+  const readCards = (threadId: ThreadId) =>
+    settings.getSettings.pipe(
+      Effect.flatMap(({ notifyForCardsOnly }) =>
+        notifyForCardsOnly ? threads.getThreadShell(threadId) : Effect.succeed(null),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not read a thread's cards for the phone", {
+          threadId,
+          cause,
+        }).pipe(Effect.as(null)),
+      ),
+    );
+  return yield* makeWithSource({ threads, projects, readCards });
 });
 
 export const layer = Layer.effect(AgentAwarenessRelay, make);
