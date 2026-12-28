@@ -27,6 +27,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { isLinkApprovalCard } from "@t3tools/shared/cardSignature";
 import { type HighlightQuestion, highlightQuestions } from "./highlightQuestions.ts";
 import { cutAtWord, type QuestionText, readQuestionPage } from "./questionPage.ts";
 import { type QuestionSettings, readQuestionSettings } from "./questionSettings.ts";
@@ -181,7 +182,9 @@ export const makeSender = Effect.gen(function* () {
       attachmentId: question.id,
     });
     const html = path === null ? "" : yield* fileSystem.readFileString(path);
-    const text = readQuestionPage(html, question.question);
+    const page = readQuestionPage(html, question.question);
+    // Only T3 takes a yes for a linked environment, so Telegram offers no button for it.
+    const text = isLinkApprovalCard(question.name) ? { ...page, answer: "t3" as const } : page;
     pageTexts.set(question.id, text);
     return text;
   });

@@ -1,4 +1,4 @@
-import { oneLine } from "@t3tools/shared/cardSignature";
+import { isLinkApprovalCard, oneLine } from "@t3tools/shared/cardSignature";
 
 /** The page of a question that a caller from outside puts into a thread. It works as an OUI page does. */
 
@@ -13,8 +13,15 @@ export interface QuestionCard {
   readonly title: string;
   readonly question: string;
   readonly context: string;
+  /** Texts of others, each in a frame of its own under the context. */
+  readonly quotes?: ReadonlyArray<{ readonly title: string; readonly text: string }> | undefined;
   readonly options: ReadonlyArray<{ readonly label: string; readonly why?: string | undefined }>;
   readonly urgent: boolean;
+  /**
+   * Goes into the answer from the page's script, and is shown and listed nowhere. An answer without
+   * it does not come from this page.
+   */
+  readonly key?: string | undefined;
   readonly image?: QuestionCardImage | undefined;
 }
 
@@ -76,6 +83,9 @@ h1{margin:0;font-size:13px;font-weight:500;line-height:1.4;color:var(--muted-for
 h2{margin:4px 0 0;font-size:19px;font-weight:600;line-height:1.35;overflow-wrap:anywhere;white-space:pre-line}
 .urgent{display:inline-block;margin-right:8px;padding:1px 8px;border-radius:999px;background:var(--warning-surface);color:var(--warning-foreground);font-weight:600}
 pre{margin:14px 0 0;padding:14px 16px;max-height:380px;overflow:auto;border:1px solid var(--border);border-radius:var(--radius);background:linear-gradient(transparent,var(--card) 70%) bottom/100% 44px no-repeat local,linear-gradient(transparent,color-mix(in oklab,var(--foreground) 14%,transparent)) bottom/100% 22px no-repeat scroll,var(--card);color:var(--card-foreground);font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+blockquote{margin:14px 0 0;padding:0 0 0 12px;border-left:3px solid var(--warning-foreground)}
+blockquote h3{margin:0;font-size:13px;font-weight:600;color:var(--warning-foreground)}
+blockquote pre{margin-top:6px;max-height:300px}
 .options{display:grid;gap:8px}
 .option{display:grid;grid-template-columns:20px 1fr;gap:2px 10px;width:100%;padding:11px 14px;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);color:inherit;font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
 .option::before{content:"";width:18px;height:18px;margin-top:2px;border:1.5px solid var(--muted-foreground);border-radius:50%}
@@ -154,6 +164,7 @@ const SCRIPT = String.raw`
     if (comment.value.trim()) lines.push(comment.value.trim());
     if (!lines.length) lines.push("Дивись зображення.");
     sending = true; refresh(); say("Надсилаю…");
+    if (CFG.key) lines.push("\n" + CFG.key);
     const text = lines.join("\n") + "\n\n— зі сторінки " + CFG.reply;
     // Before the send: an answered card can leave the screen before the reply comes.
     post({ method: "oui/draft-clear", params: { key: DRAFT } });
@@ -246,6 +257,10 @@ export function renderQuestionCard(card: QuestionCard): {
   const title = oneLine(showHidden(card.title));
   const question = showHidden(card.question).trim();
   const context = showHidden(card.context).replace(/^\n+|\s+$/g, "");
+  const quotes = (card.quotes ?? []).map(({ title, text }) => ({
+    title: oneLine(title),
+    text: showHidden(text),
+  }));
   const options = card.options.map(({ label, why }) => ({
     label: oneLine(label),
     why: oneLine(showHidden(why ?? "")),
@@ -258,6 +273,7 @@ export function renderQuestionCard(card: QuestionCard): {
   const cfg = {
     parts: [{ type: "questions", questions: [{ title: question, opts: options }] }],
     reply: card.name,
+    ...(card.key === undefined ? {} : { key: card.key }),
     ...(card.urgent ? { urgent: true } : {}),
   };
   const html = `<!doctype html>
@@ -266,7 +282,12 @@ export function renderQuestionCard(card: QuestionCard): {
 const OUI_SEVERAL_CARDS = true;</script>
 <title>${escapeHtml(title)}</title><style>${STYLE}</style></head><body><main>
 <div id="root"><h1>${card.urgent ? '<span class="urgent">Терміново</span>' : ""}${escapeHtml(title)}</h1>
-<h2>${escapeHtml(question)}</h2>${context === "" ? "" : `\n<pre tabindex="0">\n${escapeHtml(context)}</pre>`}${image}</div>
+<h2>${escapeHtml(question)}</h2>${context === "" ? "" : `\n<pre tabindex="0">\n${escapeHtml(context)}</pre>`}${quotes
+    .map(
+      ({ title, text }) =>
+        `\n<blockquote><h3>${escapeHtml(title)}</h3><pre tabindex="0">\n${escapeHtml(text)}</pre></blockquote>`,
+    )
+    .join("")}${image}</div>
 <div id="oui-bar" style="display:contents">
 ${
   options.length === 0
@@ -279,13 +300,14 @@ ${
         .join("")}</div>`
 }
 <div class="send"><textarea rows="1" aria-label="Коментар" placeholder="${options.length === 0 ? "Відповідь" : "Коментар"}"></textarea><button type="button" disabled>Надіслати</button></div>
-${isGateCard(card.name) ? '<p class="note">Коментар замість «Так» поверне лист на правку.</p>' : ""}
+${isGateCard(card.name) ? '<p class="note">Коментар замість «Так» поверне лист на правку.</p>' : ""}${isLinkApprovalCard(card.name) ? '<p class="note">Дозвіл діє без коментаря. З коментарем це відмова, і агент прочитає твої слова.</p>' : ""}
 <p class="note" id="status" role="status"></p></div>
 </main><script>${SCRIPT}</script></body></html>`;
   const text = [
     title,
     question,
     context,
+    ...quotes.map(({ title, text }) => `${title}:\n${text}`),
     ...options.map(({ label, why }) => (why === "" ? label : `${label}\n${why}`)),
   ]
     .filter((line) => line !== "")

@@ -144,6 +144,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as CosmosConsole from "./cosmos/CosmosConsole.ts";
 import * as CosmosOperator from "./cosmos/CosmosOperator.ts";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
+import * as LinkApproval from "./mcp/LinkApproval.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts";
@@ -3379,6 +3380,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
           { discard: true },
         ).pipe(Effect.ignore);
       };
+      const linkApproval = yield* LinkApproval.LinkApproval;
       return OrchestrationDispatchWsRpcGroup.of({
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
@@ -3414,6 +3416,14 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                           managesProviders:
                             currentSession.scopes.includes(AuthProvidersManageScope),
                         },
+                      ).pipe(
+                        // Here the message is still the user's own: later an agent can edit it.
+                        Effect.tap(() =>
+                          command.type === "message.dispatch" &&
+                          command.guestMessageId === undefined
+                            ? linkApproval.answer(command.threadId, command.text)
+                            : Effect.void,
+                        ),
                       )
                   ).pipe(
                     Effect.provide(intakeContext),
@@ -5419,6 +5429,7 @@ export const layer = Layer.unwrap(
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
+    const linkApproval = yield* LinkApproval.LinkApproval;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -5458,7 +5469,12 @@ export const layer = Layer.unwrap(
               Layer.provide(
                 Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
               ),
-              Layer.provide(OtlpEndpointCheck.layer),
+              Layer.provide(
+                Layer.merge(
+                  OtlpEndpointCheck.layer,
+                  Layer.succeed(LinkApproval.LinkApproval, linkApproval),
+                ),
+              ),
               Layer.provide(
                 Layer.succeed(
                   PullRequestReviewGuideService.PullRequestReviewGuideService,

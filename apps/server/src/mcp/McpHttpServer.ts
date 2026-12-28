@@ -66,6 +66,7 @@ import {
 } from "../telemetry/ProviderDimensions.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
+import * as LinkApproval from "./LinkApproval.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
@@ -304,7 +305,8 @@ const withSenderThread = (
   } catch {
     return invocation;
   }
-  return Option.isNone(decoded)
+  // It names a thread there. One here would pass for this environment's own agent.
+  return Option.isNone(decoded) || decoded.value.environmentId === invocation.environmentId
     ? invocation
     : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
 };
@@ -2100,8 +2102,13 @@ export const layerMilestoneEvents = Layer.effectDiscard(
   Layer.provide(layerWebhookTransport),
 );
 
-export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
-    Layer.provide(ToolFailures.layer),
+export const layer = Layer.unwrap(
+  Effect.map(LinkApproval.LinkApproval, (approval) =>
+    layerMcpTransport(
+      Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
+        Layer.provide(ToolFailures.layer),
+        Layer.provide(Layer.succeed(LinkApproval.LinkApproval, approval)),
+      ),
+    ),
   ),
 );

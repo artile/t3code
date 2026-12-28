@@ -22,6 +22,7 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as LinkApproval from "../mcp/LinkApproval.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -89,6 +90,7 @@ export class PeerClientPairing extends Context.Service<
 const makeIssuer = Effect.gen(function* () {
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const linkApproval = yield* LinkApproval.LinkApproval;
   const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
 
@@ -109,6 +111,14 @@ const makeIssuer = Effect.gen(function* () {
       return yield* new PeerClientPairingRefused({
         reason: "not_a_full_access_link",
         message: "Only a full-access link may pair a client here.",
+      });
+    }
+    // Fork: a client paired here could do all that a linked call needs the user's yes for.
+    if (yield* linkApproval.isOn) {
+      return yield* new PeerClientPairingRefused({
+        reason: "policy",
+        message:
+          "This machine asks its user before a linked one acts here, so it pairs no client over a link. Pair it in this machine's Sharing & access.",
       });
     }
     const via = caller.label.startsWith(PeerLinks.LINK_CLIENT_NAME_PREFIX)

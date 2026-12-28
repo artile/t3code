@@ -4,6 +4,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Hex from "effect/encoding/Hex";
 import type * as Tool from "effect/ai/Tool";
 import * as AssetSigner from "../../../assets/AssetSigner.ts";
@@ -12,6 +13,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as Upload from "../../../assets/AttachmentUpload.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
+import * as LinkApproval from "../../LinkApproval.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   isThreadManagementError,
@@ -76,6 +78,10 @@ export const layer = McpToolAccess.toLayer(
     const sendToThread = yield* ThreadMessageIntake.makeAttachmentSender;
     const assetSigner = yield* AssetSigner.AssetSigner;
     const uploadOwners = yield* PendingUploadOwners.PendingUploadOwners;
+    const approvalIsOn = Option.getOrElse(
+      yield* Effect.serviceOption(LinkApproval.LinkApproval),
+      () => LinkApproval.off,
+    ).isOn;
     return {
       // A pending upload belongs to its caller until a send claims it, so
       // linked callers may stage the uploads their own sends need.
@@ -108,6 +114,13 @@ export const layer = McpToolAccess.toLayer(
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",
                 message: "Only the caller that prepared a pending upload can discard it.",
+              });
+            }
+            // The same address would then take another file, under an id the user said yes to.
+            if (scope.client?.linked === true && (yield* approvalIsOn)) {
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: "A linked environment's upload is kept until it expires here.",
               });
             }
             yield* Upload.deletePendingAttachment(input.attachmentId);
@@ -185,6 +198,7 @@ export const layer = McpToolAccess.toLayer(
               status: result.run.status,
             };
           }),
+        "open",
       ),
     };
   }),

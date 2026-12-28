@@ -20,7 +20,10 @@ import {
   type ThreadGroup,
   withMessageSenderNote,
 } from "@t3tools/contracts/orchestrationV2";
-import type { OrchestratorMcpThreadListResult } from "@t3tools/contracts/orchestratorMcp";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadListResult,
+} from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeSubagentChildThread } from "@t3tools/provider-core/server/subagentProjection";
@@ -57,6 +60,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as LinkApproval from "./LinkApproval.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
@@ -76,7 +80,7 @@ const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
   openSession: () => Effect.die("No provider process needed for these commands"),
 };
 
-const makeTestLayer = () => {
+const makeTestLayer = (approval = LinkApproval.off) => {
   const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
   const layerConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-link-origin-" }).pipe(
     Layer.provide(NodeServices.layer),
@@ -196,6 +200,7 @@ const makeTestLayer = () => {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(layerSeed),
     Layer.provide(layerLaunches),
+    Layer.provide(Layer.succeed(LinkApproval.LinkApproval, approval)),
     Layer.provideMerge(layerSupport),
   );
 };
@@ -887,6 +892,125 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.equal(reply?.createdBy, "agent");
       assert.equal(reply?.creationSource, "mcp");
       assert.deepEqual(reply?.linkedSender, sender);
+    }),
+  );
+});
+
+/** Says yes to the calls named here, once each, as the user would. */
+const yes = new Set<string>();
+const asked: Array<string> = [];
+const askingUser = LinkApproval.LinkApproval.of({
+  ...LinkApproval.off,
+  isOn: Effect.succeed(true),
+  require: (_scope, tool, args) =>
+    Effect.suspend(() => {
+      const wanted = `${tool} ${String(args.title ?? args.action ?? "")}`.trim();
+      if (yes.delete(wanted)) return Effect.void;
+      asked.push(wanted);
+      return Effect.fail(
+        new OrchestratorMcpFailure({ code: "capability_denied", message: "asked" }),
+      );
+    }),
+});
+
+it.layer(makeTestLayer(askingUser))("a full-access link while the user is asked", (it) => {
+  it.effect("acts only with a yes, but reads, writes messages and stops work without one", () =>
+    Effect.gen(function* () {
+      const users = yield* usersOwnThread;
+      const outcome = (name: string, args: Record<string, unknown>) =>
+        call(trusted, name, args).pipe(
+          Effect.map((result) => {
+            const failure = failureOf(result);
+            return failure === undefined ? "passed" : failure.message;
+          }),
+        );
+      const launchArgs = {
+        projectId,
+        title: "Work",
+        modelSelection: { instanceId, model: "gpt-5" },
+      };
+      assert.equal(yield* outcome("t3_thread_launch", launchArgs), "asked");
+      yes.add("t3_thread_launch Work");
+      const own = yield* launch(trusted, "Work");
+      assert.equal(yield* outcome("t3_thread_launch", launchArgs), "asked");
+
+      const modelSelection = { instanceId, model: "gpt-5-codex" };
+      for (const [name, args] of [
+        ["t3_thread_configure", { threadId: users, modelSelection }],
+        // Its own thread too: the yes was for the work as it was shown.
+        ["t3_thread_configure", { threadId: own, modelSelection }],
+        ["t3_thread_transfer", { action: "fork", threadId: own }],
+        ["t3_thread_update", { threadId: users, action: "rename", title: "Theirs" }],
+        ["t3_thread_organize", { threadId: users, action: "archive" }],
+        ["t3_thread_interrupt", { threadId: users }],
+        ["t3_project_update", { projectId, title: "Theirs" }],
+        ["run_scheduled_task_now", { taskId: "scheduled-task:x" }],
+        ["schedule_task", { prompt: "x", schedule: { type: "interval", everyMs: 3_600_000 } }],
+        ["t3_environment_unlink", { environmentId: "environment:other" }],
+      ] as const) {
+        assert.equal(yield* outcome(name, args), "asked", name);
+      }
+
+      const before = asked.length;
+      for (const [name, args] of [
+        ["t3_thread_read", { threadId: users }],
+        ["t3_thread_configure", { threadId: users }],
+        ["t3_thread_send", { threadId: users, message: "A report" }],
+        ["t3_thread_update", { threadId: own, action: "rename", title: "Its own" }],
+        ["t3_thread_organize", { threadId: users, action: "close_cards", cards: ["none"] }],
+        ["t3_thread_interrupt", { threadId: own }],
+      ] as const) {
+        assert.equal(yield* outcome(name, args), "passed", name);
+      }
+      assert.include(
+        yield* outcome("t3_thread_launch", { ...launchArgs, environmentId: "environment:other" }),
+        "cannot reach a third one",
+      );
+      assert.equal(asked.length, before);
+      // Another client of this environment is not a link.
+      yield* launch(claudeCode, "Outside client");
+    }),
+  );
+
+  it.effect("cannot touch a message that waits in the queue unless it sent it", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* launch(claudeCode, "Queue");
+      const say = (key: string, type: "start_immediately" | "queue_after_active") =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`say:${key}`),
+          threadId,
+          messageId: MessageId.make(`message:${key}`),
+          text: key,
+          attachments: [],
+          dispatchMode: { type },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      yield* say("first", "start_immediately");
+      yield* say("the user's words", "queue_after_active");
+      const sent = yield* call(trusted, "t3_thread_send", {
+        threadId,
+        message: "the link's words",
+        mode: "queue",
+      });
+      assert.isFalse(sent.isError, JSON.stringify(sent.content));
+      const queued = (yield* projections.getThreadProjection(threadId)).runs.filter(
+        (run) => run.status === "queued",
+      );
+      const [users, links] = queued.slice(-2);
+      const edit = (queuedRunId: RunId | undefined, scope = trusted) =>
+        call(scope, "t3_queue", { action: "edit", threadId, queuedRunId, text: "changed" });
+      assert.include(failureOf(yield* edit(users?.id))?.message, "not sent through this link");
+      const other = clientScope("other", true, "full-access");
+      assert.include(failureOf(yield* edit(links?.id, other))?.message, "not sent through");
+      assert.isUndefined(failureOf(yield* edit(links?.id)));
+      const texts = (yield* projections.getThreadProjection(threadId)).messages.map(
+        (message) => message.text,
+      );
+      assert.includeMembers(texts, ["the user's words", "changed"]);
     }),
   );
 });

@@ -653,6 +653,7 @@ export const layerMcpClientAuthenticator = Layer.effect(
                 client: {
                   sessionId: client.sessionId,
                   label: client.label,
+                  pairedLabel: client.label,
                   access: client.access,
                   linked: client.peerLink,
                   linkExpiresAt: client.linkExpiresAt,

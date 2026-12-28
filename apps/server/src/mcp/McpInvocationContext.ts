@@ -41,6 +41,8 @@ export interface McpThreadCaller {
 export interface McpClientCaller {
   readonly sessionId: string;
   readonly label: string;
+  /** The name it was paired with. A linked client can change `label` on each request. */
+  readonly pairedLabel?: string | undefined;
   readonly access: AuthMcpClientAccess;
   /**
    * Another T3 Code environment's peer link. What it starts here carries its

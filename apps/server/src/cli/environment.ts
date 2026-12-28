@@ -38,6 +38,7 @@ import {
   type CliAuthLocationFlags,
   resolveCliAuthConfig,
 } from "./config.ts";
+import { linkApprovalCommand } from "./linkApproval.ts";
 import { questionsCommand } from "./questions.ts";
 import { readSettingsObject, resolveSettingsPaths, updateSettingsFile } from "./theme.ts";
 
@@ -411,5 +412,6 @@ export const environmentCommand = Command.make("environment").pipe(
     environmentListCommand,
     environmentUnlinkCommand,
     questionsCommand,
+    linkApprovalCommand,
   ]),
 );

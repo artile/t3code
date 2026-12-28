@@ -1061,6 +1061,10 @@ function stableMessageId(input: {
   );
 }
 
+/** How the ids begin of the messages that this caller's session sent with `t3_thread_send`. */
+export const sentMessagePrefix = (scope: McpInvocationScope) =>
+  `message:mcp:${stablePart(scope.requestNamespace)}:thread-send:`;
+
 function stableOperationMessageId(input: {
   readonly scope: McpInvocationScope;
   readonly requestKey: string;

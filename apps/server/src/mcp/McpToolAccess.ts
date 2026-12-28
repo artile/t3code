@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
@@ -23,9 +24,11 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
+import * as LinkApproval from "./LinkApproval.ts";
 import {
   assertFullAccessNamingLink,
   assertNotLinked,
@@ -57,8 +60,25 @@ const refuseOutsideConstruction = (token: symbol) => {
 let declare: <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   remote: RemoteCheck<P> | undefined,
+  linked: LinkedRule<P>,
   forwarded?: Forwarded<P, A, E, R>,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
+
+/**
+ * Whether a linked environment's call waits for the user's yes, while this environment asks for
+ * one (`LinkApproval.ts`). A new way to declare a tool has to choose, so none is open by accident.
+ */
+export type LinkedRule<P> =
+  | "open"
+  | "ask"
+  | ((
+      params: P,
+    ) => Effect.Effect<
+      "open" | "ask",
+      OrchestratorMcpFailure,
+      McpInvocationContext.McpInvocationContext | ThreadManagement.ThreadManagementService
+    >);
+let linkedRuleOf: <Handler>(declaration: Declaration<Handler>) => LinkedRule<never>;
 
 /**
  * What a call bound for a linked environment checks here before it goes: the
@@ -96,28 +116,33 @@ let handlersLayer: <Tools extends Record<string, Tool.Any>, EX, RX>(
 export class Declaration<out Handler> {
   readonly #handle: Handler;
   readonly #remote: RemoteCheck<never> | undefined;
+  readonly #linked: LinkedRule<never>;
   readonly #forwarded: Forwarded<never, unknown, unknown, unknown> | undefined;
   private constructor(
     token: typeof builtHere,
     handle: Handler,
     remote: RemoteCheck<never> | undefined,
+    linked: LinkedRule<never>,
     forwarded: Forwarded<never, unknown, unknown, unknown> | undefined,
   ) {
     refuseOutsideConstruction(token);
     this.#handle = handle;
     this.#remote = remote;
+    this.#linked = linked;
     this.#forwarded = forwarded;
   }
   static {
-    declare = (handle, remote, forwarded) =>
+    declare = (handle, remote, linked, forwarded) =>
       new Declaration(
         builtHere,
         handle,
         remote,
+        linked,
         forwarded as Forwarded<never, unknown, unknown, unknown> | undefined,
       );
     checkedHandler = Struct.lambda<CheckedHandler>((declaration) => declaration.#handle);
     remoteCheckOf = (declaration) => declaration.#remote;
+    linkedRuleOf = (declaration) => declaration.#linked;
     forwardedOf = (declaration) => declaration.#forwarded;
   }
 }
@@ -174,6 +199,7 @@ export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>)
   declare(
     (params: P) => handle(params),
     () => Effect.void,
+    "open",
   );
 
 // Each of these reads holds one of the server's four SQLite readers for seconds on a large
@@ -185,7 +211,12 @@ export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
   reads((params: P) => historyReads.withPermits(1)(handle(params)));
 
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
+  declare(
+    (params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))),
+    undefined,
+    // No linked caller is a thread here, so the call is refused without a question.
+    "open",
+  );
 
 export const actsAsCaller = <P, A, E, R>(
   handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
@@ -197,6 +228,7 @@ export const actsAsCaller = <P, A, E, R>(
         Effect.flatMap(({ caller }) => handle(params, caller?.activeRunId ?? null)),
       ),
     undefined,
+    "open",
   );
 
 /**
@@ -225,6 +257,7 @@ export const writes = <P, A, E, R>(
         Effect.flatMap(() => handle(params)),
       ),
     () => orchestratingCaller,
+    options?.linkedCallers === "allowed" ? "open" : "ask",
   );
 
 /**
@@ -242,6 +275,7 @@ export const writesOwnerWork = <P, A, E, R>(
   return declare(
     (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
     () => check,
+    "ask",
   );
 };
 
@@ -254,11 +288,43 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
         Effect.flatMap(() => handle(params)),
       ),
     () => writingCaller,
+    "ask",
   );
+
+/** Threads that this very link started, each with the user's yes, take its changes without another. */
+const openForOwnThreads =
+  <P>(threads: (params: P) => ReadonlyArray<ThreadId | undefined>): LinkedRule<P> =>
+  (params) =>
+    Effect.gen(function* () {
+      const { client } = yield* McpInvocationContext.McpInvocationContext;
+      const { getThreadShell } = yield* ThreadManagement.ThreadManagementService;
+      const named = threads(params);
+      if (client === undefined || named.length === 0) return "ask";
+      for (const threadId of named) {
+        if (threadId === undefined) return "ask";
+        const target = yield* getThreadShell(threadId).pipe(Effect.mapError(unavailable));
+        const origin = target?.linkOrigin;
+        if (origin?.sessionId !== client.sessionId || origin.adopted === true) return "ask";
+      }
+      return "open";
+    });
+
+/** Open for the calls `isOpen` names, and for the others as `openForOwnThreads` is. */
+export const openWhen =
+  <P>(
+    isOpen: (params: P) => boolean,
+    threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
+  ): LinkedRule<P> =>
+  (params) => {
+    const own = openForOwnThreads(threads);
+    if (isOpen(params) || typeof own === "string") return Effect.succeed("open" as const);
+    return own(params);
+  };
 
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
+  linked: LinkedRule<P> = openForOwnThreads(threads),
 ) =>
   declare(
     (params: P) =>
@@ -288,6 +354,7 @@ export const writesThreads = <P, A, E, R>(
         );
       }),
     () => writingCaller,
+    linked,
   );
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
@@ -338,6 +405,7 @@ export const startsThreads = <P, A, E, R>(
         return yield* handle(params, yield* started(caller, params));
       }),
     (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
+    "ask",
   );
 };
 
@@ -361,6 +429,10 @@ export const either = <P, A, E, R, A2, E2, R2>(
           message: "This action acts as the calling thread, which is here. Omit environmentId.",
         }),
       ),
+    (params) => {
+      const rule = linkedRuleOf<unknown>(useFirst(params) ? first : second) as LinkedRule<P>;
+      return typeof rule === "string" ? Effect.succeed(rule) : rule(params);
+    },
   );
 };
 
@@ -375,6 +447,7 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
   declare(
     checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
     remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
+    linkedRuleOf(declaration) as LinkedRule<P>,
     forwarded,
   );
 
@@ -416,6 +489,7 @@ export const writesEnvironment = <P, A, E, R>(
       orchestratingCaller.pipe(
         Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
       ),
+    "ask",
   );
 };
 
@@ -488,6 +562,41 @@ const THREAD_ONLY = new Set<unknown>([
 ]);
 
 /**
+ * Holds a linked environment's call until the user allowed it here. The other side may be under
+ * another's control, so this reads nothing it says about itself.
+ */
+const awaitApproval = Effect.fnUntraced(function* (
+  approval: LinkApproval.LinkApproval["Service"],
+  declaration: Declaration<unknown> | undefined,
+  tool: Tool.Any | undefined,
+  params: unknown,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  // A read-only link is refused by the tool itself.
+  if (scope.client?.linked !== true || scope.client.access === "read-only") return;
+  if (!(yield* approval.isOn)) return;
+  // Every handler has both; without them nothing tells what the call may do.
+  if (declaration === undefined || tool === undefined) return yield* unavailable();
+  const target = Predicate.hasProperty(params, "environmentId") ? params.environmentId : undefined;
+  if (takesLinkedEnvironment(tool) && target !== undefined) {
+    if (PeerForwarding.remoteTarget(scope, target as EnvironmentId) !== undefined)
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "A linked environment cannot reach a third one through this one. Link the two directly.",
+      });
+  }
+  const rule = linkedRuleOf(declaration);
+  const verdict = typeof rule === "string" ? rule : yield* rule(params as never);
+  if (verdict === "open") return;
+  const { name, parametersSchema } = tool;
+  const args = yield* Schema.encodeUnknownEffect(parametersSchema as Schema.Encoder<unknown>)(
+    params,
+  ).pipe(Effect.mapError(unavailable));
+  yield* approval.require(scope, name, args as Record<string, unknown>);
+});
+
+/**
  * Every tool that takes a linked environment runs there the same way: its
  * declaration checks the caller here, and the same call goes to the other
  * environment, which checks the rest. The handler here never sees
@@ -500,6 +609,11 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  // Optional only for toolkits a test builds alone: `McpHttpServer.layer` requires it.
+  const approval = Option.getOrElse(
+    yield* Effect.serviceOption(LinkApproval.LinkApproval),
+    () => LinkApproval.off,
+  );
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
@@ -540,10 +654,18 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
   for (const [name, handle] of Object.entries(handlers)) {
+    const declaration = (declarations as Record<string, Declaration<unknown>>)[name];
+    const tool = toolkit.tools[name];
+    const approve = awaitApproval as (
+      ...input: Parameters<typeof awaitApproval>
+    ) => Effect.Effect<void, Tool.Failure<Tools[keyof Tools]>>;
     handlers[name] = (params: unknown) =>
-      (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
-        params,
-      ).pipe(
+      approve(approval, declaration, tool, params).pipe(
+        Effect.andThen(
+          (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
+            params,
+          ),
+        ),
         byCaller,
         Effect.tapError(
           Effect.fnUntraced(function* (error) {

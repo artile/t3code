@@ -87,7 +87,10 @@ import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
+import * as LinkApprovals from "./cosmos/LinkApprovals.ts";
 import * as OperatorQuestions from "./cosmos/OperatorQuestions.ts";
+import * as QuestionCards from "./cosmos/QuestionCards.ts";
+import * as HtmlRender from "./htmlRender/HtmlRender.ts";
 import * as DelegatedTaskAnalytics from "./telemetry/DelegatedTaskAnalytics.ts";
 import * as ProviderUsageAnalytics from "./telemetry/ProviderUsageAnalytics.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
@@ -1114,8 +1117,16 @@ const layerMakeRoutes = Layer.mergeAll(
       LaunchNotices.layer,
     ),
   ),
-  // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
-  Layer.provide(PeerLinkRequests.layer),
+  // Links agents ask for, and (fork) the user's yes for what linked environments start here: shown
+  // in a thread from /mcp, answered over WebSocket.
+  Layer.provide(
+    Layer.merge(
+      PeerLinkRequests.layer,
+      LinkApprovals.layer.pipe(
+        Layer.provide(QuestionCards.layer.pipe(Layer.provide(HtmlRender.layer))),
+      ),
+    ),
+  ),
   // Moving a thread to a linked environment, from Settings, menus and agents,
   // and applying one moved here (t3_thread_import).
   Layer.provide(

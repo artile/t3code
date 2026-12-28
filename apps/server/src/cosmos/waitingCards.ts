@@ -6,6 +6,7 @@ import type {
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import {
   answeredPageNames,
+  isLinkApprovalCard,
   isReservedCardName,
   QUESTION_ANSWER_MESSAGE,
 } from "@t3tools/shared/cardSignature";
@@ -130,14 +131,18 @@ export function waitingCards(
     const name = page.inbox.card?.name ?? page.attachmentId;
     if (gone.has(name)) continue;
     gone.add(name);
-    for (const closed of page.inbox.card?.closes ?? []) if (!isGateCard(closed)) gone.add(closed);
+    for (const closed of page.inbox.card?.closes ?? [])
+      if (!isGateCard(closed) && !isLinkApprovalCard(closed)) gone.add(closed);
     if (closedIds.has(page.attachmentId)) continue;
 
     const kind = cardKind(page.inbox);
     const stays =
       page.shownAt >= CARDS_STAY_SINCE ||
       (page.inbox.card?.keepsQuestions === true && (kind === "decision" || kind === "urgent"));
-    const answered = (stays ? (answers.get(name) ?? "") : lastMessageAt) > page.shownAt;
+    // The server closes an approval itself, once it took the answer: an agent can sign a message too.
+    const answered =
+      !isLinkApprovalCard(name) &&
+      (stays ? (answers.get(name) ?? "") : lastMessageAt) > page.shownAt;
     if (!answered)
       waiting.push({
         id: page.attachmentId,

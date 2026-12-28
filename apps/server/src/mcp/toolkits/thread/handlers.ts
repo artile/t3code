@@ -17,10 +17,12 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type * as Tool from "effect/ai/Tool";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
 import { waitingQuestionCards } from "../../../cosmos/highlightQuestions.ts";
+import { isLinkApprovalCard } from "@t3tools/shared/cardSignature";
 import { isGateCard } from "../../../cosmos/questionCard.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -33,6 +35,7 @@ import {
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import { sentMessagePrefix } from "../../OrchestratorMcpService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -173,6 +176,50 @@ const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A,
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
 
+/**
+ * A queued message keeps its author when its text changes, so a linked environment may touch only
+ * what it sent itself. The server wrote the sending session into the message's id.
+ */
+const onlyOwnQueuedMessage = Effect.fn("mcp.onlyOwnQueuedMessage")(function* (
+  input: Tool.Parameters<typeof ThreadToolkit.tools.t3_queue>,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const runId = yield* required(input.queuedRunId, "queuedRunId");
+  const { projection } = yield* readThread(input.threadId, ["runs"], { runIds: [runId] });
+  const messageId = projection.runs.find((run) => run.id === runId)?.userMessageId;
+  if (messageId?.startsWith(sentMessagePrefix(scope)) === true) return "open" as const;
+  return yield* new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message:
+      "This queued message was not sent through this link, so a linked environment cannot edit, move, steer or cancel it.",
+  });
+});
+
+/** The rules for a linked environment's call; the default suits the other tools (`McpToolAccess`). */
+const changesQueue = <P extends Tool.Parameters<typeof ThreadToolkit.tools.t3_queue>, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle, onlyOwnQueuedMessage);
+const configuresThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle, "ask");
+/** Taking a card off starts nothing. The rest could hide the thread that asks for the yes. */
+const organizesThread = <
+  P extends Tool.Parameters<typeof ThreadToolkit.tools.t3_thread_organize>,
+  A,
+  E,
+  R,
+>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) =>
+  McpToolAccess.writesThreads(
+    (params: P) => [params.threadId],
+    handle,
+    McpToolAccess.openWhen(
+      ({ action }) => action === "close_cards",
+      ({ threadId }) => [threadId],
+    ),
+  );
+
 /** An agent calls, here or through a linked environment, and not the CLI, Aplink or another client. */
 const isAgentCall = Effect.map(
   McpInvocationContext.McpInvocationContext,
@@ -305,6 +352,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             .pipe(Effect.mapError(dispatchFailure));
           return { sequence: result.sequence, targetThreadId };
         }),
+      "ask",
     ),
   ),
   t3_thread_configure: McpToolAccess.either(
@@ -322,7 +370,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         };
       }),
     ),
-    writesThread((input) =>
+    configuresThread((input) =>
       Effect.gen(function* () {
         const modelSelection = yield* required(input.modelSelection, "modelSelection");
         const {
@@ -455,7 +503,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         );
       }),
     ),
-    writesThread((input) =>
+    changesQueue((input) =>
       Effect.gen(function* () {
         const runId = yield* required(input.queuedRunId, "queuedRunId");
         switch (input.action) {
@@ -528,7 +576,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  t3_thread_organize: writesThread((input) =>
+  t3_thread_organize: organizesThread((input) =>
     Effect.gen(function* () {
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
@@ -561,6 +609,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const nameOf = (card: (typeof open)[number]) => card.name ?? card.id;
         const wanted = new Set(input.cards?.map((name) => name.replace(/\.(?:oui|html)$/, "")));
         const closing = open.filter((card) => wanted.has(nameOf(card)));
+        const approvals = closing.map(nameOf).filter(isLinkApprovalCard);
+        if (approvals.length > 0) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: `Only the user decides ${approvals.join(", ")}: a call from a linked environment waits there. Leave it out of \`cards\`.`,
+          });
+        }
         const held = closing.map(nameOf).filter(isGateCard);
         if (held.length > 0 && (yield* isAgentCall)) {
           return yield* new OrchestratorMcpFailure({

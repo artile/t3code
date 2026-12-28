@@ -37,8 +37,17 @@ export const withoutSignature = (text: string) => text.replace(SIGNATURE_LINE, "
  */
 export const QUESTION_ANSWER_MESSAGE = "async-answer:";
 
-/** Names that only Aplink gives. A page of an agent under one would replace the real question. */
-export const isReservedCardName = (name: string) => /^(?:gate--|ask-[0-9a-f]{32}$)/i.test(name);
+/**
+ * A linked environment's call that waits for the reader's yes (`LinkApprovals.ts` of the server).
+ * Only the server draws and closes it: no page, tool or message can.
+ */
+export const LINK_APPROVAL_CARD = "link-approval--";
+export const isLinkApprovalCard = (name: string) =>
+  name.toLowerCase().startsWith(LINK_APPROVAL_CARD);
+
+/** Names that only Aplink or the server gives. An agent's page under one would replace a question. */
+export const isReservedCardName = (name: string) =>
+  isLinkApprovalCard(name) || /^(?:gate--|ask-[0-9a-f]{32}$)/i.test(name);
 
 /** A line that a person or a program with a looser rule could take for a signature. */
 const SIGNATURE_LIKE = /зі\s+сторінки[^\p{L}\p{N}]*([\w-]+)/giu;

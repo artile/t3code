@@ -39,6 +39,25 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   layout command still runs only with a person's approval of its text, and for an agent only from
   a thread in Full access, both checked in
   [`TaskFolders`](../../apps/server/src/workspace/TaskFolders.ts) at every run.
+- **A yes for each start, when this environment asks for one (fork).** `t3 environment
+  link-approval on <thread>` makes every linked call that starts work or changes rights wait for the
+  user's yes on a card in that thread
+  ([`LinkApprovals`](../../apps/server/src/cosmos/LinkApprovals.ts)). The receiving side decides
+  this alone: a link's headers, labels and arguments are claims of a machine that may be under
+  another's control. Each tool declaration in `McpToolAccess` carries the rule, and a new kind of
+  declaration has to choose one. Four things keep it from being walked around:
+  - The yes is taken from the user's client session as the message arrives, never from a thread,
+    because agents write there and `t3_queue` changes a queued message under its author's name.
+  - It is for one hash of the whole call, is used up before the call runs, and the card shows all
+    that the hash covers. Only what names the attempt, such as `clientRequestId`, is left out. An
+    upload has to be there before the question, and a link cannot discard one, so an id the user
+    said yes to keeps its bytes.
+  - A link then pairs no client here, since that client could do everything without a card.
+  - The setting is a file of its own: settings.json reads as defaults when it is broken, and this
+    must then hold calls.
+
+  It does not limit what a message can ask an agent here to do. Messages between threads stay open,
+  and an agent in Full access that believes one acts with its own rights.
 - **Namespace idempotency keys.** All callers on the linking side share one session on the receiving
   side, so idempotency keys must be hashed with the caller's namespace before forwarding.
 - **Clients read linked threads as standard thread streams.**
