@@ -8,6 +8,19 @@ import type {
 export interface ParsedOuiInbox {
   readonly pendingDecision?: CosmosDecisionPrompt | undefined;
   readonly pendingNote?: CosmosHighSignalNote | undefined;
+  readonly card?: OuiCard | undefined;
+}
+
+export interface OuiCard {
+  /** The page's file name, which signs its answers. A later page of the same name replaces it. */
+  readonly name: string | null;
+  /** The page asks the reader to choose or to answer. */
+  readonly asks: boolean;
+  /** Built since a thread can hold several cards: a question then stays until it is answered. */
+  readonly keepsQuestions: boolean;
+  readonly urgent: boolean;
+  /** Names of earlier cards that need no answer any more. */
+  readonly closes: ReadonlyArray<string>;
 }
 
 interface OuiCfgPart {
@@ -87,7 +100,14 @@ interface OuiCfg {
   readonly parts?: ReadonlyArray<OuiCfgPart>;
   readonly recs?: ReadonlyArray<string>;
   readonly reply?: string;
+  readonly urgent?: boolean;
+  readonly closes?: ReadonlyArray<string>;
 }
+
+/** `shell.html` declares it since the reader can hold several cards of one thread. */
+const SEVERAL_CARDS_MARK = "const OUI_SEVERAL_CARDS = true";
+
+const ASKING_PARTS = new Set(["questions", "tradeoff", "decision"]);
 
 const VALID_STATES = new Set(["+", ">", "~", "!", "-"]);
 
@@ -326,7 +346,25 @@ export function extractOuiInboxFromHtml(input: {
   readonly createdAt: string;
 }): ParsedOuiInbox | null {
   try {
-    return extractOuiInboxFromHtmlInner(input);
+    const inbox = extractOuiInboxFromHtmlInner(input);
+    const cfg = extractConstCfg(input.html);
+    const asks =
+      inbox?.pendingDecision !== undefined ||
+      cfg?.urgent === true ||
+      (cfg?.parts ?? []).some(({ type }) => type !== undefined && ASKING_PARTS.has(type));
+    if (inbox === null && !asks) return null;
+    return {
+      ...inbox,
+      card: {
+        asks,
+        name: typeof cfg?.reply === "string" ? cfg.reply.replace(/\.oui$/, "") || null : null,
+        keepsQuestions: input.html.includes(SEVERAL_CARDS_MARK),
+        urgent: cfg?.urgent === true,
+        closes: Array.isArray(cfg?.closes)
+          ? cfg.closes.filter((name): name is string => typeof name === "string")
+          : [],
+      },
+    };
   } catch {
     return null;
   }

@@ -122,3 +122,90 @@ it.layer(layerTest)("a thread's waiting card", (it) => {
     }),
   );
 });
+
+it.layer(layerTest)("a thread with several cards", (it) => {
+  it.effect("lists each one, and an answer takes away only its own", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const threadId = ThreadId.make("several");
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+      yield* store.apply(threadCreatedEvent("several:created", makeThread(threadId, at(0))));
+      const say = (id: string, minute: number, text: string) =>
+        store.apply(
+          messageUpdatedEvent(
+            `${id}:updated`,
+            makeMessage(threadId, MessageId.make(id), at(minute), {
+              role: "user",
+              createdBy: "user",
+              text,
+            }),
+          ),
+        );
+      const runId = RunId.make("several:run");
+      yield* say("several:ask", 1, "Go");
+      yield* store.apply(
+        runEvent(
+          `${runId}:created`,
+          "run.created",
+          makeRun(threadId, runId, at(1), {
+            userMessageId: MessageId.make("several:ask"),
+            status: "running",
+            completedAt: null,
+          }),
+        ),
+      );
+      for (const [index, name] of ["overview", "door", "bot"].entries()) {
+        const attachmentId = `several-00000000-0000-4000-8000-00000000000${index}-html`;
+        const cfg = {
+          parts: [
+            { type: "oui", text: 'Callout("success", "Ready", "Pick one")' },
+            ...(name === "overview" ? [] : [{ type: "questions" }]),
+          ],
+          reply: `${name}.oui`,
+          urgent: name === "door",
+        };
+        yield* fs.writeFileString(
+          path.join(config.attachmentsDir, `${attachmentId}.html`),
+          `<script>const CFG = ${JSON.stringify(cfg)};\nconst OUI_SEVERAL_CARDS = true;</script>`,
+        );
+        yield* store.apply(
+          turnItemUpdatedEvent(
+            `several:page:${name}`,
+            makeDynamicToolItem(threadId, TurnItemId.make(`several:page:${name}`), at(2 + index), {
+              runId,
+              ordinal: 1_000_001 + index,
+              toolName: "mcp__t3-code__html_render",
+              output: JSON.stringify({ htmlRender: { attachmentId, title: name, height: 200 } }),
+            }),
+          ),
+        );
+      }
+      const waiting = store
+        .getShellSnapshot()
+        .pipe(
+          Effect.map(({ threads }) =>
+            threads
+              .find((thread) => thread.id === threadId)
+              ?.waitingCards?.map((card) => [card.title, card.kind]),
+          ),
+        );
+      assert.deepStrictEqual(yield* waiting, [
+        ["overview", "result"],
+        ["door", "urgent"],
+        ["bot", "decision"],
+      ]);
+
+      yield* say("several:answer", 6, "✓ Yes\n\n— зі сторінки door");
+      assert.deepStrictEqual(yield* waiting, [
+        ["overview", "result"],
+        ["bot", "decision"],
+      ]);
+
+      yield* say("several:chat", 7, "One more thing");
+      assert.deepStrictEqual(yield* waiting, [["bot", "decision"]]);
+    }),
+  );
+});

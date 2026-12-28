@@ -67,7 +67,12 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { CosmosDecisionPrompt, CosmosHighSignalNote, CosmosThreadFacts } from "./cosmosConsole.ts";
+import {
+  CosmosDecisionPrompt,
+  CosmosHighSignalNote,
+  CosmosThreadFacts,
+  CosmosWaitingCard,
+} from "./cosmosConsole.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
   ThreadLinkedPullRequest,
@@ -2939,6 +2944,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   pendingDecision: Schema.optional(Schema.NullOr(CosmosDecisionPrompt)),
   /** Fork: live High-Signal Note extracted from the thread's latest OpenUI page (`Verdict` + `@status` + `Form("next")`). */
   pendingNote: Schema.optional(Schema.NullOr(CosmosHighSignalNote)),
+  /** Fork: every card that waits for the reader, oldest first. Absent from older servers. */
+  waitingCards: Schema.optional(Schema.Array(CosmosWaitingCard)),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
 
@@ -3036,6 +3043,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   cosmos: Schema.optionalKey(OrchestrationV2ThreadShell.fields.cosmos),
   pendingDecision: Schema.optionalKey(OrchestrationV2ThreadShell.fields.pendingDecision),
   pendingNote: Schema.optionalKey(OrchestrationV2ThreadShell.fields.pendingNote),
+  waitingCards: Schema.optionalKey(OrchestrationV2ThreadShell.fields.waitingCards),
 } satisfies Record<Exclude<keyof typeof OrchestrationV2ThreadShell.fields, "id">, unknown>);
 export type OrchestrationV2ThreadShellPatch = typeof OrchestrationV2ThreadShellPatch.Type;
 

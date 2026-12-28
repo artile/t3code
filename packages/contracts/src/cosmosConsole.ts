@@ -183,6 +183,16 @@ export const CosmosHighSignalNote = Schema.Struct({
 });
 export type CosmosHighSignalNote = typeof CosmosHighSignalNote.Type;
 
+/** A page an agent showed that still waits for the reader. A thread can have several. */
+export const CosmosWaitingCard = Schema.Struct({
+  /** The page's attachment. */
+  id: TrimmedNonEmptyString,
+  kind: Schema.Literals(["urgent", "decision", "alert", "result"]),
+  title: Schema.String,
+  createdAt: Schema.String,
+});
+export type CosmosWaitingCard = typeof CosmosWaitingCard.Type;
+
 /** What a CosmOS T3 thread is a view of: the Role, its Project, the Chat Post and the Runs. */
 export const CosmosThreadFacts = Schema.Struct({
   role: TrimmedNonEmptyString,

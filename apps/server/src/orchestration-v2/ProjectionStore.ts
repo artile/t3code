@@ -129,6 +129,7 @@ import {
   extractOuiInboxFromHtml,
   type ParsedOuiInbox,
 } from "../cosmos/OuiInboxParser.ts";
+import { type ReaderMessage, type ShownPage, waitingCards } from "../cosmos/waitingCards.ts";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -2014,6 +2015,8 @@ const shellIndexLineage = (row: {
 });
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+// Tool rows with inline output that a shell read checks per thread for pages that still wait.
+const WAITING_CARD_PAGE_WINDOW = 24;
 const encodeThreadsAfter = Schema.encodeSync(
   Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, after: Schema.String }))),
 );
@@ -3015,6 +3018,7 @@ function shellFromState(input: {
   readonly state: ShellThreadState;
   readonly visibleItemCount: number;
   readonly ouiInbox?: ParsedOuiInbox | null | undefined;
+  readonly waitingCards?: OrchestrationV2ThreadShell["waitingCards"];
 }): OrchestrationV2ThreadShell {
   return {
     createdBy: input.state.thread.createdBy,
@@ -3121,6 +3125,7 @@ function shellFromState(input: {
     ...(input.ouiInbox?.pendingNote !== undefined
       ? { pendingNote: input.ouiInbox.pendingNote }
       : {}),
+    ...(input.waitingCards === undefined ? {} : { waitingCards: input.waitingCards }),
   };
 }
 
@@ -14627,6 +14632,72 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
               ORDER BY i.ordinal DESC
             `;
+      // The pages a thread showed last, also in a run that still works: each is a card of its own.
+      const hasPageFiles = Option.isSome(optionalServerConfig) && Option.isSome(optionalFileSystem);
+      const shownPageRows = !hasPageFiles
+        ? []
+        : yield* sql<{
+            readonly thread_id: string;
+            readonly run_id: string | null;
+            readonly payload_json: string;
+            readonly updated_at: string;
+          }>`
+            SELECT i.thread_id, i.run_id, i.payload_json, i.updated_at
+            FROM json_each(${encodeIdList(threadIds)}) AS wanted
+            CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = wanted.value
+            CROSS JOIN json_each((
+              SELECT json_group_array(recent.item_row) FROM (
+                SELECT item.rowid AS item_row
+                FROM orchestration_v2_projection_turn_items item
+                  INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
+                WHERE item.thread_id = t.thread_id AND item.inline_work_output >= 0
+                  AND item.inline_work_output = 1
+                  AND item.type = 'dynamic_tool' AND item.status = 'completed'
+                ORDER BY item.ordinal DESC
+                LIMIT ${WAITING_CARD_PAGE_WINDOW}
+              ) recent
+            )) AS shown
+            CROSS JOIN orchestration_v2_projection_turn_items i ON i.rowid = shown.value
+            WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
+              AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+              AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+              AND (
+                json_extract(t.payload_json, '$.settledOverride') IS 'active'
+                OR json_extract(t.payload_json, '$.settledAt') IS NULL
+                OR json_extract(t.payload_json, '$.unsettledAt')
+                  > json_extract(t.payload_json, '$.settledAt')
+              )
+              AND i.payload_json LIKE '%htmlRender%'
+              AND (i.run_id IS NULL OR json_extract(t.payload_json, '$.quietRunId') IS NOT i.run_id)
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs run
+                WHERE run.run_id = i.run_id AND (${isBackgroundWakeShellRun("run")})
+              )
+            ORDER BY i.ordinal DESC
+          `;
+      const oldestPageAt = new Map(shownPageRows.map((row) => [row.thread_id, row.updated_at]));
+      const readerMessageRows =
+        oldestPageAt.size === 0
+          ? []
+          : yield* sql<{
+              readonly thread_id: string;
+              readonly text: string | null;
+              readonly created_at: string;
+            }>`
+              SELECT message.thread_id, json_extract(message.payload_json, '$.text') AS text,
+                message.created_at
+              FROM json_each(${encodeThreadsAfter(
+                [...oldestPageAt].map(([id, after]) => ({ id, after })),
+              )}) AS wanted
+              CROSS JOIN orchestration_v2_projection_messages message
+                ON message.thread_id = json_extract(wanted.value, '$.id')
+                AND message.role = 'user'
+                AND message.updated_at > json_extract(wanted.value, '$.after')
+              WHERE json_valid(message.payload_json)
+                AND json_extract(message.payload_json, '$.createdBy') = 'user'
+                AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
+                AND NOT ${isIdleCompactionMessage("message")}
+            `;
       const activeProposedPlanRows =
         proposedPlanThreadIds.length === 0
           ? []
@@ -14670,6 +14741,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
         latestHtmlRenderRows,
         earlierHtmlRenderRows,
+        hasPageFiles,
+        shownPageRows,
+        readerMessageRows,
         activeProposedPlanRows,
         pendingRequestTurnItemRows,
       };
@@ -14708,6 +14782,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           });
         }
       }
+      const shownPagesByThread = Map.groupBy(rows.shownPageRows, (row) => row.thread_id);
+      const readerMessagesByThread = Map.groupBy(
+        rows.readerMessageRows.map((row): ReaderMessage & { readonly threadId: string } => ({
+          threadId: row.thread_id,
+          text: row.text ?? "",
+          sentAt: row.created_at,
+        })),
+        (message) => message.threadId,
+      );
       const activePlanByThreadId = new Map<
         string,
         { readonly planId: string; readonly payloadJson: string }
@@ -14885,7 +14968,40 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }
           }
         }
-        shells.push(shellFromState({ state, visibleItemCount, ouiInbox }));
+        const shownPages: Array<ShownPage> = [];
+        for (const page of shownPagesByThread.get(row.thread_id) ?? []) {
+          const item = yield* decodeTurnItemPayload(page.payload_json);
+          const reference = item.type === "dynamic_tool" ? htmlRenderFromToolItem(item) : undefined;
+          if (reference === undefined) continue;
+          const inbox = yield* readCachedOuiInbox({
+            attachmentId: reference.attachmentId,
+            title: reference.title,
+            createdAt: page.updated_at,
+          });
+          if (inbox !== null)
+            shownPages.push({
+              attachmentId: reference.attachmentId,
+              title: reference.title,
+              runId: page.run_id,
+              shownAt: page.updated_at,
+              inbox,
+            });
+        }
+        shells.push(
+          shellFromState({
+            state,
+            visibleItemCount,
+            ouiInbox,
+            ...(rows.hasPageFiles
+              ? {
+                  waitingCards: waitingCards(
+                    shownPages,
+                    readerMessagesByThread.get(row.thread_id) ?? [],
+                  ),
+                }
+              : {}),
+          }),
+        );
       }
       return shells;
     });

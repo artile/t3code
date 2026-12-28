@@ -37,6 +37,7 @@ import { createAttachmentId, removeAttachmentFiles } from "../attachmentStore.ts
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
+import { extractOuiInboxFromHtml } from "../cosmos/OuiInboxParser.ts";
 import { decodeHtmlAttribute } from "../project/ProjectFaviconResolver.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
@@ -759,9 +760,18 @@ const make = Effect.gen(function* () {
           : Effect.void,
       ),
       Effect.andThen((measured) => {
+        const card = extractOuiInboxFromHtml({
+          html: source,
+          attachmentId,
+          fallbackTitle: baseReference.title,
+          createdAt: "",
+        })?.card;
         const reference: HtmlRenderReference = {
           ...baseReference,
           ...(measured === undefined ? {} : { heights: measured.heights }),
+          ...(card?.keepsQuestions === true && card.asks
+            ? { asks: card.urgent ? ("urgent" as const) : ("decision" as const) }
+            : {}),
         };
         return mcpSessions
           .recordHtmlRender(
