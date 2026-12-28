@@ -1,6 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { ouiDraftFor, signOuiDraft } from "../lib/ouiDrafts";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   answerCard,
@@ -49,6 +50,30 @@ describe("answerCard", () => {
     await vi.waitFor(() => expect(isCardAnswered(item.key)).toBe(false), 3_000);
     expect(localStorage.getItem(draft)).toBe("picks");
     expect(appAtomRegistry.get(failedAnswersAtom).get(item.key)?.text).toContain("✓ Yes");
+  });
+});
+
+describe("a card shown again under its name", () => {
+  it("is not answered by an answer to the question before it", async () => {
+    localStorage.clear();
+    const draft = "t3:oui-draft:local:thread:oui-draft:x:plan.oui";
+    const other = "t3:oui-draft:local:thread:oui-draft:x:other.oui";
+    localStorage.setItem(draft, "picks");
+    localStorage.setItem(other, "picks");
+    const sent: string[] = [];
+    const send = async ({ text }: CardAnswer) => (sent.push(text), "sent" as const);
+    answerCard(card("v1-html"), "✓ Yes\n\n— зі сторінки plan", turn, send, "Costs $& a\nday?");
+
+    await vi.waitFor(() => expect(kept()).toHaveLength(0));
+    expect(sent).toEqual(["✓ Yes\n\n— зі сторінки plan (попередня версія: «Costs $& a day?»)"]);
+    expect(localStorage.getItem(draft)).toBeNull();
+    expect(localStorage.getItem(other)).toBe("picks");
+  });
+
+  it("takes the words of the draft, and its ticks only on the page they were made on", () => {
+    const saved = signOuiDraft(JSON.stringify({ cb: [1], rb: [], free: "half" }), "v1-html");
+    expect(JSON.parse(ouiDraftFor(saved, "v1-html"))).toMatchObject({ cb: [1], free: "half" });
+    expect(JSON.parse(ouiDraftFor(saved, "v2-html"))).toMatchObject({ cb: [], free: "half" });
   });
 });
 

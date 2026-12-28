@@ -39,6 +39,7 @@ import {
   findOptimusThread,
   leftStackKeysAtom,
   markStackKeySeen,
+  newerVersionOf,
   OPTIMUS_KEY,
   optimusTextAtom,
   openCardStack,
@@ -57,6 +58,7 @@ import {
   toggleStackItemAside,
   unreportedCardsAtom,
   withCurrentCard,
+  withHeldCard,
   type WorkingThread,
 } from "../../cosmos/cardStack";
 import {
@@ -67,7 +69,13 @@ import {
   doneCardKeysAtom,
   markCardDone,
 } from "../../cosmos/cosmosDecisions";
-import { addCardImages, imageFilesOf } from "../../cosmos/cardImages";
+import {
+  addCardImages,
+  dropCardImages,
+  imageFilesOf,
+  putCardImages,
+  readCardImages,
+} from "../../cosmos/cardImages";
 import { whenRead } from "../../cosmos/whenRead";
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -125,6 +133,8 @@ const PLAIN_KEYS = [
   [["⌥↑", "⌥↓"], "гортати"],
 ] as const;
 
+const refOfThread = ({ environmentId, id }: StackItem["thread"]) =>
+  scopeThreadRef(environmentId, id);
 const refOf = (item: Pick<StackItem, "environmentId" | "threadId">) =>
   scopeThreadRef(item.environmentId, item.threadId);
 const readClosedCards = (structure: ThreadStructure | null) => structure?.thread.closedCards;
@@ -366,7 +376,38 @@ export function CardStackOverlay() {
       leftKeys.has(current.key) ||
       closedCards?.includes(current.cardId!) === true ||
       current.thread.settledOverride === "settled");
-  const { waiting, aside } = withCurrentCard(listed, current, currentAnswered, asideKeys);
+  const inStack = withCurrentCard(listed, current, currentAnswered, asideKeys);
+  const isInStack = (key: string) =>
+    [...inStack.waiting, ...inStack.aside].some((item) => item.key === key);
+
+  // The card in front stays there until the reader moves on, also when its agent closes it or shows
+  // it again: another card in its place would take the text and the keys meant for this one.
+  const [front, setFront] = useState<StackItem | null>(null);
+  const stays =
+    front !== null &&
+    front.key === shownKey &&
+    !answeredKeys.has(front.key) &&
+    !doneKeys.has(front.key);
+  const nextFront = !open
+    ? null
+    : ([...inStack.waiting, ...inStack.aside].find((item) => item.key === shownKey) ??
+      (stays ? front : null));
+  if (nextFront?.key !== front?.key) setFront(nextFront);
+  const heldKey = nextFront !== null && !isInStack(nextFront.key) ? nextFront.key : null;
+  // Answers to such cards. One that did not arrive has only this to come back to.
+  const [heldAnswered, setHeldAnswered] = useState<readonly StackItem[]>([]);
+  const { waiting, aside } = [
+    ...(nextFront === null ? [] : [nextFront]),
+    ...heldAnswered.filter((item) => failedAnswers.has(item.key)),
+  ].reduce(
+    (stack, item) =>
+      withHeldCard(stack, {
+        ...item,
+        thread:
+          threads.find((thread) => sameThread(refOf(item), refOfThread(thread))) ?? item.thread,
+      }),
+    inStack,
+  );
 
   // The stack as it was while the shown card was in it, for what comes after that card.
   const [order, setOrder] = useState<readonly string[]>([]);
@@ -378,6 +419,8 @@ export function CardStackOverlay() {
         ? (routeItem ?? [...waiting, ...aside].find((item) => item.key === current?.key))
         : null) ??
       successorOf(waiting, order, shownKey, seen));
+  const newer =
+    shown !== null && shown.key === heldKey ? newerVersionOf(shown, inStack.waiting) : null;
   const shownIndex = waiting.findIndex((item) => item.key === shown?.key);
   const shownIsAside = shown !== null && shownIndex === -1;
   const waitingKeys = waiting.map((item) => item.key);
@@ -490,13 +533,24 @@ export function CardStackOverlay() {
   const answer = (item: StackItem, text: string) => {
     if (isCardAnswered(item.key)) return;
     const { modelSelection, runtimeMode, interactionMode } = item.thread;
-    answerCard(item, text, { modelSelection, runtimeMode, interactionMode });
+    const turn = { modelSelection, runtimeMode, interactionMode };
+    if (item.key === heldKey && newer?.asksTheSame) {
+      const images = readCardImages(item.cardId ?? item.key);
+      dropCardImages(item.cardId ?? item.key, images);
+      putCardImages(newer.item.cardId ?? newer.item.key, images);
+      answerCard(newer.item, text, turn);
+      comeUpAfter(item, newer.item);
+      return;
+    }
+    if (item.key === heldKey) setHeldAnswered([...heldAnswered, item]);
+    answerCard(item, text, turn, undefined, newer === null ? undefined : item.summary);
     comeUpAfter(item);
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends what the app had on the way when it closed
   useEffect(resumeAnswers, []);
-  const comeUpAfter = (item: StackItem) => {
-    const next = successorOf(waiting, waitingKeys, item.key, seen);
+  const comeUpAfter = (item: StackItem, alsoAnswered?: StackItem) => {
+    const rest = waiting.filter((other) => other.key !== alsoAnswered?.key);
+    const next = successorOf(rest, waitingKeys, item.key, seen);
     if (next) {
       showStackKey(next.key, "advance");
       return;
@@ -541,6 +595,10 @@ export function CardStackOverlay() {
       showStackKey(item.key, index > shownIndex ? "next" : "previous");
   };
   const putAside = (item: StackItem) => {
+    if (item.key === heldKey) {
+      comeUpAfter(item);
+      return;
+    }
     const next = shownIsAside ? item : successorOf(waiting, waitingKeys, item.key, seen);
     if (next) showStackKey(next.key, shownIsAside ? "open" : "advance");
     toggleStackItemAside(item, shownIsAside);
@@ -558,8 +616,9 @@ export function CardStackOverlay() {
   };
 
   const markDone = async (item: StackItem) => {
-    if (item.thread.settledOverride === "settled") return;
-    const settles = settlesThread(item, { waiting, aside });
+    const isSettled = item.thread.settledOverride === "settled";
+    if (isSettled && item.key !== heldKey) return;
+    const settles = !isSettled && settlesThread(item, { waiting, aside });
     comeUpAfter(item);
     markCardDone(item.key);
     if (!settles) return;
@@ -604,8 +663,14 @@ export function CardStackOverlay() {
     const keepFocus = (event: FocusEvent) => {
       if (!(event.target instanceof HTMLElement)) return;
       if (!event.target.closest("[data-chat-composer-overlay]")) return;
+      const from = event.relatedTarget;
+      const field =
+        from instanceof HTMLElement && from.matches("[data-card-stack] :is(iframe, textarea)")
+          ? from
+          : null;
       requestAnimationFrame(() => {
         const target =
+          field ??
           inputRef.current ??
           document.querySelector<HTMLElement>("[data-optimus-input], [data-oui-plain]");
         target?.focus({ preventScroll: true });
@@ -641,11 +706,14 @@ export function CardStackOverlay() {
       )
     : null;
   // The next two pages load behind the shown one: a busy server needs seconds to hand one out, and
-  // the reader may answer sooner. Stack order keeps the frames in place in the DOM.
+  // the reader may answer sooner. A newer version of the shown card waits: it would load the draft
+  // that the reader still writes.
   const loadedKeys = new Set([shown?.key, upcoming?.key, afterUpcoming?.key]);
-  const pages = [...waiting, ...aside].filter(
-    (item) => item.cardId !== null && loadedKeys.has(item.key),
-  );
+  loadedKeys.delete(newer?.item.key);
+  // A frame that moves in the DOM loads again, so the order here must not follow the stack.
+  const pages = [...waiting, ...aside]
+    .filter((item) => item.cardId !== null && loadedKeys.has(item.key))
+    .toSorted((a, b) => (a.key < b.key ? -1 : 1));
   const shownSiblings =
     shown === null || shownIsAside ? [] : waiting.filter((item) => sameThread(item, shown));
   const failedAnswer = shown === null ? undefined : failedAnswers.get(shown.key);
@@ -681,6 +749,16 @@ export function CardStackOverlay() {
             Нових: {unseenCount}
           </span>
         ) : null}
+        {shown !== null && shown.key === heldKey ? (
+          <span role="status" className="shrink-0 text-warning text-xs">
+            {newer === null ? "Картку вже закрито" : "Агент оновив цю картку"}
+          </span>
+        ) : null}
+        {newer === null ? null : (
+          <Button variant="ghost" size="xs" onClick={() => showStackKey(newer.item.key, "next")}>
+            Нова версія
+          </Button>
+        )}
         <span className="min-w-0 flex-1 truncate text-center text-muted-foreground">
           {shown?.label}
           {shownSiblings.length > 1 ? (
@@ -705,7 +783,7 @@ export function CardStackOverlay() {
             <Button
               variant="ghost"
               size="xs"
-              disabled={shown.thread.settledOverride === "settled"}
+              disabled={shown.thread.settledOverride === "settled" && shown.key !== heldKey}
               onClick={() => void markDone(shown)}
             >
               <CheckIcon className="size-3.5" /> Виконано <Kbd>⌘W</Kbd>

@@ -52,7 +52,7 @@ import {
   useState,
 } from "react";
 import { isElectron } from "~/env";
-import { ouiDraftPrefix } from "~/lib/ouiDrafts";
+import { ouiDraftFor, ouiDraftPrefix, signOuiDraft } from "~/lib/ouiDrafts";
 import { lazyPanel } from "~/lib/lazyPanel";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
@@ -623,11 +623,13 @@ export function HtmlRenderDocument(props: {
             : null;
         const rawKey = typeof rec?.key === "string" ? rec.key.slice(0, 160) : "";
         const storageKey = rawKey ? `${ouiDraftPrefix(props.threadRef)}${rawKey}` : "";
+        const pageId = frame.closest<HTMLElement>("[data-html-render-id]")?.dataset.htmlRenderId;
         if (method === "oui/draft-get" && (typeof id === "string" || typeof id === "number")) {
           let value: string | null = null;
           if (storageKey) {
             try {
-              value = window.localStorage.getItem(storageKey);
+              const saved = window.localStorage.getItem(storageKey);
+              value = saved === null ? null : ouiDraftFor(saved, pageId);
             } catch {}
           }
           frame.contentWindow?.postMessage({ jsonrpc: "2.0", id, result: { value } }, "*");
@@ -636,7 +638,7 @@ export function HtmlRenderDocument(props: {
         if (method === "oui/draft-set" && storageKey && typeof rec?.value === "string") {
           if (rec.value.length <= 16_384) {
             try {
-              window.localStorage.setItem(storageKey, rec.value);
+              window.localStorage.setItem(storageKey, signOuiDraft(rec.value, pageId));
             } catch {}
           }
           return;

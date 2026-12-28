@@ -18,7 +18,12 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CosmosPromise } from "@t3tools/contracts/cosmosConsole";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
-import { FAILURE_GRACE_MS, hasGoneSilent, type RingingCard } from "@t3tools/shared/cardAlerts";
+import {
+  FAILURE_GRACE_MS,
+  hasGoneSilent,
+  isQuestion,
+  type RingingCard,
+} from "@t3tools/shared/cardAlerts";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
@@ -538,6 +543,7 @@ export function selectThreadCard(rows: ReadonlyArray<ThreadStructureVisibleTurnI
     return {
       cardId: card.attachmentId,
       title: card.title,
+      ...(card.card === undefined ? {} : { name: card.card.name }),
       createdAt: DateTime.formatIso(item.updatedAt),
       answered,
     };
@@ -556,6 +562,7 @@ export function currentCardItem(
     threadId: thread.id,
     label: thread.title,
     summary: card.title,
+    ...(card.name === undefined ? {} : { name: card.name }),
     createdAt: card.createdAt,
     thread,
     kind: "current",
@@ -585,6 +592,40 @@ export function withCurrentCard(
   return asideKeys.has(current.key)
     ? { ...listed, aside: [current, ...listed.aside] }
     : { ...listed, waiting: [current, ...listed.waiting] };
+}
+
+/** The stack with a card that left it but that the reader is still on, next to its thread's others. */
+export function withHeldCard<Stack extends Pick<CardStack, "waiting" | "aside">>(
+  stack: Stack,
+  held: StackItem,
+): Stack {
+  const { waiting, aside } = stack;
+  if ([...waiting, ...aside].some((item) => item.key === held.key)) return stack;
+  const at = Math.max(
+    0,
+    waiting.findIndex((item) => sameThread(item, held)),
+  );
+  return { ...stack, waiting: waiting.toSpliced(at, 0, held) };
+}
+
+/**
+ * The page that took the place of a held card under its name, and whether it asks the same: then
+ * one answer is for both.
+ */
+export function newerVersionOf(held: StackItem, waiting: readonly StackItem[]) {
+  const item = waiting.find(
+    (other) =>
+      held.name !== undefined &&
+      other.name === held.name &&
+      other.key !== held.key &&
+      sameThread(other, held),
+  );
+  if (item === undefined) return null;
+  const asksTheSame =
+    isQuestion(ringingCardOf(item)) &&
+    isQuestion(ringingCardOf(held)) &&
+    item.summary === held.summary;
+  return { item, asksTheSame };
 }
 
 /**

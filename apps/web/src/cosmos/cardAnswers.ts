@@ -335,12 +335,24 @@ export function writeOptimusText(text: string) {
 export const isCardAnswered = (key: string) =>
   appAtomRegistry.get(dispatchedDecisionKeysAtom).has(key);
 
+/**
+ * An answer to a page that its agent has replaced with another question. The server closes the card
+ * whose exact name signs an answer, so the changed signature leaves the new question open.
+ */
+const signForEarlier = (text: string, title: string) =>
+  text.replace(
+    /— зі сторінки \S.*\s*$/,
+    (signature) => `${signature.trimEnd()} (попередня версія: «${title.replace(/\s+/g, " ")}»)`,
+  );
+
 /** Takes the card off the stack at once and sends its answer in the background. */
 export function answerCard(
   item: Pick<StackItem, "key" | "environmentId" | "threadId" | "label" | "cardId">,
   text: string,
   turn: CardAnswer["turn"],
   send?: SendAttempt,
+  /** Its title, if the card asks no more what the reader answers. */
+  earlierTitle?: string,
 ) {
   const imagesKey = item.cardId ?? item.key;
   const images = readCardImages(imagesKey);
@@ -351,7 +363,7 @@ export function answerCard(
     label: item.label,
     imagesKey,
     imageCount: images.length,
-    text,
+    text: earlierTitle === undefined ? text : signForEarlier(text, earlierTitle),
     turn,
     commandId: CommandId.make(randomUUID()),
     messageId: newMessageId(),

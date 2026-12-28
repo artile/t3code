@@ -10,12 +10,14 @@ import {
   currentCardItem,
   findOptimusThread,
   findUnreportedCards,
+  newerVersionOf,
   selectThreadCard,
   type StackItem,
   settlesThread,
   snoozesThread,
   successorOf,
   withCurrentCard,
+  withHeldCard,
 } from "./cardStack";
 
 const NOW = Date.parse("2026-12-28T12:00:00.000Z");
@@ -565,6 +567,45 @@ describe("a thread that waits for the reader without a page", () => {
       expect(answered({ latestVisibleMessage: { text: "↑" } }).answers).toEqual([]);
       expect(answered({ promise }).answers).toEqual([]);
     });
+  });
+});
+
+describe("a card the reader is on while it leaves the stack", () => {
+  const stackOf = (id: string, title: string, kind = "decision") =>
+    buildCardStack(
+      [
+        ...threads,
+        shell("t", {
+          waitingCards: [
+            { id: `${id}-html`, name: "plan", kind, title, createdAt: "2026-12-28T11:50:00.000Z" },
+          ],
+        }),
+      ],
+      NONE,
+      NONE,
+      NOW,
+    );
+  const held = stackOf("v1", "Which way?").waiting.find((item) => item.name === "plan")!;
+
+  it("stays next to its thread's cards, once", () => {
+    const later = stackOf("v2", "Which way?");
+    const { waiting } = withHeldCard(later, held);
+    expect(waiting.map((item) => item.key)).toEqual([
+      "local:ask:ask-html",
+      "local:t:v1-html",
+      "local:t:v2-html",
+      ...later.waiting.slice(2).map((item) => item.key),
+    ]);
+    expect(withHeldCard(later, later.waiting[1]!)).toBe(later);
+  });
+
+  it("shares its answer with a newer version only when that asks the same", () => {
+    const newer = (title: string, kind?: string) =>
+      newerVersionOf(held, stackOf("v2", title, kind).waiting)?.asksTheSame;
+    expect(newer("Which way?")).toBe(true);
+    expect(newer("Delete it?")).toBe(false);
+    expect(newer("Which way?", "result")).toBe(false);
+    expect(newerVersionOf(held, buildCardStack(threads, NONE, NONE, NOW).waiting)).toBeNull();
   });
 });
 

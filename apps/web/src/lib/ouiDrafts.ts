@@ -26,6 +26,30 @@ export function writeOuiDrafts(drafts: Readonly<Record<string, string>>) {
   } catch {}
 }
 
+/** Notes on a draft which page it is from, since a card shown again under its name shares the draft. */
+export function signOuiDraft(draft: string, pageId: string | undefined): string {
+  if (pageId === undefined) return draft;
+  try {
+    return JSON.stringify({ ...(JSON.parse(draft) as object), pageId });
+  } catch {
+    return draft;
+  }
+}
+
+/**
+ * What a page may take from a saved draft. A tick is saved by its place among the options, so on
+ * another version of the card it could pick what the reader never chose. The words stay.
+ */
+export function ouiDraftFor(draft: string, pageId: string | undefined): string {
+  try {
+    const saved = JSON.parse(draft) as { readonly pageId?: string };
+    if (saved.pageId === undefined || pageId === undefined || saved.pageId === pageId) return draft;
+    return JSON.stringify({ ...saved, cb: [], rb: [] });
+  } catch {
+    return draft;
+  }
+}
+
 /** Drops the saved picks of an answered card, whose page may be gone before it can. */
 export function clearOuiDrafts(threadRef: ScopedThreadRef, answer: string) {
   try {
