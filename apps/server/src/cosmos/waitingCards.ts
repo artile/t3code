@@ -47,6 +47,10 @@ export const cardKind = ({ card, pendingNote }: ParsedOuiInbox) =>
         ? ("alert" as const)
         : ("result" as const);
 
+/** What the card asks or tells, as the lists of T3 show it. */
+export const cardTitle = ({ pendingDecision, pendingNote }: ParsedOuiInbox, pageTitle: string) =>
+  pendingDecision?.question ?? pendingNote?.title ?? pageTitle;
+
 /**
  * Earlier pages keep the rule they were shown under: any message of the reader took a result away.
  * Without this line, every result that ever left so would come back at once.
@@ -86,7 +90,7 @@ export function waitingCards(
         id: page.attachmentId,
         ...(page.inbox.card?.name == null ? {} : { name: page.inbox.card.name }),
         kind,
-        title: page.inbox.pendingDecision?.question ?? page.inbox.pendingNote?.title ?? page.title,
+        title: cardTitle(page.inbox, page.title),
         createdAt: page.shownAt,
       });
   }

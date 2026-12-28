@@ -40,7 +40,7 @@ import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import { extractOuiInboxFromHtml } from "../cosmos/OuiInboxParser.ts";
 import { isReservedCardName } from "../cosmos/questionCard.ts";
-import { cardKind } from "../cosmos/waitingCards.ts";
+import { cardKind, cardTitle } from "../cosmos/waitingCards.ts";
 import { decodeHtmlAttribute } from "../project/ProjectFaviconResolver.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
@@ -244,11 +244,12 @@ export interface HtmlPreview {
 export class HtmlRender extends Context.Service<
   HtmlRender,
   {
-    /** Fork: what kind of card the page is for the reader; null for any other page. */
-    readonly readCardKind: (
+    /** Fork: what card the page is for the reader; null for any other page. */
+    readonly readCard: (
       input: HtmlRenderSource,
+      pageTitle: string,
     ) => Effect.Effect<
-      CosmosWaitingCard["kind"] | null,
+      Pick<CosmosWaitingCard, "kind" | "title"> | null,
       HtmlRenderFileError | HtmlRenderFileNotFoundError | HtmlRenderFileTooLargeError
     >;
     /** `localImages`: whether the caller may have local image files read for it. */
@@ -895,17 +896,20 @@ const make = Effect.gen(function* () {
     } satisfies HtmlPreview;
   });
 
-  const readCardKind = Effect.fn("HtmlRender.readCardKind")(function* (input: HtmlRenderSource) {
+  const readCard = Effect.fn("HtmlRender.readCard")(function* (
+    input: HtmlRenderSource,
+    pageTitle: string,
+  ) {
     const inbox = extractOuiInboxFromHtml({
       html: yield* readSource(input),
       attachmentId: "",
-      fallbackTitle: "",
+      fallbackTitle: pageTitle,
       createdAt: "",
     });
-    return inbox === null ? null : cardKind(inbox);
+    return inbox === null ? null : { kind: cardKind(inbox), title: cardTitle(inbox, pageTitle) };
   });
 
-  return HtmlRender.of({ readCardKind, prepare, publish, preview });
+  return HtmlRender.of({ readCard, prepare, publish, preview });
 });
 
 export const layer = Layer.effect(HtmlRender, make);

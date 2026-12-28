@@ -76,6 +76,12 @@ const layerWithThreadTools = McpHttpServer.layerThreadToolkit.pipe(
   Layer.provideMerge(layerTest),
 );
 
+const layerWithPageTool = McpHttpServer.layerHtmlToolkit.pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(layerPageHost),
+  Layer.provideMerge(layerTest),
+);
+
 const aplink: McpInvocationContext.McpInvocationScope = {
   environmentId: EnvironmentId.make("env-local"),
   requestNamespace: "client:aplink",
@@ -268,6 +274,50 @@ it.effect("the reader can snooze and settle a thread whose question waits", () =
     });
     expect((yield* threads.getThreadShell(threadId))?.settledOverride).toBe("settled");
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a new question that an agent shows wakes its thread", () =>
+  Effect.gen(function* () {
+    const { threads, say } = yield* setup;
+    yield* say("go", "Go", "reader");
+    const server = yield* McpServer.McpServer;
+    /** Whether the thread is awake after its agent showed this page. */
+    const wakes = Effect.fn(function* (reply: string, question: string | null) {
+      yield* TestClock.adjust("1 minute");
+      const cfg = {
+        parts:
+          question === null
+            ? [{ type: "oui", text: `Callout("error", "Broken", "Look")` }]
+            : [{ type: "questions", questions: [{ title: question, opts: [{ label: "Yes" }] }] }],
+        reply,
+      };
+      const result = yield* server
+        .callTool({
+          name: "html_render",
+          arguments: {
+            title: "Page",
+            height: 300,
+            html: `<!doctype html><script>const CFG = ${JSON.stringify(cfg)};\nconst OUI_SEVERAL_CARDS = true;</script>`,
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, agent),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+      expect(result.isError).toBe(false);
+      return (yield* threads.getThreadShell(threadId))?.snoozedUntil === null;
+    });
+
+    yield* snooze(threadId);
+    expect(yield* wakes("report", null)).toBe(false);
+    expect(yield* wakes("price", "What price?")).toBe(true);
+
+    // The reader puts off a question that waits: the same one again does not disturb them.
+    yield* show({ name: "price", question: "What price?" });
+    yield* snooze(threadId);
+    expect(yield* wakes("price", "What price?")).toBe(false);
+    expect(yield* wakes("price", "What price now?")).toBe(true);
+  }).pipe(Effect.provide(layerWithPageTool)),
 );
 
 it.effect("takes no name or option that spans lines, and no option without words", () =>

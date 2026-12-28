@@ -87,6 +87,21 @@ export const waitingQuestionCards = (thread: Shell) =>
   speaksToParent(thread) ? [] : (thread.waitingCards ?? []).filter(isQuestion);
 
 /**
+ * Whether the reader would not see this question, since its thread sleeps. One that waits there
+ * already may be what the reader put off, so the same question again is no reason to wake it.
+ */
+export const isHiddenBySnooze = (
+  thread: Shell,
+  question: { readonly name: string; readonly title: string },
+  nowMs: number,
+) =>
+  isSnoozed(thread, nowMs) &&
+  !speaksToParent(thread) &&
+  !waitingQuestionCards(thread).some(
+    ({ name, title }) => name === question.name && title === question.title,
+  );
+
+/**
  * The questions of a thread that Highlight mode shows and that wait. The same rule as
  * `buildCardStack` in apps/web/src/cosmos/cardStack.ts with `buildDecisionInbox` in
  * cosmosDecisions.ts, less what only one browser knows: cards put aside there, and plans and

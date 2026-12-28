@@ -1,11 +1,15 @@
+import { CommandId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
+import { isHiddenBySnooze } from "../../../cosmos/highlightQuestions.ts";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { isReadersMessage } from "../../../cosmos/waitingCards.ts";
-import { loadCaller, unavailable } from "../../threadAccess.ts";
+import { dispatchFailure, loadCaller, unavailable } from "../../threadAccess.ts";
 import { HtmlPreviewToolkit, HtmlRenderToolkit, type HtmlToolkit } from "./tools.ts";
 
 const INVALID_PAGE_ERRORS = new Set([
@@ -74,7 +78,7 @@ const refuseReportOnTheWay = Effect.fn("HtmlToolkit.refuseReportOnTheWay")(funct
     (caller.pendingBackgroundTasks ?? []).some((task) => task.kind === "subagent");
   if (!subagentsWork) return;
   const htmlRender = yield* HtmlRender.HtmlRender;
-  if ((yield* htmlRender.readCardKind(source).pipe(Effect.mapError(toFailure))) !== "result")
+  if ((yield* htmlRender.readCard(source, "").pipe(Effect.mapError(toFailure)))?.kind !== "result")
     return;
   const { messages } = yield* threads
     .getThreadRecords(caller.id, ["messages"], {
@@ -88,6 +92,28 @@ const refuseReportOnTheWay = Effect.fn("HtmlToolkit.refuseReportOnTheWay")(funct
     message:
       "Not shown: your subagents still work, and this card neither asks nor warns. Show no page now. End the turn with one line, `⏳ <what runs, when you come back>`, and show one card when all the work is done. A question (`--ask`) or a failure (`--warn`, `--err`) is shown at once.",
   });
+});
+
+/** A thread that sleeps is not in Highlight mode, so a question shown there would never be seen. */
+const wakeForQuestion = Effect.fn("HtmlToolkit.wakeForQuestion")(function* (
+  source: HtmlRender.HtmlRenderSource,
+  { attachmentId, card, title: pageTitle }: HtmlRenderReference,
+) {
+  if (card?.asks === undefined) return;
+  const { caller, threads } = yield* loadCaller();
+  if (caller?.snoozedUntil == null) return;
+  const htmlRender = yield* HtmlRender.HtmlRender;
+  const shown = yield* htmlRender.readCard(source, pageTitle).pipe(Effect.mapError(toFailure));
+  const question = { name: card.name, title: shown?.title ?? pageTitle };
+  if (!isHiddenBySnooze(caller, question, yield* Clock.currentTimeMillis)) return;
+  yield* threads
+    .dispatch({
+      type: "thread.unsnooze",
+      commandId: CommandId.make(`page-wake:${attachmentId}`),
+      threadId: caller.id,
+      reason: "user",
+    })
+    .pipe(Effect.mapError(dispatchFailure));
 });
 
 const handlers = {
@@ -126,6 +152,7 @@ const handlers = {
       const reference = yield* htmlRender
         .publish({ ...source, threadId: thread.threadId, title: input.title, height: input.height })
         .pipe(Effect.mapError(toFailure));
+      yield* wakeForQuestion(source, reference);
       return {
         htmlRender: reference,
         message:
