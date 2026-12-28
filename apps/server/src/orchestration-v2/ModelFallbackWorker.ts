@@ -1,5 +1,6 @@
-/** Fork: when a turn fails, tries its model again or goes on with the next one of its list. */
+/** Fork: when a turn fails, tries its model again or goes on with the next one of its group. */
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import {
@@ -12,6 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
@@ -42,6 +44,8 @@ const isCooperatorWork = (instanceId: string, cwd: string | null) =>
 const mayNeedFallback = (event: OrchestrationV2DomainEvent) =>
   event.type === "run.updated" && event.payload.status === "failed";
 
+const decodeSelection = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
+
 const makeSweep = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -55,6 +59,18 @@ const makeSweep = Effect.gen(function* () {
     Stream.runForEach(orchestrator.streamReactorEvents("lifecycle"), (event) =>
       mayNeedFallback(event) ? due.invalidate : Effect.void,
     ),
+  );
+
+  /** Models that worked in threads people started, newest first. */
+  const recentPicks = sql<{ readonly selection: string }>`
+    SELECT json_extract(r.payload_json, '$.modelSelection') AS selection
+    FROM orchestration_v2_projection_runs r
+    JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+    WHERE r.status = 'completed'
+      AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+    ORDER BY r.requested_at DESC LIMIT 3000
+  `.pipe(
+    Effect.map((rows) => rows.flatMap((row) => Option.toArray(decodeSelection(row.selection)))),
   );
 
   /** Returns when to look at the thread again, or null when there is nothing left to do. */
@@ -97,8 +113,9 @@ const makeSweep = Effect.gen(function* () {
       failed,
       runs,
       failure,
-      chains: settings.modelFallbackChains,
+      groups: settings.modelFallbackGroups,
       providers: snapshots,
+      recent: yield* recentPicks,
       isInstanceEnabled: (instanceId) =>
         resolveProjectProviderInstanceEnabled(settings, thread.projectId, instanceId),
       nowMs,
@@ -154,8 +171,8 @@ const makeSweep = Effect.gen(function* () {
     const nowMs = DateTime.toEpochMillis(now);
     if (yield* due.isIdle(nowMs)) return;
     const readVersion = yield* due.version;
-    const { modelFallbackChains } = yield* settingsService.getSettings;
-    if (modelFallbackChains.length === 0) {
+    const { modelFallbackGroups } = yield* settingsService.getSettings;
+    if (modelFallbackGroups.length === 0) {
       yield* due.record(readVersion, Infinity, nowMs);
       return;
     }

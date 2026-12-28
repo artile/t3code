@@ -7,7 +7,9 @@ import {
   WORKSPACE_MISSING_ERROR_CODE,
 } from "@t3tools/contracts/orchestrationV2";
 import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
-import type { ModelFallbackChain } from "@t3tools/contracts/settings";
+import type { ModelFallbackGroup, ModelFallbackMember } from "@t3tools/contracts/settings";
+import { createModelSelection } from "@t3tools/shared/model";
+import { isVersionedLine, modelLine, modelsOfLine } from "@t3tools/shared/modelLines";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 
@@ -55,16 +57,57 @@ export function fallbackStreak(
   }
 }
 
+/** The provider has no such model, as when a new version is not in the account yet. */
+const isUnknownModel = (failure: OrchestrationV2ProviderFailure) =>
+  /unknown provider for model|did not accept the model|model.{0,80}(?:not found|not supported|does not exist|not available)/i.test(
+    failure.message,
+  );
+
+/** Each provider names its effort setting differently. */
+const EFFORT_IDS: ReadonlySet<string> = new Set([
+  "effort",
+  "reasoningEffort",
+  "thought_level",
+  "variant",
+]);
+
+/** The replacement works as hard as the model it replaces, when it has the same level. */
+function withEffortOf(
+  from: ModelSelection,
+  options: NonNullable<ModelSelection["options"]>,
+  target: ServerProvider["models"][number] | undefined,
+): NonNullable<ModelSelection["options"]> {
+  const effort = from.options?.find((option) => EFFORT_IDS.has(option.id))?.value;
+  const setting = target?.capabilities?.optionDescriptors?.find(
+    (descriptor) => descriptor.type === "select" && EFFORT_IDS.has(descriptor.id),
+  );
+  if (
+    typeof effort !== "string" ||
+    setting?.type !== "select" ||
+    !setting.options.some((option) => option.id === effort)
+  )
+    return options;
+  return [
+    ...options.filter((option) => option.id !== setting.id),
+    { id: setting.id, value: effort },
+  ];
+}
+
+const isMember = (member: ModelFallbackMember, selection: ModelSelection) =>
+  member.instanceId === selection.instanceId && member.line === modelLine(selection.model);
+
 export function modelFallbackStep(input: {
   readonly failed: OrchestrationV2Run;
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly failure: OrchestrationV2ProviderFailure | null;
-  readonly chains: ReadonlyArray<ModelFallbackChain>;
+  readonly groups: ReadonlyArray<ModelFallbackGroup>;
   readonly providers: ReadonlyArray<ServerProvider>;
+  /** What people picked lately, newest first: gives the options, and which Gemini. */
+  readonly recent: ReadonlyArray<ModelSelection>;
   readonly isInstanceEnabled: (instanceId: ModelSelection["instanceId"]) => boolean;
   readonly nowMs: number;
 }): ModelFallbackStep {
-  const { failed, failure, chains, providers, nowMs } = input;
+  const { failed, failure, groups, providers, recent, nowMs } = input;
   if (
     failure === null ||
     failure.class === "validation_error" ||
@@ -73,36 +116,72 @@ export function modelFallbackStep(input: {
   )
     return { type: "none" };
 
-  const streak = fallbackStreak(failed, input.runs);
-  const listFor = (run: OrchestrationV2Run) =>
-    chains.find((chain) => modelKey(chain.primary) === modelKey(run.modelSelection))?.fallbacks ??
-    [];
-  // The model the user chose leads; a model it fell back to can add its own list.
-  const candidates = [...listFor(streak.at(-1)!), ...listFor(failed)];
-  if (candidates.length === 0) return { type: "none" };
+  const group = groups.find(({ members }) =>
+    members.some((member) => isMember(member, failed.modelSelection)),
+  );
+  if (group === undefined) return { type: "none" };
 
+  const streak = fallbackStreak(failed, input.runs);
   const failedKey = modelKey(failed.modelSelection);
   const tries = streak.filter((run) => modelKey(run.modelSelection) === failedKey).length;
-  if (failure.class !== "usage_limit" && tries < TRIES_PER_MODEL) {
+  const limited = failure.class === "usage_limit";
+  const unknown = !limited && isUnknownModel(failure);
+  if (!limited && !unknown && tries < TRIES_PER_MODEL) {
     const endedMs = DateTime.toEpochMillis(failed.completedAt ?? failed.requestedAt);
     return { type: "retry", dueAtMs: endedMs + RETRY_DELAY_MS };
   }
 
   const tried = new Set(streak.map((run) => modelKey(run.modelSelection)));
-  const to = candidates.find((candidate) => {
-    const provider = providers.find((entry) => entry.instanceId === candidate.instanceId);
-    return (
-      !tried.has(modelKey(candidate)) &&
-      provider !== undefined &&
-      provider.enabled &&
-      provider.installed &&
-      provider.auth.status !== "unauthenticated" &&
-      isProviderAvailable(provider) &&
-      input.isInstanceEnabled(candidate.instanceId) &&
-      exhaustedUsageWindow(provider, nowMs, candidate.model) === undefined
+  const pickFrom = (member: ModelFallbackMember): ModelSelection | undefined => {
+    const provider = providers.find((entry) => entry.instanceId === member.instanceId);
+    if (
+      provider === undefined ||
+      !provider.enabled ||
+      !provider.installed ||
+      provider.auth.status === "unauthenticated" ||
+      !isProviderAvailable(provider) ||
+      !input.isInstanceEnabled(member.instanceId)
+    )
+      return undefined;
+    const lastPicked = recent.find((selection) => isMember(member, selection));
+    const listed = modelsOfLine(
+      provider.models.map((model) => model.slug),
+      member.line,
     );
-  });
-  return to === undefined ? { type: "none" } : { type: "switch", to };
+    const ordered =
+      !isVersionedLine(member.line) && lastPicked && listed.includes(lastPicked.model)
+        ? [lastPicked.model, ...listed.filter((slug) => slug !== lastPicked.model)]
+        : listed;
+    const model = ordered.find(
+      (slug) =>
+        !tried.has(modelKey({ instanceId: member.instanceId, model: slug })) &&
+        exhaustedUsageWindow(provider, nowMs, slug) === undefined,
+    );
+    if (model === undefined) return undefined;
+    return createModelSelection(
+      member.instanceId,
+      model,
+      withEffortOf(
+        failed.modelSelection,
+        lastPicked?.options ?? [],
+        provider.models.find((entry) => entry.slug === model),
+      ),
+    );
+  };
+
+  const { members } = group;
+  const at = members.findIndex((member) => isMember(member, failed.modelSelection));
+  // An unknown new version steps back to the one before it. Otherwise the line's turn is over.
+  const own = unknown ? pickFrom(members[at]!) : undefined;
+  if (own) return { type: "switch", to: own };
+  for (const member of [...members.slice(at + 1), ...members.slice(0, at)]) {
+    // One account shares its limit between its models.
+    if (limited && member.instanceId === failed.modelSelection.instanceId) continue;
+    if (streak.some((run) => isMember(member, run.modelSelection))) continue;
+    const to = pickFrom(member);
+    if (to) return { type: "switch", to };
+  }
+  return { type: "none" };
 }
 
 const DRIVER_NAMES: Record<string, string> = {
@@ -142,7 +221,9 @@ export function modelFallbackSummary(input: {
       ? resetMs > 0
         ? `ліміт, скидання через ${durationUk(resetMs)}`
         : "ліміт"
-      : "збій провайдера";
+      : isUnknownModel(failure)
+        ? "провайдер не знає цієї моделі"
+        : "збій провайдера";
   const name = modelName(from, providers);
   return to === null
     ? `${name}: ${reason}, пробую ще раз`

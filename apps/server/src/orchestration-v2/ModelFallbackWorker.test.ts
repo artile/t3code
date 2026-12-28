@@ -62,7 +62,7 @@ const OUTAGE = {
   retryable: true,
 } as const;
 
-/** A thread on Claude whose list is Codex, with the first turn running. */
+/** A thread on Claude, grouped with Codex, with the first turn running. */
 const scenario = <A, E>(
   name: string,
   test: (context: {
@@ -115,7 +115,16 @@ const scenario = <A, E>(
         adapterFor(CLAUDE),
         adapterFor(CODEX),
       ]),
-      settings: { modelFallbackChains: [{ primary: CLAUDE, fallbacks: [CODEX] }] },
+      settings: {
+        modelFallbackGroups: [
+          {
+            members: [
+              { instanceId: CLAUDE.instanceId, line: "claude-test" },
+              { instanceId: CODEX.instanceId, line: "gpt-test" },
+            ],
+          },
+        ],
+      },
       providerRegistry: ProviderRegistryMock.layer(providers),
     });
     const layerTest = ModelFallbackWorker.layer.pipe(
@@ -251,7 +260,7 @@ describe("model fallback", () => {
         assert.deepEqual(yield* started, ["claude-test", "gpt-test"]);
         assert.deepEqual(yield* notices, ["Opus → Sol: ліміт, скидання через 3 год"]);
 
-        // The list is used up, so the thread stops instead of going round.
+        // The group is used up, so the thread stops instead of going round.
         yield* fail(LIMIT);
         yield* sweep;
         yield* TestClock.adjust("1 minute");

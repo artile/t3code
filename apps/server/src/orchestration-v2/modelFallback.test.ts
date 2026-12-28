@@ -10,7 +10,7 @@ import { fallbackMessageId, modelFallbackStep } from "./modelFallback.ts";
 
 const START = Date.parse("2026-12-28T12:00:00.000Z");
 const MINUTE = 60_000;
-const model = (id: string) => ({ instanceId: ProviderInstanceId.make(id), model: `${id}-model` });
+const model = (id: string) => ({ instanceId: ProviderInstanceId.make(id), model: `${id}-model-2` });
 const provider = (id: string, patch = {}) =>
   ({
     instanceId: ProviderInstanceId.make(id),
@@ -18,7 +18,7 @@ const provider = (id: string, patch = {}) =>
     enabled: true,
     installed: true,
     auth: { status: "authenticated" },
-    models: [],
+    models: [{ slug: `${id}-model-1` }, { slug: `${id}-model-2` }],
     ...patch,
   }) as unknown as ServerProvider;
 const PROVIDERS = [provider("a"), provider("b"), provider("c")];
@@ -46,8 +46,9 @@ const step = (
   failureClass: "usage_limit" | "transport_error" | "permission_error" = "usage_limit",
   options: {
     readonly providers?: ReadonlyArray<ServerProvider>;
-    readonly chains?: Parameters<typeof modelFallbackStep>[0]["chains"];
+    readonly recent?: Parameters<typeof modelFallbackStep>[0]["recent"];
     readonly code?: string;
+    readonly message?: string;
   } = {},
 ) => {
   const result = modelFallbackStep({
@@ -55,23 +56,89 @@ const step = (
     runs,
     failure: {
       class: failureClass,
-      message: "failed",
+      message: options.message ?? "failed",
       code: options.code ?? null,
       retryable: null,
     },
-    chains: options.chains ?? [{ primary: model("a"), fallbacks: [model("b"), model("c")] }],
+    groups: [
+      {
+        members: ["a", "b", "c"].map((id) => ({
+          instanceId: ProviderInstanceId.make(id),
+          line: `${id}-model`,
+        })),
+      },
+    ],
+    recent: options.recent ?? [],
     providers: options.providers ?? PROVIDERS,
     isInstanceEnabled: () => true,
     nowMs: START,
   });
-  return result.type === "switch" ? result.to.instanceId : result.type;
+  return result.type === "switch" ? result.to.model.replace(/^(.)-model-2$/, "$1") : result.type;
 };
 
 describe("modelFallbackStep", () => {
-  it("walks the list of the model the user chose, once", () => {
+  it("goes round the group once, from the model that failed", () => {
     assert.equal(step(failedRuns([{ on: "a" }])), "b");
     assert.equal(step(failedRuns([{ on: "a" }, { on: "b" }])), "c");
     assert.equal(step(failedRuns([{ on: "a" }, { on: "b" }, { on: "c" }])), "none");
+  });
+
+  it("goes on from the start of the group after its last model", () => {
+    assert.equal(step(failedRuns([{ on: "c" }])), "a");
+  });
+
+  it("steps back a version when the provider does not know the new one", () => {
+    const message = "API Error: 400 unknown provider for model a-model-2";
+    assert.equal(step(failedRuns([{ on: "a" }]), "transport_error", { message }), "a-model-1");
+  });
+
+  it("takes the Gemini picked last, at the effort of the model it replaces", () => {
+    const gemini = { instanceId: ProviderInstanceId.make("g"), model: "gemini-4-neon" };
+    const levels = {
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "thought_level",
+            label: "Thinking",
+            type: "select",
+            options: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High" },
+            ],
+          },
+        ],
+      },
+    };
+    const failed = {
+      ...failedRuns([{ on: "a" }])[0]!,
+      modelSelection: { ...model("a"), options: [{ id: "effort", value: "high" }] },
+    };
+    const result = modelFallbackStep({
+      failed,
+      runs: [failed],
+      failure: { class: "usage_limit", message: "limit", code: null, retryable: null },
+      groups: [
+        {
+          members: [
+            { instanceId: ProviderInstanceId.make("a"), line: "a-model" },
+            { instanceId: gemini.instanceId, line: "gemini" },
+          ],
+        },
+      ],
+      providers: [
+        provider("a"),
+        provider("g", {
+          models: [{ slug: "gemini-4-carbon" }, { slug: "gemini-4-neon", ...levels }],
+        }),
+      ],
+      recent: [{ ...gemini, options: [{ id: "thought_level", value: "low" }] }],
+      isInstanceEnabled: () => true,
+      nowMs: START,
+    });
+    assert.deepEqual(result, {
+      type: "switch",
+      to: { ...gemini, options: [{ id: "thought_level", value: "high" }] },
+    });
   });
 
   it("tries an outage once more on each model", () => {
@@ -109,8 +176,8 @@ describe("modelFallbackStep", () => {
       );
   });
 
-  it("leaves a model without a list, a refusal and a full memory alone", () => {
-    assert.equal(step(failedRuns([{ on: "c" }])), "none");
+  it("leaves a model outside every group, a refusal and a full memory alone", () => {
+    assert.equal(step(failedRuns([{ on: "x" }])), "none");
     assert.equal(step(failedRuns([{ on: "a" }]), "permission_error"), "none");
     assert.equal(step(failedRuns([{ on: "a" }]), "transport_error", { code: "oom_kill" }), "none");
   });

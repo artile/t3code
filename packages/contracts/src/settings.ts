@@ -1546,12 +1546,18 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
-/** Fork: the models a thread goes on with, in order, when `primary` fails. */
-export const ModelFallbackChain = Schema.Struct({
-  primary: ModelSelection,
-  fallbacks: Schema.Array(ModelSelection),
+/** Fork: one model line of one provider, such as "claude-opus". The newest version stands for it. */
+export const ModelFallbackMember = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  line: TrimmedNonEmptyString,
 });
-export type ModelFallbackChain = typeof ModelFallbackChain.Type;
+export type ModelFallbackMember = typeof ModelFallbackMember.Type;
+
+/** Fork: lines that replace each other, in order, when one of them fails. */
+export const ModelFallbackGroup = Schema.Struct({
+  members: Schema.Array(ModelFallbackMember),
+});
+export type ModelFallbackGroup = typeof ModelFallbackGroup.Type;
 
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
@@ -1636,7 +1642,7 @@ export const ServerSettings = Schema.Struct({
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  modelFallbackChains: Schema.Array(ModelFallbackChain).pipe(
+  modelFallbackGroups: Schema.Array(ModelFallbackGroup).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   defaultRuntimeMode: RuntimeMode.pipe(
@@ -2448,7 +2454,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
-  modelFallbackChains: Schema.optionalKey(Schema.Array(ModelFallbackChain)),
+  modelFallbackGroups: Schema.optionalKey(Schema.Array(ModelFallbackGroup)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(

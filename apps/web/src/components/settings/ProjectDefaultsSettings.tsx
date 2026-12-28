@@ -27,7 +27,7 @@ import { TraitsPicker } from "../chat/TraitsPicker";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 import { Switch } from "../ui/switch";
-import { ModelFallbackChainsRow } from "./ModelFallbackChainsRow";
+import { ModelFallbackGroupsRow } from "./ModelFallbackGroupsRow";
 import { resolveDefaultModelSettingsPresentation } from "./ProjectDefaultsSettings.logic";
 import type { ProjectSettingsCategory } from "./ProjectSettingsPanel";
 import { ProjectSourceControlAccountRow } from "./SourceControlAccountSettings";
@@ -284,8 +284,8 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     />
   );
 
-  const fallbackChainsRow = isProjectScope ? null : (
-    <ModelFallbackChainsRow
+  const fallbackGroupsRow = isProjectScope ? null : (
+    <ModelFallbackGroupsRow
       environmentId={representative?.environmentId ?? null}
       entries={entries}
       providers={providers}
@@ -383,14 +383,14 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
         <>
           {modelRow}
           {fallbackRow}
-          {fallbackChainsRow}
+          {fallbackGroupsRow}
           {workspaceRow}
         </>
       ) : category === "general" ? (
         <>
           {modelRow}
           {fallbackRow}
-          {fallbackChainsRow}
+          {fallbackGroupsRow}
           <SettingsRow
             serverScoped
             settingKeys={["defaultRuntimeMode"]}

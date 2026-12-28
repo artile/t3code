@@ -357,11 +357,11 @@ const SETTINGS_ROWS = [
     environmentOnly: true,
   },
   {
-    id: "model-fallback-chains",
+    id: "model-fallback-groups",
     title: msg("Replacement models"),
     to: "/settings/threads",
     scope: "environment-defaults",
-    searchTerms: [msg("model fails error limit switch replacement chain")],
+    searchTerms: [msg("model fails error limit switch replacement group")],
     environmentOnly: true,
   },
   {
@@ -1964,7 +1964,7 @@ const SETTINGS_SUBSECTIONS = {
       "project-defaults",
       "default-model",
       "fallback-model",
-      "model-fallback-chains",
+      "model-fallback-groups",
       "new-threads",
       "default-permissions",
     ],
