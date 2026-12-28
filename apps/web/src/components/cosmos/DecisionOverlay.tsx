@@ -40,8 +40,6 @@ import {
   type LiveDecisionItem,
   type LiveHighSignalNote,
   markDecisionDispatched,
-  openDecisionOverlay,
-  publishNotchHudCounts,
   toggleDecisionOverlay,
   updateDecisionDraft,
 } from "../../cosmos/cosmosDecisions";
@@ -328,17 +326,8 @@ export function DecisionOverlay() {
   const selectedNote =
     inbox.notes.find((item) => item.key === selectedNoteKey) ?? inbox.notes[0] ?? null;
 
-  // Keep Notch HUD counts synced whenever un-acked Decisions or Notes change.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes live counts to the external desktop/proto Notch HUD host
-  useEffect(() => {
-    publishNotchHudCounts({
-      decisions: inbox.decisions.length,
-      notes: inbox.notes.length,
-    });
-  }, [inbox.decisions.length, inbox.notes.length]);
-
-  // Listen for `decisions.toggle` shortcut (⌘G) and external Notch click messages.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to global keybinding dispatcher and external Notch host window messages
+  // Listen for `decisions.toggle` shortcut (⌘G).
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to global keybinding dispatcher
   useEffect(() => {
     const dispose = registerCommands({
       "decisions.toggle": (event) => {
@@ -348,29 +337,8 @@ export function DecisionOverlay() {
         toggleDecisionOverlay();
       },
     });
-    const openBestTab = (requested?: unknown) => {
-      const nextTab =
-        requested === "decisions" || requested === "notes"
-          ? requested
-          : appAtomRegistry.get(decisionInboxAtom).decisions.length === 0 &&
-              appAtomRegistry.get(decisionInboxAtom).notes.length > 0
-            ? "notes"
-            : "decisions";
-      openDecisionOverlay(nextTab);
-    };
-    const onMessage = (event: MessageEvent) => {
-      const data = event.data as { readonly type?: unknown; readonly tab?: unknown } | null;
-      if (data?.type === "t3:open-decision-overlay") {
-        openBestTab(data.tab);
-      }
-    };
-    const disposeNotchBridge =
-      window.desktopBridge?.onOpenDecisionOverlay?.(() => openBestTab()) ?? undefined;
-    window.addEventListener("message", onMessage);
     return () => {
       dispose();
-      disposeNotchBridge?.();
-      window.removeEventListener("message", onMessage);
     };
   }, []);
 
@@ -802,7 +770,7 @@ export function DecisionOverlay() {
                 Жоден тред не чекає на рішення.
                 {inbox.notes.length > 0
                   ? ` Залишилось ${inbox.notes.length} high-signal notes для перегляду.`
-                  : " Notch HUD автоматично зник."}
+                  : ""}
               </p>
               {inbox.notes.length > 0 ? (
                 <Button
@@ -1093,7 +1061,6 @@ export function DecisionOverlay() {
               <div className="text-sm font-semibold">Усі нотатки переглянуто</div>
               <p className="max-w-sm text-xs text-muted-foreground">
                 Тут з&apos;являються лише high-signal результати та критичні алерти.
-                {inbox.decisions.length === 0 ? " Notch HUD автоматично зник." : ""}
               </p>
               {inbox.decisions.length > 0 ? (
                 <Button

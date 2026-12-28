@@ -58,7 +58,6 @@ import * as DesktopTray from "../window/DesktopTray.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
-import * as DesktopNotchHud from "../window/DesktopNotchHud.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
 
@@ -270,7 +269,6 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           }),
           stub.fileSystem,
           Layer.mock(NetService.NetService, {}),
-          Layer.mock(DesktopNotchHud.DesktopNotchHud, {}),
           Path.layer,
           Layer.succeed(
             HttpClient.HttpClient,

@@ -769,32 +769,6 @@ export const decisionInboxAtom = Atom.make((get): DecisionInboxSnapshot =>
   ),
 ).pipe(Atom.withLabel("web-decision-inbox"));
 
-/** Publishes minimal un-acked counts to the desktop shell (Electron Notch HUD) or proto host. */
-export function publishNotchHudCounts(input: {
-  readonly decisions: number;
-  readonly notes: number;
-}): void {
-  if (typeof window === "undefined") return;
-  try {
-    void window.desktopBridge?.updateNotchHud?.({
-      decisions: input.decisions,
-      notes: input.notes,
-    });
-  } catch {
-    // Desktop bridge unavailable or older preload.
-  }
-  try {
-    if (window.parent !== window) {
-      window.parent.postMessage(
-        { type: "t3:notch-hud", decisions: input.decisions, notes: input.notes },
-        "*",
-      );
-    }
-  } catch {
-    // Cross-origin parent frames ignore postMessage silently.
-  }
-}
-
 export function formatWaitingAge(isoTime: string, now: number | string = Date.now()): string {
   const nowMs = typeof now === "number" ? now : Date.parse(now);
   const diffSec = Math.max(0, Math.floor((nowMs - Date.parse(isoTime)) / 1000));
