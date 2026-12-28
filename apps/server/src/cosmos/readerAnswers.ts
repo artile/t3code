@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-/** Pages of a thread that an answer is looked up in, newest first. */
+/** Questions of a thread that an answer is looked up in, newest first. */
 const PAGE_WINDOW = 200;
 /** How Aplink begins the answer that the reader gave in Telegram. */
 const TELEGRAM_ANSWER = "[@TaoCosmosBot";
@@ -111,6 +111,7 @@ export const readReaderAnswers = Effect.fn("readerAnswers.read")(function* (
         WHERE page.thread_id = wanted.value AND page.inline_work_output >= 0
           AND page.inline_work_output = 1
           AND page.type = 'dynamic_tool' AND page.status = 'completed'
+          AND page.payload_json LIKE '%asks%'
         ORDER BY page.ordinal DESC
         LIMIT ${PAGE_WINDOW}
       ) recent

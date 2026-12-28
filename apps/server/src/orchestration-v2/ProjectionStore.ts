@@ -130,8 +130,14 @@ import {
   type ParsedOuiInbox,
 } from "../cosmos/OuiInboxParser.ts";
 import { type ClosingMessage, openPromise, readPromise } from "../cosmos/openPromise.ts";
+import { isQuestion } from "@t3tools/shared/cardAlerts";
 import { ANSWER_SIGNATURE } from "@t3tools/shared/cardSignature";
-import { type ReaderMessage, type ShownPage, waitingCards } from "../cosmos/waitingCards.ts";
+import {
+  lastAnswers,
+  type ReaderMessage,
+  type ShownPage,
+  waitingCards,
+} from "../cosmos/waitingCards.ts";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -2020,6 +2026,8 @@ const shellIndexLineage = (row: {
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 // Tool rows with inline output that a shell read checks per thread for pages that still wait.
 const WAITING_CARD_PAGE_WINDOW = 60;
+// A page before that window still counts for this long while its question is open.
+const OPEN_QUESTION_AGE = { days: 30 } as const;
 // Recent messages of a thread that a shell read checks for a promise to come back.
 const PROMISE_MESSAGE_WINDOW = 60;
 const encodeThreadsAfter = Schema.encodeSync(
@@ -2209,6 +2217,16 @@ const decodeMessagePayload = Schema.decodeUnknownEffect(
 const decodePlanJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2PlanArtifactSchema),
 );
+const decodePageItem = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ toolName: Schema.NullOr(Schema.String), output: Schema.Unknown }),
+  ),
+);
+/** Reads only what names the page: a full decode of many pages is slow. */
+const shownPageOf = (payloadJson: string) => {
+  const item = Option.getOrUndefined(decodePageItem(payloadJson));
+  return item === undefined ? undefined : htmlRenderFromToolItem(item);
+};
 const decodeTurnItemPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2TurnItemJsonSchema),
 );
@@ -14696,15 +14714,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       `;
       // The pages a thread showed last, also in a run that still works: each is a card of its own.
       const hasPageFiles = Option.isSome(optionalServerConfig) && Option.isSome(optionalFileSystem);
-      const shownPageRows = !hasPageFiles
-        ? []
-        : yield* sql<{
-            readonly thread_id: string;
-            readonly payload_json: string;
-            readonly updated_at: string;
-          }>`
-            SELECT i.thread_id, i.payload_json, i.updated_at
-            FROM json_each(${encodeIdList(threadIds)}) AS wanted
+      interface ShownPageRow {
+        readonly thread_id: string;
+        readonly payload_json: string;
+        readonly updated_at: string;
+        /** 0 is the thread's newest. */
+        readonly position: number;
+      }
+      const questionsSince = DateTime.formatIso(
+        DateTime.subtract(yield* DateTime.now, OPEN_QUESTION_AGE),
+      );
+      const readShownPages = (ids: ReadonlyArray<string>, wanted: Statement.Fragment) =>
+        sql<ShownPageRow>`
+            SELECT i.thread_id, i.payload_json, i.updated_at, shown.key AS position
+            FROM json_each(${encodeIdList(ids)}) AS wanted
             CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = wanted.value
             CROSS JOIN json_each((
               SELECT json_group_array(recent.item_row) FROM (
@@ -14715,11 +14738,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND item.inline_work_output = 1
                   AND item.type = 'dynamic_tool' AND item.status = 'completed'
                 ORDER BY item.ordinal DESC
-                LIMIT ${WAITING_CARD_PAGE_WINDOW}
               ) recent
             )) AS shown
             CROSS JOIN orchestration_v2_projection_turn_items i ON i.rowid = shown.value
-            WHERE ${isOnReadersDesk}
+            WHERE ${isOnReadersDesk} AND ${wanted}
               AND i.payload_json LIKE '%htmlRender%'
               AND (i.run_id IS NULL OR json_extract(t.payload_json, '$.quietRunId') IS NOT i.run_id)
               AND NOT EXISTS (
@@ -14728,6 +14750,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               )
             ORDER BY i.ordinal DESC
           `;
+      const candidatePageRows = !hasPageFiles
+        ? []
+        : yield* readShownPages(
+            threadIds,
+            sql`(
+              shown.key < ${WAITING_CARD_PAGE_WINDOW}
+              OR (
+                i.updated_at > ${questionsSince} AND i.payload_json LIKE '%asks%'
+                AND NOT EXISTS (
+                  SELECT 1 FROM json_each(t.payload_json, '$.closedCards') closed
+                  WHERE instr(i.payload_json, closed.value) > 0
+                )
+              )
+            )`,
+          );
       const recentAgentMessageRows = !hasPageFiles
         ? []
         : yield* sql<{
@@ -14758,7 +14795,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND m.role = 'assistant' AND m.streaming = 0
             ORDER BY m.created_at DESC, m.message_id DESC
           `;
-      const readSince = new Map(shownPageRows.map((row) => [row.thread_id, row.updated_at]));
+      const readSince = new Map(candidatePageRows.map((row) => [row.thread_id, row.updated_at]));
       for (const row of recentAgentMessageRows) {
         if (!row.text?.trimStart().startsWith("⏳")) continue;
         const page = readSince.get(row.thread_id);
@@ -14796,6 +14833,38 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
                 AND NOT ${isIdleCompactionMessage("message")}
             `;
+      const shownPageRows = candidatePageRows.filter(
+        ({ position }) => position < WAITING_CARD_PAGE_WINDOW,
+      );
+      // An old question that is still open brings back every page after it: one may have closed it.
+      const openSince = new Map<string, number>();
+      if (shownPageRows.length < candidatePageRows.length) {
+        const messages = Map.groupBy(readerMessageRows, (row) => row.thread_id);
+        for (const [threadId, pages] of Map.groupBy(candidatePageRows, (row) => row.thread_id)) {
+          const answers = lastAnswers(
+            (messages.get(threadId) ?? []).map(({ text, created_at }) => ({
+              text: text ?? "",
+              sentAt: created_at,
+            })),
+          );
+          const names = new Set<string>();
+          for (const page of pages) {
+            const card = shownPageOf(page.payload_json)?.card;
+            if (card === undefined || names.has(card.name)) continue;
+            names.add(card.name);
+            const isAnswered = (answers.get(card.name) ?? "") > page.updated_at;
+            if (page.position >= WAITING_CARD_PAGE_WINDOW && !isAnswered)
+              openSince.set(threadId, page.position);
+          }
+        }
+        for (const [threadId, position] of openSince)
+          shownPageRows.push(
+            ...(yield* readShownPages(
+              [threadId],
+              sql`shown.key BETWEEN ${WAITING_CARD_PAGE_WINDOW} AND ${position}`,
+            )),
+          );
+      }
       const activeProposedPlanRows =
         proposedPlanThreadIds.length === 0
           ? []
@@ -15078,10 +15147,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }
         }
         const shownPages: Array<ShownPage> = [];
+        const inWindow = new Set<string>();
         for (const page of shownPagesByThread.get(row.thread_id) ?? []) {
-          const item = yield* decodeTurnItemPayload(page.payload_json);
-          const reference = item.type === "dynamic_tool" ? htmlRenderFromToolItem(item) : undefined;
+          const reference = shownPageOf(page.payload_json);
           if (reference === undefined) continue;
+          if (page.position < WAITING_CARD_PAGE_WINDOW) inWindow.add(reference.attachmentId);
           const inbox = yield* readCachedOuiInbox({
             attachmentId: reference.attachmentId,
             title: reference.title,
@@ -15107,7 +15177,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     shownPages,
                     readerMessages,
                     new Set(state.thread.closedCards),
-                  ),
+                  ).filter((card) => isQuestion(card) || inWindow.has(card.id)),
                   promise: openPromise({
                     closingMessages: closingMessagesByThread.get(row.thread_id) ?? [],
                     lastPageAt: shownPages[0]?.shownAt ?? null,

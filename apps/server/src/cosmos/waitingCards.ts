@@ -39,6 +39,15 @@ export const cardKind = ({ card, pendingNote }: ParsedOuiInbox) =>
         ? ("alert" as const)
         : ("result" as const);
 
+/** When the reader last answered each page, by its name. */
+export function lastAnswers(messages: readonly ReaderMessage[]): ReadonlyMap<string, string> {
+  const answers = new Map<string, string>();
+  for (const { text, sentAt } of messages)
+    for (const name of answeredPageNames(text))
+      if (sentAt > (answers.get(name) ?? "")) answers.set(name, sentAt);
+  return answers;
+}
+
 /** What the card asks or tells, as the lists of T3 show it. */
 export const cardTitle = ({ pendingDecision, pendingNote }: ParsedOuiInbox, pageTitle: string) =>
   pendingDecision?.question ?? pendingNote?.title ?? pageTitle;
@@ -60,6 +69,8 @@ export function waitingCards(
   messages: readonly ReaderMessage[],
   closedIds: ReadonlySet<string>,
 ): CosmosWaitingCard[] {
+  const answers = lastAnswers(messages);
+  const lastMessageAt = messages.reduce((last, { sentAt }) => (sentAt > last ? sentAt : last), "");
   const gone = new Set<string>();
   const waiting: CosmosWaitingCard[] = [];
   for (const page of pagesNewestFirst) {
@@ -73,10 +84,7 @@ export function waitingCards(
     const stays =
       page.shownAt >= CARDS_STAY_SINCE ||
       (page.inbox.card?.keepsQuestions === true && (kind === "decision" || kind === "urgent"));
-    const answered = messages.some(
-      ({ text, sentAt }) =>
-        sentAt > page.shownAt && (!stays || answeredPageNames(text).includes(name)),
-    );
+    const answered = (stays ? (answers.get(name) ?? "") : lastMessageAt) > page.shownAt;
     if (!answered)
       waiting.push({
         id: page.attachmentId,

@@ -324,8 +324,8 @@ const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
 );
 
-// More than the pages of a thread that a shell read looks at.
-const CLOSED_CARDS_LIMIT = 200;
+// A closed question that fell out of this list would come back while a shell read still looks at it.
+const CLOSED_CARDS_LIMIT = 500;
 
 /** Option values are exact, so a blank or padded one is still an answer when it names an option. */
 function isQuestionAnswered(

@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -230,6 +231,105 @@ it.layer(layerTest)("a thread with several cards", (it) => {
         },
       });
       assert.deepStrictEqual(yield* waiting, [["bot", "decision"]]);
+    }),
+  );
+});
+
+it.layer(layerTest)("a question with many newer pages", (it) => {
+  const showPages = Effect.fn(function* (threadId: ThreadId) {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const time = (second: number) => DateTime.add(at(0), { days: 1, seconds: second });
+    yield* TestClock.setTime(DateTime.toEpochMillis(time(3_600)));
+    yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+    yield* store.apply(threadCreatedEvent(`${threadId}:created`, makeThread(threadId, time(0))));
+    let shown = 0;
+    const show = Effect.fn(function* (
+      name: string,
+      page: { readonly asks?: true; readonly closes?: string; readonly hasFile?: false } = {},
+    ) {
+      shown += 1;
+      const attachmentId = `${threadId}-00000000-0000-4000-8000-${String(shown).padStart(12, "0")}-html`;
+      const cfg = {
+        parts: page.asks
+          ? [{ type: "questions", questions: [{ title: name }] }]
+          : [{ type: "oui", text: `Callout("success", "${name}", "Done")` }],
+        reply: name,
+        ...(page.closes === undefined ? {} : { closes: [page.closes] }),
+      };
+      const file = path.join(config.attachmentsDir, `${attachmentId}.html`);
+      const write = fs.writeFileString(
+        file,
+        `<script>const CFG = ${JSON.stringify(cfg)};\nconst OUI_SEVERAL_CARDS = true;</script>`,
+      );
+      if (page.hasFile !== false) yield* write;
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          `${attachmentId}:shown`,
+          makeDynamicToolItem(threadId, TurnItemId.make(attachmentId), time(shown), {
+            ordinal: shown,
+            toolName: "mcp__t3-code__html_render",
+            output: {
+              htmlRender: {
+                attachmentId,
+                title: name,
+                height: 200,
+                card: { name, ...(page.asks ? { asks: "decision" } : {}) },
+              },
+            },
+          }),
+        ),
+      );
+      return { write };
+    });
+    const showMany = Effect.forEach([...Array(70).keys()], () => show(`report-${shown}`), {
+      discard: true,
+    });
+    const questions = store
+      .getThreadShell(threadId)
+      .pipe(
+        Effect.map((shell) =>
+          (shell?.waitingCards ?? []).flatMap(({ kind, name }) =>
+            kind === "decision" ? [name] : [],
+          ),
+        ),
+      );
+    const answer = (name: string) =>
+      store.apply(
+        messageUpdatedEvent(
+          `${threadId}:answer:${name}`,
+          makeMessage(threadId, MessageId.make(`${threadId}:answer:${name}`), time(shown + 1), {
+            role: "user",
+            createdBy: "user",
+            text: `✓ Yes\n\n— зі сторінки ${name}`,
+          }),
+        ),
+      );
+    return { store, show, showMany, questions, answer };
+  });
+
+  it.effect("waits until it is answered, replaced or closed", () =>
+    Effect.gen(function* () {
+      const { store, show, showMany, questions, answer } = yield* showPages(ThreadId.make("many"));
+      for (const name of ["open", "answered", "replaced", "closed"])
+        yield* show(name, { asks: true });
+      yield* showMany;
+      // Its own page is long out of the window too, and still closes the question.
+      yield* show("replaced");
+      yield* show("closer", { closes: "closed" });
+      yield* showMany;
+      assert.deepStrictEqual(yield* questions, ["open", "answered"]);
+      yield* answer("answered");
+      assert.deepStrictEqual(yield* questions, ["open"]);
+      yield* showMany;
+      assert.deepStrictEqual(yield* questions, ["open"]);
+      // The question does not bring old results back with it.
+      const shell = yield* store.getThreadShell(ThreadId.make("many"));
+      assert.strictEqual(shell?.waitingCards?.length, 61);
+      yield* answer("open");
+      assert.deepStrictEqual(yield* questions, []);
     }),
   );
 });
