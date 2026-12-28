@@ -129,7 +129,7 @@ function build() {
     };
     beads.push({ ...all, ao: 1, sun: 1, eye: 0, a: random(), b: random(), c: random(), ...bead });
   };
-  const CELL = 0.08;
+  const CELL = 0.066;
   const grid: Bead[][] = Array.from({ length: 40 * 34 * 28 }, () => []);
   const cell = (x: number, y: number, z: number) =>
     (((x + 1.2) / CELL) | 0) + 40 * ((((y + 0.12) / CELL) | 0) + 34 * (((z + 0.6) / CELL) | 0));
@@ -165,7 +165,7 @@ function build() {
       d = head(x, y, z);
     }
     if (nz < -0.6 || abs(d) > 0.006 || y < 0.01 || !free(x, y, z, r)) return;
-    if (r > 0.03 && (paint === NIGHT || (paint === STEEL && r > 0.038))) return;
+    if (r > 0.025 && (paint === NIGHT || (paint === STEEL && r > 0.03))) return;
     const eye =
       paint === NIGHT ? exp(-(((abs(x) - 0.22) / 0.16) ** 2) - ((y - 0.745) / 0.1) ** 2) : 0;
     add({ x, y, z, nx, ny, nz, r, paint, eye, fin: isFin ? sat((y - 0.7) / 0.95) : 0 });
@@ -174,11 +174,11 @@ function build() {
   // Some large beads anywhere, then each bead looks for room beside it for smaller ones.
   for (let n = 0; n < 9000; n++) {
     const [x, y, z] = [random() * 2 - 1, random() * 1.72, random() * 1.25 - 0.45];
-    if (abs(head(x, y, z)) < 0.08) tryAt(x, y, z, n < 6000 ? 0.045 : 0.023);
+    if (abs(head(x, y, z)) < 0.08) tryAt(x, y, z, n < 6000 ? 0.036 : 0.018);
   }
   for (const [r, tries] of [
-    [0.033, 10],
-    [0.023, 14],
+    [0.026, 9],
+    [0.018, 12],
   ] as const)
     for (let i = 0; i < beads.length; i++) {
       const o = beads[i]!;
@@ -239,7 +239,7 @@ function build() {
     o.sx = o.x * wide + Math.sign(o.x) * 0.14 * o.fin + skin * (o.a - 0.5) * 0.05;
     o.sy = max(o.y * 0.44 + 0.2 * o.fin + 0.08 * crest - skin * o.b * 0.02 - o.under * 0.025, o.r);
     o.sz = o.z * wide;
-    if (!skin || o.r > 0.03 || o.c < 0.96) continue;
+    if (!skin || o.r > 0.025 || o.c < 0.96) continue;
     o.sx = (o.a < 0.5 ? -1 : 1) * (0.85 + o.b * 0.45);
     o.sy = o.r;
     o.sz = ((o.c * 90) % 1) - 0.3;
@@ -276,7 +276,7 @@ vec4 bead(vec2 q, float kind) {
 // Only the shade on the field; the beads come over it.
 vec4 blob(vec2 p) {
   float d = length(p / vec2(mix(.92, 1.12, 1. - uAwake) * (1. - uHop * .7), .075));
-  float deep = .42 * (1. - uHop * 1.8);
+  float deep = uArrive * uArrive * .42 * (1. - uHop * 1.8);
   float a = d < .6 ? mix(1., .55, d / .6) : mix(.55, 0., sat((d - .6) / .4));
   return vec4(6., 8., 30., 255.) / 255. * deep * a;
 }
@@ -345,7 +345,7 @@ vec4 blob(vec2 p) {
         const k = LENS / (LENS - d * sx);
         const wx = (x * cy + z * zy) * sx + s.dragX * (0.13 * h * h + lag * 0.1) + giggle * h;
         const wy =
-          (0.45 + (y - 0.45) * cp + w * zp) * sy + 0.45 * s.hop + s.dragY * (0.04 * h + lag * 0.07);
+          (0.45 + (y - 0.45) * cp + w * zp) * sy + 0.8 * s.hop + s.dragY * (0.04 * h + lag * 0.07);
         spot[drawn * 4] = wx * k;
         spot[drawn * 4 + 1] = 1.35 + (wy - 1.35) * k;
         spot[drawn * 4 + 2] = max(r * k, 0.7 * px);
@@ -360,7 +360,7 @@ vec4 blob(vec2 p) {
         let row = o.paint;
         const skin = o.under === 0;
         // The small ones go on journeys.
-        const loose = skin && o.r < 0.024 && row !== NIGHT;
+        const loose = skin && o.r < 0.02 && row !== NIGHT;
         const face = row === NIGHT || row === STEEL;
         const front = (nz * cy - nx * zy) * cp - ny * zp;
         const stream = loose ? ease(s.send * 1.5 - b * 0.5) : 0;
@@ -375,14 +375,13 @@ vec4 blob(vec2 p) {
         if (skin) {
           out = 0.006 * gust;
           if (loose && c > 0.86)
-            out += (c - 0.86) * (0.16 + 0.12 * sin(wind * 1.3 + a * TAU)) * s.awake;
+            out += (c - 0.86) * (0.3 + 0.2 * sin(wind * 1.3 + a * TAU)) * s.awake;
           // Beads rise under his eye as it follows the caret.
           const near = exp(-((o.x - caret) ** 2) * 26);
-          out += s.typing * near * (0.012 + 0.012 * sin(o.y * 13 + s.flow * 2.6));
+          out += s.typing * near * (0.018 + 0.018 * sin(o.y * 13 + s.flow * 2.6));
           const t = c < 0.3 ? strokes[(c * 40) | 0]! / 0.55 : 1;
           if (t < 1) {
-            // Small: the reader types beside him.
-            const jump = sin(t * PI) * (0.15 + 0.35 * near);
+            const jump = sin(t * PI) * (0.3 + 0.6 * near);
             out += jump * (0.05 + 0.15 * a);
             lift = jump * 0.12 * b;
           }
@@ -390,7 +389,7 @@ vec4 blob(vec2 p) {
             out += ring * 0.07 * sin(long(o.x, o.y - 0.7, 0) * 11 - poked * 24) * sat(poked * 8);
           if (pop > 0.01) {
             out +=
-              pop * (face ? 0.02 + 0.05 * a * b : 0.03 + 0.1 * a * a * b + (loose ? 0.08 * b : 0));
+              pop * (face ? 0.02 + 0.05 * a * b : 0.03 + 0.15 * a * a * b + (loose ? 0.08 * b : 0));
             lift += pop * 0.05 * c;
           }
         } else if (o.under === HEART) r *= 1 - 0.55 * settle;
@@ -425,13 +424,28 @@ vec4 blob(vec2 p) {
           if (stream > 0.5 && c > 0.45) row = SPARK;
           shade = mix(shade, 0.3 + 0.4 * a, stream);
         }
+        if (s.arrive < 1) {
+          // They rise from the field in a loose twist and find their places, the low ones first.
+          const here = ease((s.arrive - 0.34 * (0.6 * sat(o.y / 1.7) + 0.4 * a)) / 0.62);
+          const turn = (1 - here) * (2.2 + 1.6 * b);
+          const wide = 1 + (1 - here) * 0.7 * (c - 0.35);
+          const sx0 = (x * cos(turn) - z * sin(turn)) * wide;
+          z = (z * cos(turn) + x * sin(turn)) * wide;
+          x = sx0;
+          y = mix(-0.75 - 0.5 * b, y, here);
+          r *= skin ? mix(0.55, 1, here) : ease(here * 2.5 - 1.5);
+          // Out of nothing, not from behind an edge.
+          r *= mix(ease((y + 0.18) / 0.7), 1, here ** 3);
+          if (r < 0.002) continue;
+        }
         place(x, y, z, r, skin ? a * a : 0, row, shade);
       }
 
       // The eyes: a line for a blink, an arc for a smile.
       const smile = ease(s.sent);
       const doze = ease(nap);
-      for (let i = 0; i < EYE_BEADS * 2; i++) {
+      const lit = ease((s.arrive - 0.78) / 0.2);
+      for (let i = 0; i < EYE_BEADS * 2 && lit > 0; i++) {
         const side = i < EYE_BEADS ? -1 : 1;
         const n = i % EYE_BEADS;
         const v = (n % 7) / 3 - 1;
@@ -449,7 +463,7 @@ vec4 blob(vec2 p) {
           x * mix(1, 1.12, doze),
           y * mix(1, 0.44, doze),
           mix(0.47 - x * x * 0.1, 0.56, doze),
-          0.0225,
+          0.0195 * lit,
           0,
           EYE,
           mix(mix(light, 0.75, smile), 0.35, doze),
@@ -463,7 +477,7 @@ vec4 blob(vec2 p) {
         const h = sqrt(1 - v * v);
         const t = i * 2.4 + s.time * 0.9;
         const R = 0.07 * (1 + 0.5 * bell) + (1 - orb) * 0.2;
-        const y = 1.66 + 0.02 * sin(s.time * 1.9) - 0.2 * s.hop + v * R;
+        const y = 1.66 + 0.02 * sin(s.time * 1.9) - 0.3 * s.hop + v * R;
         place(
           cos(t) * h * R - 0.45,
           y,

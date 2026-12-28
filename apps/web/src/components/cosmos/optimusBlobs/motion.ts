@@ -30,6 +30,8 @@ export interface BlobState {
   ping: number;
   /** Jumps to 1 when the reader clicks him, gone in 0.6 s. */
   poke: number;
+  /** 0 = not here yet, 1 = all of him is here. */
+  arrive: number;
   /** 0 = asleep, a still picture. */
   awake: number;
   /** Height over the floor in scene units, 0..0.35. */
@@ -43,6 +45,8 @@ interface Spring {
   v: number;
 }
 
+/** The sound of it has the same length. */
+const ARRIVE_SECONDS = 1;
 const TAU = Math.PI * 2;
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 const toward = (from: number, to: number, dt: number, seconds: number) =>
@@ -79,6 +83,7 @@ export class BlobMotion {
     wait: 0,
     ping: 0,
     poke: 0,
+    arrive: 0,
     awake: 1,
     hop: 0,
     squash: 0,
@@ -93,6 +98,7 @@ export class BlobMotion {
   private blinkClock = -1;
   private glance = { x: 0, y: 0, until: 0 };
   private asleep = false;
+  private coming = false;
   private breathPhase = 0;
 
   constructor(seed = 0) {
@@ -108,9 +114,14 @@ export class BlobMotion {
   /** Frames per second that this moment needs; 0 = the picture stands still. */
   get pace(): number {
     if (this.asleep && this.state.awake < 0.004) return 0;
+    if (this.coming && this.state.arrive < 1) return 60;
     return this.lively || Math.abs(this.look.x.v) + Math.abs(this.look.y.v) > 0.6 ? 60 : 30;
   }
 
+  /** He comes together out of the field. */
+  appear() {
+    this.coming = true;
+  }
   sleep() {
     this.asleep = true;
   }
@@ -150,7 +161,7 @@ export class BlobMotion {
     if (this.reduced) {
       // One still picture for each state.
       Object.assign(s, { breath: 0, blink: 0, dragX: 0, dragY: 0, key: 0, ping: 0, poke: 0 });
-      Object.assign(s, { hop: 0, squash: 0, awake: 1, time: 1, flow: 1 });
+      Object.assign(s, { hop: 0, squash: 0, awake: 1, arrive: 1, time: 1, flow: 1 });
       s.typing = this.mood === "typing" ? 1 : 0;
       s.send = this.mood === "sending" ? 1 : 0;
       s.sent = this.mood === "sent" ? 1 : 0;
@@ -159,6 +170,7 @@ export class BlobMotion {
       s.lookY = this.mood === "typing" ? -0.7 : 0;
       return s;
     }
+    if (this.coming) s.arrive = Math.min(1, s.arrive + dt / ARRIVE_SECONDS);
     s.awake = toward(s.awake, this.asleep ? 0 : 1, dt, this.asleep ? 0.55 : 0.12);
     s.typing = toward(s.typing, this.mood === "typing" ? 1 : 0, dt, 0.16);
     s.send = toward(

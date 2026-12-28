@@ -75,10 +75,17 @@ export function OptimusComposer(props: {
     mood === "sent" ? "Прийняв. Веду." : waitingCount > 0 ? "Слухаю, Тао" : emptyLine;
 
   return (
-    <div
-      data-optimus="meeting"
-      className="mx-auto flex min-h-full w-full max-w-220 flex-col justify-center pb-10"
-    >
+    <div data-optimus="meeting" className="mx-auto flex min-h-full w-full max-w-220 flex-col pb-32">
+      {/* He has the middle of the screen; the field keeps its place under him. */}
+      <div className="flex min-h-0 flex-1 items-center justify-center py-6">
+        <OptimusHead
+          mood={mood}
+          text={text}
+          waitingCount={waitingCount}
+          workingCount={props.workingCount}
+          fieldRef={fieldRef}
+        />
+      </div>
       {failed.inField !== null || failed.next.length > 0 ? (
         <p
           role="alert"
@@ -100,15 +107,8 @@ export function OptimusComposer(props: {
       {props.reachable ? (
         <div
           data-optimus="box"
-          className="relative flex items-end gap-2 rounded-3xl border border-foreground/8 bg-card pt-2 pr-3 pl-4 transition-[border-color] focus-within:border-foreground/16"
+          className="relative flex items-end gap-2 rounded-3xl border border-foreground/8 bg-card py-2 pr-3 pl-3 transition-[border-color] focus-within:border-foreground/16"
         >
-          <OptimusHead
-            mood={mood}
-            text={text}
-            waitingCount={waitingCount}
-            workingCount={props.workingCount}
-            fieldRef={fieldRef}
-          />
           {rising !== null ? (
             <p aria-hidden data-optimus="rising" onAnimationEnd={() => setRising(null)}>
               {rising}
@@ -135,7 +135,7 @@ export function OptimusComposer(props: {
               event.preventDefault();
               event.stopPropagation();
             }}
-            className="field-sizing-content block max-h-60 min-w-0 flex-1 resize-none self-center bg-transparent px-3 py-4 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
+            className="field-sizing-content block max-h-60 min-w-0 flex-1 resize-none self-center bg-transparent px-3 py-3 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
           />
           <button
             type="button"
@@ -145,7 +145,7 @@ export function OptimusComposer(props: {
             disabled={!canSend}
             onClick={submit}
             className={cn(
-              "relative mb-3 flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full transition-colors duration-200",
+              "relative mb-1.5 flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full transition-colors duration-200",
               canSend || mood === "sending"
                 ? "bg-foreground text-background"
                 : "bg-foreground/8 text-muted-foreground",

@@ -1,7 +1,7 @@
 import type { BlobState } from "./motion";
 
-/** The scene in units. y = 0 is the lower edge of the message field, his floor. */
-export const SCENE = { width: 2.3, height: 1.98, below: 0.02 } as const;
+/** The scene in units. y = 0 is the lowest point of him. */
+export const SCENE = { width: 3, height: 2.45, below: 0.3 } as const;
 
 /** `uTime`, `uLookX` and so on: one float for each number of BlobState. */
 export const uniformName = (key: string) => `u${key[0]!.toUpperCase()}${key.slice(1)}`;

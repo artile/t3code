@@ -7,12 +7,14 @@ import { SCENE } from "./optimusBlobs/glsl";
 import type { BlobMood } from "./optimusBlobs/motion";
 import { BlobHost } from "./optimusBlobs/stage";
 import swarm from "./optimusBlobs/swarm";
+import { OptimusVoiceButton } from "./OptimusVoiceButton";
+import { playOptimus } from "./optimusSound";
 
 const REDUCED = "(prefers-reduced-motion: reduce)";
 /** He follows the pointer this long after it stops, then looks around on his own. */
 const POINTER_REST_MS = 2_500;
 
-/** The living head of Optimus, in the message field beside the text. */
+/** The living head of Optimus, on his own in the middle of the screen. */
 export function OptimusHead(props: {
   readonly mood: BlobMood;
   readonly text: string;
@@ -31,10 +33,15 @@ export function OptimusHead(props: {
     if (host === null) return;
     const before = last.current;
     last.current = { text, waitingCount };
+    if (mood !== host.motion.mood && (mood === "sending" || mood === "sent"))
+      playOptimus(mood === "sending" ? "send" : "sent");
     host.motion.setMood(mood);
     host.motion.setWaiting(waitingCount > 0, waitingCount > before.waitingCount);
     if (mood === "typing") {
-      if (text !== before.text) host.motion.stroke();
+      if (text !== before.text) {
+        host.motion.stroke();
+        playOptimus("key");
+      }
       const field = fieldRef.current;
       host.motion.target = field && canvasRef.current && caretAim(field, canvasRef.current);
     } else host.motion.target = null;
@@ -45,7 +52,12 @@ export function OptimusHead(props: {
   useEffect(() => {
     const host = new BlobHost(canvasRef.current!, swarm);
     host.motion.reduced = window.matchMedia(REDUCED).matches;
-    host.onReady = () => setReady(true);
+    host.onReady = () => {
+      setReady(true);
+      host.motion.appear();
+      host.refresh();
+      if (!host.motion.reduced) playOptimus("arrive");
+    };
     hostRef.current = host;
     tellNow();
     return () => {
@@ -89,24 +101,27 @@ export function OptimusHead(props: {
   }, []);
 
   return (
-    <button
-      type="button"
-      tabIndex={-1}
-      aria-label={`Optimus. Карток чекає: ${waitingCount}, у роботі: ${props.workingCount}`}
-      // The caret stays in the field.
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => {
-        hostRef.current?.motion.poke();
-        hostRef.current?.refresh();
-      }}
-      className="w-24 shrink-0 outline-none sm:w-32"
-    >
+    <div className="group/head relative w-[min(27rem,80%,52vh)]">
       <canvas
         ref={canvasRef}
         aria-hidden
         style={{ aspectRatio: `${SCENE.width} / ${SCENE.height}` }}
-        className={cn("block w-full transition-opacity duration-300", !ready && "opacity-0")}
+        className={cn("block w-full", !ready && "opacity-0")}
       />
-    </button>
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={`Optimus. Карток чекає: ${waitingCount}, у роботі: ${props.workingCount}`}
+        // The caret stays in the field.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => {
+          playOptimus("poke");
+          hostRef.current?.motion.poke();
+          hostRef.current?.refresh();
+        }}
+        className="absolute inset-x-[18%] top-[14%] bottom-[10%] outline-none"
+      />
+      <OptimusVoiceButton className="absolute top-1/2 left-full" />
+    </div>
   );
 }
