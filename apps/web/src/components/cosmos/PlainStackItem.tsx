@@ -29,6 +29,7 @@ import { useEnvironmentThread } from "../../state/threads";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { CardImageStrip } from "./CardImageStrip";
+import { useImageTokens } from "./useImageTokens";
 
 function InlineCodeText({ text }: { readonly text: string }) {
   const tokens: Array<{ readonly key: string; readonly code: boolean; readonly value: string }> =
@@ -278,6 +279,14 @@ export function PlainStackItem(props: {
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const setText = (customText: string) =>
+    updateDecisionDraft(item.key, (current) => ({ ...current, customText }));
+  const onEdit = useImageTokens({
+    cardKey: item.key,
+    text: draft?.customText ?? "",
+    onText: setText,
+    fieldRef: inputRef,
+  });
   const toggle = (optionId: string) =>
     updateDecisionDraft(item.key, (current) => ({
       ...current,
@@ -371,10 +380,7 @@ export function PlainStackItem(props: {
             placeholder="Коментар"
             rows={1}
             value={draft?.customText ?? ""}
-            onChange={(event) => {
-              const customText = event.target.value;
-              updateDecisionDraft(item.key, (current) => ({ ...current, customText }));
-            }}
+            onChange={(event) => onEdit(event.target)}
             className="min-w-0 flex-1 resize-y rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm focus:border-primary/70 focus:outline-none"
           />
           <Button size="sm" disabled={!canSend || props.sending} onClick={submit}>

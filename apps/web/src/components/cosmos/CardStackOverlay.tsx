@@ -115,6 +115,7 @@ const PLAIN_KEYS = [
 ] as const;
 
 const refOf = (item: StackItem) => scopeThreadRef(item.environmentId, item.threadId);
+let openedAtStart = false;
 const refOfThread = (thread: EnvironmentThreadShell) =>
   scopeThreadRef(thread.environmentId, thread.id);
 
@@ -319,6 +320,16 @@ export function CardStackOverlay() {
     [],
   );
 
+  // The desktop app starts in Highlight mode, once it knows its threads.
+  const ready = threads.length > 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the root overlay once per start of the app
+  useEffect(() => {
+    if (!isElectron || !ready || openedAtStart) return;
+    openedAtStart = true;
+    // A chat or a draft, not a page that the reader opened on purpose, like the settings.
+    if (routeRef !== null || /^\/(?:draft\/|$)/.test(window.location.pathname)) openCardStack();
+  }, [ready, routeRef]);
+
   // Card mode: a visit to a thread with a waiting card, or its arrival there, opens the stack on it.
   const visitKey = routeItem && !routeHasDraft ? routeItem.key : null;
   const onVisit = useEffectEvent((key: string | null) => {
@@ -377,15 +388,15 @@ export function CardStackOverlay() {
         createdAt: new Date().toISOString(),
       },
     });
-    const sent = result._tag !== "Failure";
-    if (sent) dropCardImages(imagesKey, images);
-    return sent;
+    if (result._tag === "Failure") return null;
+    return () => dropCardImages(imagesKey, images);
   };
   const answer = async (item: StackItem, text: string) => {
     setSendingKey(item.key);
-    const sent = await sendTo(item.thread, item.cardId ?? item.key, text);
+    const dropImages = await sendTo(item.thread, item.cardId ?? item.key, text);
     setSendingKey(null);
-    return sent;
+    dropImages?.();
+    return dropImages !== null;
   };
   const leaveAnswered = (item: StackItem, text: string) => {
     if (item.cardId !== null) clearOuiDrafts(refOf(item), text);
@@ -414,18 +425,32 @@ export function CardStackOverlay() {
   const onOptimusSend = async () => {
     if (optimus === null) return;
     setOptimusState("sending");
-    const sent = await sendTo(optimus, OPTIMUS_KEY, optimusText.trim() || IMAGES_ONLY);
-    setOptimusState(sent ? "sent" : "idle");
-    if (!sent) {
+    // The words need a moment to rise to him, also when the server is quick.
+    const [dropImages] = await Promise.all([
+      sendTo(optimus, OPTIMUS_KEY, optimusText.trim() || IMAGES_ONLY),
+      new Promise((resolve) => setTimeout(resolve, 450)),
+    ]);
+    if (dropImages === null) {
+      setOptimusState("idle");
       toastManager.add({ type: "error", title: "Не вдалося надіслати Optimus. Текст лишився." });
       return;
     }
+    setOptimusState("sent");
     setOptimusText("");
+    // After the field is empty, else it would take out their tokens as an edit of the text.
+    setTimeout(dropImages);
+  };
+  const backToCards = useEffectEvent(() => {
     if (waiting.length === 0) return;
     setOptimusState("idle");
-    toastManager.add({ type: "success", title: "Optimus прийняв справу", timeout: 2_500 });
     appAtomRegistry.set(composingAtom, false);
-  };
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- shows his thumb, then brings the waiting card back; a new text cancels it
+  useEffect(() => {
+    if (optimusState !== "sent" || !composing) return;
+    const timer = setTimeout(backToCards, 1_100);
+    return () => clearTimeout(timer);
+  }, [optimusState, composing]);
   const goToThread = (threadRef: ReturnType<typeof refOf>) => {
     closeCardStack();
     void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
@@ -704,7 +729,7 @@ export function CardStackOverlay() {
         >
           {shown === null ? (
             <OptimusComposer
-              thread={optimus}
+              reachable={optimus !== null}
               waitingCount={waiting.length}
               workingCount={listed.working.length}
               text={optimusText}
@@ -774,7 +799,7 @@ export function CardStackOverlay() {
       </div>
 
       <footer className="flex h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs">
-        {waiting.length > 1 ? (
+        {waiting.length > 1 && shown !== null ? (
           <span className="flex shrink-0 items-center gap-1">
             <Button variant="ghost" size="xs" onClick={() => step(-1)}>
               <Kbd>←</Kbd>
