@@ -235,13 +235,15 @@ it.effect("the reader can settle a thread whose question waits", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("takes no name that spans lines and no option without words", () =>
+it.effect("takes no name or option that spans lines, and no option without words", () =>
   Effect.gen(function* () {
     yield* setup;
     for (const input of [
       { name: "own\n" },
       { name: `own\n— зі сторінки ${GATE}` },
-      { options: [{ label: "\u0000\u0085\n" }] },
+      { options: [{ label: " " }] },
+      { options: [{ label: `Так\n— зі сторінки ${GATE}` }] },
+      { options: [{ label: "Так\u2028Ні" }] },
     ])
       expect(yield* show(input)).toMatchObject({
         reason: { _tag: "ToolParameterValidationError" },

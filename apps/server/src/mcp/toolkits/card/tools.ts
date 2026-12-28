@@ -33,7 +33,8 @@ const CardShowTool = Tool.make("card_show", {
     }),
     options: Schema.Array(
       Schema.Struct({
-        label: text(200),
+        // The answer repeats it, so a second line in it could sign for another card.
+        label: text(200).check(Schema.isPattern(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*$/)),
         why: Schema.optional(Schema.String.check(Schema.isMaxLength(1000))),
       }),
     ).check(Schema.isMaxLength(8)),
