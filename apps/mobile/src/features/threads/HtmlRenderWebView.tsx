@@ -120,8 +120,11 @@ function readOverflowMessage(message: unknown): Overflow | null {
   };
 }
 
+const OUI_MOBILE_DRAFTS = new Map<string, string>();
+const OUI_MOBILE_DRAFT_MAX_ENTRIES = 64;
+
 type OuiRpcRequest = {
-  readonly id: string | number;
+  readonly id?: string | number;
   readonly method: string;
   readonly params?: Record<string, unknown>;
 };
@@ -133,27 +136,37 @@ function readOuiRpcRequest(message: unknown): OuiRpcRequest | null {
     !("jsonrpc" in message) ||
     message.jsonrpc !== "2.0" ||
     !("method" in message) ||
-    typeof message.method !== "string" ||
-    !("id" in message) ||
-    (typeof message.id !== "string" && typeof message.id !== "number")
+    typeof message.method !== "string"
   ) {
+    return null;
+  }
+  const hasId =
+    "id" in message && (typeof message.id === "string" || typeof message.id === "number");
+  if (!hasId && !message.method.startsWith("oui/draft-")) {
     return null;
   }
   const params =
     "params" in message && typeof message.params === "object" && message.params !== null
       ? (message.params as Record<string, unknown>)
       : undefined;
-  return { id: message.id, method: message.method, ...(params ? { params } : {}) };
+  return {
+    ...(hasId ? { id: message.id as string | number } : {}),
+    method: message.method,
+    ...(params ? { params } : {}),
+  };
 }
 
 function postRpcReply(
   view: WebView<object> | null,
-  id: string | number,
-  reply: { readonly ok: true } | { readonly error: string },
+  id: string | number | undefined,
+  reply:
+    | { readonly ok: true; readonly result?: Record<string, unknown> }
+    | { readonly error: string },
 ) {
+  if (id === undefined) return;
   const payload =
     "ok" in reply
-      ? { jsonrpc: "2.0", id, result: {} }
+      ? { jsonrpc: "2.0", id, result: reply.result ?? {} }
       : { jsonrpc: "2.0", id, error: { code: -32000, message: reply.error } };
   view?.injectJavaScript(`window.postMessage(${JSON.stringify(payload)}, "*"); true;`);
 }
@@ -350,6 +363,36 @@ export function HtmlRenderWebView(props: {
                 postRpcReply(webView.current, rpc.id, { ok: true });
               } else {
                 postRpcReply(webView.current, rpc.id, { error: "composer_unavailable" });
+              }
+              return;
+            }
+            if (rpc.method.startsWith("oui/draft-")) {
+              const rawKey =
+                typeof rpc.params?.key === "string" ? rpc.params.key.slice(0, 160) : "";
+              const scope =
+                props.environmentId && props.threadId
+                  ? `${props.environmentId}:${props.threadId}`
+                  : "global";
+              const key = rawKey ? `${scope}:${rawKey}` : "";
+              if (rpc.method === "oui/draft-get") {
+                const value = key ? (OUI_MOBILE_DRAFTS.get(key) ?? null) : null;
+                postRpcReply(webView.current, rpc.id, { ok: true, result: { value } });
+              } else if (
+                rpc.method === "oui/draft-set" &&
+                key &&
+                typeof rpc.params?.value === "string" &&
+                rpc.params.value.length <= 16_384
+              ) {
+                if (
+                  OUI_MOBILE_DRAFTS.size >= OUI_MOBILE_DRAFT_MAX_ENTRIES &&
+                  !OUI_MOBILE_DRAFTS.has(key)
+                ) {
+                  const first = OUI_MOBILE_DRAFTS.keys().next().value;
+                  if (first !== undefined) OUI_MOBILE_DRAFTS.delete(first);
+                }
+                OUI_MOBILE_DRAFTS.set(key, rpc.params.value);
+              } else if (rpc.method === "oui/draft-clear" && key) {
+                OUI_MOBILE_DRAFTS.delete(key);
               }
               return;
             }

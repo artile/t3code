@@ -600,16 +600,51 @@ export function HtmlRenderDocument(props: {
       });
       return;
     }
-    // Fork: keyboard choice on OUI pages (see OuiNavControl). Read before the focus gate:
-    // the composer keeps focus while the reader picks an option on the page.
+    // Fork: keyboard choice & draft persistence on OUI pages (sandboxed iframe has an opaque
+    // origin so localStorage is unavailable inside it; scope drafts strictly under t3:oui-draft:).
     if (typeof event.data === "object" && event.data !== null) {
-      const { jsonrpc, method, params } = event.data as Record<string, unknown>;
+      const { jsonrpc, id, method, params } = event.data as Record<string, unknown>;
       if (jsonrpc === "2.0" && typeof method === "string" && method.startsWith("oui/nav-")) {
         if (method === "oui/nav-ready") frame.dataset.ouiNav = "true";
         window.dispatchEvent(
           new CustomEvent("t3-fork:oui-nav", { detail: { frame, method, params } }),
         );
         return;
+      }
+      if (jsonrpc === "2.0" && typeof method === "string" && method.startsWith("oui/draft-")) {
+        const rec =
+          typeof params === "object" && params !== null
+            ? (params as Record<string, unknown>)
+            : null;
+        const rawKey = typeof rec?.key === "string" ? rec.key.slice(0, 160) : "";
+        const scope = props.threadRef
+          ? `${props.threadRef.environmentId}:${props.threadRef.threadId}`
+          : "global";
+        const storageKey = rawKey ? `t3:oui-draft:${scope}:${rawKey}` : "";
+        if (method === "oui/draft-get" && (typeof id === "string" || typeof id === "number")) {
+          let value: string | null = null;
+          if (storageKey) {
+            try {
+              value = window.localStorage.getItem(storageKey);
+            } catch {}
+          }
+          frame.contentWindow?.postMessage({ jsonrpc: "2.0", id, result: { value } }, "*");
+          return;
+        }
+        if (method === "oui/draft-set" && storageKey && typeof rec?.value === "string") {
+          if (rec.value.length <= 16_384) {
+            try {
+              window.localStorage.setItem(storageKey, rec.value);
+            } catch {}
+          }
+          return;
+        }
+        if (method === "oui/draft-clear" && storageKey) {
+          try {
+            window.localStorage.removeItem(storageKey);
+          } catch {}
+          return;
+        }
       }
     }
     // Fork: send into, or write to the composer of, this page's thread. Read before the
