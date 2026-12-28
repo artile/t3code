@@ -3,7 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
 import { useNavigate, useParams } from "@tanstack/react-router";
-import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { useComposerDraftStore, useThreadHasUnsentDraft } from "../../composerDraftStore";
@@ -37,6 +37,7 @@ import {
 } from "../../cosmos/cosmosDecisions";
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
+import { useThreadActions } from "../../hooks/useThreadActions";
 import { cn, newMessageId } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerCommands } from "../../shortcuts/dispatcher";
@@ -172,6 +173,7 @@ export function CardStackOverlay() {
   const now = useNowMinute();
   const navigate = useNavigate();
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const { settleThread } = useThreadActions();
   const [sendingKey, setSendingKey] = useState<string | null>(null);
   const [asideOpen, setAsideOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -191,7 +193,10 @@ export function CardStackOverlay() {
   const unlisted = current !== null && !listedKeys.includes(current.key) ? current : null;
   const unlistedAside = unlisted !== null && asideKeys.has(unlisted.key);
   const unlistedAnswered =
-    unlisted !== null && (routeCard?.answered === true || answeredKeys.has(unlisted.key));
+    unlisted !== null &&
+    (routeCard?.answered === true ||
+      answeredKeys.has(unlisted.key) ||
+      unlisted.thread.settledOverride === "settled");
   // An answered one stays only while the reader looks at it.
   const unlistedShown =
     unlisted !== null &&
@@ -292,8 +297,11 @@ export function CardStackOverlay() {
   };
   const leaveAnswered = (item: StackItem) => {
     clearOuiDrafts(refOf(item));
-    const next = successorOf(waiting, waitingKeys, item.key, seen);
     markDecisionDispatched(item.key);
+    comeUpAfter(item);
+  };
+  const comeUpAfter = (item: StackItem) => {
+    const next = successorOf(waiting, waitingKeys, item.key, seen);
     if (next) {
       showStackKey(next.key, "advance");
       return;
@@ -339,6 +347,14 @@ export function CardStackOverlay() {
     toggleStackItemAside(item, shownIsAside);
   };
 
+  const markDone = async (item: StackItem) => {
+    if (item.thread.settledOverride === "settled") return;
+    comeUpAfter(item);
+    const result = await settleThread(refOf(item));
+    if (result._tag === "Failure")
+      toastManager.add({ type: "error", title: `Не вдалося закрити тред «${item.label}»` });
+  };
+
   const onPageMessage = useEffectEvent((event: Event) => {
     if (event.defaultPrevented) return;
     const { frame, kind, text, reply } = (event as CustomEvent<HtmlRenderThreadMessageDetail>)
@@ -358,6 +374,7 @@ export function CardStackOverlay() {
     else if (request.type === "jump") jump(request.index);
     else if (shown !== null) {
       if (request.type === "aside") putAside(shown);
+      else if (request.type === "done") void markDone(shown);
       else openThread(shown, request.text);
     }
   });
@@ -423,10 +440,22 @@ export function CardStackOverlay() {
         ) : null}
         <span className="min-w-0 flex-1 truncate text-center text-muted-foreground">
           {shown?.label}
-          {shown?.key === unlisted?.key && unlistedAnswered ? " · ти вже відповів" : ""}
+          {shown?.key === unlisted?.key && unlistedAnswered
+            ? unlisted?.thread.settledOverride === "settled"
+              ? " · виконано"
+              : " · ти вже відповів"
+            : ""}
         </span>
         {shown ? (
           <>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={shown.thread.settledOverride === "settled"}
+              onClick={() => void markDone(shown)}
+            >
+              <CheckIcon className="size-3.5" /> Виконано <Kbd>⌘W</Kbd>
+            </Button>
             <Button variant="ghost" size="xs" onClick={() => putAside(shown)}>
               {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
             </Button>

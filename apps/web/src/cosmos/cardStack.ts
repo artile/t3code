@@ -247,6 +247,8 @@ export type CardStackRequest =
   /** `index`: the place in the list, from 0. */
   | { readonly type: "jump"; readonly index: number }
   | { readonly type: "aside" }
+  /** Settles the card's thread. */
+  | { readonly type: "done" }
   /** `text`: typed words the page could not take; they go to the thread's composer. */
   | { readonly type: "open-thread"; readonly text?: string };
 export const askCardStack = (detail: CardStackRequest) =>

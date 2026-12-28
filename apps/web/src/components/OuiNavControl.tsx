@@ -301,6 +301,13 @@ export function OuiNavControl() {
       };
 
       // Not Mod+O: that opens the project in the favorite editor, also behind a card.
+      // The settle keys of T3 would settle the thread behind the stack; here they mean this card's.
+      const settles = event.shiftKey ? event.code === "KeyS" : event.code === "KeyW";
+      if (event.metaKey && !event.altKey && settles && cardInFront()) {
+        consume();
+        if (!event.repeat) askCardStack({ type: "done" });
+        return;
+      }
       if (event.metaKey && event.code === "KeyI" && !event.shiftKey && cardInFront()) {
         consume();
         askCardStack({ type: "open-thread" });

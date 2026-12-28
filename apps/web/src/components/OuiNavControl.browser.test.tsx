@@ -226,6 +226,14 @@ describe("OuiNavControl with a card in front of the chat", () => {
     },
   );
 
+  it("marks the card done on the settle keys, which must not reach the thread behind it", async () => {
+    await using oui = await openFrontCard();
+
+    await userEvent.keyboard("{Meta>}w{/Meta}{Meta>}{Shift>}s{/Shift}{/Meta}");
+
+    expect(oui.requests).toEqual([{ type: "done" }, { type: "done" }]);
+  });
+
   it("shows the card at a place on Cmd with a digit", async () => {
     await using oui = await openFrontCard();
 
