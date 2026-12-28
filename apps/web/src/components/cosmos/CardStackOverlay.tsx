@@ -704,7 +704,6 @@ export function CardStackOverlay() {
         >
           {shown === null ? (
             <OptimusComposer
-              key={composing ? "message" : "empty"}
               thread={optimus}
               waitingCount={waiting.length}
               workingCount={listed.working.length}
