@@ -61,7 +61,7 @@ type QuestionTextOut = Omit<QuestionText, "answer"> & {
 const isoOf = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
 /** Whether an event can change what waits for the reader, or show that the reader acted. */
-export function touchesQuestions(event: OrchestrationV2DomainEvent, hasQuestions: boolean) {
+function touchesQuestions(event: OrchestrationV2DomainEvent, hasQuestions: boolean) {
   switch (event.type) {
     case "thread.created":
       return event.payload.historyOrigin !== "v1_import";

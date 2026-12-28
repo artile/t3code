@@ -44,17 +44,18 @@ const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 const cleanText = (text: string) =>
   text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
 
+// The shade at the foot of a long text tells that it goes on; it leaves at the end of the text.
 const STYLE = `
-*{box-sizing:border-box}
+*,::before{box-sizing:border-box}
 body{margin:0;font:15px/1.5 var(--font-sans);color:var(--foreground)}
 main{display:flex;flex-direction:column;gap:14px}
 h1{margin:0;font-size:13px;font-weight:500;line-height:1.4;color:var(--muted-foreground);overflow-wrap:anywhere}
 h2{margin:4px 0 0;font-size:19px;font-weight:600;line-height:1.35;overflow-wrap:anywhere;white-space:pre-line}
 .urgent{display:inline-block;margin-right:8px;padding:1px 8px;border-radius:999px;background:var(--warning-surface);color:var(--warning-foreground);font-weight:600}
-pre{margin:14px 0 0;padding:14px 16px;max-height:380px;overflow:auto;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);color:var(--card-foreground);font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+pre{margin:14px 0 0;padding:14px 16px;max-height:380px;overflow:auto;border:1px solid var(--border);border-radius:var(--radius);background:linear-gradient(transparent,var(--card) 70%) bottom/100% 44px no-repeat local,linear-gradient(transparent,color-mix(in oklab,var(--foreground) 14%,transparent)) bottom/100% 22px no-repeat scroll,var(--card);color:var(--card-foreground);font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
 .options{display:grid;gap:8px}
 .option{display:grid;grid-template-columns:20px 1fr;gap:2px 10px;width:100%;padding:11px 14px;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);color:inherit;font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
-.option::before{content:"";width:16px;height:16px;margin-top:3px;border:1.5px solid var(--muted-foreground);border-radius:50%}
+.option::before{content:"";width:18px;height:18px;margin-top:2px;border:1.5px solid var(--muted-foreground);border-radius:50%}
 .option b{font-weight:600}
 .option small{grid-column:2;font-size:13px;color:var(--muted-foreground)}
 .option[aria-checked=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
@@ -112,11 +113,12 @@ const SCRIPT = String.raw`
     if (comment.value) comment.style.height = Math.min(180, comment.scrollHeight + 2) + "px";
     tell("oui/nav-picked", { picked: ready });
   };
-  const keep = () => post({ method: "oui/draft-set", params: { key: DRAFT, value: JSON.stringify({ option: options.findIndex(isOn), comment: comment.value }) } });
+  // Words only: a choice made for an earlier text must not wait here, ready to send.
+  const keep = () => post({ method: "oui/draft-set", params: { key: DRAFT, value: comment.value } });
   const choose = (option) => {
     const on = !isOn(option);
     options.forEach((other) => other.setAttribute("aria-checked", String(on && other === option)));
-    sent = false; say(""); refresh(); keep();
+    sent = false; say(""); refresh();
   };
   const send = async () => {
     if (button.disabled) return;
@@ -127,13 +129,17 @@ const SCRIPT = String.raw`
     if (!lines.length) lines.push("Дивись зображення.");
     sending = true; refresh(); say("Надсилаю…");
     const text = lines.join("\n") + "\n\n— зі сторінки " + CFG.reply;
+    // Before the send: an answered card can leave the screen before the reply comes.
+    post({ method: "oui/draft-clear", params: { key: DRAFT } });
     const reply = await ask("ui/message", { role: "user", content: [{ type: "text", text }] }, 6000);
     sending = false; sent = !!reply && !reply.error;
     if (sent) {
       say("✓ Надіслано в тред");
-      post({ method: "oui/draft-clear", params: { key: DRAFT } });
       if (next) tell("oui/nav-next-thread");
-    } else say(reply ? "T3 не прийняв відповідь: " + reply.error.message : "T3 не відповів. Спробуй ще раз.", true);
+    } else {
+      keep();
+      say(reply ? "T3 не прийняв відповідь: " + reply.error.message : "T3 не відповів. Спробуй ще раз.", true);
+    }
     next = false; refresh();
   };
 
@@ -161,7 +167,7 @@ const SCRIPT = String.raw`
   const show = (index) => {
     at = index;
     options.forEach((option, place) => option.classList.toggle("at", place === at));
-    if (at < 0) return;
+    if (!options[at]) return;
     const { top, bottom } = options[at].getBoundingClientRect();
     tell("oui/nav-focus", { top, bottom });
   };
@@ -195,13 +201,9 @@ const SCRIPT = String.raw`
   });
   moves.ping(); refresh();
   ask("oui/draft-get", { key: DRAFT }, 800).then((reply) => {
-    try {
-      const draft = JSON.parse(reply.result.value);
-      if (comment.value || options.some(isOn)) return;
-      comment.value = String(draft.comment || "");
-      if (options[draft.option]) options[draft.option].setAttribute("aria-checked", "true");
-      refresh();
-    } catch {}
+    const draft = reply && reply.result && reply.result.value;
+    if (typeof draft !== "string" || comment.value) return;
+    comment.value = draft; refresh();
   });
 })();
 `;
