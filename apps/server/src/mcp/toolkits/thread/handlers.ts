@@ -179,6 +179,25 @@ const isAgentCall = Effect.map(
   (scope) => McpInvocationContext.callerThread(scope) !== undefined,
 );
 
+/** An edit keeps the author, so an agent's words would stand under the user's name. */
+const refuseUsersQueuedMessage = Effect.fn("mcp.refuseUsersQueuedMessage")(function* (
+  threadId: ThreadId | undefined,
+  runId: RunId,
+) {
+  const { threads, projection } = yield* readThread(threadId, ["runs"], { runIds: [runId] });
+  const messageId = projection.runs.find((run) => run.id === runId)?.userMessageId;
+  if (messageId === undefined) return;
+  const messages = yield* threads
+    .getMessagesById(projection.thread.id, [messageId])
+    .pipe(Effect.mapError(unavailable));
+  if (messages.get(messageId)?.createdBy !== "user") return;
+  return yield* new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message:
+      "The user wrote this queued message, and an edit would put your words under their name. Send your own message, or cancel this one if they asked you to.",
+  });
+});
+
 // The tool is hidden while the setting is off. A call that still arrives is refused here too.
 const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) =>
@@ -462,6 +481,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           case "edit": {
             const text = yield* required(input.text, "text");
             const { threads, projection } = yield* readThread(input.threadId);
+            if (yield* isAgentCall) yield* refuseUsersQueuedMessage(input.threadId, runId);
             // An agent must not turn a person's queued message into a provider sign-out.
             const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
               type: "queued-run.edit",

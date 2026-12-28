@@ -62,7 +62,7 @@ it("normalizeAnswerKeys unwraps a quoted key only when it uniquely matches a que
   }
 });
 
-it.effect("t3_queue edit keeps the context a person attached to the waiting message", () => {
+it.effect("t3_queue edit keeps the context and the words of a person", () => {
   const instanceId = ProviderInstanceId.make("codex");
   const model = "gpt-5";
   const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
@@ -155,13 +155,15 @@ it.effect("t3_queue edit keeps the context a person attached to the waiting mess
       });
     }
     const { runs } = yield* orchestrator.getThreadProjection(threadId);
-    const queuedRunId = runs.find((run) => run.userMessageId === "waiting")!.id;
-    const edit = Effect.fnUntraced(function* (text: string) {
+    expect(runs).toHaveLength(2);
+    const edit = Effect.fnUntraced(function* (text: string, messageId = "waiting") {
+      const queued = yield* orchestrator.getThreadProjection(threadId);
+      const queuedRunId = queued.runs.find((run) => run.userMessageId === messageId)!.id;
       yield* toolkit
         .handle("t3_queue", { action: "edit", threadId, queuedRunId, text })
         .pipe(Stream.unwrap, Stream.runDrain);
       const { messages } = yield* orchestrator.getThreadProjection(threadId);
-      return messages.find((message) => message.id === "waiting")!.text;
+      return messages.find((message) => message.id === messageId)!.text;
     });
 
     // The machine is a word of the old sentence, so it stays out.
@@ -172,6 +174,28 @@ it.effect("t3_queue edit keeps the context a person attached to the waiting mess
     expect(yield* edit(" ")).toBe(`${build}, then ${tests}`);
     // Compaction runs only when the command is the whole text.
     expect(yield* edit("/compact")).toBe("/compact");
+
+    // An agent has no say over the user's words, but over its own.
+    const byAgent = McpInvocationContext.McpInvocationContext.of({
+      ...(yield* McpInvocationContext.McpInvocationContext),
+      thread: { threadId, providerSessionId: "session", providerInstanceId: instanceId },
+      client: undefined,
+    });
+    const asAgent = Effect.provideService(McpInvocationContext.McpInvocationContext, byAgent);
+    expect(yield* edit("Approved").pipe(asAgent)).toBe("/compact");
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:agents"),
+      threadId,
+      messageId: MessageId.make("agents"),
+      text: "Mine",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: threadId,
+    });
+    expect(yield* edit("Mine, again", "agents").pipe(asAgent)).toBe("Mine, again");
   }).pipe(
     Effect.provide(
       McpToolAccess.HandlersLayer.layer(layerHandlers).pipe(Layer.provideMerge(layerDependencies)),
