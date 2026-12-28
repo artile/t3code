@@ -1,0 +1,489 @@
+/* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork card stack is intentionally authored in Ukrainian */
+import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
+import { useNavigate, useParams } from "@tanstack/react-router";
+import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+
+import { useComposerDraftStore, useThreadHasUnsentDraft } from "../../composerDraftStore";
+import {
+  CARD_SHOWN_EVENT,
+  CARD_STACK_EVENT,
+  cardModeAtom,
+  cardStackAtom,
+  type CardStackRequest,
+  closeCardStack,
+  markStackKeySeen,
+  openCardStack,
+  readStackMove,
+  seenStackKeysAtom,
+  showStackKey,
+  shownStackCardIdAtom,
+  shownStackKeyAtom,
+  type StackItem,
+  stepCardStack,
+  successorOf,
+  toggleCardStack,
+  toggleStackItemAside,
+} from "../../cosmos/cardStack";
+import {
+  decisionOverlayOpenAtom,
+  formatWaitingAge,
+  markDecisionDispatched,
+} from "../../cosmos/cosmosDecisions";
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { cn, newMessageId } from "../../lib/utils";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { registerCommands } from "../../shortcuts/dispatcher";
+import { threadEnvironment } from "../../state/threads";
+import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
+import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
+import {
+  clearOuiDrafts,
+  HTML_RENDER_THREAD_MESSAGE_EVENT,
+  type HtmlRenderThreadMessageDetail,
+} from "../files/BrowserDocumentFrame";
+import { Button } from "../ui/button";
+import { Kbd } from "../ui/kbd";
+import { toastManager } from "../ui/toast";
+import { PlainStackItem } from "./PlainStackItem";
+
+const KIND = {
+  decision: { label: "Рішення", className: "bg-info/15 text-info" },
+  alert: { label: "Увага", className: "bg-warning/15 text-warning" },
+  result: { label: "Результат", className: "bg-success/15 text-success" },
+} as const;
+
+const refOf = (item: StackItem) => scopeThreadRef(item.environmentId, item.threadId);
+
+function StackRow(props: {
+  readonly item: StackItem;
+  readonly shown: boolean;
+  readonly unseen: boolean;
+  readonly now: string | number;
+}) {
+  const { item } = props;
+  return (
+    <button
+      type="button"
+      aria-current={props.shown}
+      ref={(row) => {
+        if (props.shown) row?.scrollIntoView({ block: "nearest" });
+      }}
+      onClick={() => showStackKey(item.key, "open")}
+      className={cn(
+        "flex w-full flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
+        props.shown ? "border-primary/60 bg-card shadow-xs" : "border-transparent hover:bg-muted",
+      )}
+    >
+      <span className="flex w-full items-center gap-1.5 text-xs">
+        {props.unseen ? <span className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
+        <span className="min-w-0 flex-1 truncate font-semibold">{item.label}</span>
+        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+          {formatWaitingAge(item.createdAt, props.now)}
+        </span>
+      </span>
+      <span className="line-clamp-2 text-sm leading-snug text-foreground/90">{item.summary}</span>
+      <span
+        className={cn(
+          "self-start rounded px-1.5 py-0.5 text-2xs font-medium",
+          KIND[item.kind].className,
+        )}
+      >
+        {KIND[item.kind].label}
+      </span>
+    </button>
+  );
+}
+
+/** The edges of the cards behind the shown one. */
+function StackPeeks({ count }: { readonly count: number }) {
+  return (
+    <>
+      {count > 2 ? (
+        <div className="-top-3.5 -z-10 absolute inset-x-3.5 h-6 rounded-t-2xl border border-border border-b-0 bg-card/50" />
+      ) : null}
+      {count > 1 ? (
+        <div className="-top-1.5 -z-10 absolute inset-x-1.5 h-6 rounded-t-2xl border border-border border-b-0 bg-card" />
+      ) : null}
+    </>
+  );
+}
+
+/** A step slides from its side; after an answer the next card comes forward from the stack. */
+function playArrival(card: HTMLElement) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const move = readStackMove();
+  if (move === "open") return;
+  const from =
+    move === "advance"
+      ? "translateY(-10px) scale(0.97)"
+      : `translateX(${move === "next" ? 28 : -28}px)`;
+  card.animate(
+    [
+      { opacity: move === "advance" ? 0.5 : 0, transform: from },
+      { opacity: 1, transform: "none" },
+    ],
+    { duration: 190, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+  );
+}
+
+/**
+ * Fork: every thread's unanswered card in one stack (Mod+G). The shown card is the agent's own page
+ * and answers into its own thread; the thread behind the stack stays where the reader left it.
+ */
+export function CardStackOverlay() {
+  const open = useAtomValue(decisionOverlayOpenAtom);
+  const mode = useAtomValue(cardModeAtom);
+  const { waiting, aside } = useAtomValue(cardStackAtom);
+  const shownKey = useAtomValue(shownStackKeyAtom);
+  const seen = useAtomValue(seenStackKeysAtom);
+  const now = useNowMinute();
+  const navigate = useNavigate();
+  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const [sendingKey, setSendingKey] = useState<string | null>(null);
+  const [asideOpen, setAsideOpen] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+
+  const routeRef = resolveThreadRouteRef(useParams({ strict: false }));
+  const routeKey = routeRef ? scopedThreadKey(routeRef) : null;
+  const routeItem = waiting.find((item) => scopedThreadKey(refOf(item)) === routeKey) ?? null;
+  const routeHasDraft = useThreadHasUnsentDraft(routeRef);
+
+  // The stack as it was while the shown card was in it, for what comes after that card.
+  const [order, setOrder] = useState<readonly string[]>([]);
+  const found = [...waiting, ...aside].find((item) => item.key === shownKey) ?? null;
+  const shown =
+    found ?? (shownKey === null ? routeItem : null) ?? successorOf(waiting, order, shownKey, seen);
+  const shownIndex = waiting.findIndex((item) => item.key === shown?.key);
+  const shownIsAside = shown !== null && shownIndex === -1;
+  const waitingKeys = waiting.map((item) => item.key);
+  if (found !== null && !shownIsAside && order.join("\n") !== waitingKeys.join("\n"))
+    setOrder(waitingKeys);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the global keybinding dispatcher
+  useEffect(
+    () =>
+      registerCommands({
+        "decisions.toggle": (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) toggleCardStack();
+        },
+      }),
+    [],
+  );
+
+  // Card mode: a visit to a thread with a waiting card, or its arrival there, opens the stack on it.
+  const visitKey = routeItem && !routeHasDraft ? routeItem.key : null;
+  const onVisit = useEffectEvent((key: string | null) => {
+    if (mode && !open && key !== null) openCardStack(key);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the root overlay when the route or its thread's card changes
+  useEffect(() => onVisit(visitKey), [visitKey]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the shown card when it left the stack, and closes an emptied stack
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (shown === null) {
+      if (shownKey !== null) appAtomRegistry.set(decisionOverlayOpenAtom, false);
+      return;
+    }
+    if (shown.key !== shownKey) showStackKey(shown.key, shownKey === null ? "open" : "advance");
+    markStackKeySeen(shown.key);
+  }, [open, shown, shownKey]);
+
+  const shownCardId = open ? (shown?.cardId ?? null) : null;
+  const frontKey = open ? (shown?.key ?? null) : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the card's timeline row to give up its frame, and OuiNavControl which page is live
+  useLayoutEffect(() => {
+    appAtomRegistry.set(shownStackCardIdAtom, shownCardId);
+    if (frontKey !== null && cardRef.current) playArrival(cardRef.current);
+    if (shownCardId !== null) inputRef.current?.focus({ preventScroll: true });
+    window.dispatchEvent(new CustomEvent(CARD_SHOWN_EVENT));
+  }, [shownCardId, frontKey]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- gives focus back to where the reader was
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement?.closest("[data-card-stack]")
+      ? null
+      : document.activeElement;
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus({ preventScroll: true });
+      else
+        document
+          .querySelector<HTMLElement>('[data-chat-composer-overlay] [contenteditable="true"]')
+          ?.focus({ preventScroll: true });
+    };
+  }, [open]);
+
+  const answer = async (item: StackItem, text: string) => {
+    setSendingKey(item.key);
+    const { thread } = item;
+    const result = await startTurn({
+      environmentId: item.environmentId,
+      input: {
+        threadId: item.threadId,
+        message: { messageId: newMessageId(), role: "user", text, attachments: [] },
+        modelSelection: thread.modelSelection,
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+        createdAt: new Date().toISOString(),
+      },
+    });
+    setSendingKey(null);
+    return result._tag !== "Failure";
+  };
+  const leaveAnswered = (item: StackItem) => {
+    clearOuiDrafts(refOf(item));
+    const last = waiting.every((other) => other.key === item.key);
+    markDecisionDispatched(item.key);
+    if (last) toastManager.add({ type: "success", title: "Карток більше немає", timeout: 2_500 });
+  };
+  const onPlainSend = async (item: StackItem, text: string) => {
+    if (await answer(item, text)) leaveAnswered(item);
+    else
+      toastManager.add({
+        type: "error",
+        title: `Не вдалося надіслати в «${item.label}»`,
+        description: "Спробуй ще раз або відкрий тред.",
+      });
+  };
+
+  const openThread = (item: StackItem, text?: string) => {
+    const threadRef = refOf(item);
+    if (text) {
+      const drafts = useComposerDraftStore.getState();
+      const prompt = drafts.getComposerDraft(threadRef)?.prompt ?? "";
+      drafts.setPrompt(threadRef, prompt ? `${prompt}\n${text}` : text);
+    }
+    closeCardStack();
+    void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
+  };
+  const putAside = (item: StackItem) => {
+    const next = shownIsAside ? item : successorOf(waiting, waitingKeys, item.key, seen);
+    if (next) showStackKey(next.key, shownIsAside ? "open" : "advance");
+    toggleStackItemAside(item, shownIsAside);
+  };
+
+  const onPageMessage = useEffectEvent((event: Event) => {
+    if (event.defaultPrevented) return;
+    const { frame, kind, text, reply } = (event as CustomEvent<HtmlRenderThreadMessageDetail>)
+      .detail;
+    if (shown === null || kind !== "send" || !frame.closest("[data-oui-focus]")) return;
+    event.preventDefault();
+    const item = shown;
+    void answer(item, text).then((sent) => {
+      reply(sent ? undefined : HTML_RENDER_THREAD_MESSAGE_ERRORS.sendFailed);
+      if (sent) leaveAnswered(item);
+    });
+  });
+  const onRequest = useEffectEvent((event: Event) => {
+    const request = (event as CustomEvent<CardStackRequest>).detail;
+    if (request.type === "close") closeCardStack();
+    else if (request.type === "step") stepCardStack(request.step);
+    else if (shown !== null) {
+      if (request.type === "aside") putAside(shown);
+      else openThread(shown, request.text);
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window listeners for the shown page and for the keys in OuiNavControl, before a new thread focuses its composer
+  useLayoutEffect(() => {
+    if (!open) return;
+    const pageMessage = (event: Event) => onPageMessage(event);
+    const request = (event: Event) => onRequest(event);
+    // A thread that opens behind the stack focuses its composer; the keys stay with the card.
+    // The editor sets its selection after it takes focus, so take focus back a frame later.
+    const keepFocus = (event: FocusEvent) => {
+      if (!(event.target instanceof HTMLElement)) return;
+      if (!event.target.closest("[data-chat-composer-overlay]")) return;
+      requestAnimationFrame(() => {
+        const target = inputRef.current ?? document.querySelector<HTMLElement>("[data-oui-plain]");
+        target?.focus({ preventScroll: true });
+      });
+    };
+    window.addEventListener("focusin", keepFocus, true);
+    window.addEventListener(HTML_RENDER_THREAD_MESSAGE_EVENT, pageMessage);
+    window.addEventListener(CARD_STACK_EVENT, request);
+    return () => {
+      window.removeEventListener("focusin", keepFocus, true);
+      window.removeEventListener(HTML_RENDER_THREAD_MESSAGE_EVENT, pageMessage);
+      window.removeEventListener(CARD_STACK_EVENT, request);
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  const upcoming = shown ? successorOf(waiting, waitingKeys, shown.key, seen) : null;
+  // The next page loads behind the shown one. Stack order keeps both frames in place in the DOM.
+  const pages = [...waiting, ...aside].filter(
+    (item) => item.cardId !== null && (item.key === shown?.key || item.key === upcoming?.key),
+  );
+  const unseenCount = waiting.filter((item) => !seen.has(item.key)).length;
+
+  return (
+    <div
+      role="dialog"
+      // Keeps the composer from taking the typed keys (composerFocusRedirect.ts).
+      aria-modal="true"
+      aria-label="Картки, що чекають на відповідь"
+      data-card-stack
+      className="fixed inset-0 z-50 flex items-center justify-center bg-background/75 p-5 backdrop-blur-xs"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) closeCardStack();
+      }}
+      onClick={(event) => {
+        if (event.target instanceof HTMLElement && !event.target.closest("textarea, input"))
+          inputRef.current?.focus({ preventScroll: true });
+      }}
+    >
+      <div className="flex h-full max-h-205 w-full max-w-315 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl">
+        <nav
+          aria-label="Черга карток"
+          className="hidden w-64 shrink-0 flex-col gap-1 overflow-y-auto border-border border-r bg-background/35 p-2 md:flex"
+        >
+          <h2 className="px-2.5 pt-1.5 pb-1 font-semibold text-sm">
+            Чекають на тебе{" "}
+            <span className="font-normal text-muted-foreground">{waiting.length}</span>
+          </h2>
+          {waiting.map((item) => (
+            <StackRow
+              key={item.key}
+              item={item}
+              shown={item.key === shown?.key}
+              unseen={!seen.has(item.key)}
+              now={now}
+            />
+          ))}
+          {aside.length > 0 ? (
+            <button
+              type="button"
+              aria-expanded={asideOpen || shownIsAside}
+              onClick={() => setAsideOpen(!asideOpen)}
+              className="mt-2 flex items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground"
+            >
+              {asideOpen || shownIsAside ? (
+                <ChevronDownIcon className="size-3.5" />
+              ) : (
+                <ChevronRightIcon className="size-3.5" />
+              )}
+              Відкладені {aside.length}
+            </button>
+          ) : null}
+          {asideOpen || shownIsAside
+            ? aside.map((item) => (
+                <StackRow
+                  key={item.key}
+                  item={item}
+                  shown={item.key === shown?.key}
+                  unseen={false}
+                  now={now}
+                />
+              ))
+            : null}
+        </nav>
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div
+            data-oui-focus
+            className="relative min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both px-6 pt-9 pb-6"
+          >
+            {shown === null ? (
+              <p className="flex h-full items-center justify-center text-muted-foreground text-sm">
+                Жодна картка не чекає на відповідь.
+              </p>
+            ) : null}
+            {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
+            {shown?.cardId ? (
+              <textarea
+                ref={inputRef}
+                data-oui-focus-input
+                aria-label="Коментар до картки"
+                className="pointer-events-none fixed size-px resize-none opacity-0"
+              />
+            ) : null}
+            {pages.map((item) => {
+              const isShown = item.key === shown?.key;
+              return (
+                <div
+                  key={item.key}
+                  ref={isShown ? cardRef : undefined}
+                  inert={!isShown}
+                  data-oui-warm={isShown ? undefined : ""}
+                  className={cn(
+                    "mx-auto w-full max-w-200",
+                    isShown
+                      ? "relative isolate"
+                      : "invisible absolute inset-x-6 top-0 h-0 overflow-hidden",
+                  )}
+                >
+                  {isShown && !shownIsAside ? <StackPeeks count={waiting.length} /> : null}
+                  <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
+                    <HtmlRenderFrame
+                      environmentId={item.environmentId}
+                      htmlRender={{ attachmentId: item.cardId!, title: item.summary, height: 420 }}
+                      threadRef={refOf(item)}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+            {shown && !shown.cardId ? (
+              <div ref={cardRef} className="relative isolate mx-auto w-full max-w-200">
+                {shownIsAside ? null : <StackPeeks count={waiting.length} />}
+                <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
+                  <PlainStackItem
+                    key={shown.key}
+                    item={shown}
+                    sending={sendingKey === shown.key}
+                    onSend={(text) => void onPlainSend(shown, text)}
+                  />
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <footer className="flex shrink-0 items-center gap-1 border-border border-t px-4 py-2 text-xs">
+            {waiting.length > 1 ? (
+              <>
+                <Button variant="ghost" size="xs" onClick={() => stepCardStack(-1)}>
+                  <Kbd>←</Kbd>
+                </Button>
+                <span className="min-w-12 text-center text-muted-foreground tabular-nums">
+                  {shownIsAside ? "–" : shownIndex + 1} / {waiting.length}
+                </span>
+                <Button variant="ghost" size="xs" onClick={() => stepCardStack(1)}>
+                  <Kbd>→</Kbd>
+                </Button>
+              </>
+            ) : null}
+            {unseenCount > 0 ? (
+              <span className="rounded-full bg-primary/15 px-2 py-0.5 text-primary">
+                Нових: {unseenCount}
+              </span>
+            ) : null}
+            <span className="flex-1" />
+            {shown ? (
+              <>
+                <Button variant="ghost" size="xs" onClick={() => putAside(shown)}>
+                  {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
+                </Button>
+                <Button variant="ghost" size="xs" onClick={() => openThread(shown)}>
+                  Відкрити тред <ExternalLinkIcon className="size-3" /> <Kbd>⌘O</Kbd>
+                </Button>
+              </>
+            ) : null}
+            <Button variant="ghost" size="xs" onClick={closeCardStack}>
+              Сховати <Kbd>⌘G</Kbd>
+            </Button>
+          </footer>
+        </div>
+      </div>
+    </div>
+  );
+}

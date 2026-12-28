@@ -25,7 +25,8 @@ import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
-import { useCardFocusStore } from "./cardFocus";
+import { useAtomValue } from "@effect/atom-react";
+import { shownStackCardIdAtom } from "../../cosmos/cardStack";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
@@ -458,7 +459,7 @@ export function HtmlRenderTimelineRow({
   const { onAppFullscreenChange } = ctx;
   const onFullscreenChange = (fullscreen: boolean) => onAppFullscreenChange(row.id, fullscreen);
   // The card in front is the live one. This row mounts again after it and reads its saved draft.
-  const inFront = useCardFocusStore((state) => state.attachmentId === row.htmlRender.attachmentId);
+  const inFront = useAtomValue(shownStackCardIdAtom) === row.htmlRender.attachmentId;
   const { threadRef } = ctx;
   const selectionAction = (action: typeof ctx.onCiteAssistantText) =>
     threadRef && action

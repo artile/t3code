@@ -41,8 +41,6 @@ export function pickDecisionDeckHost(input: {
     : { environmentId: latest.environmentId, threadId: latest.threadId };
 }
 
-export type DecisionOverlayTab = "decisions" | "notes";
-
 export interface DecisionDraft {
   readonly selectedOptionIds: ReadonlyArray<string>;
   readonly customText: string;
@@ -131,11 +129,6 @@ export const decisionOverlayOpenAtom = Atom.make(false).pipe(
   Atom.withLabel("web-decision-overlay-open"),
 );
 
-export const decisionOverlayTabAtom = Atom.make<DecisionOverlayTab>("decisions").pipe(
-  Atom.keepAlive,
-  Atom.withLabel("web-decision-overlay-tab"),
-);
-
 export const ackedNoteIdsAtom = Atom.make<ReadonlySet<string>>(
   loadStoredIdSet(ACKED_NOTES_STORAGE_KEY),
 ).pipe(Atom.keepAlive, Atom.withLabel("web-decision-acked-notes"));
@@ -153,43 +146,11 @@ export const decisionDraftsAtom = Atom.make<ReadonlyMap<string, DecisionDraft>>(
   new Map<string, DecisionDraft>(),
 ).pipe(Atom.keepAlive, Atom.withLabel("web-decision-drafts"));
 
-export function openDecisionOverlay(tab?: DecisionOverlayTab): void {
-  if (tab !== undefined) {
-    appAtomRegistry.set(decisionOverlayTabAtom, tab);
-  }
-  appAtomRegistry.set(decisionOverlayOpenAtom, true);
-}
-
-export function closeDecisionOverlay(): void {
-  appAtomRegistry.set(decisionOverlayOpenAtom, false);
-}
-
-export function toggleDecisionOverlay(): void {
-  const current = appAtomRegistry.get(decisionOverlayOpenAtom);
-  if (!current) {
-    const inbox = appAtomRegistry.get(decisionInboxAtom);
-    const nextTab: DecisionOverlayTab =
-      inbox.decisions.length === 0 && inbox.notes.length > 0 ? "notes" : "decisions";
-    appAtomRegistry.set(decisionOverlayTabAtom, nextTab);
-  }
-  appAtomRegistry.set(decisionOverlayOpenAtom, !current);
-}
-
 export function acknowledgeNote(noteKey: string): void {
   appAtomRegistry.update(ackedNoteIdsAtom, (current) => {
     if (current.has(noteKey)) return current;
     const next = new Set(current);
     next.add(noteKey);
-    saveStoredIdSet(ACKED_NOTES_STORAGE_KEY, next);
-    return next;
-  });
-}
-
-export function acknowledgeAllNotes(noteKeys: ReadonlyArray<string>): void {
-  if (noteKeys.length === 0) return;
-  appAtomRegistry.update(ackedNoteIdsAtom, (current) => {
-    const next = new Set(current);
-    for (const key of noteKeys) next.add(key);
     saveStoredIdSet(ACKED_NOTES_STORAGE_KEY, next);
     return next;
   });
@@ -203,6 +164,22 @@ export function dismissDecision(decisionKey: string): void {
     saveStoredIdSet(DISMISSED_DECISIONS_STORAGE_KEY, next);
     return next;
   });
+}
+
+/** Puts a card back among the waiting ones. */
+export function bringBackKey(key: string): void {
+  for (const [atom, storageKey] of [
+    [ackedNoteIdsAtom, ACKED_NOTES_STORAGE_KEY],
+    [dismissedDecisionKeysAtom, DISMISSED_DECISIONS_STORAGE_KEY],
+  ] as const) {
+    appAtomRegistry.update(atom, (current) => {
+      if (!current.has(key)) return current;
+      const next = new Set(current);
+      next.delete(key);
+      saveStoredIdSet(storageKey, next);
+      return next;
+    });
+  }
 }
 
 export function markDecisionDispatched(decisionKey: string): void {
@@ -503,7 +480,7 @@ export function buildDecisionInbox(
     const cosmosNote = src?.pendingNote ?? cosmos?.note;
     if (cosmosNote != null && !running && !userRepliedAfter(thread, cosmosNote.createdAt)) {
       const noteKey = `${thread.environmentId}:${thread.id}:${cosmosNote.id}`;
-      if (!ackedNotes.has(noteKey)) {
+      if (!ackedNotes.has(noteKey) && !dispatchedKeys.has(noteKey)) {
         notes.push({
           key: noteKey,
           noteId: cosmosNote.id,

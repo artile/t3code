@@ -281,20 +281,10 @@ import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
 import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
 import {
-  clearOuiDrafts,
   HTML_RENDER_THREAD_MESSAGE_EVENT,
   type HtmlRenderThreadMessageDetail,
 } from "./files/BrowserDocumentFrame";
 import { claimHtmlRenderThreadMessage } from "./chat/htmlRenderThreadMessage";
-import {
-  CARD_FOCUS_EVENT,
-  isCardSentinel,
-  selectLastCardReply,
-  showCard,
-  useCardFocus,
-} from "./chat/cardFocus";
-import { CardFocusOverlay } from "./chat/CardFocusOverlay";
-import { planCard, shellCardId } from "./chat/cardQueue";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
@@ -338,7 +328,6 @@ import {
   type DraftThreadEnvMode,
   composerTargetKey,
   useComposerDraftStore,
-  useThreadHasUnsentDraft,
   DraftId,
 } from "../composerDraftStore";
 import { type TerminalContextDraft } from "../lib/terminalContext";
@@ -377,7 +366,6 @@ import {
   useThreadNodes,
   useThreadStructureValue,
   useQuietThreadProjection,
-  useAssistantMessageText,
   useQuietThreadVisibleTurnItemsValue,
   useThreadUpdatedAt,
   useThreadLastVisitedAt,
@@ -2370,13 +2358,10 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
   const onHtmlRenderThreadMessage = (event: Event) => {
+    const { frame } = (event as CustomEvent<HtmlRenderThreadMessageDetail>).detail;
+    // The card stack answers for the page it shows.
+    if (frame.closest("[data-oui-focus]")) return;
     const composer = composerRef.current;
-    const { frame, threadRef: cardThreadRef } = (
-      event as CustomEvent<HtmlRenderThreadMessageDetail>
-    ).detail;
-    // An answered card in front gives way to the next one, chosen before the send moves this thread.
-    const inFront = frame.closest("[data-oui-focus]") !== null;
-    const goToNextCard = inFront ? planCard(displayedTimelineKey, 1) : null;
     claimHtmlRenderThreadMessage(event, {
       activeThreadRef,
       composer: composer
@@ -2385,13 +2370,7 @@ export default function ChatView(props: ChatViewProps) {
             insertTextAtEnd: (text) => composer.insertTextAtEnd(text),
           }
         : null,
-      send: async (text) => {
-        await sendHtmlRenderMessage(text);
-        if (!inFront) return;
-        clearOuiDrafts(cardThreadRef);
-        if (currentRouteThreadKeyRef.current === scopedThreadKey(cardThreadRef))
-          showCard(goToNextCard);
-      },
+      send: sendHtmlRenderMessage,
     });
   };
   const onHtmlRenderThreadMessageStable = useStableCallback(onHtmlRenderThreadMessage);
@@ -3452,52 +3431,6 @@ export default function ChatView(props: ChatViewProps) {
     : EMPTY_PROVIDER_SKILLS;
   const threadFindEnabled = isServerThread && serverConfig?.threadFind === true;
   const isThreadFindActive = useThreadFindOpen(activeThreadRef, threadFindEnabled);
-  // Fork: the last answer, when it is a card, stands in front of the chat (see cardFocus.ts).
-  const cardFocusAvailable =
-    isServerThread &&
-    !embedded &&
-    !poppedOut &&
-    !isWorking &&
-    !isThreadFindActive &&
-    citationRequest === null &&
-    pendingApprovals.length === 0 &&
-    pendingUserInputs.length === 0 &&
-    !queuedRunEdit.isEditing;
-  const lastCardRef = cardFocusAvailable ? routeThreadDetailRef : null;
-  const lastCard = useQuietThreadVisibleTurnItemsValue(lastCardRef, selectLastCardReply);
-  const lastCardEnding = useAssistantMessageText(
-    lastCard === null ? null : lastCardRef,
-    lastCard?.sentinelItemId ?? "",
-  );
-  const hasUnsentDraft = useThreadHasUnsentDraft(activeThreadRef);
-  const {
-    openCard,
-    mode: cardMode,
-    leave: leaveCard,
-    onRequest: onCardFocusRequest,
-  } = useCardFocus({
-    threadKey: displayedTimelineKey,
-    card: isCardSentinel(lastCardEnding) ? (lastCard?.card ?? null) : null,
-    hasDraft: hasUnsentDraft,
-    onLeave: (text) => {
-      if (text) composerRef.current?.insertTextAtEnd(text);
-      scheduleComposerFocusStable();
-    },
-  });
-  // From card to card, the popup stays up while the next thread loads.
-  const cardLoading =
-    cardMode &&
-    cardFocusAvailable &&
-    threadSyncPhase === "loading" &&
-    !hasUnsentDraft &&
-    shellCardId(activeThreadShell) !== null;
-  const cardInFront = openCard !== null || cardLoading;
-  const onCardFocusRequestStable = useStableCallback(onCardFocusRequest);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window listener for the card keys in OuiNavControl
-  useEffect(() => {
-    window.addEventListener(CARD_FOCUS_EVENT, onCardFocusRequestStable);
-    return () => window.removeEventListener(CARD_FOCUS_EVENT, onCardFocusRequestStable);
-  }, [onCardFocusRequestStable]);
   const openThreadFindStable = useStableCallback((threadRef: ScopedThreadRef) => {
     if (threadFindEnabled && scopedThreadKey(threadRef) === activeThreadKey) {
       openThreadFind(activeThreadKey);
@@ -4404,16 +4337,6 @@ export default function ChatView(props: ChatViewProps) {
             onDragLeave={workspaceFileDropHandlers.onDragLeave}
             onDrop={workspaceFileDropHandlers.onDrop}
           >
-            {cardInFront && activeThreadRef !== null ? (
-              <CardFocusOverlay
-                key={displayedTimelineKey}
-                card={openCard}
-                threadRef={activeThreadRef}
-                threadKey={displayedTimelineKey}
-                threadTitle={activeThread.title}
-                onLeave={leaveCard}
-              />
-            ) : null}
             <ThreadFind stepRef={findStepRef} onClose={focusComposerStable} />
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
             <ChatBannerLane
@@ -4441,7 +4364,6 @@ export default function ChatView(props: ChatViewProps) {
                 if (!event.isPrimary || event.button !== 0) return;
                 lockSelectionDuringTimelineDrag(composerOverlayElement, view);
               }}
-              inert={cardInFront}
               className="relative flex min-h-0 flex-1 flex-col bg-background"
             >
               {inCoopThread && cosmosFacts !== undefined ? (
@@ -4579,7 +4501,7 @@ export default function ChatView(props: ChatViewProps) {
                 setComposerOverlayElement(overlay);
                 attachFollowComposerOverlay(overlay);
               }}
-              inert={isRevertingCheckpoint || cardInFront}
+              inert={isRevertingCheckpoint}
               data-chat-composer-overlay="true"
               className={cn(
                 TIMELINE_SELECTION_DRAG_LOCK_CLASS,

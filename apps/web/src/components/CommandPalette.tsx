@@ -90,7 +90,7 @@ import {
   WorkflowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
-import { toggleDecisionOverlay } from "../cosmos/cosmosDecisions";
+import { toggleCardStack } from "../cosmos/cardStack";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
@@ -2064,7 +2064,7 @@ function OpenCommandPaletteDialog(props: {
     icon: <GitForkIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "decisions.toggle",
     run: async () => {
-      toggleDecisionOverlay();
+      toggleCardStack();
     },
   });
 

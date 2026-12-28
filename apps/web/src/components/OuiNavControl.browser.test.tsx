@@ -6,7 +6,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../test/render";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
-import { CARD_FOCUS_EVENT, type CardFocusEventDetail } from "./chat/cardFocus";
+import { CARD_STACK_EVENT, type CardStackRequest } from "../cosmos/cardStack";
 import { HtmlRenderDocument } from "./files/BrowserDocumentFrame";
 import { OuiNavControl } from "./OuiNavControl";
 
@@ -166,12 +166,12 @@ async function openFrontCard(commentText = true) {
     if (action !== undefined) actions.push(action);
   };
   window.addEventListener("message", onMessage);
-  const requests: CardFocusEventDetail[] = [];
+  const requests: CardStackRequest[] = [];
   const onRequest = (event: Event) => {
     event.preventDefault();
-    requests.push((event as CustomEvent<CardFocusEventDetail>).detail);
+    requests.push((event as CustomEvent<CardStackRequest>).detail);
   };
-  window.addEventListener(CARD_FOCUS_EVENT, onRequest);
+  window.addEventListener(CARD_STACK_EVENT, onRequest);
   const screen = await render(
     <>
       <div data-chat-column="">
@@ -194,7 +194,7 @@ async function openFrontCard(commentText = true) {
     [Symbol.asyncDispose]: async () => {
       await screen[Symbol.asyncDispose]();
       window.removeEventListener("message", onMessage);
-      window.removeEventListener(CARD_FOCUS_EVENT, onRequest);
+      window.removeEventListener(CARD_STACK_EVENT, onRequest);
       URL.revokeObjectURL(url);
     },
   };
@@ -214,15 +214,21 @@ describe("OuiNavControl with a card in front of the chat", () => {
     expect(oui.requests).toEqual([{ type: "step", step }]);
   });
 
-  it("leaves on Cmd+I, and does not send on Enter before the reader chose", async () => {
+  it("does not send on Enter before the reader chose", async () => {
     await using oui = await openFrontCard();
     oui.actions.length = 0;
 
     await userEvent.keyboard("{Enter}1");
-    await vi.waitFor(() => expect(oui.actions).toEqual(["drawer-1"]));
 
-    await userEvent.keyboard("{Meta>}i{/Meta}");
-    expect(oui.requests).toEqual([{ type: "leave" }]);
+    await vi.waitFor(() => expect(oui.actions).toEqual(["drawer-1"]));
+  });
+
+  it("puts the card aside on Backspace and opens its thread on Cmd+O", async () => {
+    await using oui = await openFrontCard();
+
+    await userEvent.keyboard("{Backspace}{Meta>}o{/Meta}");
+
+    expect(oui.requests).toEqual([{ type: "aside" }, { type: "open-thread" }]);
   });
 
   it("sends a chosen answer on Enter and on Cmd+Enter alike", async () => {
@@ -245,7 +251,7 @@ describe("OuiNavControl with a card in front of the chat", () => {
     expect(oui.requests).toEqual([]);
 
     await userEvent.keyboard("{Escape}");
-    expect(oui.requests).toEqual([{ type: "leave" }]);
+    expect(oui.requests).toEqual([{ type: "close" }]);
   });
 
   it("puts dictated text into the card's comment", async () => {
@@ -263,6 +269,6 @@ describe("OuiNavControl with a card in front of the chat", () => {
 
     await oui.input.fill("dictated");
 
-    expect(oui.requests).toEqual([{ type: "leave-with-text", text: "dictated" }]);
+    expect(oui.requests).toEqual([{ type: "open-thread", text: "dictated" }]);
   });
 });

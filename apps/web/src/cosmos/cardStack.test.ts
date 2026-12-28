@@ -1,0 +1,68 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { describe, expect, it } from "vite-plus/test";
+
+import { buildCardStack, type StackItem, successorOf } from "./cardStack";
+
+const NOW = Date.parse("2026-12-28T12:00:00.000Z");
+const shell = (id: string, source: object) =>
+  ({
+    environmentId: "local",
+    id,
+    title: `Thread ${id}`,
+    updatedAt: "2026-12-28T10:00:00.000Z",
+    source,
+  }) as unknown as EnvironmentThreadShell;
+const note = (id: string, createdAt: string, kind: "result" | "alert" = "result") =>
+  shell(id, { pendingNote: { id: `${id}-html`, kind, title: id, body: id, createdAt } });
+const question = (id: string, createdAt: string) =>
+  shell(id, {
+    pendingDecision: { id: `${id}-html`, trigger: id, question: id, options: [], createdAt },
+  });
+
+const threads = [
+  note("late", "2026-12-28T11:00:00.000Z"),
+  note("early", "2026-12-28T09:00:00.000Z"),
+  note("alert", "2026-12-28T11:30:00.000Z", "alert"),
+  question("ask", "2026-12-28T11:45:00.000Z"),
+];
+const NONE = new Set<string>();
+const ids = (items: readonly StackItem[]) => items.map((item) => item.threadId);
+
+describe("buildCardStack", () => {
+  it("puts questions first, then alerts, then results, each oldest first", () => {
+    const { waiting } = buildCardStack(threads, NONE, NONE, NOW);
+
+    expect(ids(waiting)).toEqual(["ask", "alert", "early", "late"]);
+    expect(waiting[0]?.cardId).toBe("ask-html");
+  });
+
+  it("folds away what the reader put aside and drops what was answered", () => {
+    const stack = buildCardStack(
+      threads,
+      new Set(["local:early:early-html", "local:ask:ask-html"]),
+      new Set(["local:late:late-html"]),
+      NOW,
+    );
+
+    expect(ids(stack.waiting)).toEqual(["alert"]);
+    expect(ids(stack.aside)).toEqual(["ask", "early"]);
+  });
+});
+
+describe("successorOf", () => {
+  const { waiting } = buildCardStack(threads, NONE, NONE, NOW);
+  const order = waiting.map((item) => item.key);
+  const [ask, alert, early, late] = order as [string, string, string, string];
+
+  it.each([
+    ["the first unseen card", early, [ask, early, late], "alert"],
+    ["the next card once all are seen", alert, order, "early"],
+    ["the card before the last one", late, order, "early"],
+  ])("brings up %s", (_name, left, seen, expected) => {
+    expect(successorOf(waiting, order, left, new Set(seen))?.threadId).toBe(expected);
+  });
+
+  it("brings up none after the last card", () => {
+    expect(successorOf(waiting.slice(0, 1), [ask], ask, NONE)).toBeNull();
+  });
+});

@@ -1,11 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { GitForkIcon } from "lucide-react";
 
-import {
-  decisionInboxAtom,
-  decisionOverlayOpenAtom,
-  toggleDecisionOverlay,
-} from "~/cosmos/cosmosDecisions";
+import { toggleCardStack } from "~/cosmos/cardStack";
+import { decisionInboxAtom, decisionOverlayOpenAtom } from "~/cosmos/cosmosDecisions";
 import { isMacPlatform } from "~/lib/utils";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
@@ -31,7 +28,7 @@ export function SidebarDecisionsItem(props: { readonly onOpen?: () => void }) {
 
   const handleClick = () => {
     props.onOpen?.();
-    toggleDecisionOverlay();
+    toggleCardStack();
   };
 
   return (

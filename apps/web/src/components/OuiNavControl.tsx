@@ -2,18 +2,17 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useEffect } from "react";
 
 import { planAdvanceToNextThread } from "../advanceToNextThread";
-import { requestCardFocus, setCardMode, showCard } from "./chat/cardFocus";
-import { planCard } from "./chat/cardQueue";
+import { askCardStack, CARD_SHOWN_EVENT } from "../cosmos/cardStack";
 
 /**
  * Fork: keyboard control for OUI pages. An empty composer arms the last card; Card Mode then ends
- * only on text, a sent answer or Escape. With a card in front of the chat (CardFocusOverlay) all
- * keys belong to it: its hidden input stands in for the composer and feeds the comment field.
+ * only on text, a sent answer or Escape. While the card stack (CardStackOverlay) is open all keys
+ * belong to its card: its hidden input stands in for the composer and feeds the comment field.
  */
 const COMPOSER_EDITOR = '[data-chat-composer-overlay] [contenteditable="true"]';
 const FRONT_INPUT = "[data-oui-focus-input]";
 const TEXT_FIELD = `${COMPOSER_EDITOR}, ${FRONT_INPUT}`;
-const OUI_FRAME_SELECTOR = '[data-chat-column] iframe[data-oui-nav="true"]';
+const OUI_FRAME_SELECTOR = ':is([data-chat-column], [data-oui-focus]) iframe[data-oui-nav="true"]';
 
 const EDITING_KEY = /^(?:Backspace|Delete|ArrowLeft|ArrowRight|Home|End)$/;
 
@@ -106,23 +105,29 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
 }
 
 function cardInFront(): boolean {
-  return document.querySelector(FRONT_INPUT) !== null;
+  return document.querySelector("[data-oui-focus]") !== null;
 }
 
 function ouiFrames(): HTMLIFrameElement[] {
   const inFront = cardInFront();
   return [...document.querySelectorAll<HTMLIFrameElement>(OUI_FRAME_SELECTOR)].filter(
-    (f) => f.getClientRects().length > 0 && (!inFront || f.closest("[data-oui-focus]") !== null),
+    (f) =>
+      f.getClientRects().length > 0 &&
+      (!inFront || f.closest("[data-oui-focus]") !== null) &&
+      f.closest("[data-oui-warm]") === null,
   );
 }
 
 /** A dialog owns the keys while it is modal or holds focus; the thread details popover does not. */
 function isModalOrOverlayOpen(): boolean {
+  const holder = document.activeElement?.closest(
+    '[role="dialog"], [role="alertdialog"], [role="menu"]',
+  );
   return (
     document.querySelector(
-      '[aria-modal="true"], [data-slot="command-dialog"], [data-model-picker-open="true"]',
+      '[aria-modal="true"]:not([data-card-stack]), [data-slot="command-dialog"], [data-model-picker-open="true"]',
     ) !== null ||
-    document.activeElement?.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') != null
+    (holder != null && !holder.matches("[data-card-stack]"))
   );
 }
 
@@ -209,7 +214,7 @@ export function OuiNavControl() {
       if (plan) nextThreadPlans.set(frame, plan);
     };
 
-    // A card in front moves on after every answer (see ChatView), so there Enter does the same.
+    // The stack moves on after every answer, so there Enter does the same.
     const submitNext = (frame: HTMLIFrameElement) => {
       if (!cardInFront()) planNextThread(frame);
       send(frame, cardInFront() ? "submit" : "submit-next");
@@ -237,37 +242,19 @@ export function OuiNavControl() {
       }
     };
 
-    /** The keys of a card in front that act on the popup, not on the card. */
-    const leaveOrStep = (key: NavKey & { readonly repeat?: boolean }) => {
+    /** The keys that act on the stack, not on its card. */
+    const actOnStack = (key: NavKey & { readonly repeat?: boolean }) => {
       const step = cardStep(key);
-      if (step === null && key.key !== "Escape") return false;
+      if (step === null && key.key !== "Escape" && key.key !== "Backspace") return false;
       if (key.repeat) return true;
-      active = null;
-      armed = null;
-      requestCardFocus(step === null ? { type: "leave" } : { type: "step", step });
+      if (step !== null) askCardStack({ type: "step", step });
+      else if (key.key === "Escape") askCardStack({ type: "close" });
+      else askCardStack({ type: "aside" });
       return true;
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || isModalOrOverlayOpen()) return;
-
-      if (
-        event.code === "KeyI" &&
-        event.metaKey &&
-        !event.shiftKey &&
-        !event.altKey &&
-        !event.ctrlKey
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (event.repeat) return;
-        if (cardInFront()) requestCardFocus({ type: "leave" });
-        else if (!requestCardFocus({ type: "enter", orNext: true })) {
-          setCardMode(true);
-          showCard(planCard(null, 1));
-        }
-        return;
-      }
 
       const target = event.target instanceof HTMLElement ? event.target : null;
       // The limits panel moves its own selection with these keys.
@@ -285,6 +272,11 @@ export function OuiNavControl() {
         event.stopPropagation();
       };
 
+      if (event.metaKey && event.code === "KeyO" && !event.shiftKey && cardInFront()) {
+        consume();
+        askCardStack({ type: "open-thread" });
+        return;
+      }
       if (event.metaKey || event.ctrlKey || event.altKey) {
         // Same chord as the composer's "Send and Go to Next Thread".
         if (event.key !== "Enter" || event.altKey || event.shiftKey || event.repeat) return;
@@ -303,10 +295,12 @@ export function OuiNavControl() {
       const composerEmpty = isComposerEmpty(editor ?? getComposer());
       const action = cardAction(event);
       if (cardInFront()) {
-        if (leaveOrStep(event)) {
+        if (actOnStack(event)) {
           consume();
           return;
         }
+        // A plan or a permission has no page; it reads its own keys.
+        if (document.querySelector("[data-oui-plain]")) return;
         if (action === "submit" && !active) {
           // Nothing chosen yet: Enter does nothing, and adds no line to the hidden input.
           consume();
@@ -363,10 +357,6 @@ export function OuiNavControl() {
       }
 
       if (action !== "up" || (editor && !caretOnFirstLine(editor))) return;
-      if (composerEmpty && !cardInFront() && requestCardFocus({ type: "enter" })) {
-        consume();
-        return;
-      }
       const frame = (armed?.isConnected ? armed : null) ?? latestFrame();
       if (!frame) return;
       consume();
@@ -376,7 +366,7 @@ export function OuiNavControl() {
     // A card that has focus sends its bare keys here, so one state decides for both sides.
     const onCardKey = (frame: HTMLIFrameElement, key: NavKey) => {
       if (document.activeElement !== frame || isModalOrOverlayOpen()) return;
-      if (cardInFront() && leaveOrStep(key)) return;
+      if (cardInFront() && actOnStack(key)) return;
       const action = cardAction(key);
       if (action === null) return;
       // A page can forge a key. Escape gives no user activation, and does nothing to guard.
@@ -400,7 +390,7 @@ export function OuiNavControl() {
       if (text.length === 0 || !frame) return;
       input.value = "";
       if (!takesText.has(frame)) {
-        requestCardFocus({ type: "leave-with-text", text });
+        askCardStack({ type: "open-thread", text });
         return;
       }
       active = null;
@@ -506,6 +496,14 @@ export function OuiNavControl() {
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("input", onInput, true);
     window.addEventListener("compositionend", onInput, true);
+    // Another page came up in the stack, or the stack closed over the chat.
+    const onCardShown = () => {
+      active = null;
+      disarm();
+      requestAnimationFrame(() => armLatest(false));
+    };
+
+    window.addEventListener(CARD_SHOWN_EVENT, onCardShown);
     window.addEventListener("t3-fork:oui-nav", onNav);
     window.addEventListener("focusin", onFocusIn, true);
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -515,6 +513,7 @@ export function OuiNavControl() {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("input", onInput, true);
       window.removeEventListener("compositionend", onInput, true);
+      window.removeEventListener(CARD_SHOWN_EVENT, onCardShown);
       window.removeEventListener("t3-fork:oui-nav", onNav);
       window.removeEventListener("focusin", onFocusIn, true);
       window.removeEventListener("pointerdown", onPointerDown, true);

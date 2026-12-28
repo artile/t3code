@@ -156,7 +156,6 @@ import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
-import { shellCardId, usePublishCardQueue } from "./chat/cardQueue";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
@@ -1976,24 +1975,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     doc.addEventListener("pointerdown", disarm, true);
   };
   const handleThreadClickStable = useStableCallback(handleThreadClick);
-
-  const openCardThread = useStableCallback(
-    (threadRef: ScopedThreadRef) => void navigateToThread(threadRef),
-  );
-  usePublishCardQueue(
-    orderedThreadKeys.flatMap((key) => {
-      const thread = threadByKey.get(key);
-      return thread && !settledThreadKeys.has(key) && !snoozedThreadKeys.has(key)
-        ? [
-            {
-              ref: scopeThreadRef(thread.environmentId, thread.id),
-              hasCard: shellCardId(thread) !== null,
-            },
-          ]
-        : [];
-    }),
-    openCardThread,
-  );
 
   // Snapshot navigation before partition mutation; background parks use a null plan.
   const planForwardNavigation = (
