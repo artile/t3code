@@ -1836,11 +1836,26 @@ function deriveThreadFeedRunFolds(
     ) {
       continue;
     }
+    const lastHtmlRenderIndex = group.entries.findLastIndex(
+      (entry) => entry.type === "html-render" || entry.type === "mcp-app",
+    );
+    const lastSteerBeforeEmbedded =
+      lastHtmlRenderIndex >= 0
+        ? group.steerSegments.reduce(
+            (latest, segment) =>
+              segment.startIndex <= lastHtmlRenderIndex
+                ? Math.max(latest, segment.startIndex)
+                : latest,
+            0,
+          )
+        : -1;
     const terminalEntryIndex = group.entries.findLastIndex(isTerminalFeedMessage);
     const terminalEntry =
       terminalEntryIndex >= 0 ? (group.entries[terminalEntryIndex] ?? null) : null;
-    const effectiveTerminalEntryIndex =
-      terminalEntry !== null ? terminalEntryIndex : group.entries.length;
+    const effectiveTerminalEntryIndex = Math.max(
+      terminalEntry !== null ? terminalEntryIndex : group.entries.length,
+      lastHtmlRenderIndex,
+    );
     // Folded dividers lose their place in the turn, so only the latest stays visible.
     const visibleCompactionId = group.entries.findLast(
       (entry) => entry.type === "activity-group" && isContextCompactionActivityGroup(entry),
@@ -1848,7 +1863,15 @@ function deriveThreadFeedRunFolds(
     const hiddenEntryIds = new Set(
       group.entries
         .filter((entry, index) => {
-          if (entry === terminalEntry) return false;
+          const foldPreEmbeddedAssistant =
+            lastHtmlRenderIndex >= 0 &&
+            index >= lastSteerBeforeEmbedded &&
+            index < lastHtmlRenderIndex &&
+            entry.type === "message" &&
+            entry.message.role === "assistant" &&
+            entry.message.projectedItem?.item.type === "assistant_message" &&
+            entry.message.projectedItem.item.delivery !== "async";
+          if (entry === terminalEntry && !foldPreEmbeddedAssistant) return false;
           if (foldAgents && isAgentGroup(entry)) return true;
           const isCompaction =
             entry.type === "activity-group" && isContextCompactionActivityGroup(entry);
@@ -1863,7 +1886,11 @@ function deriveThreadFeedRunFolds(
             return false;
           }
           return (
-            !(entry.type === "message" && retainedAnswerIds.has(entry.message.id)) &&
+            !(
+              entry.type === "message" &&
+              retainedAnswerIds.has(entry.message.id) &&
+              !foldPreEmbeddedAssistant
+            ) &&
             entry.id !== visibleCompactionId &&
             (!staysOutOfFold(entry) ||
               (wakeEntryIds.has(entry.id) &&

@@ -638,6 +638,10 @@ type MessagesTimelineRowContent =
       createdAt: string | null;
       /** A running compaction owns the working row, so its divider appears only once it ends. */
       compacting?: true;
+      /** Fork: collapse active-turn activity behind one quiet clickable AI-status row. */
+      foldRunId?: RunId;
+      expanded?: boolean;
+      liveWorkEntry?: WorkLogEntry;
     }
   | {
       kind: "thinking";
@@ -1507,17 +1511,41 @@ function deriveTurnFolds(input: {
       continue;
     }
     const hiddenEntryIds = new Set<string>();
+    const lastHtmlRenderIndex = group.entries.findLastIndex(
+      (entry) => entry.kind === "html-render" || entry.kind === "mcp-app",
+    );
+    const lastSteerBeforeEmbedded =
+      lastHtmlRenderIndex >= 0
+        ? group.steerSegments.reduce(
+            (latest, segment) =>
+              segment.startIndex <= lastHtmlRenderIndex
+                ? Math.max(latest, segment.startIndex)
+                : latest,
+            0,
+          )
+        : -1;
     const terminalEntry = group.entries.findLast(
       (entry): entry is Extract<TimelineEntry, { kind: "message" }> =>
         entry.kind === "message" && input.terminalAssistantMessageIds.has(entry.message.id),
     );
-    const terminalEntryIndex = terminalEntry
-      ? group.entries.indexOf(terminalEntry)
-      : group.entries.length;
+    const terminalEntryIndex = Math.max(
+      terminalEntry ? group.entries.indexOf(terminalEntry) : group.entries.length,
+      lastHtmlRenderIndex,
+    );
     // Folded dividers lose their place in the turn, so only the latest stays visible.
     const visibleCompactionId = group.entries.findLast(timelineEntryIsCompaction)?.id;
     for (const [index, entry] of group.entries.entries()) {
-      if (entry === terminalEntry) {
+      const foldPreEmbeddedAssistant =
+        lastHtmlRenderIndex >= 0 &&
+        index >= lastSteerBeforeEmbedded &&
+        index < lastHtmlRenderIndex &&
+        entry.kind === "message" &&
+        entry.message.role === "assistant" &&
+        !(
+          entry.projectedItem?.item.type === "assistant_message" &&
+          entry.projectedItem.item.delivery === "async"
+        );
+      if (entry === terminalEntry && !foldPreEmbeddedAssistant) {
         continue;
       }
       const isCompaction = timelineEntryIsCompaction(entry);
@@ -1530,7 +1558,7 @@ function deriveTurnFolds(input: {
         entry.id === visibleCompactionId ||
         timelineEntryIsPersistentResourceCard(entry) ||
         input.liveSubagentEntryIds.has(entry.id) ||
-        input.retainedAssistantReplyEntryIds.has(entry.id)
+        (input.retainedAssistantReplyEntryIds.has(entry.id) && !foldPreEmbeddedAssistant)
       ) {
         continue;
       }
@@ -2030,6 +2058,8 @@ export function deriveMessagesTimelineRows(
     /** Labs: a brief background update folds once a newer reply replaces it. */
     foldBackgroundUpdates?: boolean;
     revealedMessageId?: MessageId | null;
+    /** Fork: collapse live working activity into a single expandable AI-status row. */
+    collapseActiveWorking?: boolean;
   },
   resolve: MessageResolver = mSource,
 ): MessagesTimelineRow[] {
@@ -2425,6 +2455,26 @@ export function deriveMessagesTimelineRows(
     endedRunId !== null &&
     timelineEntries.findLastIndex((entry) => timelineEntryRunId(entry) === endedRunId) >=
       activeTurnHeaderIndex;
+  const activeFoldRunId =
+    input.collapseActiveWorking === true &&
+    input.isWorking &&
+    input.toolCallVisibility !== "zen" &&
+    unsettledRunId !== null
+      ? unsettledRunId
+      : null;
+  const activeWorkingExpanded =
+    activeFoldRunId === null ? true : (input.expandedRunIds?.has(activeFoldRunId) ?? false);
+  const collapseActiveWorkingRows = activeFoldRunId !== null && !activeWorkingExpanded;
+  let latestActiveWorkEntry: WorkLogEntry | undefined;
+  if (activeFoldRunId !== null) {
+    for (let cursor = timelineEntries.length - 1; cursor >= activeTurnHeaderIndex; cursor -= 1) {
+      const candidate = timelineEntries[cursor];
+      if (candidate?.kind === "work" && candidate.entry.itemType !== "system_notice") {
+        latestActiveWorkEntry = candidate.entry;
+        break;
+      }
+    }
+  }
   const workingRowSuppressed =
     compactionOnlyRunFinished ||
     zenAnswerLanded ||
@@ -2440,6 +2490,15 @@ export function deriveMessagesTimelineRows(
         input.activeTurnStartedAt ??
         null,
       ...(activeCompactionRunId !== null ? { compacting: true as const } : {}),
+      ...(activeFoldRunId !== null
+        ? {
+            foldRunId: activeFoldRunId,
+            expanded: activeWorkingExpanded,
+            ...(latestActiveWorkEntry !== undefined
+              ? { liveWorkEntry: latestActiveWorkEntry }
+              : {}),
+          }
+        : {}),
     });
   };
   let hasActivityRow = false;
@@ -2447,7 +2506,7 @@ export function deriveMessagesTimelineRows(
   const hasActiveCompaction =
     activeCompactionEntry !== undefined || (activeRunIsCompaction && !compactionRunFinished);
   const appendActiveWorkRows = () => {
-    if (activeWorkRow === null) return;
+    if (activeWorkRow === null || collapseActiveWorkingRows) return;
     nextRows.push(activeWorkRow);
     hasActivityRow ||= activeWorkRow.active;
     if (activeWorkRow.expanded) {
@@ -2476,6 +2535,27 @@ export function deriveMessagesTimelineRows(
 
     if (input.isWorking && index === activeTurnHeaderIndex) {
       appendWorkingRow();
+    }
+
+    if (collapseActiveWorkingRows && index >= activeTurnHeaderIndex) {
+      const keepVisibleWhileCollapsed =
+        (timelineEntry.kind === "message" && timelineEntry.message.role === "user") ||
+        timelineEntry.kind === "html-render" ||
+        timelineEntry.kind === "mcp-app" ||
+        timelineEntry.kind === "home-widget" ||
+        timelineEntry.kind === "sent-message" ||
+        timelineEntry.kind === "proposed-plan" ||
+        (timelineEntry.kind === "work" &&
+          (isPendingApproval(timelineEntry.entry) ||
+            timelineEntry.entry.questionAnswer !== undefined ||
+            timelineEntry.entry.itemType === "handoff" ||
+            timelineEntryFailedItem(timelineEntry) !== null)) ||
+        (timelineEntry.kind === "event" &&
+          (timelineEntry.projectedItem.item.type === "handoff" ||
+            timelineEntryFailedItem(timelineEntry) !== null));
+      if (!keepVisibleWhileCollapsed) {
+        continue;
+      }
     }
 
     if (timelineEntry.id === activeWorkPlacementEntryId) {
@@ -3028,6 +3108,7 @@ export function deriveMessagesTimelineRows(
   }
   if (
     input.isWorking &&
+    !collapseActiveWorkingRows &&
     input.latestRun?.turnEnded !== true &&
     workingAgents?.expanded !== false &&
     !replyIsStreaming &&
@@ -3446,6 +3527,9 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.createdAt === (b as typeof a).createdAt &&
         a.compacting === (b as typeof a).compacting &&
+        a.foldRunId === (b as typeof a).foldRunId &&
+        a.expanded === (b as typeof a).expanded &&
+        a.liveWorkEntry === (b as typeof a).liveWorkEntry &&
         shallow(a.agents, (b as typeof a).agents)
       );
     case "thinking": {

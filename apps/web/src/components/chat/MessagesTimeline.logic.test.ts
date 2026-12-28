@@ -4424,3 +4424,124 @@ it("suppresses bare sentinel and blank assistant replies in runs that rendered h
   });
   expect(plain.map((r) => r.kind)).toEqual(["message", "message"]);
 });
+
+it("folds pre-html-render narration into turn-fold and collapses active working behind one clickable row", () => {
+  const runId = RunId.make("run-quiet-working");
+  const at = "2026-12-28T16:15:00.000Z";
+  const entries: TimelineEntry[] = [
+    {
+      id: "u1",
+      kind: "message",
+      createdAt: at,
+      message: {
+        id: MessageId.make("u1"),
+        role: "user",
+        text: "build it",
+        createdAt: at,
+        updatedAt: at,
+        runId,
+        streaming: false,
+      },
+    },
+    {
+      id: "narr1",
+      kind: "message",
+      createdAt: at,
+      message: {
+        id: MessageId.make("narr1"),
+        role: "assistant",
+        text: "Checking the files before updating the layout.",
+        createdAt: at,
+        updatedAt: at,
+        runId,
+        streaming: false,
+      },
+    },
+    {
+      id: "w1",
+      kind: "work",
+      createdAt: at,
+      entry: {
+        id: "w1",
+        runId,
+        createdAt: at,
+        label: "Read file",
+        detail: "shell.html",
+        tone: "tool",
+        itemType: "command_execution",
+        toolLifecycleStatus: "inProgress",
+      },
+    },
+  ];
+
+  // While working + collapseActiveWorking: only user + one clickable working row.
+  const collapsed = deriveMessagesTimelineRows({
+    timelineEntries: entries,
+    latestRun: { runId, status: "running", startedAt: at, completedAt: null },
+    runningRunId: runId,
+    isWorking: true,
+    activeTurnStartedAt: at,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+    collapseActiveWorking: true,
+  });
+  expect(collapsed.map((r) => r.kind)).toEqual(["message", "working"]);
+  expect(collapsed[1]).toMatchObject({ kind: "working", foldRunId: runId, expanded: false });
+
+  // Expanding active working via expandedRunIds reveals narration and live work.
+  const expanded = deriveMessagesTimelineRows({
+    timelineEntries: entries,
+    latestRun: { runId, status: "running", startedAt: at, completedAt: null },
+    runningRunId: runId,
+    expandedRunIds: new Set([runId]),
+    isWorking: true,
+    activeTurnStartedAt: at,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+    collapseActiveWorking: true,
+  });
+  expect(expanded.some((r) => r.kind === "message" && r.id === "narr1")).toBe(true);
+  expect(
+    expanded.some((r) => r.kind === "work" || r.kind === "work-toggle" || r.kind === "work-live"),
+  ).toBe(true);
+
+  // Once settled with html-render + ↑, pre-html-render narration folds inside turn-fold.
+  const settledEntries: TimelineEntry[] = [
+    ...entries.slice(0, 2),
+    {
+      ...entries[2]!,
+      ...(entries[2]!.kind === "work"
+        ? { entry: { ...entries[2]!.entry, toolLifecycleStatus: "completed" as const } }
+        : {}),
+    } as TimelineEntry,
+    {
+      id: "hr1",
+      kind: "html-render",
+      createdAt: at,
+      runId,
+      htmlRender: { attachmentId: "att-2", title: "OUI", height: 600 },
+    },
+    {
+      id: "sentinel",
+      kind: "message",
+      createdAt: at,
+      message: {
+        id: MessageId.make("sentinel"),
+        role: "assistant",
+        text: "↑",
+        createdAt: at,
+        updatedAt: at,
+        runId,
+        streaming: false,
+      },
+    },
+  ];
+  const settled = deriveMessagesTimelineRows({
+    timelineEntries: settledEntries,
+    latestRun: { runId, status: "completed", startedAt: at, completedAt: at },
+    isWorking: false,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  });
+  expect(settled.map((r) => r.kind)).toEqual(["message", "turn-fold", "html-render"]);
+});
