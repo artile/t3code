@@ -70,17 +70,18 @@ export function observeAssistantCitationCommentSource({
       if (!rect) unavailable();
       else if (anchor.updateRange(rect)) onPositionChange?.();
     };
+    const view = frame.ownerDocument.defaultView ?? window;
     const observer = new MutationObserver(validate);
     const dispose = () => {
       if (stopped) return;
       stopped = true;
       clearTimeout(timeout);
       observer.disconnect();
-      window.removeEventListener("message", receive);
+      view.removeEventListener("message", receive);
       htmlSelectionCommand(frame, "unmark");
     };
     observer.observe(anchor.viewport, { childList: true, subtree: true });
-    window.addEventListener("message", receive);
+    view.addEventListener("message", receive);
     htmlSelectionCommand(frame, "mark", citation);
     validate();
     return dispose;

@@ -4,6 +4,7 @@ export const HTML_RENDER_SELECTION_SCRIPT = String.raw`// Loaded as raw source i
   const method = "t3/selection";
   const excluded =
     "button,input,textarea,select,[role=button],[contenteditable],[hidden],[aria-hidden=true],script,style,template,noscript,svg";
+  const skipInBoundary = "[hidden],[aria-hidden=true],script,style,template,noscript,svg";
   const normalize = (text) => text.replace(/\s+/g, " ");
   let down = false;
   let active = false;
@@ -76,9 +77,17 @@ export const HTML_RENDER_SELECTION_SCRIPT = String.raw`// Loaded as raw source i
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
     const range = selection.getRangeAt(0).cloneRange();
+    const isUnselectable = (element) => {
+      if (!element) return false;
+      if (element.closest(skipInBoundary)) return true;
+      const style = getComputedStyle(element);
+      return style.display === "none" || style.userSelect === "none";
+    };
     const boundary = (node, last) => {
       if (!range.intersectsNode(node)) return null;
+      if (node.nodeType === 1 && isUnselectable(node)) return null;
       if (node.nodeType === 3) {
+        if (isUnselectable(node.parentElement)) return null;
         const start = node === range.startContainer ? range.startOffset : 0;
         const end = node === range.endContainer ? range.endOffset : node.length;
         return start < end ? node : null;
@@ -137,7 +146,13 @@ export const HTML_RENDER_SELECTION_SCRIPT = String.raw`// Loaded as raw source i
     true,
   );
   window.addEventListener("pointerup", (event) => {
-    if (event.isPrimary) down = false;
+    if (!event.isPrimary) return;
+    const wasDown = down;
+    down = false;
+    if (wasDown && active && event.button === 0) {
+      pointer = { x: event.clientX, y: event.clientY };
+      schedule(0);
+    }
   });
   window.addEventListener("pointercancel", () => {
     down = false;
@@ -322,6 +337,13 @@ export const HTML_RENDER_SELECTION_SCRIPT = String.raw`// Loaded as raw source i
       window.getSelection()?.removeAllRanges();
     }
     if (action === "dismiss") cancel();
+    if (action === "release") {
+      if (down) {
+        down = false;
+        if (active) schedule(0);
+      }
+      return;
+    }
     if (action === "untarget" && !commentQuote) clearMark();
     if (action === "target") {
       markQuote(quote, action);

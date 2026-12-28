@@ -133,4 +133,22 @@ describe("HTML selection Cite toolbar", () => {
     await send({ ...data, params: null });
     expect(document.querySelector('[aria-label="Selection is too long to cite"]')).toBeNull();
   });
+
+  it("notifies a focused HTML iframe when a drag releases on the parent window", async () => {
+    await using fixture = await setup();
+    const { frame } = fixture;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    await act(() => {
+      const event = new PointerEvent("pointerup", {
+        bubbles: true,
+        button: 0,
+        isPrimary: true,
+      });
+      window.dispatchEvent(event);
+    });
+    expect(post).toHaveBeenCalledWith(
+      { method: "t3/selection-command", params: { action: "release", selector: undefined } },
+      "*",
+    );
+  });
 });

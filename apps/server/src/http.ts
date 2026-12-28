@@ -876,7 +876,10 @@ export const layerAssetRoute = HttpRouter.add(
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
     if (asset.kind === "html") {
-      return HttpServerResponse.text(asset.html, { headers: assetResponseHeaders("inline.html") });
+      const html = url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM)
+        ? `${asset.html}${HTML_RENDER_ESCAPE_SCRIPT}`
+        : asset.html;
+      return HttpServerResponse.text(html, { headers: assetResponseHeaders("inline.html") });
     }
     if (asset.kind === "bytes") {
       const digest = yield* Digest.Digest;

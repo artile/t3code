@@ -64,6 +64,12 @@ import { useHtmlRenderReveal } from "~/hooks/useHtmlRenderReveal";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { resolveShortcutCommand, shortcutConflictKey } from "~/keybindings";
 import { normalizeModifierKey } from "~/shortcutModifierState";
+import {
+  htmlSelectionCommand,
+  htmlSelectionParams,
+  readHtmlSelection,
+  readHtmlSelectionRect,
+} from "~/lib/htmlRenderSelection";
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -449,6 +455,10 @@ export function HtmlRenderDocument(props: {
     action &&
     (() => {
       if (!selection || !action(selection.text)) return;
+      const frame = frameRef.current;
+      if (props.selectionBridge && frame && !frame.closest("[data-assistant-citation-viewport]")) {
+        htmlSelectionCommand(frame, "clear");
+      }
       setSelection(null);
       props.onSelectionHandled?.();
     });
@@ -650,6 +660,43 @@ export function HtmlRenderDocument(props: {
           setSelection(selected);
         }
         return;
+      }
+      // Fork: fullscreen dialogs sit outside the timeline viewport, so they handle t3/selection here.
+      if (props.selectionBridge && !frame.closest("[data-assistant-citation-viewport]")) {
+        const bridgeParams = htmlSelectionParams(event.data);
+        if (bridgeParams !== undefined) {
+          if (bridgeParams === null) {
+            if (active === frame || !menuRef.current?.contains(active)) setSelection(null);
+            return;
+          }
+          if (bridgeParams.focus === true) {
+            if (active === frame) menuRef.current?.focus({ preventScroll: true });
+            return;
+          }
+          if ("target" in bridgeParams || active !== frame) return;
+          const captured = readHtmlSelection(event.data);
+          if (captured) {
+            setSelection({
+              text: captured.selector.text,
+              left: captured.rect.left,
+              top: captured.rect.top,
+              bottom: captured.rect.top + captured.rect.height,
+            });
+          } else if (bridgeParams.tooLong === true) {
+            const rect = readHtmlSelectionRect(bridgeParams.rect);
+            if (rect) {
+              setSelection({
+                text: "x".repeat(ASSISTANT_CITATION_MAX_TEXT_LENGTH + 1),
+                left: rect.left,
+                top: rect.top,
+                bottom: rect.top + rect.height,
+              });
+            }
+          } else {
+            setSelection(null);
+          }
+          return;
+        }
       }
     }
     if (active !== frame) return;

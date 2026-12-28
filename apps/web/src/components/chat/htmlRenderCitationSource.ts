@@ -157,8 +157,9 @@ export function observeHtmlRenderCitationSource({
     }
   };
   activation.cancelScroll = cancelScroll;
+  const view = root.ownerDocument.defaultView ?? window;
   root.addEventListener("t3-html-selection-ready", resolve);
-  window.addEventListener("message", receive);
+  view.addEventListener("message", receive);
   resolve();
   return () => {
     stopped = true;
@@ -169,7 +170,7 @@ export function observeHtmlRenderCitationSource({
     stopResize();
     stopPosition();
     root.removeEventListener("t3-html-selection-ready", resolve);
-    window.removeEventListener("message", receive);
+    view.removeEventListener("message", receive);
     if (activation.cancelScroll === cancelScroll) delete activation.cancelScroll;
     if (frame) htmlSelectionCommand(frame, "untarget");
   };

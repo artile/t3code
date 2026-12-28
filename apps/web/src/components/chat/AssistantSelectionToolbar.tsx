@@ -33,6 +33,13 @@ import {
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { AssistantSelectionMenu } from "./AssistantSelectionMenu";
+import {
+  htmlSelectionClientRect,
+  htmlSelectionCommand,
+  htmlSelectionParams,
+  readHtmlSelection,
+  readHtmlSelectionRect,
+} from "~/lib/htmlRenderSelection";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 import { chatMarkdownClipboardPayload } from "@t3tools/shared/markdownClipboard";
@@ -83,6 +90,7 @@ export function AssistantSelectionToolbar({
       "bounds" | "selection" | "anchorLeft" | "release"
     >;
     sourceAnchor: AssistantCitationSourceAnchor;
+    tooLong?: boolean;
   } | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const citeButtonRef = useRef<HTMLButtonElement>(null);
@@ -133,11 +141,13 @@ export function AssistantSelectionToolbar({
     const copyCited = readCitedSelection(next.citation, next.sourceAnchor);
     if (
       !backgroundThread &&
+      !next.tooLong &&
       next.citation.text.length <= ASSISTANT_CITATION_MAX_TEXT_LENGTH &&
       onCite?.(next.citation, next.sourceAnchor) === true
     ) {
       copyCited();
-      view.getSelection()?.removeAllRanges();
+      if (next.sourceAnchor.htmlRender) htmlSelectionCommand(next.sourceAnchor.htmlRender, "clear");
+      else view.getSelection()?.removeAllRanges();
       actionsRef.current?.cancel();
       setSelection(null);
     } else setSelection(next);
@@ -241,7 +251,98 @@ export function AssistantSelectionToolbar({
     // Cite belongs to whichever visible timeline owns the selection; Tab stays foreground-only.
     if (!hiddenThread) view.document.addEventListener("keydown", handleKeyDown, true);
     view.document.addEventListener("selectionchange", actions.selectionChanged);
+    const htmlSelection = (event: MessageEvent) => {
+      const params = htmlSelectionParams(event.data);
+      if (params === undefined) return;
+      const frame = [
+        ...viewport.querySelectorAll<HTMLIFrameElement>("iframe[data-html-selection-bridge]"),
+      ].find((candidate) => candidate.contentWindow === event.source);
+      const source = frame?.closest<HTMLElement>("[data-assistant-citation-source]");
+      const messageId = source?.dataset.assistantCitationSource;
+      if (!frame || !source || !messageId) return;
+      if (params === null) {
+        setSelection((previous) =>
+          view.document.activeElement === frame || previous?.sourceAnchor.htmlRender === frame
+            ? null
+            : previous,
+        );
+        return;
+      }
+      if (params.focus === true) {
+        if (view.document.activeElement === frame)
+          toolbarRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      if ("target" in params) return;
+      if (view.document.activeElement !== frame) return;
+      const captured = readHtmlSelection(event.data);
+      const localRect =
+        captured?.rect ?? (params.tooLong === true ? readHtmlSelectionRect(params.rect) : null);
+      if (!localRect) {
+        clear();
+        return;
+      }
+      const rect = htmlSelectionClientRect(frame, localRect);
+      const bounds = viewport.getBoundingClientRect();
+      const frameBounds = frame.getBoundingClientRect();
+      if (
+        rect.bottom < bounds.top ||
+        rect.top > bounds.bottom ||
+        rect.bottom < frameBounds.top ||
+        rect.top > frameBounds.bottom
+      ) {
+        clear();
+        return;
+      }
+      const selector = captured?.selector ?? { text: "", start: 0, end: 1, prefix: "", suffix: "" };
+      let currentRect = localRect;
+      const sourceRect = () => htmlSelectionClientRect(frame, currentRect);
+      offerSelection({
+        tooLong: params.tooLong === true,
+        citation: { version: 1, ...threadRef, messageId: MessageId.make(messageId), ...selector },
+        sourceAnchor: {
+          source,
+          viewport,
+          htmlRender: frame,
+          updateRange: (next) => {
+            const changed = (["left", "top", "width", "height"] as const).some(
+              (key) => next[key] !== currentRect[key],
+            );
+            currentRect = next;
+            return changed;
+          },
+          range: {
+            getBoundingClientRect: sourceRect,
+            getClientRects: () =>
+              Object.assign([sourceRect()], {
+                item: (index: number) => (index === 0 ? sourceRect() : null),
+              }),
+          },
+        },
+        placement: {
+          bounds,
+          selection: rect,
+          anchorLeft: source.getBoundingClientRect().left,
+        },
+      });
+    };
+    // Releasing a drag outside a sandboxed iframe can skip the frame's mouseup.
+    const finishHtmlSelectionDrag = (event: PointerEvent) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      const active = view.document.activeElement;
+      if (
+        active instanceof HTMLIFrameElement &&
+        active.dataset.htmlSelectionBridge === "true" &&
+        viewport.contains(active)
+      ) {
+        htmlSelectionCommand(active, "release");
+      }
+    };
+    view.addEventListener("message", htmlSelection);
+    view.addEventListener("pointerup", finishHtmlSelectionDrag, true);
     return () => {
+      view.removeEventListener("message", htmlSelection);
+      view.removeEventListener("pointerup", finishHtmlSelectionDrag, true);
       view.document.removeEventListener("keydown", handleKeyDown, true);
       view.document.removeEventListener("selectionchange", actions.selectionChanged);
       actions.dispose();
@@ -250,10 +351,17 @@ export function AssistantSelectionToolbar({
   }, [hiddenThread, threadRef, view, viewport, offerSelection]);
 
   if (!selection) return null;
-  const tooLong = selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
+  const tooLong =
+    Boolean(selection.tooLong) ||
+    selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
   const dismiss = () => {
     actionsRef.current?.cancel();
     setSelection(null);
+  };
+  const clearSelection = () => {
+    if (selection.sourceAnchor.htmlRender) {
+      htmlSelectionCommand(selection.sourceAnchor.htmlRender, "clear");
+    } else view.getSelection()?.removeAllRanges();
   };
   const cite = (event: MouseEvent<HTMLButtonElement>) => {
     let { sourceAnchor } = selection;
@@ -272,13 +380,13 @@ export function AssistantSelectionToolbar({
     const copyCited = readCitedSelection(selection.citation, sourceAnchor);
     if (!onCite(selection.citation, sourceAnchor)) return false;
     copyCited();
-    view.getSelection()?.removeAllRanges();
+    clearSelection();
     dismiss();
     return true;
   };
   const askInSideChat = () => {
     if (tooLong || !onAskInSideChat?.(selection.citation)) return;
-    view.getSelection()?.removeAllRanges();
+    clearSelection();
     dismiss();
   };
   const { messageId } = selection.citation;

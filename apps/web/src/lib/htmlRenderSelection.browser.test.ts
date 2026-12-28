@@ -572,4 +572,33 @@ describe("HTML render selection bridge", () => {
       }),
     ).toBeNull();
   });
+
+  it("skips aria-hidden, svg, and user-select:none boundary nodes when capturing quotes", async () => {
+    await using p = await page(
+      '<table><tr><td><span aria-hidden="true">●</span><b>1.</b> <code>paseo-stt-router</code> <span style="user-select:none">badge</span></td></tr></table>',
+    );
+    const td = p.view.document.querySelector("td")!;
+    p.pointer("pointerdown", td);
+    p.select(td.firstChild!.firstChild!, 0, td.lastChild!.firstChild!, 5);
+    p.pointer("mouseup", td);
+    await p.finish();
+    expect(readHtmlSelection(p.messages().at(-1))?.selector.text).toBe("1. paseo-stt-router ");
+  });
+
+  it("captures selections on pointerup without mouseup and on parent release command", async () => {
+    await using p = await page();
+    const strong = p.view.document.querySelector("strong")!;
+    p.pointer("pointerdown", strong);
+    p.select(strong.firstChild!, 0);
+    p.pointer("pointerup", strong);
+    await p.finish();
+    expect(readHtmlSelection(p.messages().at(-1))?.selector.text).toBe("quoted text");
+
+    p.command("clear");
+    p.pointer("pointerdown", strong);
+    p.select(strong.firstChild!, 0);
+    p.command("release");
+    await p.finish();
+    expect(readHtmlSelection(p.messages().at(-1))?.selector.text).toBe("quoted text");
+  });
 });

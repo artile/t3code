@@ -3,6 +3,7 @@ import {
   HTML_RENDER_ESCAPE_SCRIPT,
   HTML_RENDER_SELECTION_SCRIPT,
   injectHtmlRenderBootstrap,
+  injectHtmlSelectionBridge,
   readFilePreviewScroll,
 } from "@t3tools/shared/htmlRender";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -754,5 +755,51 @@ describe("BrowserDocumentFrame", () => {
       reports.filter((report) => report.source === shown).map((report) => report.y),
       "the next revision was uncovered before it took the reader's position",
     ).toContain(1200);
+  });
+
+  it("handles fork t3/selection messages in standalone/fullscreen HtmlRenderDocument", async () => {
+    const html = injectHtmlSelectionBridge(
+      injectHtmlRenderBootstrap(
+        `<!doctype html><html><body style="margin:0"><p>Standalone quote</p></body></html>`,
+      ),
+    );
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const onCite = vi.fn(() => true);
+    const onSelectionHandled = vi.fn();
+    await using screen = await render(
+      <div className="relative" style={{ width: 400, height: 200 }}>
+        <HtmlRenderDocument
+          src={src}
+          title="Fullscreen"
+          className="block size-full"
+          selectionBridge
+          onCite={onCite}
+          onSelectionHandled={onSelectionHandled}
+        />
+      </div>,
+    );
+    const frame = screen.getByTitle("Fullscreen").element() as HTMLIFrameElement;
+    await vi.waitFor(() => expect(frame.getAttribute("data-html-selection-ready")).toBe("true"));
+    frame.focus();
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.contentWindow,
+        data: {
+          jsonrpc: "2.0",
+          method: "t3/selection",
+          params: {
+            selector: { text: "Standalone quote", start: 0, end: 16, prefix: "", suffix: "" },
+            rect: { left: 10, top: 20, width: 100, height: 18 },
+            pointer: { x: 60, y: 28 },
+          },
+        },
+      }),
+    );
+    const cite = screen.getByRole("button", { name: "Cite selection in composer" });
+    await expect.element(cite).toBeVisible();
+    await cite.click();
+    expect(onCite).toHaveBeenCalledWith("Standalone quote");
+    expect(onSelectionHandled).toHaveBeenCalledOnce();
   });
 });
