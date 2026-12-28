@@ -3725,6 +3725,7 @@ export default function ChatView(props: ChatViewProps) {
     onStartFromOriginChange,
     openProviderSetupStable,
   } = useComposerSelection({
+    takesLimitProviderPicks: !embedded && !poppedOut,
     environmentId,
     composerDraftTarget,
     draftThread,

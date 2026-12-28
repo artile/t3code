@@ -867,8 +867,12 @@ export function ThreadTopStatusLabel(props: {
       {/* Not a live region: a collapsed sidebar is inert, so
           BackgroundThreadAnnouncer and the open thread's
           timeline speak status changes instead. */}
-      {/* Fork: the icon and its running time say "Working"; the title gets the word's room. */}
-      {status === "working" ? <span className="sr-only">{topStatus.label}</span> : topStatus.label}
+      {/* Fork: the icon and its running time say "Working" or "Waiting"; the title gets the room. */}
+      {status === "working" || status === "waiting" ? (
+        <span className="sr-only">{topStatus.label}</span>
+      ) : (
+        topStatus.label
+      )}
       {durationStart !== null ? (
         <span aria-hidden>
           <WorkingDuration environmentId={thread.environmentId} startedAt={durationStart} />

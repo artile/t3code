@@ -4,20 +4,24 @@ import type { LimitPresentations } from "@t3tools/shared/usageLimits";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { ChevronDownIcon, FilterIcon } from "lucide-react";
-import { memo, useEffect } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, memo, useEffect, useRef, useState } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { registerCommands } from "../../shortcuts/dispatcher";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { environmentPresentations } from "../../state/presentation";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { useSidebarMobile } from "../ui/sidebar";
+import { useSidebar } from "../ui/sidebar";
+import { toastManager } from "../ui/toast";
+import { requestLimitProviderPick } from "../chat/limitProviderPick";
 import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
 import {
   buildSidebarUsageMeterRows,
   formatCompactDurationUk,
+  formatResetClockUk,
   type SidebarUsageMeterRow,
 } from "./sidebarUsageMeter.logic";
 
@@ -260,22 +264,136 @@ function MeterRowTooltip({
   );
 }
 
+function RowDetails({
+  row,
+  now,
+  showUsed,
+}: {
+  readonly row: SidebarUsageMeterRow;
+  readonly now: number;
+  readonly showUsed: boolean;
+}) {
+  return (
+    <div
+      data-usage-meter-details={String(row.driver)}
+      className="flex flex-col gap-2 px-1.5 pt-1 pb-2 text-2xs"
+    >
+      {row.pool.windows.map((window) => {
+        const value = showUsed ? window.usedPercent : window.remainingPercent;
+        const pacePercent = window.paceRemainingPercent;
+        const tick =
+          pacePercent === null || row.isStale ? null : showUsed ? 100 - pacePercent : pacePercent;
+        const resets = window.resets.map((reset) => reset.at).filter((at) => at > now);
+        const resetAt = resets.length > 0 ? Math.min(...resets) : null;
+        const pace = row.isStale ? null : paceTextUk(window.pace);
+        return (
+          <div key={`${window.kind}:${window.id}`} className="flex flex-col gap-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="truncate text-foreground/90">{window.label}</span>
+              <span className="shrink-0 text-muted-foreground tabular-nums">
+                {pace ? `${pace} · ` : ""}
+                <span className="font-semibold text-foreground/90">{value}%</span>
+              </span>
+            </div>
+            <div className="relative h-1 overflow-hidden rounded-full bg-foreground/10">
+              <div
+                className="h-full rounded-full"
+                style={{
+                  width: `${value}%`,
+                  background: row.ringStops
+                    ? `linear-gradient(to right, ${row.ringStops.join(", ")})`
+                    : row.ringColor,
+                  opacity: row.isStale ? 0.5 : 1,
+                }}
+              />
+              {tick === null ? null : (
+                <span
+                  className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-foreground"
+                  style={{ left: `${tick}%` }}
+                />
+              )}
+            </div>
+            {resetAt === null ? null : (
+              <span className="text-muted-foreground tabular-nums">
+                скидання через {formatCompactDurationUk(resetAt - now)},{" "}
+                {formatResetClockUk(resetAt)}
+              </span>
+            )}
+          </div>
+        );
+      })}
+      {row.staleAgeMs === null ? null : (
+        <span className="text-muted-foreground">
+          дані {formatCompactDurationUk(row.staleAgeMs)} тому
+        </span>
+      )}
+    </div>
+  );
+}
+
+const rowButtons = (panel: HTMLElement | null) =>
+  Array.from(panel?.querySelectorAll<HTMLButtonElement>("[data-usage-meter-driver]") ?? []);
+
+const COMPOSER_EDITOR = '[data-chat-composer-overlay] [contenteditable="true"]';
+
 export function SidebarUsageMeterView({
   presentations,
   now,
   showUsed,
   onOpenUsage,
+  onPick,
+  isShown = true,
+  onReveal,
 }: {
   readonly presentations: LimitPresentations;
   readonly now: number;
   readonly showUsed: boolean;
   readonly onOpenUsage: () => void;
+  /** Continues the open thread with this provider. */
+  readonly onPick: (row: SidebarUsageMeterRow) => void;
+  /** False while the sidebar itself is closed; the shortcut then opens it first. */
+  readonly isShown?: boolean;
+  readonly onReveal?: () => void;
 }) {
   const [collapsed, setCollapsed] = useLocalStorage(
     "t3code:sidebar-usage-meter:collapsed",
     false,
     Schema.Boolean,
   );
+  const [openDriver, setOpenDriver] = useState<string | null>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const focusFirstRow = useRef(false);
+  const openedByKey = useRef(false);
+  const returnFocusTo = useRef<Element | null>(null);
+
+  const close = () => {
+    openedByKey.current = false;
+    setCollapsed(true);
+    const previous = returnFocusTo.current;
+    returnFocusTo.current = null;
+    const target =
+      previous instanceof HTMLElement && previous.isConnected && previous !== document.body
+        ? previous
+        : document.querySelector<HTMLElement>(COMPOSER_EDITOR);
+    target?.focus({ preventScroll: true });
+  };
+  // Closed: open and select the top row. Open: select it, or close when the selection is here.
+  const toggleFromKey = useStableCallback(() => {
+    const focused = document.activeElement;
+    if (!collapsed && isShown && panelRef.current?.contains(focused)) {
+      close();
+      return;
+    }
+    returnFocusTo.current = focused;
+    if (!isShown) onReveal?.();
+    if (collapsed || !isShown) {
+      openedByKey.current = collapsed;
+      focusFirstRow.current = true;
+      setCollapsed(false);
+      return;
+    }
+    rowButtons(panelRef.current)[0]?.focus({ preventScroll: true });
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the global keybinding dispatcher (⌘L)
   useEffect(
     () =>
@@ -283,11 +401,17 @@ export function SidebarUsageMeterView({
         "view.toggleLimits": (event) => {
           event.preventDefault();
           event.stopPropagation();
-          if (!event.repeat) setCollapsed((value) => !value);
+          if (!event.repeat) toggleFromKey();
         },
       }),
-    [setCollapsed],
+    [toggleFromKey],
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the rows exist only after the panel opens
+  useEffect(() => {
+    if (!focusFirstRow.current || collapsed || !isShown) return;
+    focusFirstRow.current = false;
+    rowButtons(panelRef.current)[0]?.focus({ preventScroll: true });
+  }, [collapsed, isShown]);
   const [mode, setMode] = useLocalStorage(
     "t3code:sidebar-usage-meter:mode",
     "long",
@@ -303,6 +427,35 @@ export function SidebarUsageMeterView({
 
   if (rows.length === 0) return null;
 
+  const onPanelKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      return;
+    }
+    const buttons = rowButtons(panelRef.current);
+    const index = buttons.findIndex((button) => button === event.target);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const next = index === -1 ? 0 : (index + step + buttons.length) % buttons.length;
+      buttons[next]?.focus({ preventScroll: true });
+      return;
+    }
+    const row = rows[index];
+    if (event.key !== "Enter" || !row) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    if (openedByKey.current) setCollapsed(true);
+    openedByKey.current = false;
+    returnFocusTo.current = null;
+    onPick(row);
+  };
+
   if (collapsed) {
     return (
       <div
@@ -316,7 +469,10 @@ export function SidebarUsageMeterView({
                 render={
                   <button
                     type="button"
-                    onClick={onOpenUsage}
+                    onClick={() => {
+                      setOpenDriver(String(row.driver));
+                      setCollapsed(false);
+                    }}
                     aria-label={`${row.label} ${row.displayedPercent}%`}
                     className="inline-flex shrink-0 items-center gap-1 rounded px-0.5 py-0.5 transition-colors hover:bg-accent"
                   />
@@ -348,9 +504,11 @@ export function SidebarUsageMeterView({
 
   return (
     <section
+      ref={panelRef}
+      onKeyDown={onPanelKeyDown}
       aria-label="Ліміти провайдерів"
       data-sidebar-usage-meter="expanded"
-      className="flex flex-col gap-1.5 rounded-xl border border-border/50 bg-accent/25 px-2.5 py-2"
+      className="group/limits flex flex-col gap-1.5 rounded-xl border border-border/50 bg-accent/25 px-2.5 py-2"
     >
       <div className="flex items-center justify-between gap-2 px-0.5">
         <button
@@ -401,21 +559,23 @@ export function SidebarUsageMeterView({
         {rows.map((row) => {
           const paceLabel = row.isStale ? null : paceTextUk(row.pace);
           const accent = paceAccentClass(row);
+          const driver = String(row.driver);
+          const detailsOpen = openDriver === driver;
           return (
-            <Tooltip key={String(row.driver)}>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    onClick={onOpenUsage}
-                    data-usage-meter-driver={String(row.driver)}
-                    data-usage-meter-highlight={row.highlightLagging ? "true" : undefined}
-                    className={cn(
-                      "flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      row.highlightLagging && "bg-info/10 ring-1 ring-inset ring-info/25",
-                    )}
-                  />
-                }
+            <div
+              key={driver}
+              className={cn(
+                "rounded-lg",
+                row.highlightLagging && "bg-info/10 ring-1 ring-inset ring-info/25",
+              )}
+            >
+              <button
+                type="button"
+                aria-expanded={detailsOpen}
+                onClick={() => setOpenDriver(detailsOpen ? null : driver)}
+                data-usage-meter-driver={String(row.driver)}
+                data-usage-meter-highlight={row.highlightLagging ? "true" : undefined}
+                className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-accent/70 focus-visible:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
                 <UsageDonut row={row} size={32} />
                 <div className="flex min-w-0 flex-1 flex-col">
@@ -462,14 +622,18 @@ export function SidebarUsageMeterView({
                 >
                   {row.displayedPercent}%
                 </span>
-              </TooltipTrigger>
-              <TooltipPopup side="right" sideOffset={10}>
-                <MeterRowTooltip row={row} showUsed={showUsed} />
-              </TooltipPopup>
-            </Tooltip>
+              </button>
+              {detailsOpen ? <RowDetails row={row} now={now} showUsed={showUsed} /> : null}
+            </div>
           );
         })}
       </div>
+      <p
+        aria-hidden="true"
+        className="hidden px-0.5 text-3xs text-muted-foreground group-has-[[data-usage-meter-driver]:focus-visible]/limits:block"
+      >
+        ↑↓ вибір · ↵ модель · ␣ деталі
+      </p>
     </section>
   );
 }
@@ -480,7 +644,7 @@ export const SidebarUsageMeter = memo(function SidebarUsageMeter() {
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
   const navigate = useNavigate();
-  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const { isMobile, open, openMobile, setOpen, setOpenMobile } = useSidebar();
 
   const openUsage = () => {
     saveUsagePagePreferences({ ...readUsagePagePreferences(), metric: "limits" });
@@ -494,6 +658,17 @@ export const SidebarUsageMeter = memo(function SidebarUsageMeter() {
       now={now}
       showUsed={showUsed}
       onOpenUsage={openUsage}
+      isShown={isMobile ? openMobile : open}
+      onReveal={() => (isMobile ? setOpenMobile(true) : setOpen(true))}
+      onPick={(row) => {
+        if (isMobile) setOpenMobile(false);
+        const taken = requestLimitProviderPick({
+          driver: row.driver,
+          label: row.label,
+          routedModels: row.routedModels,
+        });
+        if (!taken) toastManager.add({ type: "warning", title: "Спершу відкрий тред" });
+      }}
     />
   );
 });

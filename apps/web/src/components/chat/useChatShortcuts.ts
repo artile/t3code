@@ -128,6 +128,8 @@ export const ESCAPE_STOP_WINDOW_MS = 600;
  */
 const isEscapeForDialog = (event: KeyboardEvent) => {
   if (event.key !== "Escape" || !(event.target instanceof Element)) return false;
+  // The limits panel closes on Escape; that press must not count toward stopping the turn.
+  if (event.target.closest('[data-sidebar-usage-meter="expanded"]')) return true;
   const dialog = event.target.closest('[role="dialog"], [role="alertdialog"]');
   return dialog !== null && dialog.querySelector('[data-testid="composer-editor"]') === null;
 };

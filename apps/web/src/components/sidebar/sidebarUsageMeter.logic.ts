@@ -31,6 +31,8 @@ export interface SidebarUsageMeterRow {
   readonly isStale: boolean;
   readonly highlightLagging: boolean;
   readonly accountCount: number;
+  /** For a hub key that is not a provider itself: the models that spend this limit. */
+  readonly routedModels: ReadonlyArray<string> | null;
   readonly pool: LimitPool;
   readonly selectedWindow: LimitPoolWindow;
 }
@@ -72,6 +74,22 @@ const GEMINI_RING_STOPS: ReadonlyArray<string> = [
   "#eba854",
   "#e98a5b",
 ];
+
+function hubModels(
+  presentations: LimitPresentations,
+  driver: ServerProvider["driver"],
+): ReadonlyArray<string> {
+  const models = new Set<string>();
+  for (const presentation of presentations.values()) {
+    for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
+      for (const account of source.accounts) {
+        if (account.driver !== driver) continue;
+        for (const model of account.models ?? []) models.add(model);
+      }
+    }
+  }
+  return [...models];
+}
 
 function driverRank(driver: string): number {
   const index = DRIVER_PRIORITY.indexOf(driver);
@@ -178,6 +196,15 @@ export function formatCompactDurationUk(ms: number): string {
   return `${days}д`;
 }
 
+/** Thursday 14:05, so a reset days away is easy to place. */
+export function formatResetClockUk(at: number): string {
+  return new Intl.DateTimeFormat("uk-UA", {
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(at);
+}
+
 export function buildSidebarUsageMeterRows(input: {
   readonly presentations: LimitPresentations;
   readonly now: number;
@@ -216,6 +243,8 @@ export function buildSidebarUsageMeterRows(input: {
       staleAgeMs: isStale ? ageMs : null,
       isStale,
       accountCount: pool.accounts.length,
+      routedModels:
+        pool.driver === "fireworks" ? hubModels(input.presentations, pool.driver) : null,
       pool,
       selectedWindow,
     });

@@ -233,6 +233,8 @@ export function OuiNavControl() {
       if (event.isComposing || isModalOrOverlayOpen()) return;
 
       const target = event.target instanceof HTMLElement ? event.target : null;
+      // The limits panel moves its own selection with these keys.
+      if (target?.closest("[data-sidebar-usage-meter]")) return;
       const editor = target?.closest<HTMLElement>(TEXT_FIELD) ?? null;
       const inOtherInput =
         !editor &&

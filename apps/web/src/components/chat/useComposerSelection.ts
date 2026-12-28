@@ -6,8 +6,8 @@ import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection, normalizeSelectionOptions } from "@t3tools/shared/model";
-import { useMessages } from "gt-react";
-import type { Dispatch } from "react";
+import { msg, useMessages } from "gt-react";
+import { type Dispatch, useEffect } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
@@ -33,7 +33,14 @@ import {
   deriveLockedProvider,
   makeModelDisabledReason,
 } from "../ChatView.logic";
+import {
+  type LimitProviderPick,
+  PICK_LIMIT_PROVIDER_EVENT,
+  resolveLimitProviderPick,
+} from "./limitProviderPick";
 interface ComposerSelectionInput {
+  /** Fork: the chat of this window's route, which the limits panel switches. */
+  readonly takesLimitProviderPicks: boolean;
   readonly environmentId: EnvironmentId;
   readonly composerDraftTarget: ComposerThreadTarget;
   readonly draftThread: DraftSessionState | null;
@@ -69,6 +76,7 @@ export function rememberedModelOptions(instanceId: ProviderInstanceId, model: st
  */
 export function useComposerSelection(input: ComposerSelectionInput) {
   const {
+    takesLimitProviderPicks,
     environmentId,
     composerDraftTarget,
     draftThread,
@@ -251,6 +259,61 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     if (options?.focusComposer !== false) scheduleComposerFocus();
   };
   const onProviderModelSelectStable = useStableCallback(onProviderModelSelect);
+
+  const onLimitProviderPick = useStableCallback((event: Event) => {
+    if (!activeThread || event.defaultPrevented) return;
+    event.preventDefault();
+    const pick = (event as CustomEvent<LimitProviderPick>).detail;
+    const store = useComposerDraftStore.getState();
+    const storedDraft = store.getComposerDraft(composerDraftTarget);
+    const draft = draftModelSelectionApplies(storedDraft, threadHasStarted(activeThread))
+      ? storedDraft
+      : null;
+    const shownInstanceId = draft?.activeProvider ?? activeThread.modelSelection.instanceId;
+    const target = resolveLimitProviderPick(pick, {
+      current: draft?.modelSelectionByProvider[shownInstanceId] ?? activeThread.modelSelection,
+      providers: providerStatuses,
+      settings,
+      stickyByInstance: store.stickyModelSelectionByProvider,
+      stickyActiveInstance: store.stickyActiveProvider,
+    });
+    const targetDriver = providerStatuses.find(
+      (snapshot) => snapshot.instanceId === target?.instanceId,
+    )?.driver;
+    // The model picker hides providers this thread cannot move to; here the reader needs a reason.
+    if (
+      target &&
+      !supportsProviderSwitchingViaHandoff &&
+      lockedProvider !== null &&
+      targetDriver !== lockedProvider
+    ) {
+      toastManager.add({
+        type: "warning",
+        title: messages(msg("Start a new chat to switch providers")),
+        description: messages(
+          msg("This thread does not support switching providers after it has started."),
+        ),
+      });
+      scheduleComposerFocus();
+      return;
+    }
+    if (target) {
+      onProviderModelSelect(target.instanceId, target.model);
+      return;
+    }
+    toastManager.add({
+      type: "warning",
+      title: messages(msg`No available model uses the ${{ provider: pick.label }} limit`),
+    });
+    scheduleComposerFocus();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to a window event of the sidebar
+  useEffect(() => {
+    if (!takesLimitProviderPicks) return;
+    window.addEventListener(PICK_LIMIT_PROVIDER_EVENT, onLimitProviderPick);
+    return () => window.removeEventListener(PICK_LIMIT_PROVIDER_EVENT, onLimitProviderPick);
+  }, [takesLimitProviderPicks, onLimitProviderPick]);
+
   const onEnvModeChange = (mode: DraftThreadEnvMode) => {
     if (multipleModelSelections !== null) return;
     cancelHeldComposerSend(composerTargetKey(composerDraftTarget));

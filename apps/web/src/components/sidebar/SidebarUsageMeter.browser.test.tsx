@@ -3,6 +3,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import type { LimitPresentations } from "@t3tools/shared/usageLimits";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { SidebarUsageMeterView } from "./SidebarUsageMeter";
 
@@ -167,13 +168,16 @@ describe("SidebarUsageMeter", () => {
       },
     };
     const onOpenUsage = vi.fn();
+    const onPick = vi.fn();
     await using screen = await render(
       <div className="w-[260px] bg-sidebar p-2">
+        <textarea aria-label="composer" />
         <SidebarUsageMeterView
           presentations={fourProviders()}
           now={NOW}
           showUsed={false}
           onOpenUsage={onOpenUsage}
+          onPick={onPick}
         />
       </div>,
       { router: false },
@@ -238,8 +242,18 @@ describe("SidebarUsageMeter", () => {
     await screen.getByRole("button", { name: "Розгорнути ліміти" }).click();
     expect(screen.container.querySelector('[data-sidebar-usage-meter="expanded"]')).not.toBeNull();
 
-    // Fork: ⌘L closes and opens the panel, also on a Ukrainian layout.
-    const press = (key: string) => {
+    // A click opens the details in place, not the Usage page.
+    const details = () =>
+      screen.container.querySelector<HTMLElement>('[data-usage-meter-details="claudeAgent"]');
+    await screen.getByRole("button", { name: /^Claude/ }).click();
+    expect(details()?.textContent).toContain("скидання через");
+    expect(details()?.textContent).toContain("Weekly");
+    await screen.getByRole("button", { name: /^Claude/ }).click();
+    expect(details()).toBeNull();
+    expect(onOpenUsage).not.toHaveBeenCalled();
+
+    // Fork: ⌘L closes the panel and opens it with the top row selected, also on a Ukrainian layout.
+    const pressL = (key: string) => {
       const mac = navigator.platform.startsWith("Mac");
       const event = new KeyboardEvent("keydown", {
         key,
@@ -249,16 +263,48 @@ describe("SidebarUsageMeter", () => {
         bubbles: true,
         cancelable: true,
       });
-      document.body.dispatchEvent(event);
+      (document.activeElement ?? document.body).dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
     };
-    press("l");
-    await expect
-      .poll(() => screen.container.querySelector('[data-sidebar-usage-meter="collapsed"]'))
-      .not.toBeNull();
-    press("д");
-    await expect
-      .poll(() => screen.container.querySelector('[data-sidebar-usage-meter="expanded"]'))
-      .not.toBeNull();
+    const panel = () =>
+      screen.container.querySelector<HTMLElement>("[data-sidebar-usage-meter]")?.dataset
+        .sidebarUsageMeter;
+    const selected = () =>
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement.dataset.usageMeterDriver
+        : undefined;
+    const composer = screen.getByLabelText("composer").element() as HTMLTextAreaElement;
+    const order = () =>
+      Array.from(
+        screen.container.querySelectorAll<HTMLElement>("[data-usage-meter-driver]"),
+        (row) => row.dataset.usageMeterDriver,
+      );
+
+    composer.focus();
+    pressL("l");
+    await expect.poll(selected).toBe("fireworks");
+    pressL("д");
+    await expect.poll(panel).toBe("collapsed");
+    expect(document.activeElement).toBe(composer);
+
+    pressL("l");
+    await expect.poll(selected).toBe("fireworks");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    expect(selected()).toBe(order()[2]);
+    await userEvent.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
+    expect(selected()).toBe(order()[3]);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(panel).toBe("collapsed");
+    expect(document.activeElement).toBe(composer);
+    expect(onPick).not.toHaveBeenCalled();
+
+    pressL("l");
+    await expect.poll(selected).toBe("fireworks");
+    await userEvent.keyboard("{ArrowDown}");
+    const target = selected();
+    await userEvent.keyboard("{Enter}");
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPick.mock.calls[0]![0].driver).toBe(target);
+    await expect.poll(panel).toBe("collapsed");
   });
 });

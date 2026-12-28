@@ -1679,6 +1679,60 @@ it("sends a Codex follow-up on a cold Claude thread without compacting first", a
   expect(messages()).toEqual([sent]);
 });
 
+// Fork: the limits panel in the sidebar.
+it("⌘L, arrows and Enter continue the open thread with another provider", async () => {
+  const thread = coldClaudeThread("thread-limit-pick");
+  const withLimits = (provider: object, usedPercent: number) => ({
+    ...provider,
+    usageLimits: {
+      checkedAt: "2026-12-28T15:00:00.000Z",
+      windows: [{ id: "seven_day", kind: "weekly", label: "Weekly", usedPercent }],
+    },
+  });
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    providers: [withLimits(CLAUDE_PROVIDER, 20), withLimits(CODEX_PROVIDER, 40)],
+  });
+  await page.viewport(1400, 900);
+  // Earlier tests leave their last picked models behind.
+  useComposerDraftStore.setState({
+    stickyModelSelectionByProvider: {},
+    stickyActiveProvider: null,
+  });
+  localStorage.setItem("t3code:sidebar-usage-meter:collapsed", "true");
+  using _cleanup = {
+    [Symbol.dispose]: () => localStorage.removeItem("t3code:sidebar-usage-meter:collapsed"),
+  };
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 2 for ${thread.id}.`)).toBeVisible();
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+
+  await userEvent.keyboard("{ControlOrMeta>}l{/ControlOrMeta}");
+  const row = (driver: string) =>
+    document.querySelector<HTMLElement>(`[data-usage-meter-driver="${driver}"]`);
+  await vi.waitFor(() => expect(document.activeElement).toBe(row("claudeAgent")));
+  await userEvent.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(row("codex"));
+  await userEvent.keyboard("{Enter}");
+
+  await expect.element(page.getByRole("button", { name: "GPT-5.4", exact: true })).toBeVisible();
+  await vi.waitFor(() => expect(document.activeElement).toBe(editor.element()));
+  expect(row("codex")).toBeNull();
+
+  // The focus is back in the composer, and the next message goes to the picked provider.
+  await userEvent.keyboard("keep going{Enter}");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "message.dispatch",
+        text: "keep going",
+        modelSelection: expect.objectContaining({ instanceId: "codex", model: "gpt-5.4" }),
+      }),
+    ),
+  );
+});
+
 it("the context meter drops Claude's limit when Codex is picked, before any message is sent", async () => {
   const thread = coldClaudeThread("thread-context-meter");
   using _environment = installFakeEnvironment([thread], {
