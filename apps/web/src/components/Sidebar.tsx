@@ -3784,26 +3784,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     };
     const onCaptureKeyDown = (event: KeyboardEvent) => onWindowKeyDown(event, true);
     const onBubbleKeyDown = (event: KeyboardEvent) => onWindowKeyDown(event, false);
-    const onOuiNextThread = () => {
-      const targetRowKey = resolveAdjacentThreadId({
-        threadIds: orderedRowKeys,
-        currentThreadId: routeRowKey,
-        direction: "next",
-      });
-      if (!targetRowKey) return;
-      const targetDraftId = draftIdByRowKey.get(targetRowKey);
-      const targetThread = threadByKey.get(targetRowKey);
-      if (targetDraftId !== undefined) navigateToDraft(targetDraftId);
-      else if (targetThread)
-        navigateToThread(scopeThreadRef(targetThread.environmentId, targetThread.id));
-    };
     window.addEventListener("keydown", onCaptureKeyDown, true);
     window.addEventListener("keydown", onBubbleKeyDown);
-    window.addEventListener("t3-fork:thread-next", onOuiNextThread);
     return () => {
       window.removeEventListener("keydown", onCaptureKeyDown, true);
       window.removeEventListener("keydown", onBubbleKeyDown);
-      window.removeEventListener("t3-fork:thread-next", onOuiNextThread);
     };
   }, [
     draftIdByRowKey,

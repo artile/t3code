@@ -282,6 +282,8 @@ import { newMessageId } from "~/lib/utils";
 import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
 import { HTML_RENDER_THREAD_MESSAGE_EVENT } from "./files/BrowserDocumentFrame";
 import { claimHtmlRenderThreadMessage } from "./chat/htmlRenderThreadMessage";
+import { CARD_FOCUS_EVENT, latestCardReply, useCardFocus } from "./chat/cardFocus";
+import { CardFocusOverlay } from "./chat/CardFocusOverlay";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
@@ -325,6 +327,7 @@ import {
   type DraftThreadEnvMode,
   composerTargetKey,
   useComposerDraftStore,
+  useThreadHasUnsentDraft,
   DraftId,
 } from "../composerDraftStore";
 import { type TerminalContextDraft } from "../lib/terminalContext";
@@ -3425,6 +3428,37 @@ export default function ChatView(props: ChatViewProps) {
     : EMPTY_PROVIDER_SKILLS;
   const threadFindEnabled = isServerThread && serverConfig?.threadFind === true;
   const isThreadFindActive = useThreadFindOpen(activeThreadRef, threadFindEnabled);
+  // Fork: the last answer, when it is a card, stands in front of the chat (see cardFocus.ts).
+  const cardFocusAvailable =
+    isServerThread &&
+    !embedded &&
+    !poppedOut &&
+    !isWorking &&
+    !isThreadFindActive &&
+    citationRequest === null &&
+    pendingApprovals.length === 0 &&
+    pendingUserInputs.length === 0 &&
+    !queuedRunEdit.isEditing;
+  const hasUnsentDraft = useThreadHasUnsentDraft(activeThreadRef);
+  const {
+    openCard,
+    leave: leaveCard,
+    onRequest: onCardFocusRequest,
+  } = useCardFocus({
+    threadKey: displayedTimelineKey,
+    card: cardFocusAvailable ? latestCardReply(timelineEntries) : null,
+    hasDraft: hasUnsentDraft,
+    onLeave: (text) => {
+      if (text) composerRef.current?.insertTextAtEnd(text);
+      scheduleComposerFocusStable();
+    },
+  });
+  const onCardFocusRequestStable = useStableCallback(onCardFocusRequest);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window listener for the card keys in OuiNavControl
+  useEffect(() => {
+    window.addEventListener(CARD_FOCUS_EVENT, onCardFocusRequestStable);
+    return () => window.removeEventListener(CARD_FOCUS_EVENT, onCardFocusRequestStable);
+  }, [onCardFocusRequestStable]);
   const openThreadFindStable = useStableCallback((threadRef: ScopedThreadRef) => {
     if (threadFindEnabled && scopedThreadKey(threadRef) === activeThreadKey) {
       openThreadFind(activeThreadKey);
@@ -4330,6 +4364,14 @@ export default function ChatView(props: ChatViewProps) {
             onDragLeave={workspaceFileDropHandlers.onDragLeave}
             onDrop={workspaceFileDropHandlers.onDrop}
           >
+            {openCard !== null && activeThreadRef !== null ? (
+              <CardFocusOverlay
+                key={openCard.attachmentId}
+                card={openCard}
+                threadRef={activeThreadRef}
+                onLeave={() => leaveCard()}
+              />
+            ) : null}
             <ThreadFind stepRef={findStepRef} onClose={focusComposerStable} />
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
             <ChatBannerLane
@@ -4494,7 +4536,7 @@ export default function ChatView(props: ChatViewProps) {
                 setComposerOverlayElement(overlay);
                 attachFollowComposerOverlay(overlay);
               }}
-              inert={isRevertingCheckpoint}
+              inert={isRevertingCheckpoint || openCard !== null}
               data-chat-composer-overlay="true"
               className={cn(
                 TIMELINE_SELECTION_DRAG_LOCK_CLASS,

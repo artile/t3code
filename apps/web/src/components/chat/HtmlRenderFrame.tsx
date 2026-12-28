@@ -44,6 +44,8 @@ export function HtmlRenderFrame(props: {
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
+  /** Keeps the height but no page, while the same page is open elsewhere. */
+  readonly suspended?: boolean;
 }) {
   const { attachmentId, title } = props.htmlRender;
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
@@ -116,7 +118,7 @@ export function HtmlRenderFrame(props: {
   // Fork: a page with no height report after HTML_RENDER_STUCK_MS is stuck. Record where it
   // stopped, read the URL status, and mount it once more with a fresh URL.
   const onStuck = useEffectEvent(async (frameKey: number) => {
-    if (trace.phase() === "rendered") return;
+    if (trace.phase() === "rendered" || props.suspended) return;
     const stuckAt = trace.phase();
     if (src !== null) trace.setDetail("url_status", await probeHtmlRenderUrl(src));
     trace.setDetail("width", Math.round(width));
@@ -140,7 +142,7 @@ export function HtmlRenderFrame(props: {
 
   return (
     <div ref={observeBox} className="group/html-render relative" style={{ height }}>
-      {src !== null ? (
+      {props.suspended ? null : src !== null ? (
         <HtmlRenderDocument
           key={documentKey}
           src={previewSrc(src)}

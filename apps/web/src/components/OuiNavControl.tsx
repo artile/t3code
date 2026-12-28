@@ -2,15 +2,16 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useEffect } from "react";
 
 import { planAdvanceToNextThread } from "../advanceToNextThread";
+import { requestCardFocus } from "./chat/cardFocus";
 
 /**
- * Fork: keyboard control for OUI pages from the composer (armed on empty composer,
- * full Card Mode on Up/Space/Shift+Arrows, Tab between question groups, Cmd+Enter send+next).
- *
- * Card Mode is sticky: only typing text, an answer sent, or Escape ends it, and each of those
- * falls back to armed. A bare modifier key, a host shortcut, or a click on the card does not end it.
+ * Fork: keyboard control for OUI pages. An empty composer arms the last card; Card Mode then ends
+ * only on text, a sent answer or Escape. With a card in front of the chat (CardFocusOverlay) all
+ * keys belong to it: its hidden input stands in for the composer and feeds the comment field.
  */
 const COMPOSER_EDITOR = '[data-chat-composer-overlay] [contenteditable="true"]';
+const FRONT_INPUT = "[data-oui-focus-input]";
+const TEXT_FIELD = `${COMPOSER_EDITOR}, ${FRONT_INPUT}`;
 const OUI_FRAME_SELECTOR = '[data-chat-column] iframe[data-oui-nav="true"]';
 
 const EDITING_KEY = /^(?:Backspace|Delete|ArrowLeft|ArrowRight|Home|End)$/;
@@ -26,6 +27,8 @@ interface NavDetail {
     key?: string;
     code?: string;
     shiftKey?: boolean;
+    /** The page can put text into its comment field. */
+    commentText?: boolean;
   };
 }
 
@@ -52,17 +55,23 @@ function cardAction({ key, code, shiftKey }: NavKey): string | null {
   return key === "Escape" ? "exit" : null;
 }
 
-function send(frame: HTMLIFrameElement, action: string) {
+function send(frame: HTMLIFrameElement, action: string, text?: string) {
   // The page may send its answer into the thread for a short while after this (see
   // BrowserDocumentFrame); the page cannot set this attribute itself.
   if (action === "submit" || action === "submit-next") {
     frame.dataset.ouiNavSubmitAt = String(Date.now());
   }
-  frame.contentWindow?.postMessage({ jsonrpc: "2.0", method: "oui/nav", params: { action } }, "*");
+  frame.contentWindow?.postMessage(
+    { jsonrpc: "2.0", method: "oui/nav", params: { action, text } },
+    "*",
+  );
 }
 
 function getComposer(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(COMPOSER_EDITOR);
+  return (
+    document.querySelector<HTMLElement>(FRONT_INPUT) ??
+    document.querySelector<HTMLElement>(COMPOSER_EDITOR)
+  );
 }
 
 function isComposerEmpty(editor: HTMLElement | null): boolean {
@@ -89,9 +98,14 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
+function cardInFront(): boolean {
+  return document.querySelector(FRONT_INPUT) !== null;
+}
+
 function ouiFrames(): HTMLIFrameElement[] {
+  const inFront = cardInFront();
   return [...document.querySelectorAll<HTMLIFrameElement>(OUI_FRAME_SELECTOR)].filter(
-    (f) => f.isConnected && f.getClientRects().length > 0,
+    (f) => f.getClientRects().length > 0 && (!inFront || f.closest("[data-oui-focus]") !== null),
   );
 }
 
@@ -113,6 +127,7 @@ export function OuiNavControl() {
     let dismissedFor: HTMLIFrameElement | null = null;
     const threadRefs = new WeakMap<HTMLIFrameElement, ScopedThreadRef>();
     const picked = new WeakMap<HTMLIFrameElement, boolean>();
+    const takesText = new WeakSet<HTMLIFrameElement>();
     const nextThreadPlans = new WeakMap<HTMLIFrameElement, () => void>();
 
     const latestFrame = () => ouiFrames().at(-1) ?? null;
@@ -218,7 +233,7 @@ export function OuiNavControl() {
       if (event.isComposing || isModalOrOverlayOpen()) return;
 
       const target = event.target instanceof HTMLElement ? event.target : null;
-      const editor = target?.closest<HTMLElement>(COMPOSER_EDITOR) ?? null;
+      const editor = target?.closest<HTMLElement>(TEXT_FIELD) ?? null;
       const inOtherInput =
         !editor &&
         target !== null &&
@@ -248,6 +263,14 @@ export function OuiNavControl() {
 
       const composerEmpty = isComposerEmpty(editor ?? getComposer());
       const action = cardAction(event);
+      // Escape or the way back through older cards leaves the card in front for the chat.
+      if ((action === "exit" || action === "previous-card") && cardInFront()) {
+        consume();
+        active = null;
+        armed = null;
+        requestCardFocus({ open: false });
+        return;
+      }
 
       if (active) {
         if (action !== null) {
@@ -297,6 +320,10 @@ export function OuiNavControl() {
       }
 
       if (action !== "up" || (editor && !caretOnFirstLine(editor))) return;
+      if (composerEmpty && !cardInFront() && requestCardFocus({ open: true })) {
+        consume();
+        return;
+      }
       const frame = (armed?.isConnected ? armed : null) ?? latestFrame();
       if (!frame) return;
       consume();
@@ -310,6 +337,10 @@ export function OuiNavControl() {
       // A page can forge a key. Escape gives no user activation, and does nothing to guard.
       if (action !== "exit" && navigator.userActivation?.isActive === false) return;
       focusComposer();
+      if ((action === "exit" || action === "previous-card") && cardInFront()) {
+        requestCardFocus({ open: false });
+        return;
+      }
       if (active !== frame) {
         if (action === "exit") {
           armLatest();
@@ -321,8 +352,27 @@ export function OuiNavControl() {
       runInCardMode(frame, action);
     };
 
+    const commentOnFrontCard = (input: HTMLTextAreaElement) => {
+      const text = input.value;
+      input.value = "";
+      if (text.length === 0) return;
+      const frame = latestFrame();
+      if (!frame || !takesText.has(frame)) {
+        requestCardFocus({ open: false, text });
+        return;
+      }
+      active = null;
+      armed = frame;
+      frame.focus();
+      send(frame, "comment", text);
+    };
+
     const onInput = (event: Event) => {
       if (!(event.target instanceof HTMLElement)) return;
+      if (event.target instanceof HTMLTextAreaElement && event.target.matches(FRONT_INPUT)) {
+        if (!(event instanceof InputEvent && event.isComposing)) commentOnFrontCard(event.target);
+        return;
+      }
       const editor = event.target.closest<HTMLElement>(COMPOSER_EDITOR);
       if (!editor) return;
       if (isComposerEmpty(editor)) {
@@ -338,6 +388,7 @@ export function OuiNavControl() {
       switch (method) {
         case "oui/nav-ready":
           if (dismissedFor && !dismissedFor.isConnected) dismissedFor = null;
+          if (params?.commentText === true) takesText.add(frame);
           // A page that loads again has lost its ring.
           if (armed === frame) armed = null;
           requestAnimationFrame(() => armLatest(false));
@@ -393,7 +444,7 @@ export function OuiNavControl() {
     };
 
     const onFocusIn = (event: FocusEvent) => {
-      if (event.target instanceof HTMLElement && event.target.closest(COMPOSER_EDITOR)) {
+      if (event.target instanceof HTMLElement && event.target.closest(TEXT_FIELD)) {
         requestAnimationFrame(() => armLatest());
       }
     };
@@ -407,6 +458,7 @@ export function OuiNavControl() {
 
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("input", onInput, true);
+    window.addEventListener("compositionend", onInput, true);
     window.addEventListener("t3-fork:oui-nav", onNav);
     window.addEventListener("focusin", onFocusIn, true);
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -415,6 +467,7 @@ export function OuiNavControl() {
       window.clearTimeout(armTimer);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("input", onInput, true);
+      window.removeEventListener("compositionend", onInput, true);
       window.removeEventListener("t3-fork:oui-nav", onNav);
       window.removeEventListener("focusin", onFocusIn, true);
       window.removeEventListener("pointerdown", onPointerDown, true);

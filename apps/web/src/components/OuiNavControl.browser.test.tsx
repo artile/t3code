@@ -6,6 +6,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../test/render";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
+import { CARD_FOCUS_EVENT, type CardFocusEventDetail } from "./chat/cardFocus";
 import { HtmlRenderDocument } from "./files/BrowserDocumentFrame";
 import { OuiNavControl } from "./OuiNavControl";
 
@@ -17,8 +18,8 @@ const PAGE = `<!doctype html><html><body><p id="card">Card</p><script>
 const post = (method, params) => parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
 addEventListener("message", (event) => {
   if (event.data?.method !== "oui/nav") return;
-  const { action } = event.data.params;
-  parent.postMessage({ action }, "*");
+  const { action, text } = event.data.params;
+  parent.postMessage({ action: text ? action + ":" + text : action }, "*");
   if (action === "submit-next") post("oui/nav-next-thread", {});
 });
 addEventListener("keydown", (event) => {
@@ -27,11 +28,13 @@ addEventListener("keydown", (event) => {
   post("oui/nav-key", { key: event.key, code: event.code, shiftKey: event.shiftKey });
 });
 document.getElementById("card").addEventListener("click", () => post("oui/nav-picked", { picked: true }));
-post("oui/nav-ready", {});
+post("oui/nav-ready", { commentText: __TEXT__ });
 </script></body></html>`;
 
 async function openCard() {
-  const url = URL.createObjectURL(new Blob([PAGE], { type: "text/html" }));
+  const url = URL.createObjectURL(
+    new Blob([PAGE.replace("__TEXT__", "true")], { type: "text/html" }),
+  );
   const actions: string[] = [];
   const onMessage = (event: MessageEvent) => {
     const action = (event.data as { action?: string } | null)?.action;
@@ -150,5 +153,81 @@ describe("OuiNavControl", () => {
 
     await oui.expectActions("{Backspace}", ["arm"]);
     await oui.expectActions("1", ["drawer-1"]);
+  });
+});
+
+async function openFrontCard(commentText = true) {
+  const url = URL.createObjectURL(
+    new Blob([PAGE.replace("__TEXT__", String(commentText))], { type: "text/html" }),
+  );
+  const actions: string[] = [];
+  const onMessage = (event: MessageEvent) => {
+    const action = (event.data as { action?: string } | null)?.action;
+    if (action !== undefined) actions.push(action);
+  };
+  window.addEventListener("message", onMessage);
+  const requests: CardFocusEventDetail[] = [];
+  const onRequest = (event: Event) => {
+    event.preventDefault();
+    requests.push((event as CustomEvent<CardFocusEventDetail>).detail);
+  };
+  window.addEventListener(CARD_FOCUS_EVENT, onRequest);
+  const screen = await render(
+    <>
+      <div data-chat-column="">
+        <section data-oui-focus="">
+          <textarea data-oui-focus-input="" aria-label="Card input" ref={(el) => el?.focus()} />
+          <HtmlRenderDocument src={url} title="Front" threadRef={threadRef} />
+        </section>
+      </div>
+      <div data-chat-composer-overlay="" inert>
+        <div contentEditable suppressContentEditableWarning aria-label="Composer" />
+      </div>
+      <OuiNavControl />
+    </>,
+  );
+  await vi.waitFor(() => expect(actions).toContain("arm"));
+  return {
+    actions,
+    requests,
+    input: screen.getByRole("textbox", { name: "Card input" }),
+    [Symbol.asyncDispose]: async () => {
+      await screen[Symbol.asyncDispose]();
+      window.removeEventListener("message", onMessage);
+      window.removeEventListener(CARD_FOCUS_EVENT, onRequest);
+      URL.revokeObjectURL(url);
+    },
+  };
+}
+
+describe("OuiNavControl with a card in front of the chat", () => {
+  it("drives the card with bare keys and leaves for the chat on one Escape", async () => {
+    await using oui = await openFrontCard();
+    oui.actions.length = 0;
+
+    await userEvent.keyboard("1 {ArrowDown}");
+    await vi.waitFor(() => expect(oui.actions).toEqual(["drawer-1", "toggle", "down"]));
+    expect(oui.requests).toEqual([]);
+
+    await userEvent.keyboard("{Escape}");
+    expect(oui.requests).toEqual([{ open: false }]);
+  });
+
+  it("puts dictated text into the card's comment", async () => {
+    await using oui = await openFrontCard();
+    oui.actions.length = 0;
+
+    await oui.input.fill("dictated answer 12");
+
+    await vi.waitFor(() => expect(oui.actions).toContain("comment:dictated answer 12"));
+    expect(oui.requests).toEqual([]);
+  });
+
+  it("gives the text to the composer when an older card cannot take it", async () => {
+    await using oui = await openFrontCard(false);
+
+    await oui.input.fill("dictated");
+
+    expect(oui.requests).toEqual([{ open: false, text: "dictated" }]);
   });
 });
