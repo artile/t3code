@@ -427,9 +427,9 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
               ref={observeVisibleAnimation}
               className="relative shrink-0 overflow-hidden whitespace-nowrap font-medium text-foreground/85"
             >
-              <T>Working</T>
+              <T>Clanking</T>
               <ActivityShimmerOverlay>
-                <T>Working</T>
+                <T>Clanking</T>
               </ActivityShimmerOverlay>
             </span>
             {row.createdAt ? (
