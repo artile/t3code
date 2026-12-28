@@ -87,7 +87,7 @@ const millis = (at: DateTime.Utc | null | undefined) =>
 
 type DynamicTool = Extract<OrchestrationV2TurnItem, { readonly type: "dynamic_tool" }>;
 type Job =
-  | { readonly type: "message"; readonly message: OrchestrationV2ConversationMessage }
+  | { readonly type: "message"; readonly threadId: ThreadId; readonly messageId: MessageId }
   | { readonly type: "tool"; readonly item: DynamicTool }
   | { readonly type: "look"; readonly threadId: ThreadId | null };
 
@@ -249,10 +249,14 @@ export const makeFollower = Effect.gen(function* () {
   });
 
   const hearMessage = Effect.fn("OpenWork.hearMessage")(function* (
-    message: OrchestrationV2ConversationMessage,
+    threadId: ThreadId,
+    messageId: MessageId,
   ) {
-    const { senderThreadId, threadId } = message;
-    if (senderThreadId === undefined || senderThreadId === threadId) return;
+    const {
+      messages: [message],
+    } = yield* threads.getThreadRecords(threadId, ["messages"], { messageIds: [messageId] });
+    if (message === undefined || !isSend(message)) return;
+    const { senderThreadId } = message;
     const target = yield* threads.getThreadShell(threadId);
     // T3 itself brings back the result of a delegated task.
     if (target === null || !isListedThreadLineage(target.lineage)) return;
@@ -743,7 +747,7 @@ export const makeFollower = Effect.gen(function* () {
 
   /** False: not heard, and it has to be heard again. */
   const hear = (job: Exclude<Job, { readonly type: "look" }>) =>
-    (job.type === "message" ? hearMessage(job.message) : hearTool(job.item)).pipe(
+    (job.type === "message" ? hearMessage(job.threadId, job.messageId) : hearTool(job.item)).pipe(
       Effect.retry(HEAR_RETRY),
       Effect.as(true),
       Effect.catchCause((cause) =>
@@ -787,12 +791,16 @@ export const makeFollower = Effect.gen(function* () {
           AND (payload_json LIKE '%t3_thread_send%' OR payload_json LIKE '%t3_thread_launch%')
       `;
       if (messages.length === 0 && tools.length === 0) continue;
-      const { messages: sent } = yield* threads.getThreadRecords(
-        ThreadId.make(thread_id),
-        ["messages"],
-        { messageIds: messages.map((row) => MessageId.make(row.message_id)) },
+      missed.push(
+        ...messages.map(
+          (row) =>
+            ({
+              type: "message",
+              threadId: ThreadId.make(thread_id),
+              messageId: MessageId.make(row.message_id),
+            }) as const,
+        ),
       );
-      missed.push(...sent.filter(isSend).map((message) => ({ type: "message", message }) as const));
       for (const row of tools) {
         const { turnItems } = yield* threads.getThreadRecords(
           ThreadId.make(thread_id),
@@ -808,7 +816,9 @@ export const makeFollower = Effect.gen(function* () {
   return { load, look, lookAway, hear, missedJobs };
 });
 
-const isSend = (message: OrchestrationV2ConversationMessage) =>
+const isSend = (
+  message: OrchestrationV2ConversationMessage,
+): message is OrchestrationV2ConversationMessage & { readonly senderThreadId: ThreadId } =>
   message.senderThreadId !== undefined &&
   message.senderThreadId !== message.threadId &&
   message.notification === undefined &&
@@ -823,13 +833,14 @@ const isSendingTool = (item: OrchestrationV2TurnItem): item is DynamicTool =>
 export function openWorkJobs(event: OrchestrationV2DomainEvent): ReadonlyArray<Job> {
   const look = { type: "look", threadId: event.threadId } as const;
   switch (event.type) {
-    case "message.updated": {
-      const message = event.payload;
-      if (message.role !== "user") return [];
-      return isSend(message) ? [{ type: "message", message }, look] : [look];
-    }
+    // Reactors get no message events, but each message to a thread is an item of it too.
     case "turn-item.updated": {
       const item = event.payload;
+      if (item.type === "notification") return [look];
+      if (item.type === "user_message")
+        return item.senderThreadId === undefined
+          ? [look]
+          : [{ type: "message", threadId: item.threadId, messageId: item.messageId }, look];
       return isSendingTool(item) ? [{ type: "tool", item }, look] : [];
     }
     case "run.updated":

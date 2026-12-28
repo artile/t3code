@@ -7,6 +7,8 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -15,6 +17,7 @@ import {
   makeMessage,
   makeRun,
   makeThread,
+  makeTurnItem,
   messageUpdatedEvent,
   runEvent,
   threadCreatedEvent,
@@ -91,7 +94,7 @@ const setUp = Effect.fn(function* (
         ),
       ],
     });
-    return message;
+    return { type: "message", threadId: to, messageId: message.id } as const;
   });
   const openWorkOf = (id: ThreadId) =>
     Effect.map(threads.getThreadRecords(id, []), ({ thread }) => thread.openWork);
@@ -104,7 +107,7 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
     Effect.gen(function* () {
       const { start, boss, worker, send, openWork, wakes, threads } = yield* setUp("silent");
       const first = yield* start;
-      yield* first.hear({ type: "message", message: yield* send(boss, worker, "ask") });
+      yield* first.hear(yield* send(boss, worker, "ask"));
       yield* first.look(null);
       assert.deepEqual(
         (yield* openWork)?.items.map((item) => item.threadId),
@@ -139,9 +142,9 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
     Effect.gen(function* () {
       const { start, boss, worker, other, send, openWork, threads } = yield* setUp("report");
       const follower = yield* start;
-      yield* follower.hear({ type: "message", message: yield* send(boss, other, "ask-other") });
-      yield* follower.hear({ type: "message", message: yield* send(boss, worker, "ask") });
-      yield* follower.hear({ type: "message", message: yield* send(worker, boss, "report") });
+      yield* follower.hear(yield* send(boss, other, "ask-other"));
+      yield* follower.hear(yield* send(boss, worker, "ask"));
+      yield* follower.hear(yield* send(worker, boss, "report"));
       yield* follower.look(null);
       assert.lengthOf((yield* openWork)?.items ?? [], 1);
       const { thread } = yield* threads.getThreadRecords(worker, []);
@@ -164,7 +167,7 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
         [worker, other],
         [other, boss],
       ] as const)
-        yield* follower.hear({ type: "message", message: yield* send(from, to, `${from}-${to}`) });
+        yield* follower.hear(yield* send(from, to, `${from}-${to}`));
       assert.lengthOf((yield* openWorkOf(other))?.items ?? [], 1);
       yield* TestClock.adjust("6 minutes");
       yield* follower.look(null);
@@ -176,11 +179,11 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
     Effect.gen(function* () {
       const { start, boss, worker, send, openWorkOf } = yield* setUp("reverse");
       const follower = yield* start;
-      yield* follower.hear({ type: "message", message: yield* send(boss, worker, "ask") });
-      yield* follower.hear({ type: "message", message: yield* send(worker, boss, "report") });
+      yield* follower.hear(yield* send(boss, worker, "ask"));
+      yield* follower.hear(yield* send(worker, boss, "report"));
       yield* follower.look(null);
       yield* TestClock.adjust("2 days");
-      yield* follower.hear({ type: "message", message: yield* send(worker, boss, "new-work") });
+      yield* follower.hear(yield* send(worker, boss, "new-work"));
       assert.lengthOf((yield* openWorkOf(worker))?.items ?? [], 1);
     }),
   );
@@ -190,19 +193,59 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
       const { start, boss, worker, send, openWork } = yield* setUp("fyi");
       const follower = yield* start;
       const ask = yield* send(boss, worker, "ask");
-      yield* follower.hear({ type: "message", message: ask });
+      yield* follower.hear(ask);
       const fyi = yield* send(boss, worker, "fyi");
-      yield* follower.hear({ type: "message", message: fyi });
+      yield* follower.hear(fyi);
       const item = makeDynamicToolItem(boss, TurnItemId.make("fyi:send"), yield* DateTime.now, {
         toolName: "mcp__t3-code__t3_thread_send",
         input: { threadId: worker, message: "FYI", reportInMinutes: 0 },
-        output: { threadId: worker, messageId: fyi.id },
+        output: { threadId: worker, messageId: fyi.messageId },
       });
       yield* follower.hear({ type: "tool", item });
       assert.deepEqual(
         (yield* openWork)?.items.map(({ lastAskId, asks }) => [lastAskId, asks]),
-        [[ask.id, 1]],
+        [[ask.messageId, 1]],
       );
+    }),
+  );
+
+  it.effect("hears a message from the events that T3 gives to its background services", () =>
+    Effect.gen(function* () {
+      const { boss, worker, send, write, openWork } = yield* setUp("stream");
+      const { stream, latestSequence } = yield* EventSink.EventSinkV2;
+      yield* Effect.gen(function* () {
+        const afterSequence = yield* latestSequence();
+        const { messageId } = yield* send(boss, worker, "ask");
+        const now = yield* DateTime.now;
+        yield* write({
+          events: [
+            turnItemUpdatedEvent(
+              "stream:item",
+              makeTurnItem(worker, TurnItemId.make("stream:item"), now, {
+                type: "user_message",
+                createdBy: "agent",
+                creationSource: "mcp",
+                senderThreadId: boss,
+                messageId,
+                inputIntent: "turn_start",
+                text: "Go",
+                attachments: [],
+              }),
+            ),
+          ],
+        });
+        const recorded = yield* stream({ afterSequence }).pipe(
+          Stream.filter(({ event }) => event.type === "thread.visit-recorded"),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(recorded);
+        assert.deepEqual(
+          (yield* openWork)?.items.map((item) => item.threadId),
+          [worker],
+        );
+      }).pipe(Effect.provide(OpenWork.layer));
     }),
   );
 
@@ -212,7 +255,7 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
       const message = yield* send(boss, worker, "ask");
       const follower = yield* start;
       const missed = (yield* follower.missedJobs(null)).filter(
-        (job) => job.type === "message" && job.message.id === message.id,
+        (job) => job.type === "message" && job.messageId === message.messageId,
       );
       assert.lengthOf(missed, 1);
       yield* follower.hear(missed[0]!);
