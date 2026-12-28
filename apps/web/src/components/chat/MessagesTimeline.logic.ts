@@ -759,6 +759,7 @@ type MessagesTimelineRowContent =
       kind: "html-render";
       id: string;
       createdAt: string;
+      runId?: RunId | null;
       htmlRender: HtmlRenderReference;
     }
   | {
@@ -777,6 +778,7 @@ type MessagesTimelineRowContent =
       kind: "mcp-app";
       id: string;
       createdAt: string;
+      runId?: RunId | null;
       sourceThreadId: ThreadId;
       itemId: TurnItemId;
       revision: string;
@@ -2877,6 +2879,7 @@ export function deriveMessagesTimelineRows(
         id: timelineEntry.id,
         historyEndOrdinal: timelineEntry.historyOrdinal,
         createdAt: timelineEntry.createdAt,
+        runId: timelineEntry.runId,
         htmlRender: timelineEntry.htmlRender,
       });
       continue;
@@ -2910,6 +2913,7 @@ export function deriveMessagesTimelineRows(
         id: timelineEntry.id,
         historyEndOrdinal: timelineEntry.historyOrdinal,
         createdAt: timelineEntry.createdAt,
+        runId: timelineEntry.runId,
         sourceThreadId: timelineEntry.sourceThreadId,
         itemId: timelineEntry.itemId,
         revision: timelineEntry.revision,
@@ -3596,7 +3600,11 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "html-render": {
       // Tool updates rebuild entries; preserve frames for unchanged pages.
       const bh = b as typeof a;
-      return a.createdAt === bh.createdAt && htmlRenderReferencesEqual(a.htmlRender, bh.htmlRender);
+      return (
+        a.createdAt === bh.createdAt &&
+        a.runId === bh.runId &&
+        htmlRenderReferencesEqual(a.htmlRender, bh.htmlRender)
+      );
     }
 
     case "sent-message": {

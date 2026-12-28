@@ -47,22 +47,31 @@ function readReading(identity: string) {
 
 export const ReplyReadingMarkerContext = createContext<MessageId | null>(null);
 
-function finalReplyRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
-  return rows.findLast(
-    (row) =>
-      row.kind === "message" && row.message.role === "assistant" && row.message.runId === runId,
+type ReplyRow = Extract<MessagesTimelineRow, { kind: "message" | "html-render" | "mcp-app" }>;
+
+function isReplyRow(row: MessagesTimelineRow): row is ReplyRow {
+  return (
+    (row.kind === "message" && row.message.role === "assistant") ||
+    row.kind === "html-render" ||
+    row.kind === "mcp-app"
   );
 }
 
+function replyRowRunId(row: ReplyRow): RunId | null {
+  return row.kind === "message" ? (row.message.runId ?? null) : (row.runId ?? null);
+}
+
+function finalReplyRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
+  return rows.findLast((row) => isReplyRow(row) && replyRowRunId(row) === runId);
+}
+
 /**
- * The top of the final answer: the final assistant message plus the rendered pages
- * (html_render, MCP apps) right above it. Falls back to the first row of the run.
+ * The top of the final answer: the final assistant message or rendered page
+ * (html_render, MCP apps) plus any rendered pages right above it. Falls back
+ * to the first row of the run.
  */
 function replyStartRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
-  const end = rows.findLastIndex(
-    (row) =>
-      row.kind === "message" && row.message.role === "assistant" && row.message.runId === runId,
-  );
+  const end = rows.findLastIndex((row) => isReplyRow(row) && replyRowRunId(row) === runId);
   if (end < 0) return undefined;
   let start = end;
   while (
@@ -70,7 +79,9 @@ function replyStartRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
     (rows[start - 1]!.kind === "html-render" || rows[start - 1]!.kind === "mcp-app")
   )
     start -= 1;
-  if (start < end) return rows[start];
+  if (start < end || rows[start]!.kind === "html-render" || rows[start]!.kind === "mcp-app") {
+    return rows[start];
+  }
   const user = rows.findLastIndex(
     (row, index) => index < end && row.kind === "message" && row.message.role === "user",
   );
@@ -78,15 +89,16 @@ function replyStartRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
 }
 
 /**
- * Fork: indices of the rows where each agent reply starts (one per run, plus assistant
- * messages without a run), in timeline order. Cmd+Up/Down steps between them.
+ * Fork: indices of the rows where each agent reply starts (one per run, plus replies
+ * without a run — including html-render / mcp-app pages), in timeline order. Cmd+Up/Down
+ * steps between them.
  */
 export function replyStartIndices(rows: ReadonlyArray<MessagesTimelineRow>): number[] {
   const starts = new Set<number>();
   const seenRuns = new Set<RunId>();
   rows.forEach((row, index) => {
-    if (row.kind !== "message" || row.message.role !== "assistant") return;
-    const runId = row.message.runId;
+    if (!isReplyRow(row)) return;
+    const runId = replyRowRunId(row);
     if (!runId) {
       starts.add(index);
       return;
@@ -100,7 +112,7 @@ export function replyStartIndices(rows: ReadonlyArray<MessagesTimelineRow>): num
   return [...starts].toSorted((a, b) => a - b);
 }
 
-/** Fork: the run of the first assistant message written after `since`, in timeline order. */
+/** Fork: the run of the first assistant reply written after `since`, in timeline order. */
 export function firstUnseenReplyRunId(
   rows: ReadonlyArray<MessagesTimelineRow>,
   since: string,
@@ -108,8 +120,11 @@ export function firstUnseenReplyRunId(
   const sinceMs = Date.parse(since);
   if (Number.isNaN(sinceMs)) return null;
   for (const row of rows) {
-    if (row.kind !== "message" || row.message.role !== "assistant" || !row.message.runId) continue;
-    if (Date.parse(row.message.createdAt) > sinceMs) return row.message.runId;
+    if (!isReplyRow(row)) continue;
+    const runId = replyRowRunId(row);
+    if (!runId) continue;
+    const createdAt = row.kind === "message" ? row.message.createdAt : row.createdAt;
+    if (Date.parse(createdAt) > sinceMs) return runId;
   }
   return null;
 }

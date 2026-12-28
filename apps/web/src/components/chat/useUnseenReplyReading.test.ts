@@ -2,7 +2,7 @@ import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/ba
 import { describe, expect, it } from "vite-plus/test";
 
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
-import { firstUnseenReplyRunId } from "./useReplyReading";
+import { firstUnseenReplyRunId, replyStartIndices } from "./useReplyReading";
 import { unseenReplyReadingRequest } from "./useUnseenReplyReading";
 
 const environmentId = EnvironmentId.make("env-1");
@@ -131,5 +131,26 @@ describe("firstUnseenReplyRunId", () => {
 
   it("finds nothing when every reply is older than the visit", () => {
     expect(firstUnseenReplyRunId(rows, "2026-12-07T10:06:00.000Z")).toBeNull();
+  });
+
+  it("steps through html-render replies in replyStartIndices and firstUnseenReplyRunId even when ↑ is suppressed", () => {
+    const htmlRender = (id: string, run: string, createdAt: string) =>
+      ({
+        kind: "html-render",
+        id,
+        runId: RunId.make(run),
+        createdAt,
+        htmlRender: { attachmentId: id, title: id, height: 400 },
+      }) as unknown as MessagesTimelineRow;
+    const ouiRows = [
+      message("u1", "user", null, "2026-12-07T10:00:00.000Z"),
+      htmlRender("hr1", "run-1", "2026-12-07T10:01:00.000Z"),
+      message("u2", "user", null, "2026-12-07T10:02:00.000Z"),
+      htmlRender("hr2", "run-2", "2026-12-07T10:03:00.000Z"),
+      message("u3", "user", null, "2026-12-07T10:04:00.000Z"),
+      htmlRender("hr3", "run-3", "2026-12-07T10:05:00.000Z"),
+    ];
+    expect(replyStartIndices(ouiRows)).toEqual([1, 3, 5]);
+    expect(firstUnseenReplyRunId(ouiRows, "2026-12-07T10:02:30.000Z")).toBe("run-2");
   });
 });
