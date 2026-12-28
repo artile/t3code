@@ -121,7 +121,6 @@ function shouldPublishAgentAwarenessEvent(
     case "thread.tags-updated":
     case "thread.tool-overrides-updated":
     case "thread.visited":
-    case "thread.visit-recorded":
     case "thread.marked-unread":
     case "thread.runtime-mode-updated":
     case "thread.interaction-mode-updated":
@@ -135,6 +134,9 @@ function shouldPublishAgentAwarenessEvent(
     case "provider-session.detached":
     case "provider-turn.updated":
       return false;
+    case "thread.visit-recorded":
+      // Fork: a phone may still show the card that this visit closed.
+      return event.payload.closedCards !== undefined;
     case "turn-item.updated":
       return (
         // Fork: a page with no run is a card that came between turns.

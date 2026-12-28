@@ -914,6 +914,27 @@ describe("AgentAwarenessRelay", () => {
         }
         assert.deepEqual(rings(), ["waiting_for_input"]);
         assert.equal(publications.at(-1)?.state?.updatedAt, AT(30));
+
+        // A closed card leaves the phone too, and a plain visit is no news.
+        yield* Ref.set(cards, { waitingCards: [] });
+        const visit = (id: string, closedCards?: ReadonlyArray<string>) =>
+          Queue.offer(events, {
+            id: EventId.make(id),
+            type: "thread.visit-recorded",
+            threadId: THREAD_ID,
+            occurredAt: at,
+            payload: { lastVisitedAt: at, ...(closedCards === undefined ? {} : { closedCards }) },
+          }).pipe(
+            Effect.andThen(TestClock.adjust("1 second")),
+            Effect.andThen(relay.drain),
+            // The relay holds a removal for a while, in case the wait comes back.
+            Effect.andThen(TestClock.adjust("6 seconds")),
+            Effect.andThen(relay.drain),
+          );
+        yield* visit("seen");
+        assert.equal(publications.at(-1)?.state?.phase, "waiting_for_input");
+        yield* visit("closed", ["q-html"]);
+        assert.isNull(publications.at(-1)?.state);
       }),
     );
 
