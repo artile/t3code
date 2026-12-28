@@ -15,7 +15,7 @@ export const STOPPED_GRACE_MS = 5 * 60_000;
 export const QUIET_LIMIT_MS = 3 * 60 * 60_000;
 /** A sender that never got to its wake, such as at a usage limit, has this long. */
 export const WAKE_LIMIT_MS = 15 * 60_000;
-const WORKERS_LIMIT = 60;
+const KEPT_LIMIT = 60;
 
 export const openWorkKey = (work: {
   readonly threadId: string;
@@ -27,20 +27,29 @@ export const dropWorkLabel = (title: string) => `Уже не треба: «${tit
 
 const EMPTY: CosmosOpenWork = { items: [], workers: [] };
 
+const latest = (values: ReadonlyArray<string> | undefined, value: string) => [
+  ...(values ?? []).filter((other) => other !== value),
+  value,
+];
+
 /** The ledger after a change, or the same object when the change says nothing new. */
 export function applyOpenWork(
   before: CosmosOpenWork | undefined,
   change: OpenWorkChange,
 ): CosmosOpenWork {
   const ledger = before ?? EMPTY;
+  const replace = (item: CosmosOpenWorkItem, next: CosmosOpenWorkItem): CosmosOpenWork => ({
+    ...ledger,
+    items: ledger.items.map((other) => (other === item ? next : other)),
+  });
   if (change.type === "asked") {
     const { target, askId, at, dueAt } = change;
     const key = openWorkKey(target);
     const open = ledger.items.find((item) => openWorkKey(item) === key);
-    if (open?.lastAskId === askId) {
-      if (dueAt === undefined || open.dueAt === dueAt) return ledger;
-      return { ...ledger, items: ledger.items.map((i) => (i === open ? { ...i, dueAt } : i)) };
-    }
+    if (open?.lastAskId === askId)
+      return dueAt === undefined || open.dueAt === dueAt
+        ? ledger
+        : replace(open, { ...open, dueAt });
     if (open !== undefined && open.lastAskedAt > at) return ledger;
     // A new message takes the matter up again, so an earlier wake is spent.
     const item: CosmosOpenWorkItem = {
@@ -49,66 +58,105 @@ export function applyOpenWork(
       lastAskedAt: at,
       lastAskId: askId,
       asks: (open?.asks ?? 0) + (change.ownTurn || open === undefined ? 1 : 0),
+      ...(open === undefined
+        ? {}
+        : {
+            before: { lastAskedAt: open.lastAskedAt, lastAskId: open.lastAskId, asks: open.asks },
+          }),
       ...(dueAt === undefined ? {} : { dueAt }),
     };
+    const workers = latest(ledger.workers, key);
+    const items = open === undefined ? [...ledger.items, item] : replace(open, item).items;
+    const openKeys = new Set(items.map(openWorkKey));
     return {
       ...ledger,
-      items:
-        open === undefined
-          ? [...ledger.items, item]
-          : ledger.items.map((i) => (i === open ? item : i)),
-      workers: [...ledger.workers.filter((worker) => worker !== key), key].slice(-WORKERS_LIMIT),
+      items,
+      workers: workers.filter(
+        (worker, index) => index >= workers.length - KEPT_LIMIT || openKeys.has(worker),
+      ),
     };
   }
   const item = ledger.items.find((candidate) => openWorkKey(candidate) === change.key);
   if (item === undefined || item.lastAskId !== change.askId) return ledger;
-  if (change.type === "closed") {
+  if (change.type === "unasked" && item.before !== undefined) {
+    const { before: earlier, ...rest } = item;
+    return replace(item, { ...rest, ...earlier });
+  }
+  if (change.type === "closed" || change.type === "unasked") {
     const items = ledger.items.filter((candidate) => candidate !== item);
-    return { ...ledger, items, ...(items.length === 0 ? { clearedAt: change.at } : {}) };
+    const runId = change.type === "closed" ? change.runId : undefined;
+    // The turn that ends the last of the work is where an agent tells how it all came out.
+    const isResult =
+      runId !== undefined &&
+      change.type === "closed" &&
+      (change.isResult === true || items.length === 0);
+    return {
+      ...ledger,
+      items,
+      ...(isResult ? { resultRuns: latest(ledger.resultRuns, runId).slice(-KEPT_LIMIT) } : {}),
+      ...(items.length === 0 ? { clearedAt: change.at } : {}),
+    };
   }
   const { wokenAt: _wokenAt, wokenFor: _wokenFor, silentAt: _silentAt, ...asked } = item;
-  const next: CosmosOpenWorkItem =
-    change.type === "woke"
-      ? { ...asked, wokenAt: change.at, wokenFor: change.reason }
-      : change.type === "silent"
-        ? { ...item, silentAt: change.at }
-        : { ...asked, dueAt: change.dueAt };
-  return { ...ledger, items: ledger.items.map((i) => (i === item ? next : i)) };
+  switch (change.type) {
+    case "woke":
+      return replace(item, { ...asked, wokenAt: change.at, wokenFor: change.reason });
+    case "silent":
+      return replace(item, { ...item, silentAt: change.at });
+    case "extended":
+      return replace(item, { ...asked, dueAt: change.dueAt });
+  }
 }
 
 /** What T3 sees of the thread that has the work. */
 export type WorkerState =
   | { readonly type: "working"; readonly activeAt: number }
-  /** It waits for the reader's answer, which the reader already sees. */
+  /** It waits for the reader's answer about this work, which the reader already sees. */
   | { readonly type: "asks" }
-  | { readonly type: "stopped"; readonly since: number }
-  | { readonly type: "unreachable" };
+  | {
+      readonly type: "stopped";
+      readonly since: number;
+      /** Its last turn ended by itself, so its last message can be the result. */
+      readonly completed: boolean;
+    }
+  | { readonly type: "unreachable" }
+  /** Not read yet. */
+  | { readonly type: "unknown" };
 
 export interface OpenWorkFacts {
   readonly worker: WorkerState;
   /** When its messages to the sender came, since the work was first asked for. */
   readonly reports: ReadonlyArray<number>;
+  /** When the turn of the newest message began. Null: it still waits. Undefined: T3 cannot see it. */
+  readonly turnStartedAt: number | null | undefined;
   /** T3 already owes, or gave, the sender a notice of the launch's end. */
   readonly launchNotice: { readonly pending: boolean; readonly deliveredAt: number | null };
   readonly sender: {
     /** A turn runs or waits in the queue. */
     readonly busy: boolean;
+    /** Its last turn that ended by itself, and not with a failure or a stop. */
+    readonly completedAt: number | null;
     readonly lastTurnEndedAt: number | null;
-    /** Its last tool call that named the worker's thread. */
-    readonly touchedAt: number | null;
+    /** Its last step that moves work on: it sent work, showed a card, or put the worker's thread away. */
+    readonly movedOnAt: number | null;
+    /** Its last look at the worker's thread. */
+    readonly readAt: number | null;
     /** When the reader said there that the work is not needed. */
     readonly droppedAt: number | null;
   };
 }
 
 export type OpenWorkStep =
-  | { readonly type: "wait"; readonly until?: number }
-  | { readonly type: "close" }
+  | { readonly type: "wait" }
+  /** `by`: the report came, the sender went on, or it read the result that T3 pointed it to. */
+  | { readonly type: "close"; readonly by: "report" | "sender" | "reading" | "reader" }
   | { readonly type: "wake"; readonly reason: "stopped" | "late" | "unreachable" }
   /** The launch notice was the wake. */
   | { readonly type: "woken"; readonly at: number }
   | { readonly type: "extend" }
   | { readonly type: "tell-reader" };
+
+const WAIT: OpenWorkStep = { type: "wait" };
 
 /**
  * What T3 does next about work that a thread sent out. It leaves the ledger only when a report
@@ -116,56 +164,76 @@ export type OpenWorkStep =
  */
 export function nextOpenWorkStep(
   item: CosmosOpenWorkItem,
-  { worker, reports, launchNotice, sender }: OpenWorkFacts,
+  { worker, reports, turnStartedAt, launchNotice, sender }: OpenWorkFacts,
   nowMs: number,
 ): OpenWorkStep {
   const askedAt = Date.parse(item.lastAskedAt);
-  const reported = reports.some((at) => at > askedAt);
-  const answered = reported && reports.length >= item.asks;
-  if (answered && worker.type !== "working") return { type: "close" };
-
-  if (item.wokenAt !== undefined) {
-    const wokenAt = Date.parse(item.wokenAt);
-    const isOver = item.wokenFor === "stopped" && worker.type !== "working";
-    if (sender.touchedAt !== null && sender.touchedAt > wokenAt)
-      return isOver ? { type: "close" } : { type: "extend" };
-    if (item.silentAt !== undefined) {
-      return sender.droppedAt !== null && sender.droppedAt > Date.parse(item.silentAt)
-        ? { type: "close" }
-        : { type: "wait" };
-    }
-    // It went on without the sender, as when the reader wrote to it.
-    if (item.wokenFor === "stopped" && worker.type === "working") return { type: "extend" };
-    const giveUpAt = wokenAt + WAKE_LIMIT_MS;
-    if (sender.busy) return { type: "wait" };
-    const cameToIt = sender.lastTurnEndedAt !== null && sender.lastTurnEndedAt > wokenAt;
-    return cameToIt || nowMs >= giveUpAt
-      ? { type: "tell-reader" }
-      : { type: "wait", until: giveUpAt };
+  const answersFrom = Math.max(askedAt, turnStartedAt ?? 0);
+  const answered =
+    turnStartedAt !== null && reports.length >= item.asks && reports.some((at) => at > answersFrom);
+  if (answered) {
+    // Its next words belong to the same work, and nothing is owed any more.
+    return worker.type === "working" || worker.type === "unknown"
+      ? WAIT
+      : { type: "close", by: "report" };
   }
+  if (item.wokenAt !== undefined) return stepAfterWake(item, item.wokenAt, worker, sender, nowMs);
 
+  const dueAt = item.dueAt === undefined ? null : Date.parse(item.dueAt);
   switch (worker.type) {
+    case "unknown":
+      return WAIT;
     case "asks":
-      return { type: "wait" };
-    case "working": {
-      const due = item.dueAt === undefined ? Infinity : Date.parse(item.dueAt);
-      const lateAt = Math.min(due, Math.max(worker.activeAt, askedAt) + QUIET_LIMIT_MS);
-      return nowMs >= lateAt ? { type: "wake", reason: "late" } : { type: "wait", until: lateAt };
-    }
-    case "unreachable": {
-      const due = item.dueAt === undefined ? askedAt + QUIET_LIMIT_MS : Date.parse(item.dueAt);
-      return nowMs >= due ? { type: "wake", reason: "unreachable" } : { type: "wait", until: due };
-    }
+      return dueAt !== null && nowMs >= dueAt ? { type: "wake", reason: "late" } : WAIT;
+    case "working":
+      return nowMs >= (dueAt ?? Math.max(worker.activeAt, askedAt) + QUIET_LIMIT_MS)
+        ? { type: "wake", reason: "late" }
+        : WAIT;
+    case "unreachable":
+      return nowMs >= (dueAt ?? askedAt + QUIET_LIMIT_MS)
+        ? { type: "wake", reason: "unreachable" }
+        : WAIT;
     case "stopped": {
-      if (launchNotice.pending) return { type: "wait" };
-      if (launchNotice.deliveredAt !== null && launchNotice.deliveredAt > askedAt)
-        return { type: "woken", at: launchNotice.deliveredAt };
-      const restedAt = Math.max(worker.since, askedAt) + STOPPED_GRACE_MS;
-      return nowMs >= restedAt
+      if (launchNotice.pending) return WAIT;
+      const { deliveredAt } = launchNotice;
+      // A notice of an earlier turn says nothing about the newest message.
+      if (deliveredAt !== null && deliveredAt > askedAt && deliveredAt >= worker.since)
+        return { type: "woken", at: deliveredAt };
+      return nowMs >= Math.max(worker.since, askedAt) + STOPPED_GRACE_MS
         ? { type: "wake", reason: "stopped" }
-        : { type: "wait", until: restedAt };
+        : WAIT;
     }
   }
+}
+
+function stepAfterWake(
+  item: CosmosOpenWorkItem,
+  wokenAtIso: string,
+  worker: WorkerState,
+  sender: OpenWorkFacts["sender"],
+  nowMs: number,
+): OpenWorkStep {
+  const wokenAt = Date.parse(wokenAtIso);
+  const since = (at: number | null) => at !== null && at > wokenAt;
+  if (item.silentAt !== undefined && sender.droppedAt !== null)
+    return sender.droppedAt > Date.parse(item.silentAt) ? { type: "close", by: "reader" } : WAIT;
+  // It went on without the sender, as when the reader wrote to it.
+  if (item.wokenFor === "stopped" && worker.type === "working") return { type: "extend" };
+  // The turn may still fail, and then nothing that it did counts.
+  if (sender.busy || worker.type === "unknown") return WAIT;
+  if (since(sender.completedAt)) {
+    const isOver = item.wokenFor === "stopped" && worker.type === "stopped";
+    if (since(sender.movedOnAt))
+      return isOver ? { type: "close", by: "sender" } : { type: "extend" };
+    if (since(sender.readAt)) {
+      if (!isOver) return { type: "extend" };
+      if (worker.completed) return { type: "close", by: "reading" };
+    }
+  }
+  if (item.silentAt !== undefined || worker.type === "asks") return WAIT;
+  return since(sender.lastTurnEndedAt) || nowMs >= wokenAt + WAKE_LIMIT_MS
+    ? { type: "tell-reader" }
+    : WAIT;
 }
 
 /**
@@ -188,10 +256,14 @@ export const isWorkReport = (
         workers.has(openWorkKey({ threadId: message.senderThreadId }))));
 
 /**
- * Whether a turn that a report started stays out of the reader's sight. An agent that asks in plain
- * words is heard, though it should ask on a card.
+ * Whether a turn that a report started stays out of the reader's sight. The turn that ends the work
+ * is where its result is told, and an agent that asks in plain words is heard.
  */
-export const isQuietReportText = (lastWords: string) => !lastWords.includes("?");
+export const isQuietReportTurn = (
+  runId: string,
+  lastWords: string,
+  openWork: CosmosOpenWork | undefined,
+) => !lastWords.includes("?") && openWork?.resultRuns?.includes(runId) !== true;
 
 const OPEN_WORK_TASK_ID = "open-work:";
 export const isOpenWorkTask = (task: { readonly taskId: string }) =>

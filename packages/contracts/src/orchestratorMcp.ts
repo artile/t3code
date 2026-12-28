@@ -635,8 +635,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   runCount: NonNegativeInt,
   itemCount: NonNegativeInt,
   pendingRequestCount: NonNegativeInt,
-  /** Fork: a question card of the thread waits for the user. */
-  asksUser: Schema.optional(Schema.Literal(true)),
+  /** Fork: when the newest question card that waits for the user came. */
+  asksUserSince: Schema.optional(Schema.String),
   /** Live questions the active turn waits on; answer them with `t3_pending_request`. Absent when none. */
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   archived: Schema.Boolean,
@@ -754,7 +754,7 @@ export type OrchestratorMcpThreadSendMode = typeof OrchestratorMcpThreadSendMode
 export const OrchestratorMcpReportInMinutes = Schema.optional(
   Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10_080 })).annotate({
     description:
-      "T3 wakes you if the thread stops with no report. Set only for an earlier deadline. 0: no report expected.",
+      "T3 wakes you if the thread stops with no report. Set for an earlier deadline, or for new work to a thread that gave you work. 0: no report expected.",
   }),
 );
 

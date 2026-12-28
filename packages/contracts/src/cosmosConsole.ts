@@ -217,6 +217,10 @@ export const CosmosOpenWorkItem = Schema.Struct({
   lastAskId: Schema.String,
   /** Messages that asked for a turn of their own. One report may answer fewer than all of them. */
   asks: Schema.Number,
+  /** As it was before the newest message, for one that turns out to want no report. */
+  before: Schema.optional(
+    Schema.Struct({ lastAskedAt: Schema.String, lastAskId: Schema.String, asks: Schema.Number }),
+  ),
   /** When the sender expects the report, where it said so. */
   dueAt: Schema.optional(Schema.String),
   /** T3 told the sender that no report came. */
@@ -231,6 +235,8 @@ export const CosmosOpenWork = Schema.Struct({
   items: Schema.Array(CosmosOpenWorkItem),
   /** Every thread this one sent work to, newest last: what they write here is a report. */
   workers: Schema.Array(Schema.String),
+  /** Turns that a report started and that still bring the reader a result, newest last. */
+  resultRuns: Schema.optional(Schema.Array(Schema.String)),
   /** When the last open item closed. */
   clearedAt: Schema.optional(Schema.String),
 });

@@ -58,7 +58,8 @@ const setUp = Effect.fn(function* (
     }),
     Effect.tap((follower) => follower.load),
   );
-  for (const id of [boss, worker])
+  const other = ThreadId.make(`${name}:other`);
+  for (const id of [boss, worker, other])
     yield* write({
       events: [threadCreatedEvent(`${id}:created`, makeThread(id, yield* DateTime.now))],
     });
@@ -92,8 +93,10 @@ const setUp = Effect.fn(function* (
     });
     return message;
   });
-  const openWork = Effect.map(threads.getThreadRecords(boss, []), ({ thread }) => thread.openWork);
-  return { write, start, boss, worker, send, openWork, wakes, threads };
+  const openWorkOf = (id: ThreadId) =>
+    Effect.map(threads.getThreadRecords(id, []), ({ thread }) => thread.openWork);
+  const openWork = openWorkOf(boss);
+  return { write, start, boss, worker, other, send, openWork, openWorkOf, wakes, threads };
 });
 
 it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open work", (it) => {
@@ -134,16 +137,72 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
 
   it.effect("takes a worker's message for a report, and not for new work", () =>
     Effect.gen(function* () {
-      const { start, boss, worker, send, openWork, threads } = yield* setUp("report");
+      const { start, boss, worker, other, send, openWork, threads } = yield* setUp("report");
+      const follower = yield* start;
+      yield* follower.hear({ type: "message", message: yield* send(boss, other, "ask-other") });
+      yield* follower.hear({ type: "message", message: yield* send(boss, worker, "ask") });
+      yield* follower.hear({ type: "message", message: yield* send(worker, boss, "report") });
+      yield* follower.look(null);
+      assert.lengthOf((yield* openWork)?.items ?? [], 1);
+      const { thread } = yield* threads.getThreadRecords(worker, []);
+      assert.isUndefined(thread.openWork);
+      // The turn that a report starts brings no news by itself, but the last of them is the result.
+      assert.isTrue((yield* threads.getThreadShell(boss))?.latestRunQuiet);
+      yield* send(other, boss, "report-other");
+      yield* follower.look(null);
+      assert.deepEqual((yield* openWork)?.items, []);
+      assert.isFalse((yield* threads.getThreadShell(boss))?.latestRunQuiet);
+    }),
+  );
+
+  it.effect("wakes a thread whose work went round in a circle and stopped", () =>
+    Effect.gen(function* () {
+      const { start, boss, worker, other, send, openWorkOf, wakes } = yield* setUp("circle");
+      const follower = yield* start;
+      for (const [from, to] of [
+        [boss, worker],
+        [worker, other],
+        [other, boss],
+      ] as const)
+        yield* follower.hear({ type: "message", message: yield* send(from, to, `${from}-${to}`) });
+      assert.lengthOf((yield* openWorkOf(other))?.items ?? [], 1);
+      yield* TestClock.adjust("6 minutes");
+      yield* follower.look(null);
+      assert.lengthOf(wakes, 1);
+    }),
+  );
+
+  it.effect("takes a message for new work once the other's own work is long past", () =>
+    Effect.gen(function* () {
+      const { start, boss, worker, send, openWorkOf } = yield* setUp("reverse");
       const follower = yield* start;
       yield* follower.hear({ type: "message", message: yield* send(boss, worker, "ask") });
       yield* follower.hear({ type: "message", message: yield* send(worker, boss, "report") });
       yield* follower.look(null);
-      assert.deepEqual((yield* openWork)?.items, []);
-      const { thread } = yield* threads.getThreadRecords(worker, []);
-      assert.isUndefined(thread.openWork);
-      // The turn that a report starts brings no news by itself.
-      assert.isTrue((yield* threads.getThreadShell(boss))?.latestRunQuiet);
+      yield* TestClock.adjust("2 days");
+      yield* follower.hear({ type: "message", message: yield* send(worker, boss, "new-work") });
+      assert.lengthOf((yield* openWorkOf(worker))?.items ?? [], 1);
+    }),
+  );
+
+  it.effect("leaves older work open when a later message wants no report", () =>
+    Effect.gen(function* () {
+      const { start, boss, worker, send, openWork } = yield* setUp("fyi");
+      const follower = yield* start;
+      const ask = yield* send(boss, worker, "ask");
+      yield* follower.hear({ type: "message", message: ask });
+      const fyi = yield* send(boss, worker, "fyi");
+      yield* follower.hear({ type: "message", message: fyi });
+      const item = makeDynamicToolItem(boss, TurnItemId.make("fyi:send"), yield* DateTime.now, {
+        toolName: "mcp__t3-code__t3_thread_send",
+        input: { threadId: worker, message: "FYI", reportInMinutes: 0 },
+        output: { threadId: worker, messageId: fyi.id },
+      });
+      yield* follower.hear({ type: "tool", item });
+      assert.deepEqual(
+        (yield* openWork)?.items.map(({ lastAskId, asks }) => [lastAskId, asks]),
+        [[ask.id, 1]],
+      );
     }),
   );
 
@@ -186,6 +245,7 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
         title: "Box coop",
         dueAt: DateTime.formatIso(DateTime.add(now, { minutes: 60 })),
       });
+      yield* follower.lookAway();
       yield* follower.look(null);
       yield* TestClock.adjust("59 minutes");
       yield* follower.look(null);

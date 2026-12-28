@@ -23,6 +23,7 @@ import {
   isOpenWorkTask,
   nextOpenWorkStep,
   openWorkKey,
+  openWorkTaskId,
   type OpenWorkChange,
   type OpenWorkFacts,
   type WorkerState,
@@ -56,8 +57,10 @@ import { forkParked } from "../serverActivation.ts";
 /** Time alone makes work late, and a linked environment sends no events here. */
 const TICK = Duration.minutes(1);
 const REMOTE_LOOK_MS = 2 * 60_000;
+const REMOTE_REST = Duration.seconds(10);
 const REST = Duration.millis(500);
 const RELISTEN = Duration.seconds(5);
+const HEAR_AGAIN = Duration.minutes(1);
 const READ_RETRY = Schedule.spaced(RELISTEN).pipe(Schedule.upTo({ duration: "24 hours" }));
 const HEAR_RETRY = Schedule.exponential("200 millis").pipe(Schedule.upTo({ times: 6 }));
 /** How far back a start looks for messages that the last server run did not get to. */
@@ -66,7 +69,14 @@ const EXTEND_MS = 3 * 60 * 60_000;
 /** The sender's newest tool calls that may name the thread it was woken for. */
 const TOUCH_WINDOW = 400;
 
+/** How long ago the other thread may have given the work that a message to it reports on. */
+const REPORTS_FOR_MS = 24 * 60 * 60_000;
+const CHAIN_LIMIT = 8;
+
 const SENDING_TOOLS = new Set(["t3_thread_send", "t3_thread_launch"]);
+/** Sent somewhere else, the work goes on another way. */
+const MOVING_TOOLS = new Set([...SENDING_TOOLS, "create_threads", "delegate_task"]);
+const ENDING_TOOLS = new Set(["t3_thread_organize", "t3_thread_interrupt"]);
 const encodeOutput = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const STEERED = /"delivery\\*":\s*\\*"steered/u;
 const RUNNING = new Set(["preparing", "queued", "starting", "running", "waiting"]);
@@ -84,26 +94,40 @@ type Job =
 const isLive = (thread: OrchestrationV2ThreadShell | null): thread is OrchestrationV2ThreadShell =>
   thread !== null && thread.deletedAt === null && thread.archivedAt === null;
 
-/** What the thread that has the work does, from its own row. */
+/**
+ * What the thread that has the work does, from its own row. `waitsElsewhere`: it waits for work of
+ * its own that does not lead back to who asks.
+ */
 export function workerStateOf(
   thread: OrchestrationV2ThreadShell | null,
+  askedAt: string,
+  waitsElsewhere: boolean,
   nowMs: number,
 ): WorkerState {
-  if (!isLive(thread)) return { type: "stopped", since: 0 };
+  if (!isLive(thread)) return { type: "stopped", since: 0, completed: false };
   const activeAt = DateTime.toEpochMillis(thread.updatedAt);
   if (thread.activeRunId !== null || RUNNING.has(thread.status))
     return { type: "working", activeAt };
-  if (thread.pendingRuntimeRequest !== null || (thread.waitingCards ?? []).some(isQuestion))
+  if (
+    thread.pendingRuntimeRequest !== null ||
+    // An older question is about something else.
+    (thread.waitingCards ?? []).some((card) => isQuestion(card) && card.createdAt > askedAt)
+  )
     return { type: "asks" };
   const tasks = thread.pendingBackgroundTasks ?? [];
   const goesOn =
+    waitsElsewhere ||
     backgroundWorkHoldsCompletion(tasks) ||
-    tasks.some((task) => isPullRequestWatchTask(task) || isOpenWorkTask(task)) ||
+    tasks.some(isPullRequestWatchTask) ||
     (thread.runningSubagentCount ?? 0) > 0 ||
     (thread.limitRecovery?.autoResume === true && Date.parse(thread.limitRecovery.resetAt) > nowMs);
   return goesOn
     ? { type: "working", activeAt }
-    : { type: "stopped", since: millis(thread.latestRunCompletedAt) ?? activeAt };
+    : {
+        type: "stopped",
+        since: millis(thread.latestRunCompletedAt) ?? activeAt,
+        completed: thread.status === "completed",
+      };
 }
 
 const wakeText = (
@@ -134,6 +158,12 @@ export const makeFollower = Effect.gen(function* () {
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
+  const remoteKey = (senderId: ThreadId, item: CosmosOpenWorkItem) =>
+    `${senderId}:${openWorkKey(item)}:${item.lastAskId}`;
+  const refused = (item: CosmosOpenWorkItem, cause: unknown) =>
+    Effect.logWarning(`Open work: no agent could hear about ${item.threadId}`, { cause }).pipe(
+      Effect.as(false),
+    );
   /** Threads with open work, and the threads here that they wait for. */
   const senders = new Map<ThreadId, ReadonlySet<string>>();
   const remote = new Map<string, { readonly at: number; readonly state: WorkerState }>();
@@ -164,18 +194,31 @@ export const makeFollower = Effect.gen(function* () {
       change,
     });
 
-  /** Whether `other` wrote to `threadId` before: then it gave the work, and hears a report now. */
-  const wroteBefore = (threadId: ThreadId, other: string, before: string) =>
+  /** Whether `other` lately wrote to `threadId`: then it gave the work, and hears a report now. */
+  const wroteLately = (threadId: ThreadId, other: string, before: string) =>
     sql<{ readonly found: number }>`
       SELECT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_messages
         WHERE thread_id = ${threadId} AND role = 'user' AND created_at < ${before}
+          AND created_at > ${isoOf(Date.parse(before) - REPORTS_FOR_MS)}
           AND ${other} IN (
             json_extract(payload_json, '$.senderThreadId'),
             json_extract(payload_json, '$.linkedSender.threadId')
           )
       ) AS found
     `.pipe(Effect.map((rows) => rows[0]?.found === 1));
+
+  /** Whether the other thread waits for the sender itself. A linked environment's list is not here. */
+  const owes = Effect.fn("OpenWork.owes")(function* (
+    target: { readonly threadId: string; readonly environmentId?: string },
+    senderId: ThreadId,
+  ) {
+    if (target.environmentId !== undefined) return false;
+    const { thread } = yield* threads.getThreadRecords(ThreadId.make(target.threadId), []);
+    return (thread.openWork?.items ?? []).some(
+      (item) => openWorkKey(item) === openWorkKey({ threadId: senderId }),
+    );
+  });
 
   const ask = Effect.fn("OpenWork.ask")(function* (
     senderId: ThreadId,
@@ -194,7 +237,7 @@ export const makeFollower = Effect.gen(function* () {
     if (
       !known &&
       input.dueAt === undefined &&
-      (yield* wroteBefore(senderId, target.threadId, input.at))
+      ((yield* owes(target, senderId)) || (yield* wroteLately(senderId, target.threadId, input.at)))
     )
       return;
     yield* record(
@@ -243,23 +286,24 @@ export const makeFollower = Effect.gen(function* () {
     const minutes = typeof input.reportInMinutes === "number" ? input.reportInMinutes : undefined;
     const target = { threadId, ...(environmentId === undefined ? {} : { environmentId }) };
     const sentAt = item.startedAt ?? item.updatedAt;
+    // From the start of the call: a provider can send a finished call again, with a new time.
     const dueAt =
       minutes === undefined || minutes === 0
         ? {}
-        : { dueAt: DateTime.formatIso(DateTime.add(item.updatedAt, { minutes })) };
+        : { dueAt: DateTime.formatIso(DateTime.add(sentAt, { minutes })) };
     const { thread } = yield* threads.getThreadRecords(item.threadId, []);
     const open = thread.openWork?.items.find(
       (candidate) => openWorkKey(candidate) === openWorkKey(target),
     );
     if (minutes === 0) {
-      // Work that was already open stays: only this message wants no answer.
-      if (environmentId === undefined && open?.asks === 1 && open.lastAskId === output?.messageId)
+      const askId = output?.messageId ?? open?.lastAskId;
+      if (environmentId === undefined && open !== undefined && askId === open.lastAskId)
         yield* record(
           item.threadId,
           {
-            type: "closed",
+            type: "unasked",
             key: openWorkKey(target),
-            askId: open.lastAskId,
+            askId,
             at: DateTime.formatIso(item.updatedAt),
           },
           `unasked:${item.id}`,
@@ -298,12 +342,8 @@ export const makeFollower = Effect.gen(function* () {
   const lookThere = Effect.fn("OpenWork.lookThere")(function* (
     sender: OrchestrationV2ThreadShell,
     item: CosmosOpenWorkItem & { readonly environmentId: string },
-    nowMs: number,
-    fresh: boolean,
   ) {
-    const key = openWorkKey(item);
-    const known = remote.get(key);
-    if (known !== undefined && !fresh && nowMs - known.at < REMOTE_LOOK_MS) return known.state;
+    const askedAt = item.lastAskedAt;
     const state = yield* forwarding
       .readThread(
         {
@@ -324,9 +364,11 @@ export const makeFollower = Effect.gen(function* () {
       .pipe(
         Effect.map(({ thread, recentRuns }): WorkerState => {
           const activeAt = Date.parse(thread.updatedAt);
-          if (thread.archived) return { type: "stopped", since: activeAt };
+          if (thread.archived) return { type: "stopped", since: activeAt, completed: false };
           if (thread.activeRunId !== null) return { type: "working", activeAt };
-          if (thread.pendingRequestCount > 0 || thread.asksUser === true) return { type: "asks" };
+          if (thread.pendingRequestCount > 0 || (thread.asksUserSince ?? "") > askedAt)
+            return { type: "asks" };
+          const waitsForSender = openWorkTaskId({ threadId: sender.id, environmentId: hereId });
           const goesOn =
             RUNNING.has(thread.status) ||
             (thread.pendingBackgroundTasks ?? []).some(
@@ -334,41 +376,126 @@ export const makeFollower = Effect.gen(function* () {
                 task.kind === "subagent" ||
                 task.awaited === true ||
                 isPullRequestWatchTask(task) ||
-                isOpenWorkTask(task),
+                (isOpenWorkTask(task) && task.taskId !== waitsForSender),
             );
           return goesOn
             ? { type: "working", activeAt }
             : {
                 type: "stopped",
                 since: Date.parse(recentRuns[0]?.completedAt ?? thread.updatedAt),
+                completed: thread.status === "completed",
               };
         }),
         Effect.timeout("10 seconds"),
         Effect.catch((error) =>
           Effect.succeed<WorkerState>(
             error._tag === "OrchestratorMcpFailure" && error.code === "thread_not_found"
-              ? { type: "stopped", since: 0 }
+              ? { type: "stopped", since: 0, completed: false }
               : { type: "unreachable" },
           ),
         ),
       );
-    remote.set(key, { at: nowMs, state });
-    return state;
+    remote.set(remoteKey(sender.id, item), { at: yield* Clock.currentTimeMillis, state });
   });
+
+  /**
+   * Reads the threads in linked environments that are due for a look, apart from the rest: a
+   * machine that is away must hold nobody up. Tells which senders have news to look at.
+   */
+  const lookAway = Effect.fn("OpenWork.lookAway")(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const news = new Set<ThreadId>();
+    const reads: Array<Effect.Effect<void>> = [];
+    for (const senderId of senders.keys()) {
+      const sender = yield* threads.getThreadShell(senderId);
+      if (!isLive(sender)) continue;
+      const { thread } = yield* threads.getThreadRecords(senderId, []);
+      for (const item of thread.openWork?.items ?? []) {
+        const { environmentId } = item;
+        if (environmentId === undefined) continue;
+        const known = remote.get(remoteKey(senderId, item));
+        if (known !== undefined && nowMs - known.at < REMOTE_LOOK_MS) continue;
+        news.add(senderId);
+        reads.push(lookThere(sender, { ...item, environmentId }));
+      }
+    }
+    yield* Effect.all(reads, { concurrency: 4, discard: true });
+    return news;
+  });
+
+  /** Whether the thread waits for work that neither leads back to `askerId` nor was given up. */
+  const waitsElsewhere = Effect.fn("OpenWork.waitsElsewhere")(function* (
+    threadId: ThreadId,
+    askerId: ThreadId,
+  ) {
+    const leadsBack = Effect.fnUntraced(function* (from: ThreadId) {
+      const seen = new Set<string>();
+      let next: ReadonlyArray<string> = [from];
+      for (let step = 0; step < CHAIN_LIMIT && next.length > 0; step += 1) {
+        const further: string[] = [];
+        for (const id of next) {
+          if (id === askerId) return true;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const { thread } = yield* threads.getThreadRecords(ThreadId.make(id), []);
+          for (const item of thread.openWork?.items ?? [])
+            if (item.environmentId === undefined) further.push(item.threadId);
+        }
+        next = further;
+      }
+      return false;
+    });
+    const { thread } = yield* threads.getThreadRecords(threadId, []);
+    for (const item of thread.openWork?.items ?? []) {
+      if (item.silentAt !== undefined) continue;
+      if (item.environmentId !== undefined || !(yield* leadsBack(ThreadId.make(item.threadId))))
+        return true;
+    }
+    return false;
+  });
+
+  /** Where the worker is in the newest message's turn. Only a thread here tells. */
+  const readTurnStart = (item: CosmosOpenWorkItem) =>
+    item.environmentId !== undefined
+      ? Effect.undefined
+      : sql<{ readonly started_at: string | null; readonly own: number }>`
+          SELECT json_extract(run.payload_json, '$.startedAt') AS started_at,
+            json_extract(run.payload_json, '$.userMessageId') = message.message_id AS own
+          FROM orchestration_v2_projection_messages message
+          JOIN orchestration_v2_projection_runs run ON run.run_id = message.run_id
+          WHERE message.message_id = ${item.lastAskId}
+        `.pipe(
+          Effect.map(([run]) =>
+            run === undefined || run.own !== 1
+              ? undefined
+              : run.started_at === null
+                ? null
+                : Date.parse(run.started_at),
+          ),
+        );
 
   const readFacts = Effect.fn("OpenWork.readFacts")(function* (
     sender: OrchestrationV2ThreadShell,
     item: CosmosOpenWorkItem,
     nowMs: number,
-    fresh: boolean,
   ) {
-    const { environmentId } = item;
-    const worker =
-      environmentId === undefined
-        ? workerStateOf(yield* threads.getThreadShell(ThreadId.make(item.threadId)), nowMs)
-        : yield* lookThere(sender, { ...item, environmentId }, nowMs, fresh);
-    const heard = yield* sql<{ readonly created_at: string; readonly notice: number }>`
-      SELECT created_at,
+    const workerId = ThreadId.make(item.threadId);
+    const shell = item.environmentId === undefined ? yield* threads.getThreadShell(workerId) : null;
+    const worker: WorkerState =
+      item.environmentId === undefined
+        ? workerStateOf(
+            shell,
+            item.lastAskedAt,
+            isLive(shell) && (yield* waitsElsewhere(workerId, sender.id)),
+            nowMs,
+          )
+        : (remote.get(remoteKey(sender.id, item))?.state ?? { type: "unknown" });
+    const heard = yield* sql<{
+      readonly created_at: string;
+      readonly run_id: string | null;
+      readonly notice: number;
+    }>`
+      SELECT created_at, run_id,
         json_extract(payload_json, '$.notification.source.launchedThreadId') IS NOT NULL AS notice
       FROM orchestration_v2_projection_messages
       WHERE thread_id = ${sender.id} AND role = 'user' AND created_at > ${item.askedAt}
@@ -388,19 +515,37 @@ export const makeFollower = Effect.gen(function* () {
         WHERE caller_thread_id = ${sender.id} AND thread_id = ${item.threadId}
       ) AS found
     `;
-    let touchedAt: number | null = null;
+    let movedOnAt: number | null = null;
+    let readAt: number | null = null;
     let droppedAt: number | null = null;
     if (item.wokenAt !== undefined) {
-      const touched = yield* sql<{ readonly updated_at: string }>`
-        SELECT updated_at FROM (
-          SELECT type, updated_at, payload_json FROM orchestration_v2_projection_turn_items
+      const calls = yield* sql<{
+        readonly updated_at: string;
+        readonly tool: string | null;
+        readonly shows: number;
+        readonly names: number;
+      }>`
+        SELECT updated_at, json_extract(payload_json, '$.toolName') AS tool,
+          instr(payload_json, '"htmlRender"') > 0 AS shows,
+          instr(json_extract(payload_json, '$.input'), ${item.threadId}) > 0 AS names
+        FROM (
+          SELECT type, status, updated_at, payload_json FROM orchestration_v2_projection_turn_items
           WHERE thread_id = ${sender.id} ORDER BY ordinal DESC LIMIT ${TOUCH_WINDOW}
         )
-        WHERE type IN ('dynamic_tool', 'command_execution') AND updated_at > ${item.wokenAt}
-          AND instr(json_extract(payload_json, '$.input'), ${item.threadId}) > 0
-        ORDER BY updated_at DESC LIMIT 1
+        WHERE type IN ('dynamic_tool', 'command_execution') AND status = 'completed'
+          AND updated_at > ${item.wokenAt}
       `;
-      touchedAt = touched[0] === undefined ? null : Date.parse(touched[0].updated_at);
+      for (const call of calls) {
+        const at = Date.parse(call.updated_at);
+        const tool = resolveT3McpToolId(call.tool) ?? "";
+        if (
+          call.shows === 1 ||
+          MOVING_TOOLS.has(tool) ||
+          (call.names === 1 && ENDING_TOOLS.has(tool))
+        )
+          movedOnAt = Math.max(movedOnAt ?? 0, at);
+        if (call.names === 1) readAt = Math.max(readAt ?? 0, at);
+      }
     }
     if (item.silentAt !== undefined) {
       const dropped = yield* sql<{ readonly created_at: string }>`
@@ -421,11 +566,15 @@ export const makeFollower = Effect.gen(function* () {
       },
       sender: {
         busy: sender.activeRunId !== null || RUNNING.has(sender.status),
+        completedAt: sender.status === "completed" ? millis(sender.latestRunCompletedAt) : null,
         lastTurnEndedAt: millis(sender.latestRunCompletedAt),
-        touchedAt,
+        movedOnAt,
+        readAt,
         droppedAt,
       },
-    } satisfies OpenWorkFacts;
+      turnStartedAt: yield* readTurnStart(item),
+      reportRunId: heard.findLast((row) => row.notice === 0)?.run_id ?? null,
+    } satisfies OpenWorkFacts & { readonly reportRunId: string | null };
   });
 
   const wake = (
@@ -466,11 +615,13 @@ export const makeFollower = Effect.gen(function* () {
     });
   };
 
-  /** Nobody is left to hear of the work, so its own thread must not stay asleep. */
+  /**
+   * Nobody is left to hear of the work, so its own thread must not stay asleep. An archived sender
+   * keeps the item, and takes it up again when it comes back.
+   */
   const release = Effect.fn("OpenWork.release")(function* (
     senderId: ThreadId,
     item: CosmosOpenWorkItem,
-    at: string,
   ) {
     if (item.environmentId === undefined) {
       const worker = yield* threads.getThreadShell(ThreadId.make(item.threadId));
@@ -482,41 +633,64 @@ export const makeFollower = Effect.gen(function* () {
           reason: "user",
         });
     }
-    yield* record(
-      senderId,
-      { type: "closed", key: openWorkKey(item), askId: item.lastAskId, at },
-      `released:${item.lastAskId}`,
-    );
   });
 
   const advance = Effect.fn("OpenWork.advance")(function* (
     senderId: ThreadId,
     sender: OrchestrationV2ThreadShell | null,
     item: CosmosOpenWorkItem,
-    fresh: boolean,
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const at = isoOf(nowMs);
-    if (!isLive(sender)) return yield* release(senderId, item, at);
-    const step = nextOpenWorkStep(item, yield* readFacts(sender, item, nowMs, fresh), nowMs);
+    if (!isLive(sender)) return yield* release(senderId, item);
+    const facts = yield* readFacts(sender, item, nowMs);
+    const step = nextOpenWorkStep(item, facts, nowMs);
     const about = { key: openWorkKey(item), askId: item.lastAskId };
     switch (step.type) {
       case "wait":
         return;
       case "close":
-        return yield* record(senderId, { type: "closed", ...about, at }, `closed:${about.askId}`);
-      case "wake":
-        yield* wake(senderId, item, step.reason);
         return yield* record(
+          senderId,
+          {
+            type: "closed",
+            ...about,
+            at,
+            ...(step.by === "report" && facts.reportRunId !== null
+              ? { runId: facts.reportRunId }
+              : step.by === "reading" && sender.latestRunId !== null
+                ? { runId: sender.latestRunId, isResult: true as const }
+                : {}),
+          },
+          `closed:${about.askId}`,
+        );
+      case "wake": {
+        const taken = yield* wake(senderId, item, step.reason).pipe(
+          Effect.as(true),
+          // Asked again, the same command is refused again, so only the reader is left to tell.
+          Effect.catchTags({
+            OrchestratorDispatchError: (cause) => refused(item, cause),
+            OrchestratorCommandPreviouslyRejectedError: (cause) => refused(item, cause),
+          }),
+        );
+        yield* record(
           senderId,
           { type: "woke", ...about, at, reason: step.reason },
           `woke:${about.askId}:${step.reason}:${item.dueAt ?? ""}`,
         );
+        if (!taken)
+          yield* record(
+            senderId,
+            { type: "silent", ...about, at },
+            `unheard:${about.askId}:${step.reason}:${item.dueAt ?? ""}`,
+          );
+        return;
+      }
       case "woken":
         return yield* record(
           senderId,
           { type: "woke", ...about, at: isoOf(step.at), reason: "stopped" },
-          `noticed:${about.askId}:${step.at}`,
+          `noticed:${about.askId}:${step.at}:${item.dueAt ?? ""}`,
         );
       case "extend":
         return yield* record(
@@ -539,7 +713,7 @@ export const makeFollower = Effect.gen(function* () {
       : Effect.logWarning(`Open work: ${what}; it is tried again`, { cause });
 
   /** Takes each open item of the sender one step further. */
-  const lookAt = Effect.fn("OpenWork.lookAt")(function* (senderId: ThreadId, fresh: boolean) {
+  const lookAt = Effect.fn("OpenWork.lookAt")(function* (senderId: ThreadId) {
     const { thread } = yield* threads.getThreadRecords(senderId, []);
     const items = thread.openWork?.items ?? [];
     if (items.length === 0) {
@@ -551,7 +725,7 @@ export const makeFollower = Effect.gen(function* () {
     yield* Effect.forEach(
       items,
       (item) =>
-        advance(senderId, sender, item, fresh).pipe(
+        advance(senderId, sender, item).pipe(
           Effect.catchCause(warn(`could not follow ${item.threadId}`)),
         ),
       { discard: true, concurrency: 4 },
@@ -563,17 +737,22 @@ export const makeFollower = Effect.gen(function* () {
     for (const [senderId, workers] of senders) {
       const own = changed?.has(senderId) === true;
       if (changed !== null && !own && ![...changed].some((id) => workers.has(id))) continue;
-      yield* lookAt(senderId, own).pipe(Effect.catchCause(warn(`could not read ${senderId}`)));
+      yield* lookAt(senderId).pipe(Effect.catchCause(warn(`could not read ${senderId}`)));
     }
   });
 
+  /** False: not heard, and it has to be heard again. */
   const hear = (job: Exclude<Job, { readonly type: "look" }>) =>
     (job.type === "message" ? hearMessage(job.message) : hearTool(job.item)).pipe(
       Effect.retry(HEAR_RETRY),
+      Effect.as(true),
       Effect.catchCause((cause) =>
         Cause.hasInterrupts(cause)
           ? Effect.interrupt
-          : Effect.logError("Open work: a sent message is not followed", { cause, job: job.type }),
+          : Effect.logError("Open work: a sent message is not followed yet", {
+              cause,
+              job: job.type,
+            }).pipe(Effect.as(false)),
       ),
     );
 
@@ -626,7 +805,7 @@ export const makeFollower = Effect.gen(function* () {
     return missed;
   });
 
-  return { load, look, hear, missedJobs };
+  return { load, look, lookAway, hear, missedJobs };
 });
 
 const isSend = (message: OrchestrationV2ConversationMessage) =>
@@ -688,8 +867,13 @@ const make = Effect.gen(function* () {
         const changed = new Set<ThreadId>();
         let all = false;
         for (const job of batch) {
-          if (job.type !== "look") yield* follower.hear(job);
-          else if (job.threadId === null) all = true;
+          if (job.type !== "look") {
+            if (!(yield* follower.hear(job)))
+              yield* Effect.sleep(HEAR_AGAIN).pipe(
+                Effect.andThen(Queue.offer(jobs, job)),
+                Effect.forkChild,
+              );
+          } else if (job.threadId === null) all = true;
           else changed.add(job.threadId);
         }
         const nowMs = yield* Clock.currentTimeMillis;
@@ -699,6 +883,23 @@ const make = Effect.gen(function* () {
         yield* follower.look(isDue ? null : changed);
       }
     }),
+  );
+  yield* forkParked(
+    Effect.sleep(REMOTE_REST).pipe(
+      Effect.andThen(follower.lookAway()),
+      Effect.flatMap((news) =>
+        Queue.offerAll(
+          jobs,
+          [...news].map((threadId) => ({ type: "look", threadId }) as const),
+        ),
+      ),
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("Open work: could not look at linked environments", { cause }),
+      ),
+      Effect.forever,
+    ),
   );
   yield* forkParked(
     Effect.gen(function* () {

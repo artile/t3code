@@ -24,7 +24,7 @@ const typed = { createdBy: "user" };
 const card = { id: "card", kind: "html-render", runId: "r", createdAt: at(1) } as never;
 const fold = (entries: TimelineEntry[], over: object = {}) =>
   foldQuietTurns(entries, {
-    workers: [":coop"],
+    openWork: { items: [], workers: [":coop"] },
     openRunId: null,
     expandedRunIds: new Set(),
     citedMessageId: null,

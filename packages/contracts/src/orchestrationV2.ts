@@ -4334,6 +4334,17 @@ const OrchestrationV2InternalCommand = Schema.Union([
         /** A newer message keeps the item open. */
         askId: Schema.String,
         at: Schema.String,
+        /** The sender's turn that dealt with it. */
+        runId: Schema.optional(Schema.String),
+        /** T3 had to ask for the result, so what the sender says of it is news. */
+        isResult: Schema.optional(Schema.Literal(true)),
+      }),
+      /** The newest message wants no report. */
+      Schema.Struct({
+        type: Schema.Literal("unasked"),
+        key: Schema.String,
+        askId: Schema.String,
+        at: Schema.String,
       }),
       Schema.Struct({
         type: Schema.Literal("woke"),

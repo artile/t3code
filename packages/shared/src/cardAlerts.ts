@@ -56,7 +56,11 @@ export const hasGoneSilent = (
   nowMs: number,
 ) => thread.promise != null && Date.parse(thread.promise.dueAt) <= nowMs && !thread.working;
 
-/** Work the thread sent out that nobody answered, and that its agent did nothing about. */
+/** Work the thread sent out that nobody answered, and that its agent did nothing about. Newest last. */
 export const silentWork = (thread: {
   readonly openWork?: ReadonlyArray<CosmosOpenWorkItem> | undefined;
-}) => (thread.openWork ?? []).filter((item) => item.silentAt !== undefined);
+}) =>
+  // The filter's own array, so the sort changes nothing of the thread.
+  (thread.openWork ?? [])
+    .filter((item) => item.silentAt !== undefined)
+    .sort((a, b) => a.silentAt!.localeCompare(b.silentAt!));

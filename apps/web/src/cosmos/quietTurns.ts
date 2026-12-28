@@ -1,4 +1,5 @@
-import { isQuietReportText, isWorkReport } from "@t3tools/shared/openWork";
+import { isQuietReportTurn, isWorkReport } from "@t3tools/shared/openWork";
+import type { CosmosOpenWork } from "@t3tools/contracts/cosmosConsole";
 import { RunId } from "@t3tools/contracts/baseSchemas";
 
 import type { TimelineEntry } from "../session-logic";
@@ -75,7 +76,11 @@ const isForReader = (entry: TimelineEntry) => {
   }
 };
 
-const isQuiet = ({ entries }: Turn, workers: ReadonlySet<string>) => {
+const isQuiet = (
+  { runId, entries }: Turn,
+  workers: ReadonlySet<string>,
+  openWork: CosmosOpenWork,
+) => {
   const [prompt] = entries;
   if (prompt === undefined || !hasReport(prompt, workers) || entries.some(isForReader))
     return false;
@@ -83,7 +88,9 @@ const isQuiet = ({ entries }: Turn, workers: ReadonlySet<string>) => {
     (entry) => entry.kind === "message" && entry.message.role === "assistant",
   );
   return (
-    last?.kind === "message" && !last.message.streaming && isQuietReportText(last.message.text)
+    last?.kind === "message" &&
+    !last.message.streaming &&
+    isQuietReportTurn(runId, last.message.text, openWork)
   );
 };
 
@@ -94,15 +101,16 @@ const isQuiet = ({ entries }: Turn, workers: ReadonlySet<string>) => {
 export function foldQuietTurns(
   entries: ReadonlyArray<TimelineEntry>,
   input: {
-    readonly workers: ReadonlyArray<string> | undefined;
+    readonly openWork: CosmosOpenWork | undefined;
     /** The latest turn, while it runs or when it did not complete. */
     readonly openRunId: RunId | null;
     readonly expandedRunIds: ReadonlySet<RunId>;
     readonly citedMessageId: string | null;
   },
 ): { readonly entries: ReadonlyArray<TimelineEntry>; readonly groups: ReadonlyArray<QuietGroup> } {
-  if (input.workers === undefined) return { entries, groups: [] };
-  const workers = new Set(input.workers);
+  const { openWork } = input;
+  if (openWork === undefined) return { entries, groups: [] };
+  const workers = new Set(openWork.workers);
   const turns: Array<Turn | TimelineEntry> = [];
   for (const entry of entries) {
     const last = turns.at(-1);
@@ -133,7 +141,7 @@ export function foldQuietTurns(
     run = [];
   };
   for (const turn of turns) {
-    if ("entries" in turn && turn.runId !== input.openRunId && isQuiet(turn, workers)) {
+    if ("entries" in turn && turn.runId !== input.openRunId && isQuiet(turn, workers, openWork)) {
       run.push(turn);
       continue;
     }

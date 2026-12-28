@@ -90,7 +90,7 @@ const refuseReportOnTheWay = Effect.fn("HtmlToolkit.refuseReportOnTheWay")(funct
   return yield* new OrchestratorMcpFailure({
     code: "invalid_request",
     message:
-      "Not shown: your subagents still work, and this card neither asks nor warns. Show no page now. End the turn with one line, `⏳ <what runs, when you come back>`, and show one card when all the work is done. A question (`--ask`) or a failure (`--warn`, `--err`) is shown at once.",
+      "Not shown: your subagents still work, and this card neither asks nor warns. Show no page now and end the turn. T3 wakes you when the work ends; show one card then. A question (`--ask`) or a failure (`--warn`, `--err`) is shown at once.",
   });
 });
 

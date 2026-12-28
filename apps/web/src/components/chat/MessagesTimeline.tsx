@@ -820,10 +820,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? timelineEntryRunId(firstWork)
       : null;
   const cutOffRun = runsProp.find((run) => run.id === cutOffRunId && run.completedAt !== null);
-  const openWorkers = useThreadStructureValue(citationThreadRef, readOpenWorkers);
+  const openWork = useThreadStructureValue(citationThreadRef, readOpenWork);
   // Fork: find shows every turn it can lead to.
   const quiet = foldQuietTurns(timelineEntries, {
-    workers: findActive ? undefined : openWorkers,
+    openWork: findActive ? undefined : openWork,
     openRunId: latestRun && latestRun.status !== "completed" ? latestRun.runId : runningRunId,
     expandedRunIds,
     citedMessageId: citationRequest?.citation.messageId ?? null,
@@ -2549,7 +2549,7 @@ function WorkHistorySkeleton() {
   );
 }
 
-const readOpenWorkers = (structure: ThreadStructure | null) => structure?.thread.openWork?.workers;
+const readOpenWork = (structure: ThreadStructure | null) => structure?.thread.openWork;
 
 function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
   const ctx = use(TimelineRowCtx);

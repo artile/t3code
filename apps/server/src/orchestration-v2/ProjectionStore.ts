@@ -114,7 +114,7 @@ import {
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { isQuietReportText, isWorkReport } from "@t3tools/shared/openWork";
+import { isQuietReportTurn, isWorkReport } from "@t3tools/shared/openWork";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -2997,12 +2997,13 @@ const decodeRunPrompt = Schema.decodeUnknownEffect(Schema.fromJsonString(RunProm
 
 /** Fork: news of work that the thread sent out started the run, and its last words ask nothing. */
 const isReportRun = (
+  runId: string,
   prompt: typeof RunPrompt.Type | undefined,
   lastWords: string,
   thread: Pick<OrchestrationV2AppThread, "openWork">,
 ) =>
   prompt !== undefined &&
-  isQuietReportText(lastWords) &&
+  isQuietReportTurn(runId, lastWords, thread.openWork) &&
   isWorkReport(prompt, new Set(thread.openWork?.workers));
 
 /** Fork: the run dealt with a report and showed nothing, so the reader has nothing new. */
@@ -3016,6 +3017,7 @@ function isQuietReportRun(
     run.status === "completed" &&
     last !== undefined &&
     isReportRun(
+      run.id,
       projection.messages.find((message) => message.id === run.userMessageId),
       last.text,
       projection.thread,
@@ -14570,6 +14572,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             (readPromise(row.latest_run_promise) !== null ||
               (row.latest_run_prompt_json !== null &&
                 isReportRun(
+                  row.latest_run_id ?? "",
                   yield* decodeRunPrompt(row.latest_run_prompt_json).pipe(
                     Effect.orElseSucceed(() => undefined),
                   ),
