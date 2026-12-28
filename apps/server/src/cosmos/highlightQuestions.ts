@@ -82,6 +82,10 @@ function plainQuestion(thread: Shell, nowMs: number): HighlightQuestion | null {
   };
 }
 
+/** The pages of a thread that ask the reader and wait. It must stay open for them. */
+export const waitingQuestionCards = (thread: Shell) =>
+  speaksToParent(thread) ? [] : (thread.waitingCards ?? []).filter(isQuestion);
+
 /**
  * The questions of a thread that Highlight mode shows and that wait. The same rule as
  * `buildCardStack` in apps/web/src/cosmos/cardStack.ts with `buildDecisionInbox` in
@@ -91,7 +95,7 @@ function plainQuestion(thread: Shell, nowMs: number): HighlightQuestion | null {
 export function highlightQuestions(thread: Shell, nowMs: number): HighlightQuestion[] {
   if (thread.archivedAt !== null || thread.deletedAt !== null) return [];
   if (isSettled(thread) || isSnoozed(thread, nowMs) || speaksToParent(thread)) return [];
-  const pages = (thread.waitingCards ?? []).filter(isQuestion).map((card) => ({
+  const pages = waitingQuestionCards(thread).map((card) => ({
     id: card.id,
     name: card.name ?? card.id,
     urgent: card.kind === "urgent",

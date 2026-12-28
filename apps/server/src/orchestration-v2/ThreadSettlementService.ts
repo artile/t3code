@@ -30,6 +30,7 @@ import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import { waitingQuestionCards } from "../cosmos/highlightQuestions.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -455,6 +456,13 @@ export const make = Effect.gen(function* () {
   // its thread then or never, so a guard lifted later or a restart does not settle it.
   const completedRunIds = new Map<ThreadId, RunId>();
 
+  /** A program in a terminal, or a question card that waits. A later sweep settles the thread. */
+  const isHeldOpen = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (yield* terminals.hasActiveSubprocess({ threadId })) return true;
+    const shell = yield* orchestrator.getThreadShell(threadId);
+    return shell !== null && waitingQuestionCards(shell).length > 0;
+  });
+
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
     mergedPullRequest: PullRequestService.PullRequestMergeEvent | null,
     threadId?: ThreadId,
@@ -488,7 +496,7 @@ export const make = Effect.gen(function* () {
       function* (thread: (typeof candidates)[number], pullRequest: SettlementPullRequest | null) {
         if (settlesWithoutTimer(thread)) {
           if (isSnoozed(thread, nowMs)) return null;
-          if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+          if (yield* isHeldOpen(thread.id)) return null;
           // The store returns a subagent once its parent is done, or once its own run ended and
           // the parent holds its result. A task delegated from a linked environment has no parent
           // here, so it settles once its own work is done. Neither runs its own lookup.
@@ -516,8 +524,7 @@ export const make = Effect.gen(function* () {
           autoSettleKeepPullRequests: currentSettings.sidebarAutoSettleKeepPullRequests,
         });
         if (settledAt === null) return thread;
-        // A terminal still running a program keeps its thread open; a later sweep settles it.
-        if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        if (yield* isHeldOpen(thread.id)) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",

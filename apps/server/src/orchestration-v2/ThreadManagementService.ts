@@ -87,6 +87,7 @@ import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { waitingQuestionCards } from "../cosmos/highlightQuestions.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
@@ -2102,9 +2103,11 @@ const make = Effect.gen(function* () {
       // Fork: the settle command lets delegated tasks run on, since they live in their own
       // threads, but the agent still waits on them. Work it waits on keeps the thread in Working;
       // the settle lands once none is left. A pull request watch waits on people, not the agent.
-      const shell =
-        input.action === "settle" ? yield* orchestrator.getThreadShell(input.threadId) : null;
+      const shell = yield* orchestrator.getThreadShell(input.threadId);
+      // Fork: a question that came after the request keeps the thread open.
+      if (shell !== null && waitingQuestionCards(shell).length > 0) return true;
       if (
+        input.action === "settle" &&
         shell !== null &&
         (backgroundWorkHoldsCompletion(
           (shell.pendingBackgroundTasks ?? []).filter((task) => !isPullRequestWatchTask(task)),

@@ -2,7 +2,7 @@ import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestratio
 import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 
-import { highlightQuestions } from "./highlightQuestions.ts";
+import { highlightQuestions, waitingQuestionCards } from "./highlightQuestions.ts";
 
 const NOW = Date.parse("2026-12-28T12:00:00.000Z");
 const at = (time: string) => DateTime.makeUnsafe(`2026-12-28T${time}:00.000Z`);
@@ -96,4 +96,17 @@ it("signs a card with its name, else its id", () => {
     { name: "price", urgent: false },
     { name: "b-html", urgent: true },
   ]);
+});
+
+it("holds a thread open for a question to the reader, also while it is snoozed", () => {
+  const holds = (overrides: object) => waitingQuestionCards(shell(overrides)).map(({ id }) => id);
+  expect(holds({ waitingCards: [...waitingCards, card("c", "result")] })).toEqual([
+    "a-html",
+    "b-html",
+  ]);
+  expect(holds({ waitingCards, snoozedUntil: at("13:00") })).toEqual(["a-html", "b-html"]);
+  expect(holds({ waitingCards: [card("c", "alert"), card("d", "result")] })).toEqual([]);
+  // Its parent answers, not the reader.
+  expect(holds({ waitingCards, lineage: subagent, latestUserAuthoredMessageAt: null })).toEqual([]);
+  expect(holds({})).toEqual([]);
 });

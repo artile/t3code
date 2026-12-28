@@ -180,7 +180,7 @@ it.effect("shows a card with no run, and the reader's answer takes it away", () 
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("an agent cannot take away a held message", () =>
+it.effect("an agent cannot take away a held message, or close a thread that asks the reader", () =>
   Effect.gen(function* () {
     const { waiting, say } = yield* setup;
     yield* say("go", "Go", "reader");
@@ -195,14 +195,35 @@ it.effect("an agent cannot take away a held message", () =>
 
     expect(yield* refusal("close_cards", [ask, GATE])).toContain(GATE);
     expect(yield* waiting).toHaveLength(2);
+    for (const action of ["settle", "archive"]) {
+      const refused = yield* refusal(action);
+      expect(refused).toContain(GATE);
+      expect(refused).toContain(ask);
+      expect(refused).toContain("close_cards");
+    }
     expect(yield* refusal("close_cards", [ask])).toBeNull();
     expect(yield* waiting).toMatchObject([{ name: GATE }]);
+    expect(yield* refusal("settle")).toContain(GATE);
 
     // Aplink may, and so may the reader.
     expect((yield* organize({ action: "close_cards", threadId, cards: [GATE] })).isError).toBe(
       false,
     );
+    expect(yield* refusal("settle")).toBeNull();
   }).pipe(Effect.provide(layerWithThreadTools)),
+);
+
+it.effect("the reader can settle a thread whose question waits", () =>
+  Effect.gen(function* () {
+    const { threads } = yield* setup;
+    yield* show();
+    yield* threads.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("settle"),
+      threadId,
+    });
+    expect((yield* threads.getThreadShell(threadId))?.settledOverride).toBe("settled");
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("takes no name that spans lines and no option without words", () =>

@@ -20,6 +20,7 @@ import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
+import { waitingQuestionCards } from "../../../cosmos/highlightQuestions.ts";
 import { isGateCard } from "../../../cosmos/questionCard.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -532,6 +533,18 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       const byOwnAgent = caller?.id === projection.thread.id;
+      if ((input.action === "settle" || input.action === "archive") && (yield* isAgentCall)) {
+        const shell = yield* threads
+          .getThreadShell(projection.thread.id)
+          .pipe(Effect.mapError(unavailable));
+        const asking = shell === null ? [] : waitingQuestionCards(shell);
+        if (asking.length > 0) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Not done: the thread's questions still wait for the user: ${asking.map((card) => card.name ?? card.id).join(", ")}. If one is void, take it off with close_cards first; else leave the thread open.`,
+          });
+        }
+      }
       if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
         return yield* threads
           .closeThread({ ...common, action: input.action, byOwnAgent })
