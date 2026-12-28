@@ -607,7 +607,9 @@ export function HtmlRenderDocument(props: {
       if (jsonrpc === "2.0" && typeof method === "string" && method.startsWith("oui/nav-")) {
         if (method === "oui/nav-ready") frame.dataset.ouiNav = "true";
         window.dispatchEvent(
-          new CustomEvent("t3-fork:oui-nav", { detail: { frame, method, params } }),
+          new CustomEvent("t3-fork:oui-nav", {
+            detail: { frame, method, params, threadRef: props.threadRef },
+          }),
         );
         return;
       }

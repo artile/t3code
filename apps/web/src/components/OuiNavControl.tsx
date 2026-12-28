@@ -1,16 +1,55 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useEffect } from "react";
+
+import { planAdvanceToNextThread } from "../advanceToNextThread";
 
 /**
  * Fork: keyboard control for OUI pages from the composer (armed on empty composer,
  * full Card Mode on Up/Space/Shift+Arrows, Tab between question groups, Cmd+Enter send+next).
+ *
+ * Card Mode is sticky: only typing text, an answer sent, or Escape ends it, and each of those
+ * falls back to armed. A bare modifier key, a host shortcut, or a click on the card does not end it.
  */
 const COMPOSER_EDITOR = '[data-chat-composer-overlay] [contenteditable="true"]';
 const OUI_FRAME_SELECTOR = '[data-chat-column] iframe[data-oui-nav="true"]';
 
+const EDITING_KEY = /^(?:Backspace|Delete|ArrowLeft|ArrowRight|Home|End)$/;
+
 interface NavDetail {
   readonly frame: HTMLIFrameElement;
   readonly method: string;
-  readonly params?: { top?: number; bottom?: number; count?: number; drawers?: number };
+  readonly threadRef?: ScopedThreadRef | undefined;
+  readonly params?: {
+    top?: number;
+    bottom?: number;
+    picked?: boolean;
+    key?: string;
+    code?: string;
+    shiftKey?: boolean;
+  };
+}
+
+interface NavKey {
+  readonly key: string;
+  readonly code: string;
+  readonly shiftKey: boolean;
+}
+
+/** The card action a bare key means in Card Mode; null when the key has none. */
+function cardAction({ key, code, shiftKey }: NavKey): string | null {
+  if (key === "Tab") return shiftKey ? "shift-tab" : "tab";
+  if (shiftKey) {
+    if (key === "ArrowUp") return "previous-card";
+    return key === "ArrowDown" ? "next-card" : null;
+  }
+  if (code === "Digit1" || code === "Numpad1") return "drawer-1";
+  if (code === "Digit2" || code === "Numpad2") return "drawer-2";
+  if (code === "KeyC") return "comment";
+  if (key === "ArrowUp") return "up";
+  if (key === "ArrowDown") return "down";
+  if (key === " ") return "toggle";
+  if (key === "Enter") return "submit";
+  return key === "Escape" ? "exit" : null;
 }
 
 function send(frame: HTMLIFrameElement, action: string) {
@@ -56,11 +95,13 @@ function ouiFrames(): HTMLIFrameElement[] {
   );
 }
 
+/** A dialog owns the keys while it is modal or holds focus; the thread details popover does not. */
 function isModalOrOverlayOpen(): boolean {
-  return Boolean(
+  return (
     document.querySelector(
-      '[role="dialog"], [data-slot="command-dialog"], [data-model-picker-open="true"]',
-    ),
+      '[aria-modal="true"], [data-slot="command-dialog"], [data-model-picker-open="true"]',
+    ) !== null ||
+    document.activeElement?.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') != null
   );
 }
 
@@ -70,256 +111,277 @@ export function OuiNavControl() {
     let active: HTMLIFrameElement | null = null;
     let armed: HTMLIFrameElement | null = null;
     let dismissedFor: HTMLIFrameElement | null = null;
+    const threadRefs = new WeakMap<HTMLIFrameElement, ScopedThreadRef>();
+    const picked = new WeakMap<HTMLIFrameElement, boolean>();
+    const nextThreadPlans = new WeakMap<HTMLIFrameElement, () => void>();
+
+    const latestFrame = () => ouiFrames().at(-1) ?? null;
+    const focusComposer = () => getComposer()?.focus({ preventScroll: true });
 
     const disarm = () => {
-      if (armed && armed.isConnected) send(armed, "exit");
+      if (armed?.isConnected) send(armed, "exit");
       armed = null;
     };
 
-    const leave = (markDismissed = false) => {
-      if (active && active.isConnected) {
-        if (markDismissed) dismissedFor = active;
-        send(active, "exit");
-      }
-      active = null;
+    const arm = (frame: HTMLIFrameElement) => {
+      if (armed && armed !== frame) disarm();
+      armed = frame;
+      send(frame, "arm");
     };
 
-    const armLatest = () => {
-      if (active && active.isConnected) return;
-      if (isModalOrOverlayOpen()) return;
-      const editor = getComposer();
-      if (!isComposerEmpty(editor)) {
+    const armLatest = (keepArmed = true) => {
+      if (active?.isConnected || isModalOrOverlayOpen()) return;
+      active = null;
+      if (!isComposerEmpty(getComposer())) {
         disarm();
         return;
       }
-      const frames = ouiFrames();
-      const latest = frames[frames.length - 1] ?? null;
+      if (keepArmed && armed?.isConnected) return;
+      const latest = latestFrame();
       if (!latest || latest === dismissedFor) {
-        if (armed && armed !== latest) disarm();
+        if (armed !== latest) disarm();
         return;
       }
-      if (armed === latest) return;
-      if (armed && armed.isConnected) send(armed, "exit");
-      armed = latest;
-      send(latest, "arm");
+      if (armed !== latest) arm(latest);
+    };
+
+    // Ends Card Mode; the card stays armed while the composer is empty.
+    const stepDown = () => {
+      const frame = active;
+      active = null;
+      if (!frame?.isConnected) {
+        armLatest();
+        return;
+      }
+      if (isComposerEmpty(getComposer())) arm(frame);
+      else send(frame, "exit");
+    };
+
+    const activate = (frame: HTMLIFrameElement, action: string) => {
+      if (active && active !== frame && active.isConnected) send(active, "exit");
+      if (armed !== frame) disarm();
+      armed = null;
+      dismissedFor = null;
+      active = frame;
+      send(frame, action);
     };
 
     const switchCard = (delta: -1 | 1): boolean => {
       const frames = ouiFrames();
-      if (!frames.length) return false;
-      const cur = active ?? armed;
-      const curIdx = cur ? frames.indexOf(cur) : frames.length - 1;
-      const nextIdx =
-        cur === null ? frames.length - 1 : Math.max(0, Math.min(frames.length - 1, curIdx + delta));
-      const target = frames[nextIdx];
+      const current = active ?? armed;
+      const index = current ? frames.indexOf(current) : -1;
+      const target =
+        index === -1
+          ? frames.at(-1)
+          : frames[Math.max(0, Math.min(frames.length - 1, index + delta))];
       if (!target) return false;
-      if (active && active !== target && active.isConnected) send(active, "exit");
-      if (armed && armed !== target && armed.isConnected) send(armed, "exit");
-      armed = null;
-      dismissedFor = null;
-      active = target;
       target.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      send(target, "enter");
+      activate(target, "enter");
       return true;
+    };
+
+    // Sending can move this thread in the sidebar, so the next thread is chosen before the send.
+    const planNextThread = (frame: HTMLIFrameElement) => {
+      const threadRef = threadRefs.get(frame);
+      const plan = threadRef ? planAdvanceToNextThread(threadRef) : null;
+      if (plan) nextThreadPlans.set(frame, plan);
+    };
+
+    const submitNext = (frame: HTMLIFrameElement) => {
+      planNextThread(frame);
+      send(frame, "submit-next");
+      active = null;
+      armed = null;
+    };
+
+    const runInCardMode = (frame: HTMLIFrameElement, action: string) => {
+      if (action === "previous-card" || action === "next-card") {
+        switchCard(action === "previous-card" ? -1 : 1);
+      } else if (action === "comment") {
+        active = null;
+        armed = null;
+        frame.focus();
+        send(frame, "comment");
+      } else if (action === "exit") {
+        stepDown();
+      } else if (action === "submit") {
+        // The page arms itself again once it has read its answer.
+        send(frame, "submit");
+        active = null;
+        armed = frame;
+      } else {
+        send(frame, action);
+      }
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || isModalOrOverlayOpen()) return;
 
-      const editor =
-        event.target instanceof HTMLElement
-          ? event.target.closest<HTMLElement>(COMPOSER_EDITOR)
-          : null;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const editor = target?.closest<HTMLElement>(COMPOSER_EDITOR) ?? null;
       const inOtherInput =
         !editor &&
-        event.target instanceof HTMLElement &&
-        (event.target.isContentEditable ||
-          /^(?:INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName));
+        target !== null &&
+        (target.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
       if (inOtherInput) return;
+      if (active && !active.isConnected) active = null;
 
-      const hasMod = event.metaKey || event.ctrlKey;
-
-      // Cmd/Ctrl+Enter while active (or armed) -> send OUI card answer and go to next thread.
-      if (hasMod && !event.altKey && event.key === "Enter") {
-        const target = active && active.isConnected ? active : null;
-        if (target) {
-          event.preventDefault();
-          event.stopPropagation();
-          send(target, "submit-next");
-          active = null;
-          return;
-        }
-        return;
-      }
-
-      if (hasMod || event.altKey) {
-        if (active) leave();
-        return;
-      }
-
-      if (active) {
-        if (!active.isConnected) {
-          active = null;
-          return;
-        }
-        if (event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-          event.preventDefault();
-          event.stopPropagation();
-          switchCard(event.key === "ArrowUp" ? -1 : 1);
-          return;
-        }
-        if (!event.shiftKey && event.code === "Digit1") {
-          event.preventDefault();
-          event.stopPropagation();
-          send(active, "drawer-1");
-          return;
-        }
-        if (!event.shiftKey && event.code === "Digit2") {
-          event.preventDefault();
-          event.stopPropagation();
-          send(active, "drawer-2");
-          return;
-        }
-        if (!event.shiftKey && event.code === "KeyC") {
-          event.preventDefault();
-          event.stopPropagation();
-          const target = active;
-          active = null;
-          target.focus();
-          send(target, "comment");
-          return;
-        }
-        if (event.key === "Tab") {
-          event.preventDefault();
-          event.stopPropagation();
-          send(active, event.shiftKey ? "shift-tab" : "tab");
-          return;
-        }
-        const action =
-          event.key === "ArrowUp"
-            ? "up"
-            : event.key === "ArrowDown"
-              ? "down"
-              : event.key === " "
-                ? "toggle"
-                : event.key === "Enter" && !event.shiftKey
-                  ? "submit"
-                  : event.key === "Escape"
-                    ? "exit"
-                    : null;
-        if (action === null) {
-          // Any normal letter leaves Card Mode cleanly and types straight into the composer.
-          leave();
-          return;
-        }
+      const consume = () => {
         event.preventDefault();
         event.stopPropagation();
-        if (action === "exit") {
-          leave(true);
-          return;
-        }
-        send(active, action);
-        if (action === "submit") active = null;
+      };
+
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        // Same chord as the composer's "Send and Go to Next Thread".
+        if (event.key !== "Enter" || event.altKey || event.shiftKey || event.repeat) return;
+        const composerEmpty = isComposerEmpty(editor ?? getComposer());
+        const frame =
+          active ??
+          (event.metaKey && composerEmpty && armed?.isConnected && picked.get(armed)
+            ? armed
+            : null);
+        if (!frame) return;
+        consume();
+        submitNext(frame);
         return;
       }
 
-      const composerEl = editor ?? getComposer();
-      const emptyComposer = isComposerEmpty(composerEl);
-      if (emptyComposer && !event.defaultPrevented) {
-        const frames = ouiFrames();
-        const latest = frames[frames.length - 1] ?? null;
-        if (latest && latest !== dismissedFor) {
-          if (!event.shiftKey && event.code === "Digit1") {
-            event.preventDefault();
-            event.stopPropagation();
-            armed = latest;
-            send(latest, "drawer-1");
+      const composerEmpty = isComposerEmpty(editor ?? getComposer());
+      const action = cardAction(event);
+
+      if (active) {
+        if (action !== null) {
+          consume();
+          if (event.repeat && action === "submit") return;
+          runInCardMode(active, action);
+          return;
+        }
+        // Text goes to the composer; Shift, F-keys and the like leave Card Mode as it is.
+        const editsDraft = !composerEmpty && EDITING_KEY.test(event.key);
+        if (event.key.length === 1 || editsDraft) stepDown();
+        return;
+      }
+
+      if (event.defaultPrevented) return;
+      if (composerEmpty) {
+        const card = (armed?.isConnected ? armed : null) ?? latestFrame();
+        if (card && card !== dismissedFor) {
+          const digit = action === "drawer-1" || action === "drawer-2";
+          // An open question from the agent takes bare digits itself.
+          if (digit && !document.querySelector("[data-pending-user-input-options]")) {
+            consume();
+            if (armed !== card) arm(card);
+            send(card, action);
             return;
           }
-          if (!event.shiftKey && event.code === "Digit2") {
-            event.preventDefault();
-            event.stopPropagation();
-            armed = latest;
-            send(latest, "drawer-2");
+          if (action === "toggle") {
+            consume();
+            activate(card, "toggle");
             return;
           }
-          if (!event.shiftKey && event.key === " ") {
-            event.preventDefault();
-            event.stopPropagation();
-            armed = null;
-            active = latest;
-            send(latest, "toggle");
-            return;
-          }
-          if (event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-            event.preventDefault();
-            event.stopPropagation();
-            switchCard(event.key === "ArrowUp" ? -1 : 1);
-            return;
-          }
-          if (event.key === "Escape" && armed) {
-            event.preventDefault();
-            event.stopPropagation();
+          if (action === "exit" && armed) {
+            // Lets a digit reach the composer. Escape goes on to T3, where it can stop the agent.
             dismissedFor = armed;
             disarm();
             return;
           }
-          // Any printable character disarms the soft ring and lets the composer receive the key.
-          if (event.key.length === 1 && armed) {
-            disarm();
-          }
+          if (event.key.length === 1) disarm();
+        }
+        if (
+          (action === "previous-card" || action === "next-card") &&
+          switchCard(action === "previous-card" ? -1 : 1)
+        ) {
+          consume();
+          return;
         }
       }
 
-      if (event.key !== "ArrowUp" || event.shiftKey || event.defaultPrevented) return;
-      if (editor && !caretOnFirstLine(editor)) return;
-      const frames = ouiFrames();
-      const frame = frames[frames.length - 1];
+      if (action !== "up" || (editor && !caretOnFirstLine(editor))) return;
+      const frame = (armed?.isConnected ? armed : null) ?? latestFrame();
       if (!frame) return;
-      event.preventDefault();
-      event.stopPropagation();
-      armed = null;
-      dismissedFor = null;
-      active = frame;
-      send(frame, "enter");
+      consume();
+      activate(frame, "enter");
+    };
+
+    // A card that has focus sends its bare keys here, so one state decides for both sides.
+    const onCardKey = (frame: HTMLIFrameElement, key: NavKey) => {
+      const action = cardAction(key);
+      if (action === null || document.activeElement !== frame || isModalOrOverlayOpen()) return;
+      // A page can forge a key. Escape gives no user activation, and does nothing to guard.
+      if (action !== "exit" && navigator.userActivation?.isActive === false) return;
+      focusComposer();
+      if (active !== frame) {
+        if (action === "exit") {
+          armLatest();
+          return;
+        }
+        activate(frame, action === "up" || action === "down" ? "enter" : "resume");
+        if (action === "up" || action === "down") return;
+      }
+      runInCardMode(frame, action);
     };
 
     const onInput = (event: Event) => {
-      if (event.target instanceof HTMLElement && event.target.closest(COMPOSER_EDITOR)) {
-        if (!isComposerEmpty(event.target.closest<HTMLElement>(COMPOSER_EDITOR))) {
-          if (armed) disarm();
-        } else {
-          dismissedFor = null;
-          armLatest();
-        }
-      }
+      if (!(event.target instanceof HTMLElement)) return;
+      const editor = event.target.closest<HTMLElement>(COMPOSER_EDITOR);
+      if (!editor) return;
+      if (isComposerEmpty(editor)) {
+        dismissedFor = null;
+        armLatest();
+      } else if (active) stepDown();
+      else disarm();
     };
 
     const onNav = (event: Event) => {
-      const { frame, method, params } = (event as CustomEvent<NavDetail>).detail;
-      if (method === "oui/nav-ready") {
-        if (dismissedFor && !dismissedFor.isConnected) dismissedFor = null;
-        requestAnimationFrame(armLatest);
-        return;
+      const { frame, method, params, threadRef } = (event as CustomEvent<NavDetail>).detail;
+      if (threadRef) threadRefs.set(frame, threadRef);
+      switch (method) {
+        case "oui/nav-ready":
+          if (dismissedFor && !dismissedFor.isConnected) dismissedFor = null;
+          // A page that loads again has lost its ring.
+          if (armed === frame) armed = null;
+          requestAnimationFrame(() => armLatest(false));
+          return;
+        case "oui/nav-picked":
+          picked.set(frame, params?.picked === true);
+          return;
+        case "oui/nav-key":
+          if (typeof params?.key === "string" && typeof params.code === "string")
+            onCardKey(frame, {
+              key: params.key,
+              code: params.code,
+              shiftKey: params.shiftKey === true,
+            });
+          return;
+        case "oui/nav-exit":
+          if (frame === active) stepDown();
+          return;
+        case "oui/nav-plan-next":
+          if (document.activeElement === frame) planNextThread(frame);
+          return;
+        case "oui/nav-next-thread": {
+          const focused = document.activeElement === frame;
+          if (!nextThreadPlans.has(frame) && focused) planNextThread(frame);
+          const goToNextThread = nextThreadPlans.get(frame);
+          nextThreadPlans.delete(frame);
+          if (!goToNextThread || !frame.isConnected) return;
+          active = null;
+          armed = null;
+          goToNextThread();
+          return;
+        }
+        case "oui/nav-focus-composer":
+          // Escape in the card's comment field: back to Card Mode on the same option.
+          if (document.activeElement !== frame) return;
+          focusComposer();
+          activate(frame, "enter");
+          return;
+        case "oui/nav-focus":
+          break;
+        default:
+          return;
       }
-      if (method === "oui/nav-exit" && frame === active) {
-        active = null;
-        requestAnimationFrame(armLatest);
-        return;
-      }
-      if (method === "oui/nav-next-thread") {
-        active = null;
-        armed = null;
-        window.dispatchEvent(new CustomEvent("t3-fork:thread-next"));
-        return;
-      }
-      if (method === "oui/nav-focus-composer") {
-        active = null;
-        getComposer()?.focus();
-        requestAnimationFrame(armLatest);
-        return;
-      }
-      if (method !== "oui/nav-focus" || frame !== active || params?.top === undefined) return;
+      if (frame !== active || params?.top === undefined) return;
       const scroller = scrollParent(frame);
       if (!scroller) return;
       const box = scroller.getBoundingClientRect();
@@ -332,26 +394,22 @@ export function OuiNavControl() {
 
     const onFocusIn = (event: FocusEvent) => {
       if (event.target instanceof HTMLElement && event.target.closest(COMPOSER_EDITOR)) {
-        requestAnimationFrame(armLatest);
+        requestAnimationFrame(() => armLatest());
       }
     };
 
-    const onFocusOut = (event: FocusEvent) => {
-      if (event.target instanceof HTMLElement && event.target.closest(COMPOSER_EDITOR)) {
-        // Keep Card Mode when focus didn't move into another text input.
-        const next = event.relatedTarget;
-        if (next instanceof HTMLIFrameElement && next.dataset.ouiNav === "true") {
-          active = null;
-          disarm();
-        }
-      }
+    // A click in the draft means editing it: Enter must send the draft, not the card.
+    const onPointerDown = (event: PointerEvent) => {
+      if (!active || !(event.target instanceof HTMLElement)) return;
+      const editor = event.target.closest<HTMLElement>(COMPOSER_EDITOR);
+      if (editor && !isComposerEmpty(editor)) stepDown();
     };
 
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("input", onInput, true);
     window.addEventListener("t3-fork:oui-nav", onNav);
     window.addEventListener("focusin", onFocusIn, true);
-    window.addEventListener("focusout", onFocusOut, true);
+    window.addEventListener("pointerdown", onPointerDown, true);
     const armTimer = window.setTimeout(armLatest, 120);
     return () => {
       window.clearTimeout(armTimer);
@@ -359,7 +417,7 @@ export function OuiNavControl() {
       window.removeEventListener("input", onInput, true);
       window.removeEventListener("t3-fork:oui-nav", onNav);
       window.removeEventListener("focusin", onFocusIn, true);
-      window.removeEventListener("focusout", onFocusOut, true);
+      window.removeEventListener("pointerdown", onPointerDown, true);
     };
   }, []);
   return null;
