@@ -1,7 +1,14 @@
 /* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork card stack is intentionally authored in Ukrainian */
 import { minuteTick } from "@t3tools/client-runtime/clock";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  type EnvironmentThreadShell,
+  resolveThreadWorkingStartedAt,
+} from "@t3tools/client-runtime/state/models";
+import { sortWorkingThreadsBySend } from "@t3tools/client-runtime/state/thread-inbox";
+import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
+import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CosmosPromise } from "@t3tools/contracts/cosmosConsole";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
@@ -58,8 +65,10 @@ export type StackItem = StackItemBase &
 export interface CardStack {
   readonly waiting: readonly StackItem[];
   readonly aside: readonly StackItem[];
-  /** Work that goes on without the reader. */
+  /** At work right now, as T3's sidebar shows it. */
   readonly working: readonly WorkingThread[];
+  /** Idle, but will come back without the reader. */
+  readonly later: readonly WorkingThread[];
 }
 
 const KIND_RANK = { urgent: 0, decision: 1, alert: 2, result: 3, current: 4 } as const;
@@ -110,22 +119,86 @@ export interface WorkingThread {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly label: string;
-  /** What the agent said it works on. */
-  readonly text: string;
-  readonly createdAt: string;
+  /** What the agent said it works on, or what it waits for. */
+  readonly text: string | null;
+  readonly since: string;
+}
+
+/** A command line says nothing to the reader; a description that the agent wrote does. */
+const isCommandLine = (text: string) => /&&|\$\(|;\s|\|\s/.test(text);
+
+function waitText(thread: EnvironmentThreadShell): string {
+  const tasks = thread.source?.pendingBackgroundTasks ?? [];
+  const task = tasks.find(({ kind }) => kind === "subagent") ?? tasks[0];
+  if (task === undefined) return "Чекає на інший тред";
+  const about = task.description;
+  if (!about || isCommandLine(about)) return "Чекає на команду у фоні";
+  return `Чекає: ${about}`;
 }
 
 /**
- * The results that agents said they will come back with. One whose time has passed in an idle
- * thread with no card is overdue: the agent has gone silent, and only the reader can notice.
+ * The threads that T3's sidebar shows as at work, and those that sit idle but come back by
+ * themselves: T3 follows their work, or the agent promised a result. A subagent and a delegated
+ * thread stay with their parent, as in the sidebar.
  */
-function readPromises(threads: ReadonlyArray<EnvironmentThreadShell>, nowMs: number) {
+function readWork(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  delegatedUnderParent: ReadonlySet<string>,
+  nowMs: number,
+): Pick<CardStack, "working" | "later"> {
   const working: WorkingThread[] = [];
+  const later: WorkingThread[] = [];
+  const listed = filterVisibleThreadListThreads(threads, { delegatedUnderParent });
+  for (const thread of sortWorkingThreadsBySend(listed)) {
+    if (thread.deletedAt != null) continue;
+    const promise = thread.source?.promise ?? null;
+    const status = resolveThreadListStatus(thread);
+    const row = {
+      key: cardKey(thread.environmentId, thread.id, "work"),
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+      label: roleBadgeFor(thread),
+    };
+    if (status === "working" || status === "preparing") {
+      const name = row.label === thread.title ? null : thread.title;
+      working.push({
+        ...row,
+        text: promise?.text ?? name,
+        since: resolveThreadWorkingStartedAt(thread) ?? thread.updatedAt,
+      });
+      continue;
+    }
+    if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;
+    const offline = status === "connecting" || status === "reconnecting" || status === "offline";
+    if (offline) {
+      later.push({
+        ...row,
+        text: "Немає зв'язку з машиною",
+        since: promise?.createdAt ?? thread.updatedAt,
+      });
+    } else if (promise !== null && !isOverdue(thread, promise, nowMs)) {
+      later.push({ ...row, text: promise.text, since: promise.createdAt });
+    } else if (status === "waiting") {
+      later.push({ ...row, text: waitText(thread), since: thread.updatedAt });
+    }
+  }
+  return { working, later };
+}
+
+/** The time of a promise has passed in an idle thread with no card. */
+const isOverdue = (thread: EnvironmentThreadShell, promise: CosmosPromise, nowMs: number) =>
+  Date.parse(promise.dueAt) <= nowMs &&
+  !isThreadActivelyRunning(thread) &&
+  (thread.source?.waitingCards ?? []).length === 0;
+
+/** Agents that did not come back when they said: only the reader can notice. */
+function readSilent(threads: ReadonlyArray<EnvironmentThreadShell>, nowMs: number): StackItem[] {
   const silent: StackItem[] = [];
   for (const thread of threads) {
     const promise = thread.source?.promise;
     if (!promise || thread.archivedAt != null || thread.deletedAt != null) continue;
     if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;
+    if (!isOverdue(thread, promise, nowMs)) continue;
     const base = {
       environmentId: thread.environmentId,
       threadId: thread.id,
@@ -133,14 +206,6 @@ function readPromises(threads: ReadonlyArray<EnvironmentThreadShell>, nowMs: num
       createdAt: promise.createdAt,
     };
     const key = cardKey(thread.environmentId, thread.id, `silent:${promise.createdAt}`);
-    const overdue =
-      Date.parse(promise.dueAt) <= nowMs &&
-      !isThreadActivelyRunning(thread) &&
-      (thread.source?.waitingCards ?? []).length === 0;
-    if (!overdue) {
-      working.push({ ...base, key, text: promise.text });
-      continue;
-    }
     const title = "Агент замовк";
     silent.push({
       ...base,
@@ -174,7 +239,7 @@ function readPromises(threads: ReadonlyArray<EnvironmentThreadShell>, nowMs: num
       },
     });
   }
-  return { working, silent };
+  return silent;
 }
 
 /** Every card that waits, by thread: urgent questions, questions, alerts, results, oldest first. */
@@ -183,6 +248,7 @@ export function buildCardStack(
   asideKeys: ReadonlySet<string>,
   answeredKeys: ReadonlySet<string>,
   nowMs: number = Date.now(),
+  delegatedUnderParent: ReadonlySet<string> = NONE,
 ): CardStack {
   const inbox = buildDecisionInbox(threads, NONE, answeredKeys, NONE, nowMs);
   // A server that lists a thread's cards one by one tells of its pages only there.
@@ -240,12 +306,11 @@ export function buildCardStack(
       });
     }
   }
-  const { working, silent } = readPromises(threads, nowMs);
-  items.push(...silent.filter((item) => !answeredKeys.has(item.key)));
+  items.push(...readSilent(threads, nowMs).filter((item) => !answeredKeys.has(item.key)));
   return {
     waiting: groupByThread(items.filter((item) => !asideKeys.has(item.key))),
     aside: groupByThread(items.filter((item) => asideKeys.has(item.key))),
-    working,
+    ...readWork(threads, delegatedUnderParent, nowMs),
   };
 }
 
@@ -391,6 +456,7 @@ export const cardStackAtom = Atom.make((get): CardStack =>
     new Set([...get(ackedNoteIdsAtom), ...get(dismissedDecisionKeysAtom)]),
     new Set([...get(dispatchedDecisionKeysAtom), ...get(doneCardKeysAtom)]),
     get(nowMinuteAtom),
+    get(environmentThreadShells.delegatedUnderParentAtom),
   ),
 ).pipe(Atom.withLabel("web-card-stack"));
 

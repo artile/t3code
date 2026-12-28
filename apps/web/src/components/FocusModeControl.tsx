@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { isElectron } from "../env";
 import { resolveShortcutCommand } from "../keybindings";
 import { isTerminalFocused } from "../lib/terminalFocus";
+import { setWindowButtonsHiddenBy } from "../lib/windowButtons";
 import { primaryServerKeybindingsAtom } from "../state/server";
 
 /**
@@ -18,10 +19,10 @@ export function FocusModeControl() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors focus mode on the root element so CSS can hide the shell
   useEffect(() => {
     document.documentElement.toggleAttribute("data-focus-mode", active);
-    void window.desktopBridge?.setWindowButtonsVisible?.(!active);
+    setWindowButtonsHiddenBy("focus", active);
     return () => {
       document.documentElement.removeAttribute("data-focus-mode");
-      if (active) void window.desktopBridge?.setWindowButtonsVisible?.(true);
+      if (active) setWindowButtonsHiddenBy("focus", false);
     };
   }, [active]);
 

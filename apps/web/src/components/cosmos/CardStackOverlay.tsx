@@ -44,6 +44,7 @@ import {
   toggleComposing,
   toggleStackItemAside,
   withCurrentCard,
+  type WorkingThread,
 } from "../../cosmos/cardStack";
 import {
   ackedNoteIdsAtom,
@@ -65,6 +66,7 @@ import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { cn, newMessageId } from "../../lib/utils";
+import { setWindowButtonsHiddenBy } from "../../lib/windowButtons";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import {
@@ -114,7 +116,8 @@ const PLAIN_KEYS = [
   [["⌥↑", "⌥↓"], "гортати"],
 ] as const;
 
-const refOf = (item: StackItem) => scopeThreadRef(item.environmentId, item.threadId);
+const refOf = (item: Pick<StackItem, "environmentId" | "threadId">) =>
+  scopeThreadRef(item.environmentId, item.threadId);
 let openedAtStart = false;
 
 function StackRow(props: {
@@ -211,6 +214,67 @@ function StackRows(props: {
   });
 }
 
+/** Threads that need nothing from the reader: at work now (a solid dot), or back later (a ring). */
+function WorkRows(props: {
+  readonly title: string;
+  readonly threads: readonly WorkingThread[];
+  readonly now: string | number;
+  readonly running?: boolean;
+  readonly open: boolean;
+  readonly onToggle: () => void;
+  readonly onOpen: (thread: WorkingThread) => void;
+}) {
+  const { open } = props;
+  if (props.threads.length === 0) return null;
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+  return (
+    <>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={props.onToggle}
+        className="mt-2 flex items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground"
+      >
+        <Chevron className="size-3.5" />
+        {props.title} {props.threads.length}
+      </button>
+      {open
+        ? props.threads.map((thread) => (
+            <button
+              key={thread.key}
+              type="button"
+              onClick={() => props.onOpen(thread)}
+              className="flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground text-xs hover:bg-muted"
+            >
+              <span className="flex w-full items-center gap-1.5">
+                <span
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    props.running ? "bg-info" : "border border-muted-foreground",
+                  )}
+                />
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 truncate font-semibold",
+                    props.running && "text-foreground",
+                  )}
+                >
+                  {thread.label}
+                </span>
+                <span className="shrink-0 font-mono text-2xs tabular-nums">
+                  {formatWaitingAge(thread.since, props.now)}
+                </span>
+              </span>
+              {thread.text === null ? null : (
+                <span className="line-clamp-2 pl-3">{thread.text}</span>
+              )}
+            </button>
+          ))
+        : null}
+    </>
+  );
+}
+
 /** The edges of the cards behind the shown one. */
 function StackPeeks({ count }: { readonly count: number }) {
   return (
@@ -264,6 +328,7 @@ export function CardStackOverlay() {
   const [sendingKey, setSendingKey] = useState<string | null>(null);
   const [asideOpen, setAsideOpen] = useState(false);
   const [workingOpen, setWorkingOpen] = useState(false);
+  const [laterOpen, setLaterOpen] = useState(false);
   const [optimusText, setOptimusText] = useState("");
   const [optimusState, setOptimusState] = useState<"idle" | "sending" | "sent">("idle");
   const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
@@ -317,6 +382,13 @@ export function CardStackOverlay() {
       }),
     [],
   );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hides the native window buttons, which live outside the page
+  useEffect(() => {
+    if (!open) return;
+    setWindowButtonsHiddenBy("highlight", true);
+    return () => setWindowButtonsHiddenBy("highlight", false);
+  }, [open]);
 
   // The desktop app starts in Highlight mode, once it knows its threads.
   const ready = threads.length > 0;
@@ -597,11 +669,9 @@ export function CardStackOverlay() {
       <header
         className={cn(
           "flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 border-border border-b px-4 text-sm",
-          isElectron && "drag-region pl-(--desktop-window-controls-inset,90px)",
+          isElectron && "drag-region",
         )}
       >
-        <h2 className="shrink-0 font-semibold">Highlight</h2>
-        <span className="shrink-0 text-muted-foreground tabular-nums">{waiting.length}</span>
         {unseenCount > 0 ? (
           <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-primary text-xs">
             Нових: {unseenCount}
@@ -686,39 +756,23 @@ export function CardStackOverlay() {
               places={false}
             />
           ) : null}
-          {listed.working.length > 0 ? (
-            <button
-              type="button"
-              aria-expanded={workingOpen}
-              onClick={() => setWorkingOpen(!workingOpen)}
-              className="mt-2 flex items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground"
-            >
-              {workingOpen ? (
-                <ChevronDownIcon className="size-3.5" />
-              ) : (
-                <ChevronRightIcon className="size-3.5" />
-              )}
-              У роботі {listed.working.length}
-            </button>
-          ) : null}
-          {workingOpen
-            ? listed.working.map((thread) => (
-                <button
-                  key={thread.key}
-                  type="button"
-                  onClick={() => goToThread(scopeThreadRef(thread.environmentId, thread.threadId))}
-                  className="flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground text-xs hover:bg-muted"
-                >
-                  <span className="flex w-full items-center gap-1.5">
-                    <span className="min-w-0 flex-1 truncate font-semibold">{thread.label}</span>
-                    <span className="shrink-0 font-mono text-2xs tabular-nums">
-                      {formatWaitingAge(thread.createdAt, now)}
-                    </span>
-                  </span>
-                  <span className="line-clamp-2">{thread.text}</span>
-                </button>
-              ))
-            : null}
+          <WorkRows
+            title="У роботі"
+            threads={listed.working}
+            now={now}
+            running
+            open={workingOpen}
+            onToggle={() => setWorkingOpen(!workingOpen)}
+            onOpen={(thread) => goToThread(refOf(thread))}
+          />
+          <WorkRows
+            title="Повернуться самі"
+            threads={listed.later}
+            now={now}
+            open={laterOpen}
+            onToggle={() => setLaterOpen(!laterOpen)}
+            onOpen={(thread) => goToThread(refOf(thread))}
+          />
         </nav>
 
         <div

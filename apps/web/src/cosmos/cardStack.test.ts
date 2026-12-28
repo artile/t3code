@@ -1,3 +1,4 @@
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -17,13 +18,19 @@ import {
 } from "./cardStack";
 
 const NOW = Date.parse("2026-12-28T12:00:00.000Z");
-const shell = (id: string, source: object) =>
+const shell = (id: string, source: object, facts: object = {}) =>
   ({
     environmentId: "local",
     id,
     title: `Thread ${id}`,
+    createdAt: "2026-12-28T08:00:00.000Z",
     updatedAt: "2026-12-28T10:00:00.000Z",
+    archivedAt: null,
+    lineage: {},
+    latestRun: null,
+    runtime: null,
     source,
+    ...facts,
   }) as unknown as EnvironmentThreadShell;
 const note = (id: string, createdAt: string, kind: "result" | "alert" = "result") =>
   shell(id, { pendingNote: { id: `${id}-html`, kind, title: id, body: id, createdAt } });
@@ -127,8 +134,9 @@ describe("a promise to come back", () => {
     const late = buildCardStack([promising()], NONE, NONE, NOW);
 
     expect(early.waiting).toEqual([]);
-    expect(early.working.map(({ text }) => text)).toEqual(["7 напрямів"]);
-    expect(late.working).toEqual([]);
+    expect(early.working).toEqual([]);
+    expect(early.later.map(({ text }) => text)).toEqual(["7 напрямів"]);
+    expect(late.later).toEqual([]);
     expect(late.waiting).toMatchObject([{ kind: "alert", cardId: null }]);
   });
 
@@ -143,16 +151,82 @@ describe("a promise to come back", () => {
       },
     ],
   ])("does not raise a card while %s", (_name, source) => {
-    const { waiting, working } = buildCardStack([promising(source)], NONE, NONE, NOW);
+    const { waiting } = buildCardStack([promising(source)], NONE, NONE, NOW);
 
     expect(waiting.filter((item) => item.kind === "alert")).toEqual([]);
-    expect(working).toHaveLength(1);
   });
 
   it("stays away once the reader closed it", () => {
     const [card] = buildCardStack([promising()], NONE, NONE, NOW).waiting;
 
     expect(buildCardStack([promising()], NONE, new Set([card!.key]), NOW).waiting).toEqual([]);
+  });
+});
+
+describe("threads that need nothing from the reader", () => {
+  const promise = {
+    text: "7 напрямів",
+    createdAt: "2026-12-28T11:50:00.000Z",
+    dueAt: "2026-12-28T12:15:00.000Z",
+  };
+  const at = (status: string) => ({ runtime: { status, activeRunId: null } });
+  const read = (threads: readonly EnvironmentThreadShell[], delegated = NONE) => {
+    const { working, later } = buildCardStack(threads, NONE, NONE, NOW, delegated);
+    return {
+      working: working.map(({ threadId, text }) => [threadId, text]),
+      later: later.map(({ threadId, text }) => [threadId, text]),
+    };
+  };
+
+  it("are at work when T3 says so, with or without a promise, also when snoozed", () => {
+    expect(
+      read([
+        shell("plain", {}, at("running")),
+        shell("said", { promise }, at("running")),
+        shell("asleep", { snoozedUntil: "9999-12-31T23:59:59.000Z" }, at("starting")),
+        shell("done", {}, at("completed")),
+      ]),
+    ).toEqual({
+      working: [
+        ["asleep", null],
+        ["plain", null],
+        ["said", "7 напрямів"],
+      ],
+      later: [],
+    });
+  });
+
+  it("come back later when idle with a promise, or while T3 follows their work", () => {
+    const waits = (description: string) => ({
+      pendingBackgroundTasks: [{ kind: "command", description }],
+    });
+    expect(
+      read([
+        shell("a", { promise }),
+        shell("b", waits("Тести на CI"), at("idle")),
+        shell("c", waits("cd /x && make"), at("idle")),
+        shell("d", {}, { ...at("running"), connectionPhase: "offline" }),
+      ]),
+    ).toEqual({
+      working: [],
+      later: [
+        ["a", "7 напрямів"],
+        ["b", "Чекає: Тести на CI"],
+        ["c", "Чекає на команду у фоні"],
+        ["d", "Немає зв'язку з машиною"],
+      ],
+    });
+  });
+
+  it("leaves a delegated thread to its parent", () => {
+    const child = shell("child", {}, at("running"));
+
+    expect(
+      read(
+        [child],
+        new Set([threadKey({ environmentId: child.environmentId, threadId: child.id })]),
+      ).working,
+    ).toEqual([]);
   });
 });
 
