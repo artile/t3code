@@ -71,6 +71,8 @@ export function HtmlRenderDialog(props: {
                   frameRef={previewRef}
                   src={props.src}
                   title={title}
+                  attachmentId={props.htmlRender.attachmentId}
+                  cardName={props.htmlRender.card?.name}
                   threadRef={props.threadRef}
                   className="block size-full outline-none"
                   awaitingHeight={contentHeight === undefined}

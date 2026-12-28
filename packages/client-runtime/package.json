@@ -5,6 +5,7 @@
   "exports": {
     "./thread-message-jump": "./src/threadMessageJump.ts",
     "./html-render-citation": "./src/htmlRenderCitation.ts",
+    "./html-render-phone-message": "./src/htmlRenderPhoneMessage.ts",
     "./access-matrix": "./src/accessMatrix.ts",
     "./access-settings": "./src/accessSettings.ts",
     "./scoped-switch": "./src/scopedSwitch.ts",

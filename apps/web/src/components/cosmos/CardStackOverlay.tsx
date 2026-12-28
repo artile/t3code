@@ -943,7 +943,12 @@ export function CardStackOverlay() {
                 <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
                   <HtmlRenderFrame
                     environmentId={item.environmentId}
-                    htmlRender={{ attachmentId: item.cardId!, title: item.summary, height: 420 }}
+                    htmlRender={{
+                      attachmentId: item.cardId!,
+                      title: item.summary,
+                      height: 420,
+                      ...(item.name === undefined ? {} : { card: { name: item.name } }),
+                    }}
                     threadRef={refOf(item)}
                   />
                   <CardImageStrip cardKey={item.cardId!} className="p-2" />

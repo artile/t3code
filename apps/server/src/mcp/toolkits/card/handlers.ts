@@ -1,9 +1,9 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { isReservedCardName } from "@t3tools/shared/cardSignature";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as Effect from "effect/Effect";
 import * as Base64 from "effect/encoding/Base64";
 
-import { isReservedCardName } from "../../../cosmos/questionCard.ts";
 import * as QuestionCards from "../../../cosmos/QuestionCards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";

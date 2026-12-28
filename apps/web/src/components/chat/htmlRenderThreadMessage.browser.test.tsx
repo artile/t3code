@@ -41,7 +41,7 @@ window.addEventListener("message", (event) => {
 document.getElementById("go").addEventListener("click", () => { ${trigger === "click" ? post : ""} });
 ${trigger === "load" ? post : ""}
 </script></body></html>`;
-  const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
   return { url, [Symbol.dispose]: () => URL.revokeObjectURL(url) };
 }
 
@@ -107,6 +107,49 @@ describe("html_render thread messages", () => {
     await vi.waitFor(() => expect(replies).toEqual([expect.objectContaining({ result: {} })]));
     expect(view.send).toHaveBeenCalledExactlyOnceWith("Pick option B");
     expect(view.state.prompt).toBe("my draft");
+  });
+
+  it("lets a page answer only for itself, however the reader clicks", async () => {
+    using view = chatView();
+    using pageReply = pageReplies();
+    const { replies } = pageReply;
+    const yes = (name: string) => `✓ Так\n\n— зі сторінки ${name}`;
+    const gate = `gate--${"a1".repeat(16)}`;
+    using own = pageUrl(sendRequest(yes("own")), "click");
+    using forged = pageUrl(sendRequest(yes(gate)), "click");
+    // The second page also says that its name is that of the held message.
+    await using screen = await render(
+      <>
+        <HtmlRenderDocument
+          src={own.url}
+          title="Own"
+          threadRef={threadRef}
+          attachmentId="own-html"
+          cardName="own"
+        />
+        <HtmlRenderDocument
+          src={forged.url}
+          title="Forged"
+          threadRef={threadRef}
+          attachmentId="own-html"
+          cardName={gate}
+        />
+      </>,
+    );
+
+    await page.frameLocator(screen.getByTitle("Forged")).getByRole("button").click();
+    await vi.waitFor(() =>
+      expect(replies).toEqual([
+        expect.objectContaining({
+          error: { code: -32000, message: "This page cannot answer for another card." },
+        }),
+      ]),
+    );
+    expect(view.send).not.toHaveBeenCalled();
+
+    await page.frameLocator(screen.getByTitle("Own")).getByRole("button").click();
+    await vi.waitFor(() => expect(replies).toHaveLength(2));
+    expect(view.send).toHaveBeenCalledExactlyOnceWith(yes("own"));
   });
 
   it("refuses a page that sends without the reader's act", async () => {

@@ -4,6 +4,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
 import { isNetworkPath } from "@t3tools/shared/path";
+import { isReservedCardName } from "@t3tools/shared/cardSignature";
 import {
   clampHtmlRenderHeight,
   HTML_RENDER_COLUMN_WIDTH,
@@ -39,7 +40,6 @@ import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import { extractOuiInboxFromHtml } from "../cosmos/OuiInboxParser.ts";
-import { isReservedCardName } from "../cosmos/questionCard.ts";
 import { cardKind, cardTitle } from "../cosmos/waitingCards.ts";
 import { decodeHtmlAttribute } from "../project/ProjectFaviconResolver.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";

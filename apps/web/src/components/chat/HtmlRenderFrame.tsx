@@ -152,6 +152,8 @@ export function HtmlRenderFrame(props: {
           key={documentKey}
           src={previewSrc(src)}
           title={title}
+          attachmentId={attachmentId}
+          cardName={props.htmlRender.card?.name}
           threadRef={props.threadRef}
           onAskInSideChat={props.onAskInSideChat}
           onCite={props.onCite}

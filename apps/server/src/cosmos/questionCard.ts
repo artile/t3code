@@ -6,9 +6,6 @@
  */
 export const isGateCard = (name: string) => name.startsWith("gate--");
 
-/** Names that only Aplink gives. A page of an agent under one would replace the real question. */
-export const isReservedCardName = (name: string) => /^(?:gate--|ask-[0-9a-f]{32}$)/i.test(name);
-
 export interface QuestionCard {
   readonly name: string;
   readonly title: string;

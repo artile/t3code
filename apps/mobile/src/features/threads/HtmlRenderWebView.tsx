@@ -3,6 +3,7 @@ import {
   HTML_RENDER_CITE_HEIGHT,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
+import { refusePhonePageMessage } from "@t3tools/client-runtime/html-render-phone-message";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useNavigation } from "@react-navigation/native";
 import {
@@ -20,6 +21,8 @@ import {
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   readHtmlRenderImageRequest,
+  HTML_RENDER_THREAD_MESSAGE_ERRORS,
+  readHtmlRenderThreadMessageRequest,
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
@@ -45,6 +48,7 @@ import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../../lib/followUpBehavior";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { readThreadShell } from "../../state/entities";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useCutWebViewLoad } from "../../lib/useCutWebViewLoad";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -198,6 +202,8 @@ export function HtmlRenderWebView(props: {
   readonly title: string;
   readonly environmentId?: EnvironmentId | undefined;
   readonly threadId?: ThreadId | undefined;
+  readonly attachmentId?: string | undefined;
+  readonly cardName?: string | undefined;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly onContentHeight?: ((height: number) => void) | undefined;
   readonly nested: boolean;
@@ -242,12 +248,21 @@ export function HtmlRenderWebView(props: {
     setOverflow(NO_OVERFLOW);
     setGeneration((value) => value + 1);
   };
+  const touchedAt = useRef<number | null>(null);
+  const thread =
+    props.environmentId && props.threadId
+      ? { environmentId: props.environmentId, threadId: props.threadId }
+      : null;
   const cutLoad = useCutWebViewLoad(() => props.onLoadError?.());
   const scrollable = !props.nested || overflow.x || overflow.y;
   return (
     <View
       ref={container}
       collapsable={false}
+      // Touches on the page reach its container too. Nothing in the page can make one.
+      onTouchStart={() => {
+        touchedAt.current = Date.now();
+      }}
       style={
         props.nested
           ? { flex: 1 }
@@ -307,31 +322,45 @@ export function HtmlRenderWebView(props: {
           const message = parseMessage(event.nativeEvent.data);
           const rpc = readOuiRpcRequest(message);
           if (rpc !== null) {
-            if (rpc.method === "ui/message") {
-              const content = Array.isArray(rpc.params?.content) ? rpc.params.content : [];
-              const text = content
-                .map((item) =>
-                  typeof item === "object" &&
-                  item !== null &&
-                  "text" in item &&
-                  typeof item.text === "string"
-                    ? item.text
-                    : "",
-                )
-                .filter(Boolean)
-                .join("\n")
-                .trim();
-              if (!text || !props.environmentId || !props.threadId) {
-                postRpcReply(webView.current, rpc.id, { error: "thread_unavailable" });
+            const request = readHtmlRenderThreadMessageRequest(message);
+            if (request !== undefined) {
+              const refuse = (error: string) =>
+                postRpcReply(webView.current, request.id, { error });
+              if ("error" in request) {
+                refuse(request.error);
                 return;
               }
+              const refusal = refusePhonePageMessage({
+                text: request.text,
+                page: props,
+                waitingCards:
+                  thread === null ? undefined : readThreadShell(thread)?.source.waitingCards,
+                touchedAt: touchedAt.current,
+                now: Date.now(),
+              });
+              if (refusal !== undefined) {
+                refuse(refusal);
+                return;
+              }
+              if (request.kind === "compose") {
+                if (props.onCite?.(request.text))
+                  postRpcReply(webView.current, request.id, { ok: true });
+                else refuse(HTML_RENDER_THREAD_MESSAGE_ERRORS.composerBusy);
+                return;
+              }
+              if (thread === null) {
+                refuse(HTML_RENDER_THREAD_MESSAGE_ERRORS.noThread);
+                return;
+              }
+              // One touch is one message.
+              touchedAt.current = null;
+              const text = request.text.trim();
               const prefsResult = appAtomRegistry.get(mobilePreferencesAtom);
               const followUpBehavior = AsyncResult.isSuccess(prefsResult)
                 ? (prefsResult.value.followUpBehavior ?? DEFAULT_FOLLOW_UP_BEHAVIOR)
                 : DEFAULT_FOLLOW_UP_BEHAVIOR;
               void enqueueThreadOutboxMessage({
-                environmentId: props.environmentId,
-                threadId: props.threadId,
+                ...thread,
                 messageId: MessageId.make(uuidv4()),
                 commandId: CommandId.make(uuidv4()),
                 text,
@@ -354,15 +383,6 @@ export function HtmlRenderWebView(props: {
                 postRpcReply(webView.current, rpc.id, { ok: true });
               } else {
                 postRpcReply(webView.current, rpc.id, { error: "invalid_url" });
-              }
-              return;
-            }
-            if (rpc.method === "t3/compose") {
-              const text = typeof rpc.params?.text === "string" ? rpc.params.text : "";
-              if (text && props.onCite?.(text)) {
-                postRpcReply(webView.current, rpc.id, { ok: true });
-              } else {
-                postRpcReply(webView.current, rpc.id, { error: "composer_unavailable" });
               }
               return;
             }
@@ -556,6 +576,8 @@ export function ThreadHtmlRender(props: {
             title={title}
             environmentId={props.environmentId}
             threadId={props.threadId}
+            attachmentId={attachmentId}
+            cardName={props.render.card?.name}
             onCite={props.onCite}
             onContentHeight={props.onContentHeight}
             nested

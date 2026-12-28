@@ -130,12 +130,8 @@ import {
   type ParsedOuiInbox,
 } from "../cosmos/OuiInboxParser.ts";
 import { type ClosingMessage, openPromise, readPromise } from "../cosmos/openPromise.ts";
-import {
-  ANSWER_SIGNATURE,
-  type ReaderMessage,
-  type ShownPage,
-  waitingCards,
-} from "../cosmos/waitingCards.ts";
+import { ANSWER_SIGNATURE } from "@t3tools/shared/cardSignature";
+import { type ReaderMessage, type ShownPage, waitingCards } from "../cosmos/waitingCards.ts";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

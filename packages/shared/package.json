@@ -37,6 +37,7 @@
     "./advertisedEndpoint": "./src/advertisedEndpoint.ts",
     "./agentAwareness": "./src/agentAwareness.ts",
     "./cardAlerts": "./src/cardAlerts.ts",
+    "./cardSignature": "./src/cardSignature.ts",
     "./git": "./src/git.ts",
     "./sourceControl": "./src/sourceControl.ts",
     "./logging": "./src/logging.ts",

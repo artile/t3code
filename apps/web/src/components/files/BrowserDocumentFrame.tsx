@@ -36,6 +36,7 @@ import {
   readHtmlRenderLinkRequest,
   readHtmlRenderThreadMessageRequest,
 } from "@t3tools/shared/htmlRender";
+import { signsForOtherCard } from "@t3tools/shared/cardSignature";
 import {
   isMacPlatform,
   matchesKeybindingShortcut,
@@ -78,6 +79,7 @@ import { useOpenThreadLink } from "~/lib/openThreadLink";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readLocalApi } from "~/localApi";
 import { cn } from "~/lib/utils";
+import { readThreadShell } from "~/state/entities";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 
 /**
@@ -233,6 +235,8 @@ export function BrowserDocumentFrame(props: {
   readonly pdf: boolean;
   readonly isLocalFile?: boolean;
   readonly htmlRender?: boolean;
+  /** The attachment that an `htmlRender` page is. */
+  readonly attachmentId?: string | undefined;
   readonly threadRef?: ScopedThreadRef | undefined;
   /** Stable resource identity and revision; defaults to src for callers that reload on URL changes. */
   readonly documentKey?: string | undefined;
@@ -262,6 +266,7 @@ export function BrowserDocumentFrame(props: {
       key={key}
       src={props.src}
       title={props.title}
+      attachmentId={props.attachmentId}
       threadRef={props.threadRef}
       className="min-h-0 flex-1"
       {...(props.onComplete ? { onComplete: props.onComplete } : {})}
@@ -428,6 +433,9 @@ export function HtmlRenderDocument(props: {
   readonly frameRef?: React.RefObject<HTMLIFrameElement | null>;
   readonly className?: string;
   readonly threadRef?: ScopedThreadRef | undefined;
+  /** Fork: which page it is, so that it can answer only for itself. */
+  readonly attachmentId?: string | undefined;
+  readonly cardName?: string | undefined;
   readonly onContentHeight?: (
     displayHeight: number,
     measured: { readonly width: number | undefined; readonly height: number },
@@ -677,6 +685,11 @@ export function HtmlRenderDocument(props: {
       const refusal = refuseThreadMessage(frame, props.threadRef, now);
       if (refusal !== undefined || props.threadRef === undefined) {
         reply(refusal);
+        return;
+      }
+      const waitingCards = readThreadShell(props.threadRef)?.source?.waitingCards;
+      if (signsForOtherCard(threadRequest.text, props, waitingCards)) {
+        reply(HTML_RENDER_THREAD_MESSAGE_ERRORS.otherCard);
         return;
       }
       lastThreadMessageAt.set(frame, now);

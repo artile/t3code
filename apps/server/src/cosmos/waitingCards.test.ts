@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ParsedOuiInbox } from "./OuiInboxParser.ts";
-import { answeredPageNames, type ShownPage, waitingCards } from "./waitingCards.ts";
+import { type ShownPage, waitingCards } from "./waitingCards.ts";
 
 const at = (minute: number) => `2026-12-29T10:${String(minute).padStart(2, "0")}:00.000Z`;
 const page = (
@@ -101,19 +101,5 @@ describe("waitingCards", () => {
     const gate = page("gate--a1", 1, { ask: true });
 
     expect(titles([gate, page("done", 7, { closes: ["gate--a1"] })])).toEqual(["gate--a1", "done"]);
-  });
-});
-
-describe("answeredPageNames", () => {
-  it("reads each signature that has its own line", () => {
-    expect(answeredPageNames("✓ Так\n\n— зі сторінки reply-26")).toEqual(["reply-26"]);
-    expect(answeredPageNames("✓ Так\n\n— зі сторінки a\n\n✓ Ні\n\n— зі сторінки b")).toEqual([
-      "a",
-      "b",
-    ]);
-    expect(answeredPageNames("ти писав — зі сторінки a")).toEqual([]);
-    expect(answeredPageNames("✓ Так\n\n— зі сторінки Ціна для Аліни \n")).toEqual([
-      "Ціна для Аліни",
-    ]);
   });
 });

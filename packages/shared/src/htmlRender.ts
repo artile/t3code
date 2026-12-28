@@ -435,6 +435,7 @@ const HTML_RENDER_MAX_THREAD_MESSAGE_LENGTH = 20_000;
 export const HTML_RENDER_THREAD_MESSAGE_ERRORS = {
   noThread: "This page is not in a thread.",
   noReaderAction: "The reader must act on the page first.",
+  otherCard: "This page cannot answer for another card.",
   tooFrequent: "Too many requests. Wait and try again.",
   threadNotOpen: "This page's thread is not open.",
   threadNotStarted: "The thread has not started.",

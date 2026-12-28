@@ -1,10 +1,9 @@
+import { ANSWER_SIGNATURE, answeredPageNames } from "@t3tools/shared/cardSignature";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-
-import { ANSWER_SIGNATURE, answeredPageNames } from "./waitingCards.ts";
 
 /** Pages of a thread that an answer is looked up in, newest first. */
 const PAGE_WINDOW = 200;

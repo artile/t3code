@@ -1,9 +1,10 @@
+import { answeredPageNames, isReservedCardName } from "@t3tools/shared/cardSignature";
 import { describe, expect, it } from "vite-plus/test";
 
 import { extractOuiInboxFromHtml } from "./OuiInboxParser.ts";
-import { isReservedCardName, renderQuestionCard } from "./questionCard.ts";
+import { renderQuestionCard } from "./questionCard.ts";
 import { htmlToText, readQuestionPage } from "./questionPage.ts";
-import { answeredPageNames, cardKind } from "./waitingCards.ts";
+import { cardKind } from "./waitingCards.ts";
 
 const HOSTILE = `</script><img src=x onerror=alert(1)> "quoted" 'single' & C:\\x.png\nconst CFG = {"reply":"other","urgent":false}\n<!-- style="height:100vh" 🙂`;
 

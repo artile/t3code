@@ -1,7 +1,9 @@
 import type { CosmosPromise } from "@t3tools/contracts/cosmosConsole";
 import * as DateTime from "effect/DateTime";
 
-import { answeredPageNames, type ReaderMessage } from "./waitingCards.ts";
+import { answeredPageNames } from "@t3tools/shared/cardSignature";
+
+import type { ReaderMessage } from "./waitingCards.ts";
 
 /** An idle thread has this long to come back with a card. */
 const IDLE_GRACE = { minutes: 15 };

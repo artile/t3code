@@ -1,5 +1,6 @@
 import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
+import { ANSWER_SIGNATURE, answeredPageNames } from "@t3tools/shared/cardSignature";
 
 import type { ParsedOuiInbox } from "./OuiInboxParser.ts";
 import { isGateCard } from "./questionCard.ts";
@@ -28,15 +29,6 @@ export interface ReaderMessage {
   readonly text: string;
   readonly sentAt: string;
 }
-
-/** What a card puts before its name under each answer. */
-// oxlint-disable-next-line t3code/no-em-dash-copy -- the exact text that the card pages write
-export const ANSWER_SIGNATURE = "— зі сторінки ";
-const ANSWERED_PAGE = new RegExp(`^\\s*${ANSWER_SIGNATURE}(\\S(?:.*\\S)?)\\s*$`, "gm");
-
-/** The pages a message answers: a card signs each answer with its own name. */
-export const answeredPageNames = (text: string) =>
-  [...text.matchAll(ANSWERED_PAGE)].map((match) => match[1]!);
 
 export const cardKind = ({ card, pendingNote }: ParsedOuiInbox) =>
   card?.urgent === true
