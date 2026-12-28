@@ -3,14 +3,15 @@ import { useAtomValue } from "@effect/atom-react";
 import { ArrowUpIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import type { CardAnswer } from "../../cosmos/cardAnswers";
 import { cardImagesAtom } from "../../cosmos/cardImages";
+import { OPTIMUS_KEY } from "../../cosmos/cardStack";
 import { cn } from "../../lib/utils";
 import { CardImageStrip } from "./CardImageStrip";
+import type { BlobMood } from "./optimusBlobs/motion";
 import { OptimusHead } from "./OptimusHead";
 import "./optimusScreen.css";
 import { useImageTokens } from "./useImageTokens";
-
-export const OPTIMUS_KEY = "optimus";
 
 /** What he says in the empty field when no card waits; one of them at random each time. */
 const EMPTY_LINES = [
@@ -23,6 +24,9 @@ const EMPTY_LINES = [
 ] as const;
 
 const TYPING_REST_MS = 1_200;
+/** The act after a send. It runs beside the reader, who can type the next message at once. */
+const TAKES_MS = 450;
+const GLAD_MS = 2_600;
 
 /** Highlight mode without a card in front: a message to Optimus, who routes the work. */
 export function OptimusComposer(props: {
@@ -32,14 +36,14 @@ export function OptimusComposer(props: {
   readonly workingCount: number;
   readonly text: string;
   readonly onText: (text: string) => void;
-  readonly sending: boolean;
-  readonly sent: boolean;
+  /** Messages that did not arrive. */
+  readonly failed: { readonly inField: CardAnswer | null; readonly next: readonly CardAnswer[] };
   readonly onSend: () => void;
   /** Back to the cards, or out of Highlight mode when there are none. */
   readonly onLeave: () => void;
 }) {
-  const { text, sending, sent, waitingCount } = props;
-  const [typing, setTyping] = useState(false);
+  const { text, failed, waitingCount } = props;
+  const [mood, setMood] = useState<BlobMood>("listening");
   const [rising, setRising] = useState<string | null>(null);
   const [emptyLine] = useState(() => EMPTY_LINES[Math.floor(Math.random() * EMPTY_LINES.length)]!);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
@@ -54,34 +58,58 @@ export function OptimusComposer(props: {
     fieldRef,
   });
   const hasImages = (useAtomValue(cardImagesAtom).get(OPTIMUS_KEY)?.length ?? 0) > 0;
-  const canSend = (text.trim() !== "" || hasImages) && !sending;
+  const canSend = text.trim() !== "" || hasImages;
+  const moodFor = (next: BlobMood, ms: number, after: () => void) => {
+    setMood(next);
+    clearTimeout(restTimer.current);
+    restTimer.current = setTimeout(after, ms);
+  };
+  const listen = () => setMood("listening");
   const submit = () => {
     if (!canSend) return;
-    setTyping(false);
     setRising(text);
+    moodFor("sending", TAKES_MS, () => moodFor("sent", GLAD_MS, listen));
     props.onSend();
   };
-  const placeholder = sent ? "Прийняв. Веду." : waitingCount > 0 ? "Слухаю, Тао" : emptyLine;
-  const mood = sending ? "sending" : sent ? "sent" : typing ? "typing" : "listening";
+  const placeholder =
+    mood === "sent" ? "Прийняв. Веду." : waitingCount > 0 ? "Слухаю, Тао" : emptyLine;
 
   return (
     <div
       data-optimus="meeting"
       className="mx-auto flex min-h-full w-full max-w-220 flex-col justify-center pb-10"
     >
-      <OptimusHead
-        mood={mood}
-        text={text}
-        waitingCount={waitingCount}
-        workingCount={props.workingCount}
-        fieldRef={fieldRef}
-      />
+      {failed.inField !== null || failed.next.length > 0 ? (
+        <p
+          role="alert"
+          className="mb-3 rounded-lg border border-destructive/40 bg-background px-3 py-2 text-sm"
+        >
+          <span className="font-medium text-destructive">Повідомлення не дійшло.</span>{" "}
+          {failed.inField === null
+            ? "Воно повернеться в поле, щойно поле звільниться."
+            : failed.inField.failed === "images-lost"
+              ? "Текст знову в полі. Зображення не збереглися: додай їх ще раз."
+              : failed.inField.imageCount > 0
+                ? "Текст і зображення знову в полі."
+                : "Текст знову в полі."}
+          {failed.inField !== null && failed.next.length > 0
+            ? ` Після нього чекає ще ${failed.next.length}.`
+            : null}
+        </p>
+      ) : null}
       {props.reachable ? (
         <div
           data-optimus="box"
-          className="relative rounded-3xl border border-foreground/8 bg-card transition-[border-color] focus-within:border-foreground/16"
+          className="relative flex items-end gap-2 rounded-3xl border border-foreground/8 bg-card pt-2 pr-3 pl-4 transition-[border-color] focus-within:border-foreground/16"
         >
-          {sending || sent ? (
+          <OptimusHead
+            mood={mood}
+            text={text}
+            waitingCount={waitingCount}
+            workingCount={props.workingCount}
+            fieldRef={fieldRef}
+          />
+          {rising !== null ? (
             <p aria-hidden data-optimus="rising" onAnimationEnd={() => setRising(null)}>
               {rising}
             </p>
@@ -94,11 +122,9 @@ export function OptimusComposer(props: {
             aria-label="Повідомлення для Optimus"
             placeholder={placeholder}
             rows={1}
-            value={sending ? "" : text}
+            value={text}
             onChange={(event) => {
-              setTyping(true);
-              clearTimeout(restTimer.current);
-              restTimer.current = setTimeout(() => setTyping(false), TYPING_REST_MS);
+              moodFor("typing", TYPING_REST_MS, listen);
               onEdit(event.target);
             }}
             onKeyDown={(event) => {
@@ -109,26 +135,24 @@ export function OptimusComposer(props: {
               event.preventDefault();
               event.stopPropagation();
             }}
-            className="field-sizing-content block max-h-60 min-h-14 w-full resize-none bg-transparent px-5 pt-8 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
+            className="field-sizing-content block max-h-60 min-w-0 flex-1 resize-none self-center bg-transparent px-3 py-4 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
           />
-          <div className="flex items-center justify-end p-3">
-            <button
-              type="button"
-              aria-label="Надіслати"
-              data-optimus="send"
-              data-charged={sending || undefined}
-              disabled={!canSend}
-              onClick={submit}
-              className={cn(
-                "relative flex size-9 items-center justify-center overflow-hidden rounded-full transition-colors duration-200",
-                canSend || sending
-                  ? "bg-foreground text-background"
-                  : "bg-foreground/8 text-muted-foreground",
-              )}
-            >
-              <ArrowUpIcon className="relative size-4.5" strokeWidth={2.25} />
-            </button>
-          </div>
+          <button
+            type="button"
+            aria-label="Надіслати"
+            data-optimus="send"
+            data-charged={mood === "sending" || undefined}
+            disabled={!canSend}
+            onClick={submit}
+            className={cn(
+              "relative mb-3 flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full transition-colors duration-200",
+              canSend || mood === "sending"
+                ? "bg-foreground text-background"
+                : "bg-foreground/8 text-muted-foreground",
+            )}
+          >
+            <ArrowUpIcon className="relative size-4.5" strokeWidth={2.25} />
+          </button>
           {/* Out of the flow, so the field stays where it is when an image arrives. */}
           <CardImageStrip
             cardKey={OPTIMUS_KEY}

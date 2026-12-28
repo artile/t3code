@@ -1,20 +1,11 @@
 import { observeResize } from "~/lib/observeResize";
 import type { Flock, OptimusBlob } from "./blob";
-import {
-  BALL_VERTEX,
-  GLSL_BALL_MAIN,
-  GLSL_MAIN,
-  GLSL_MARCH,
-  glslHead,
-  SCENE,
-  uniformName,
-} from "./glsl";
+import { BALL_VERTEX, GLSL_BALL_MAIN, GLSL_MAIN, glslHead, SCENE, uniformName } from "./glsl";
 import { BlobMotion, type BlobState } from "./motion";
 
 /**
- * One loop and one WebGL2 context for every blob on the page. Each is drawn into a shared canvas
- * and copied to its own, so ten of them still cost one context. Nothing runs while the page is
- * hidden, he is out of view, or he sleeps.
+ * One loop and one WebGL2 context for his heads on the page. Each is drawn into a shared canvas and
+ * copied to its own. Nothing runs while the page is hidden, he is out of view, or he sleeps.
  */
 const KEYS = Object.keys(new BlobMotion().state) as (keyof BlobState)[];
 const VERTEX = `#version 300 es
@@ -85,10 +76,7 @@ class Painter {
       const vertex = compile(gl.VERTEX_SHADER, balls ? BALL_VERTEX : VERTEX);
       const fragment = compile(
         gl.FRAGMENT_SHADER,
-        glslHead(KEYS) +
-          (blob.march ? GLSL_MARCH : "") +
-          blob.glsl +
-          (balls ? GLSL_BALL_MAIN : GLSL_MAIN),
+        glslHead(KEYS) + blob.glsl + (balls ? GLSL_BALL_MAIN : GLSL_MAIN),
       );
       gl.attachShader(handle, vertex);
       gl.attachShader(handle, fragment);
@@ -240,45 +228,38 @@ function start() {
 }
 const onVisibility = () => start();
 
-/** Sharper than this shows no difference on a soft body, and costs the square of it. */
-const MAX_DENSITY = 1.6;
+const MAX_DENSITY = 2;
+const SLEEP_AFTER_MS = 20_000;
 
 export class BlobHost {
-  readonly motion: BlobMotion;
+  readonly motion = new BlobMotion();
   width = 0;
   height = 0;
   visible = true;
   dirty = true;
   /** Called once, when the first picture is there. */
   onReady: (() => void) | null = null;
-  private readonly contexts: readonly CanvasRenderingContext2D[];
+  private readonly context: CanvasRenderingContext2D;
   private readonly stops: (() => void)[] = [];
-  flock: Flock | null;
+  readonly flock: Flock | null;
   private clock = 0;
   private quietSince = performance.now();
   private slow = 0;
   private quality = 1;
 
-  /** Several canvases show the same picture, for a look at him on dark and on light. */
   constructor(
-    readonly canvases: readonly HTMLCanvasElement[],
-    public blob: OptimusBlob,
-    private readonly options: { readonly sleepAfter?: number; readonly seed?: number } = {},
+    readonly canvas: HTMLCanvasElement,
+    readonly blob: OptimusBlob,
   ) {
-    this.motion = new BlobMotion(options.seed);
     this.flock = blob.flock?.() ?? null;
-    this.contexts = canvases.map((canvas) => canvas.getContext("2d")!);
-    const seen = new Set<Element>();
+    this.context = canvas.getContext("2d")!;
     const view = new IntersectionObserver((entries) => {
-      for (const { target, isIntersecting } of entries)
-        if (isIntersecting) seen.add(target);
-        else seen.delete(target);
-      this.visible = seen.size > 0;
+      this.visible = entries.at(-1)!.isIntersecting;
       if (this.visible) this.refresh();
     });
-    for (const canvas of canvases) view.observe(canvas);
+    view.observe(canvas);
     this.stops.push(
-      observeResize(canvases[0]!, () => this.resize()),
+      observeResize(canvas, () => this.resize()),
       () => view.disconnect(),
     );
     if (hosts.size === 0) document.addEventListener("visibilitychange", onVisibility);
@@ -294,14 +275,6 @@ export class BlobHost {
 
   get pace() {
     return this.motion.reduced ? 0 : this.motion.pace;
-  }
-
-  setBlob(blob: OptimusBlob) {
-    if (blob === this.blob) return;
-    this.blob = blob;
-    this.flock = blob.flock?.() ?? null;
-    this.quality = 1;
-    this.resize();
   }
 
   /** Something happened: he wakes, and a still picture is drawn again. */
@@ -320,7 +293,7 @@ export class BlobHost {
   }
 
   private resize() {
-    const box = this.canvases[0]!;
+    const box = this.canvas;
     const density = Math.min(MAX_DENSITY, window.devicePixelRatio || 1) * this.quality;
     this.width = Math.min(ATLAS_WIDTH, Math.round(box.clientWidth * density));
     this.height = Math.round((this.width * SCENE.height) / SCENE.width);
@@ -331,7 +304,7 @@ export class BlobHost {
 
   advance(dt: number, now: number): boolean {
     if (this.width === 0) return false;
-    if (now - this.quietSince > (this.options.sleepAfter ?? 60_000)) this.motion.sleep();
+    if (now - this.quietSince > SLEEP_AFTER_MS) this.motion.sleep();
     const { pace } = this;
     this.clock += dt;
     if (!this.dirty && (pace === 0 || this.clock < 1 / pace - 0.004)) return false;
@@ -351,16 +324,13 @@ export class BlobHost {
   }
 
   show(draw: (context: CanvasRenderingContext2D) => void) {
-    for (const context of this.contexts) {
-      const { canvas } = context;
-      if (canvas.width !== this.width || canvas.height !== this.height) {
-        canvas.width = this.width;
-        canvas.height = this.height;
-      }
-      context.setTransform(1, 0, 0, 1, 0, 0);
-      context.clearRect(0, 0, this.width, this.height);
-      draw(context);
+    const { canvas, context, width, height } = this;
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
     }
+    context.clearRect(0, 0, width, height);
+    draw(context);
     this.onReady?.();
     this.onReady = null;
   }

@@ -2,8 +2,15 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { answerCard, type CardAnswer, isCardAnswered } from "./cardAnswers";
-import { failedAnswersAtom } from "./cardStack";
+import {
+  answerCard,
+  type CardAnswer,
+  isCardAnswered,
+  sendToOptimus,
+  writeOptimusText,
+} from "./cardAnswers";
+import { addCardImages, readCardImages } from "./cardImages";
+import { failedAnswersAtom, failedMessagesAtom, OPTIMUS_KEY, optimusTextAtom } from "./cardStack";
 
 const card = (cardId: string) => ({
   key: `local:thread:${cardId}`,
@@ -42,5 +49,53 @@ describe("answerCard", () => {
     await vi.waitFor(() => expect(isCardAnswered(item.key)).toBe(false), 3_000);
     expect(localStorage.getItem(draft)).toBe("picks");
     expect(appAtomRegistry.get(failedAnswersAtom).get(item.key)?.text).toContain("✓ Yes");
+  });
+});
+
+describe("sendToOptimus", () => {
+  const thread = { environmentId: EnvironmentId.make("local"), threadId: ThreadId.make("optimus") };
+
+  it("empties the field at once and keeps the order when the first message has to try again", async () => {
+    localStorage.clear();
+    const arrived: string[] = [];
+    let attempts = 0;
+    const send = async ({ text }: CardAnswer) => {
+      if (text === "first" && ++attempts === 1) return "again" as const;
+      arrived.push(text);
+      return "sent" as const;
+    };
+    for (const text of ["first", "second"]) {
+      writeOptimusText(text);
+      sendToOptimus(thread, turn, send);
+      expect(appAtomRegistry.get(optimusTextAtom)).toBe("");
+    }
+    expect(kept()).toHaveLength(2);
+
+    await vi.waitFor(() => expect(kept()).toHaveLength(0), 3_000);
+    expect(arrived).toEqual(["first", "second"]);
+  });
+
+  it("brings a refused message back with its images, once the field is free", async () => {
+    localStorage.clear();
+    const png = await (
+      await fetch(
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      )
+    ).blob();
+    writeOptimusText("look [IMG1]");
+    await addCardImages(OPTIMUS_KEY, [new File([png], "a.png", { type: "image/png" })]);
+    sendToOptimus(thread, turn, async () => "refused");
+    expect(readCardImages(OPTIMUS_KEY)).toHaveLength(0);
+    writeOptimusText("something new");
+
+    await vi.waitFor(() => expect(appAtomRegistry.get(failedMessagesAtom).next).toHaveLength(1));
+    expect(appAtomRegistry.get(optimusTextAtom)).toBe("something new");
+    writeOptimusText("");
+    await vi.waitFor(() => expect(readCardImages(OPTIMUS_KEY)).toHaveLength(1));
+    expect(appAtomRegistry.get(optimusTextAtom)).toBe("look [IMG1]");
+
+    sendToOptimus(thread, turn, async () => "sent");
+    await vi.waitFor(() => expect(kept()).toHaveLength(0));
+    expect(appAtomRegistry.get(failedMessagesAtom).inField).toBeNull();
   });
 });

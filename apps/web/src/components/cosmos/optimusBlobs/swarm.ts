@@ -1,4 +1,4 @@
-import type { OptimusBlob } from "../blob";
+import type { OptimusBlob } from "./blob";
 
 const { abs, cos, exp, max, min, sin, sqrt, PI } = Math;
 const TAU = PI * 2;
@@ -129,7 +129,7 @@ function build() {
     };
     beads.push({ ...all, ao: 1, sun: 1, eye: 0, a: random(), b: random(), c: random(), ...bead });
   };
-  const CELL = 0.06;
+  const CELL = 0.08;
   const grid: Bead[][] = Array.from({ length: 40 * 34 * 28 }, () => []);
   const cell = (x: number, y: number, z: number) =>
     (((x + 1.2) / CELL) | 0) + 40 * ((((y + 0.12) / CELL) | 0) + 34 * (((z + 0.6) / CELL) | 0));
@@ -139,7 +139,7 @@ function build() {
       for (let j = -40; j <= 40; j += 40)
         for (let i = -1; i < 2; i++)
           for (const o of grid[home + i + j + k]!) {
-            const s = (r + o.r) * 0.86;
+            const s = (r + o.r) * 0.76;
             if ((x - o.x) ** 2 + (y - o.y) ** 2 + (z - o.z) ** 2 < s * s) return false;
           }
     return true;
@@ -165,7 +165,7 @@ function build() {
       d = head(x, y, z);
     }
     if (nz < -0.6 || abs(d) > 0.006 || y < 0.01 || !free(x, y, z, r)) return;
-    if (r > 0.02 && (paint === NIGHT || (paint === STEEL && r > 0.025))) return;
+    if (r > 0.03 && (paint === NIGHT || (paint === STEEL && r > 0.038))) return;
     const eye =
       paint === NIGHT ? exp(-(((abs(x) - 0.22) / 0.16) ** 2) - ((y - 0.745) / 0.1) ** 2) : 0;
     add({ x, y, z, nx, ny, nz, r, paint, eye, fin: isFin ? sat((y - 0.7) / 0.95) : 0 });
@@ -174,11 +174,11 @@ function build() {
   // Some large beads anywhere, then each bead looks for room beside it for smaller ones.
   for (let n = 0; n < 9000; n++) {
     const [x, y, z] = [random() * 2 - 1, random() * 1.72, random() * 1.25 - 0.45];
-    if (abs(head(x, y, z)) < 0.08) tryAt(x, y, z, n < 6000 ? 0.03 : 0.015);
+    if (abs(head(x, y, z)) < 0.08) tryAt(x, y, z, n < 6000 ? 0.045 : 0.023);
   }
   for (const [r, tries] of [
-    [0.022, 7],
-    [0.015, 9],
+    [0.033, 10],
+    [0.023, 14],
   ] as const)
     for (let i = 0; i < beads.length; i++) {
       const o = beads[i]!;
@@ -210,9 +210,9 @@ function build() {
     if (i % 4 === 0)
       add({
         ...o,
-        x: o.x - o.nx * 0.05,
-        y: max(o.y - o.ny * 0.05, 0.05),
-        z: o.z - o.nz * 0.05,
+        x: o.x - o.nx * 0.06,
+        y: max(o.y - o.ny * 0.06, 0.05),
+        z: o.z - o.nz * 0.06,
         r: 0.052 - 0.014 * o.fin,
         under: 1,
       });
@@ -239,7 +239,7 @@ function build() {
     o.sx = o.x * wide + Math.sign(o.x) * 0.14 * o.fin + skin * (o.a - 0.5) * 0.05;
     o.sy = max(o.y * 0.44 + 0.2 * o.fin + 0.08 * crest - skin * o.b * 0.02 - o.under * 0.025, o.r);
     o.sz = o.z * wide;
-    if (!skin || o.r > 0.02 || o.c < 0.96) continue;
+    if (!skin || o.r > 0.03 || o.c < 0.96) continue;
     o.sx = (o.a < 0.5 ? -1 : 1) * (0.85 + o.b * 0.45);
     o.sy = o.r;
     o.sz = ((o.c * 90) % 1) - 0.3;
@@ -255,7 +255,6 @@ let flock: Bead[] | null = null;
 
 export default {
   id: "swarm",
-  name: "Рій",
   glsl: `
 const vec3 RAMPS[21] = vec3[21](
   vec3(.020, .043, .227), vec3(.078, .282, .918), vec3(.427, .706, 1.),
@@ -346,7 +345,7 @@ vec4 blob(vec2 p) {
         const k = LENS / (LENS - d * sx);
         const wx = (x * cy + z * zy) * sx + s.dragX * (0.13 * h * h + lag * 0.1) + giggle * h;
         const wy =
-          (0.45 + (y - 0.45) * cp + w * zp) * sy + s.hop + s.dragY * (0.04 * h + lag * 0.07);
+          (0.45 + (y - 0.45) * cp + w * zp) * sy + 0.45 * s.hop + s.dragY * (0.04 * h + lag * 0.07);
         spot[drawn * 4] = wx * k;
         spot[drawn * 4 + 1] = 1.35 + (wy - 1.35) * k;
         spot[drawn * 4 + 2] = max(r * k, 0.7 * px);
@@ -361,7 +360,7 @@ vec4 blob(vec2 p) {
         let row = o.paint;
         const skin = o.under === 0;
         // The small ones go on journeys.
-        const loose = skin && o.r < 0.016 && row !== NIGHT;
+        const loose = skin && o.r < 0.024 && row !== NIGHT;
         const face = row === NIGHT || row === STEEL;
         const front = (nz * cy - nx * zy) * cp - ny * zp;
         const stream = loose ? ease(s.send * 1.5 - b * 0.5) : 0;
@@ -376,13 +375,14 @@ vec4 blob(vec2 p) {
         if (skin) {
           out = 0.006 * gust;
           if (loose && c > 0.86)
-            out += (c - 0.86) * (0.42 + 0.3 * sin(wind * 1.3 + a * TAU)) * s.awake;
+            out += (c - 0.86) * (0.16 + 0.12 * sin(wind * 1.3 + a * TAU)) * s.awake;
           // Beads rise under his eye as it follows the caret.
           const near = exp(-((o.x - caret) ** 2) * 26);
-          out += s.typing * near * (0.022 + 0.022 * sin(o.y * 13 + s.flow * 2.6));
+          out += s.typing * near * (0.012 + 0.012 * sin(o.y * 13 + s.flow * 2.6));
           const t = c < 0.3 ? strokes[(c * 40) | 0]! / 0.55 : 1;
           if (t < 1) {
-            const jump = sin(t * PI) * (0.45 + near);
+            // Small: the reader types beside him.
+            const jump = sin(t * PI) * (0.15 + 0.35 * near);
             out += jump * (0.05 + 0.15 * a);
             lift = jump * 0.12 * b;
           }
@@ -390,7 +390,7 @@ vec4 blob(vec2 p) {
             out += ring * 0.07 * sin(long(o.x, o.y - 0.7, 0) * 11 - poked * 24) * sat(poked * 8);
           if (pop > 0.01) {
             out +=
-              pop * (face ? 0.02 + 0.05 * a * b : 0.03 + 0.18 * a * a * b + (loose ? 0.08 * b : 0));
+              pop * (face ? 0.02 + 0.05 * a * b : 0.03 + 0.1 * a * a * b + (loose ? 0.08 * b : 0));
             lift += pop * 0.05 * c;
           }
         } else if (o.under === HEART) r *= 1 - 0.55 * settle;
@@ -449,7 +449,7 @@ vec4 blob(vec2 p) {
           x * mix(1, 1.12, doze),
           y * mix(1, 0.44, doze),
           mix(0.47 - x * x * 0.1, 0.56, doze),
-          0.0172,
+          0.0225,
           0,
           EYE,
           mix(mix(light, 0.75, smile), 0.35, doze),
@@ -463,7 +463,7 @@ vec4 blob(vec2 p) {
         const h = sqrt(1 - v * v);
         const t = i * 2.4 + s.time * 0.9;
         const R = 0.07 * (1 + 0.5 * bell) + (1 - orb) * 0.2;
-        const y = 1.66 + 0.02 * sin(s.time * 1.9) - 0.5 * s.hop + v * R;
+        const y = 1.66 + 0.02 * sin(s.time * 1.9) - 0.2 * s.hop + v * R;
         place(
           cos(t) * h * R - 0.45,
           y,

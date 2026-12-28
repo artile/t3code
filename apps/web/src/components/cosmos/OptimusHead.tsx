@@ -1,28 +1,18 @@
 /* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork Optimus screen is intentionally authored in Ukrainian */
-import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { caretAim } from "./optimusBlobs/caretAim";
-import { DEFAULT_BLOB, OPTIMUS_BLOBS } from "./optimusBlobs/catalog";
+import { SCENE } from "./optimusBlobs/glsl";
 import type { BlobMood } from "./optimusBlobs/motion";
 import { BlobHost } from "./optimusBlobs/stage";
+import swarm from "./optimusBlobs/swarm";
 
 const REDUCED = "(prefers-reduced-motion: reduce)";
-const BLOB_KEY = "t3:optimus-blob";
-const indexOf = (id: string) => OPTIMUS_BLOBS.findIndex((blob) => blob.id === id);
-function storedIndex(): number {
-  try {
-    const stored = indexOf(window.localStorage.getItem(BLOB_KEY) ?? DEFAULT_BLOB);
-    return stored === -1 ? indexOf(DEFAULT_BLOB) : stored;
-  } catch {
-    return indexOf(DEFAULT_BLOB);
-  }
-}
 /** He follows the pointer this long after it stops, then looks around on his own. */
 const POINTER_REST_MS = 2_500;
 
-/** The living head of Optimus over the message field. */
+/** The living head of Optimus, in the message field beside the text. */
 export function OptimusHead(props: {
   readonly mood: BlobMood;
   readonly text: string;
@@ -31,12 +21,10 @@ export function OptimusHead(props: {
   readonly fieldRef: RefObject<HTMLTextAreaElement | null>;
 }) {
   const { mood, text, waitingCount, fieldRef } = props;
-  const [index, setIndex] = useState(storedIndex);
   const [ready, setReady] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hostRef = useRef<BlobHost>(null);
   const last = useRef({ text, waitingCount: 0 });
-  const blob = OPTIMUS_BLOBS[index]!;
 
   const tell = useEffectEvent((mood: BlobMood, text: string, waitingCount: number) => {
     const host = hostRef.current;
@@ -53,25 +41,18 @@ export function OptimusHead(props: {
     host.refresh();
   });
   const tellNow = useEffectEvent(() => tell(mood, text, waitingCount));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the canvas is an external system: loads the drawing and gives it to the shared loop
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the canvas is an external system
   useEffect(() => {
-    let gone = false;
-    void blob.load().then(({ default: drawing }) => {
-      if (gone || canvasRef.current === null) return;
-      if (hostRef.current !== null) {
-        hostRef.current.setBlob(drawing);
-        return;
-      }
-      const host = new BlobHost([canvasRef.current], drawing);
-      host.motion.reduced = window.matchMedia(REDUCED).matches;
-      host.onReady = () => setReady(true);
-      hostRef.current = host;
-      tellNow();
-    });
+    const host = new BlobHost(canvasRef.current!, swarm);
+    host.motion.reduced = window.matchMedia(REDUCED).matches;
+    host.onReady = () => setReady(true);
+    hostRef.current = host;
+    tellNow();
     return () => {
-      gone = true;
+      host.dispose();
+      hostRef.current = null;
     };
-  }, [blob]);
+  }, []);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- what the reader does goes to the drawing outside React
   useEffect(() => tell(mood, text, waitingCount), [mood, text, waitingCount]);
 
@@ -89,8 +70,8 @@ export function OptimusHead(props: {
       const box = canvasRef.current?.getBoundingClientRect();
       if (host === null || !box || host.motion.reduced || host.motion.mood !== "listening") return;
       host.motion.target = {
-        x: (event.clientX - box.left - box.width / 2) / (box.width * 0.9),
-        y: (box.top + box.height * 0.5 - event.clientY) / box.height,
+        x: (event.clientX - box.left - box.width / 2) / 400,
+        y: (box.top + box.height / 2 - event.clientY) / 300,
       };
       host.refresh();
       clearTimeout(rest);
@@ -104,68 +85,28 @@ export function OptimusHead(props: {
       clearTimeout(rest);
       still.removeEventListener("change", onStill);
       window.removeEventListener("pointermove", onPointer);
-      hostRef.current?.dispose();
-      hostRef.current = null;
     };
   }, []);
 
-  const pick = (by: -1 | 1) => {
-    const next = (index + by + OPTIMUS_BLOBS.length) % OPTIMUS_BLOBS.length;
-    setIndex(next);
-    try {
-      window.localStorage.setItem(BLOB_KEY, OPTIMUS_BLOBS[next]!.id);
-    } catch {}
-  };
-
   return (
-    <div
-      data-optimus="head"
-      className="group/head pointer-events-none relative z-1 mx-auto w-[min(35rem,100%,70vh)]"
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-label={`Optimus. Карток чекає: ${waitingCount}, у роботі: ${props.workingCount}`}
+      // The caret stays in the field.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => {
+        hostRef.current?.motion.poke();
+        hostRef.current?.refresh();
+      }}
+      className="w-24 shrink-0 outline-none sm:w-32"
     >
       <canvas
         ref={canvasRef}
         aria-hidden
-        // The scene goes 0.2 of its 3 units under the edge of the field, for what hangs over it.
-        className={cn(
-          "-mb-[6.667%] block aspect-4/3 w-full transition-opacity duration-300",
-          !ready && "opacity-0",
-        )}
+        style={{ aspectRatio: `${SCENE.width} / ${SCENE.height}` }}
+        className={cn("block w-full transition-opacity duration-300", !ready && "opacity-0")}
       />
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label={`Optimus. Карток чекає: ${waitingCount}, у роботі: ${props.workingCount}`}
-        // The caret stays in the field.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => {
-          hostRef.current?.motion.poke();
-          hostRef.current?.refresh();
-        }}
-        className="pointer-events-auto absolute inset-x-[22%] top-[15%] bottom-0 outline-none"
-      />
-      <div className="pointer-events-auto absolute right-0 bottom-2 flex items-center gap-0.5 text-muted-foreground text-xs opacity-0 transition-opacity focus-within:opacity-100 group-hover/head:opacity-100">
-        <button
-          type="button"
-          aria-label="Попередня голова"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => pick(-1)}
-          className="rounded-md p-1 hover:text-foreground"
-        >
-          <ChevronLeftIcon className="size-3.5" />
-        </button>
-        <span className="tabular-nums">
-          {index + 1} · {blob.name}
-        </span>
-        <button
-          type="button"
-          aria-label="Наступна голова"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => pick(1)}
-          className="rounded-md p-1 hover:text-foreground"
-        >
-          <ChevronRightIcon className="size-3.5" />
-        </button>
-      </div>
-    </div>
+    </button>
   );
 }

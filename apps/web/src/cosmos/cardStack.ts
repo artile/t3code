@@ -725,6 +725,24 @@ export const composingAtom = Atom.make(false).pipe(
   Atom.withLabel("web-card-stack-composing"),
 );
 
+export const OPTIMUS_KEY = "optimus";
+/** The text in his field. Its images are under OPTIMUS_KEY. */
+export const optimusTextAtom = Atom.make("").pipe(
+  Atom.keepAlive,
+  Atom.withLabel("web-optimus-text"),
+);
+/** Messages to Optimus that did not arrive. The first is back in the field once that is empty. */
+export const failedMessagesAtom = Atom.make<{
+  readonly inField: CardAnswer | null;
+  readonly next: readonly CardAnswer[];
+}>({ inField: null, next: [] }).pipe(Atom.keepAlive, Atom.withLabel("web-optimus-failed"));
+
+export function openOptimus() {
+  setCardMode(true);
+  appAtomRegistry.set(composingAtom, true);
+  appAtomRegistry.set(decisionOverlayOpenAtom, true);
+}
+
 export function toggleComposing() {
   setCardMode(true);
   const composing = appAtomRegistry.get(composingAtom);

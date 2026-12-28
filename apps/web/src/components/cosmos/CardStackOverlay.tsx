@@ -3,7 +3,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
 import {
@@ -21,7 +20,9 @@ import {
   answerCard,
   isCardAnswered,
   resumeAnswers,
+  sendToOptimus,
   waitingAnswersAtom,
+  writeOptimusText,
 } from "../../cosmos/cardAnswers";
 import {
   CARD_SHOWN_EVENT,
@@ -34,9 +35,12 @@ import {
   closeCardStack,
   composingAtom,
   failedAnswersAtom,
+  failedMessagesAtom,
   findOptimusThread,
   leftStackKeysAtom,
   markStackKeySeen,
+  OPTIMUS_KEY,
+  optimusTextAtom,
   openCardStack,
   readStackMove,
   sameThread,
@@ -63,18 +67,12 @@ import {
   doneCardKeysAtom,
   markCardDone,
 } from "../../cosmos/cosmosDecisions";
-import {
-  addCardImages,
-  dropCardImages,
-  IMAGES_ONLY,
-  imageFilesOf,
-  readCardImages,
-} from "../../cosmos/cardImages";
+import { addCardImages, imageFilesOf } from "../../cosmos/cardImages";
 import { whenRead } from "../../cosmos/whenRead";
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useThreadActions } from "../../hooks/useThreadActions";
-import { cn, newMessageId } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { setWindowButtonsHiddenBy } from "../../lib/windowButtons";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerCommands } from "../../shortcuts/dispatcher";
@@ -86,7 +84,6 @@ import {
 } from "../../state/entities";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
 import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
 import {
@@ -97,7 +94,7 @@ import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { toastManager } from "../ui/toast";
 import { CardImageStrip } from "./CardImageStrip";
-import { OPTIMUS_KEY, OptimusComposer } from "./OptimusComposer";
+import { OptimusComposer } from "./OptimusComposer";
 import { PlainStackItem } from "./PlainStackItem";
 
 const KIND = {
@@ -336,7 +333,6 @@ export function CardStackOverlay() {
   const leftKeys = useAtomValue(leftStackKeysAtom);
   const now = useNowMinute();
   const navigate = useNavigate();
-  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const { settleThread, snoozeThread, unsnoozeThread } = useThreadActions();
   const failedAnswers = useAtomValue(failedAnswersAtom);
   const waitingAnswers = useAtomValue(waitingAnswersAtom);
@@ -344,8 +340,8 @@ export function CardStackOverlay() {
   const [answersOpen, setAnswersOpen] = useState(false);
   const [workingOpen, setWorkingOpen] = useState(false);
   const [laterOpen, setLaterOpen] = useState(false);
-  const [optimusText, setOptimusText] = useState("");
-  const [optimusState, setOptimusState] = useState<"idle" | "sending" | "sent">("idle");
+  const optimusText = useAtomValue(optimusTextAtom);
+  const failedMessages = useAtomValue(failedMessagesAtom);
   const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
   const projects = useProjects();
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -491,22 +487,6 @@ export function CardStackOverlay() {
     };
   }, [open]);
 
-  const sendTo = async (thread: EnvironmentThreadShell, imagesKey: string, text: string) => {
-    const images = readCardImages(imagesKey);
-    const result = await startTurn({
-      environmentId: thread.environmentId,
-      input: {
-        threadId: thread.id,
-        message: { messageId: newMessageId(), role: "user", text, attachments: images },
-        modelSelection: thread.modelSelection,
-        runtimeMode: thread.runtimeMode,
-        interactionMode: thread.interactionMode,
-        createdAt: new Date().toISOString(),
-      },
-    });
-    if (result._tag === "Failure") return null;
-    return () => dropCardImages(imagesKey, images);
-  };
   const answer = (item: StackItem, text: string) => {
     if (isCardAnswered(item.key)) return;
     const { modelSelection, runtimeMode, interactionMode } = item.thread;
@@ -525,35 +505,17 @@ export function CardStackOverlay() {
   };
 
   const optimus = findOptimusThread(threads, projects);
-  const onOptimusSend = async () => {
+  const onOptimusSend = () => {
     if (optimus === null) return;
-    setOptimusState("sending");
-    // The words need a moment to rise to him, also when the server is quick.
-    const [dropImages] = await Promise.all([
-      sendTo(optimus, OPTIMUS_KEY, optimusText.trim() || IMAGES_ONLY),
-      new Promise((resolve) => setTimeout(resolve, 450)),
-    ]);
-    if (dropImages === null) {
-      setOptimusState("idle");
-      toastManager.add({ type: "error", title: "Не вдалося надіслати Optimus. Текст лишився." });
-      return;
-    }
-    setOptimusState("sent");
-    setOptimusText("");
-    // After the field is empty, else it would take out their tokens as an edit of the text.
-    setTimeout(dropImages);
-  };
-  const backToCards = useEffectEvent(() => {
+    const { environmentId, id, modelSelection, runtimeMode, interactionMode } = optimus;
+    sendToOptimus(
+      { environmentId, threadId: id },
+      { modelSelection, runtimeMode, interactionMode },
+    );
     if (waiting.length === 0) return;
-    setOptimusState("idle");
+    showStackKey(shownKey, "advance");
     appAtomRegistry.set(composingAtom, false);
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- shows his thumb, then brings the waiting card back; a new text cancels it
-  useEffect(() => {
-    if (optimusState !== "sent" || !composing) return;
-    const timer = setTimeout(backToCards, 1_100);
-    return () => clearTimeout(timer);
-  }, [optimusState, composing]);
+  };
   const goToThread = (threadRef: ReturnType<typeof refOf>) => {
     closeCardStack();
     void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
@@ -666,7 +628,6 @@ export function CardStackOverlay() {
     if (files.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
-    if (shown === null) setOptimusState("idle");
     void addCardImages(shown === null ? OPTIMUS_KEY : (shown.cardId ?? shown.key), files);
   };
 
@@ -688,6 +649,7 @@ export function CardStackOverlay() {
   const shownSiblings =
     shown === null || shownIsAside ? [] : waiting.filter((item) => sameThread(item, shown));
   const failedAnswer = shown === null ? undefined : failedAnswers.get(shown.key);
+  const hasFailedMessage = failedMessages.inField !== null || failedMessages.next.length > 0;
   const unseenCount = waiting.filter((item) => !seen.has(item.key)).length;
 
   return (
@@ -732,7 +694,9 @@ export function CardStackOverlay() {
         {waitingAnswers.length > 0 ? (
           <span role="status" className="min-w-0 shrink truncate text-muted-foreground text-xs">
             {waitingAnswers.length === 1
-              ? `Відповідь у «${waitingAnswers[0]!.label}» чекає на зв'язок, дійде сама`
+              ? waitingAnswers[0]!.toOptimus
+                ? "Повідомлення для Optimus чекає на зв'язок, дійде само"
+                : `Відповідь у «${waitingAnswers[0]!.label}» чекає на зв'язок, дійде сама`
               : `Відповідей чекає на зв'язок: ${waitingAnswers.length}, дійдуть самі`}
           </span>
         ) : null}
@@ -761,7 +725,14 @@ export function CardStackOverlay() {
             aria-pressed={composing}
             onClick={() => (shown === null ? leaveOptimus() : toggleComposing())}
           >
-            {shown === null ? "До карток" : "Optimus"} <Kbd>⌘~</Kbd>
+            {shown !== null && hasFailedMessage ? (
+              <span className="text-destructive">Optimus: не дійшло</span>
+            ) : shown === null ? (
+              "До карток"
+            ) : (
+              "Optimus"
+            )}{" "}
+            <Kbd>⌘~</Kbd>
           </Button>
         )}
         <Button variant="ghost" size="xs" onClick={closeCardStack}>
@@ -842,14 +813,12 @@ export function CardStackOverlay() {
               workingCount={listed.working.length}
               text={optimusText}
               onText={(text) => {
-                setOptimusText(text);
-                setOptimusState("idle");
+                writeOptimusText(text);
                 // A card that arrives now waits until the message is out.
                 if (!composing && text !== "") appAtomRegistry.set(composingAtom, true);
               }}
-              sending={optimusState === "sending"}
-              sent={optimusState === "sent"}
-              onSend={() => void onOptimusSend()}
+              failed={failedMessages}
+              onSend={onOptimusSend}
               onLeave={leaveOptimus}
             />
           ) : null}

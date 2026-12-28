@@ -18,10 +18,20 @@ import { newMessageId, randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted } from "../state/use-orchestration-command";
-import { type CardImage, dropCardImages, putCardImages, readCardImages } from "./cardImages";
+import {
+  type CardImage,
+  dropCardImages,
+  IMAGES_ONLY,
+  putCardImages,
+  readCardImages,
+} from "./cardImages";
 import {
   failedAnswersAtom,
+  failedMessagesAtom,
   openCardStack,
+  openOptimus,
+  OPTIMUS_KEY,
+  optimusTextAtom,
   type StackItem,
   unconfirmedCardKeysAtom,
 } from "./cardStack";
@@ -35,11 +45,13 @@ import {
 } from "./cosmosDecisions";
 
 /**
- * An answer of a card. The reader goes on at once, so the answer stays on the device until its
+ * An answer of a card, or a message to Optimus. The reader goes on at once, so the answer stays on the device until its
  * server has it, through a lost connection and a restart. The server takes a command id only once.
  */
 export interface CardAnswer {
   readonly key: string;
+  /** Typed in the field for Optimus, so there is no card to bring back. */
+  readonly toOptimus?: true;
   readonly environmentId: StackItem["environmentId"];
   readonly threadId: StackItem["threadId"];
   readonly label: string;
@@ -129,6 +141,7 @@ function readKept(): CardAnswer[] {
 }
 
 const kept = readKept();
+kept.sort((a, b) => a.answeredAt - b.answeredAt);
 let interrupted = kept.filter((answer) => answer.failed === undefined);
 /** Answers that still wait for their server. They go out by themselves. */
 export const waitingAnswersAtom = Atom.make<readonly CardAnswer[]>([]).pipe(
@@ -136,7 +149,9 @@ export const waitingAnswersAtom = Atom.make<readonly CardAnswer[]>([]).pipe(
   Atom.withLabel("web-card-answers-waiting"),
 );
 for (const answer of kept) {
-  if (answer.failed === undefined) {
+  if (answer.toOptimus) {
+    if (answer.failed !== undefined) returnMessage(answer);
+  } else if (answer.failed === undefined) {
     setUnconfirmed(answer.key, true);
     markDecisionDispatched(answer.key);
   } else {
@@ -197,49 +212,124 @@ const sendToServer: SendAttempt = async (answer, images) => {
     : "refused";
 };
 
-async function deliver(
+/** The last delivery to each thread. The next one waits for it, so messages keep their order. */
+const lastInThread = new Map<string, Promise<void>>();
+
+function deliver(
   answer: CardAnswer,
-  images: readonly CardImage[],
+  images: readonly CardImage[] | Promise<readonly CardImage[]>,
   send: SendAttempt = sendToServer,
 ) {
-  let failed: CardAnswer["failed"] = images.length < answer.imageCount ? "images-lost" : undefined;
+  const thread = `${answer.environmentId}:${answer.threadId}`;
   const sign = setTimeout(
     () => appAtomRegistry.update(waitingAnswersAtom, (all) => [...all, answer]),
     QUIET_MS,
   );
-  for (let attempts = 1; failed === undefined; attempts += 1) {
+  const before = lastInThread.get(thread) ?? Promise.resolve();
+  const done = before
+    .then(async () => attempt(answer, await images, send))
+    .then(async (failed) => {
+      clearTimeout(sign);
+      appAtomRegistry.update(waitingAnswersAtom, (all) => all.filter((it) => it !== answer));
+      if (failed === undefined) arrived(answer, await images);
+      else await bringBack({ ...answer, failed }, await images);
+    })
+    .catch((error: unknown) => console.error("Card answer", error))
+    .finally(() => {
+      if (lastInThread.get(thread) === done) lastInThread.delete(thread);
+    });
+  lastInThread.set(thread, done);
+}
+
+async function attempt(
+  answer: CardAnswer,
+  images: readonly CardImage[],
+  send: SendAttempt,
+): Promise<CardAnswer["failed"]> {
+  if (images.length < answer.imageCount) return "images-lost";
+  for (let attempts = 1; ; attempts += 1) {
     const outcome = await send(answer, images);
-    if (outcome === "sent") break;
-    if (outcome === "refused") failed = outcome;
-    else {
-      const wait = Math.min(threadOutboxRetryDelayMs(attempts), MAX_RETRY_DELAY_MS);
-      await new Promise((resolve) => setTimeout(resolve, wait));
-    }
+    if (outcome === "sent") return undefined;
+    if (outcome === "refused") return outcome;
+    const wait = Math.min(threadOutboxRetryDelayMs(attempts), MAX_RETRY_DELAY_MS);
+    await new Promise((resolve) => setTimeout(resolve, wait));
   }
-  clearTimeout(sign);
-  appAtomRegistry.update(waitingAnswersAtom, (all) => all.filter((it) => it !== answer));
-  if (failed === undefined) {
-    setUnconfirmed(answer.key, false);
-    forget(answer);
-    dropCardImages(answer.imagesKey, images);
+}
+
+function arrived(answer: CardAnswer, images: readonly CardImage[]) {
+  forget(answer);
+  if (answer.toOptimus) return;
+  setUnconfirmed(answer.key, false);
+  dropCardImages(answer.imagesKey, images);
+}
+
+async function bringBack(back: CardAnswer, images: readonly CardImage[]) {
+  if (back.toOptimus) {
+    keep(back);
+    returnMessage(back, images);
+    toastManager.add({
+      type: "error",
+      title: "Повідомлення для Optimus не дійшло",
+      actionProps: { children: "Показати", onClick: openOptimus },
+    });
     return;
   }
   await new Promise((resolve) => setTimeout(resolve, RETURN_DELAY_MS));
-  const back: CardAnswer = { ...answer, failed };
   keep(back);
-  writeOuiDrafts(answer.pageDrafts);
-  const { plainDraft } = answer;
-  if (plainDraft) updateDecisionDraft(answer.key, () => plainDraft);
-  putCardImages(answer.imagesKey, images);
-  setFailed(answer.key, back);
-  setUnconfirmed(answer.key, false);
-  unmarkDecisionDispatched(answer.key);
+  writeOuiDrafts(back.pageDrafts);
+  const { plainDraft } = back;
+  if (plainDraft) updateDecisionDraft(back.key, () => plainDraft);
+  putCardImages(back.imagesKey, images);
+  setFailed(back.key, back);
+  setUnconfirmed(back.key, false);
+  unmarkDecisionDispatched(back.key);
   toastManager.add({
     type: "error",
-    title: `Відповідь у «${answer.label}» не дійшла`,
+    title: `Відповідь у «${back.label}» не дійшла`,
     description: "Картка знову чекає, твоя відповідь у ній.",
-    actionProps: { children: "Показати", onClick: () => openCardStack(answer.key) },
+    actionProps: { children: "Показати", onClick: () => openCardStack(back.key) },
   });
+}
+
+function returnMessage(back: CardAnswer, images?: readonly CardImage[]) {
+  appAtomRegistry.update(failedMessagesAtom, ({ inField, next }) => ({
+    inField,
+    next: [...next, back],
+  }));
+  fillField(images);
+}
+
+/** Puts the first message that did not arrive back into the field, if the reader left it empty. */
+function fillField(images?: readonly CardImage[]) {
+  const { inField, next } = appAtomRegistry.get(failedMessagesAtom);
+  const [back, ...rest] = next;
+  if (inField !== null || back === undefined) return;
+  if (appAtomRegistry.get(optimusTextAtom) !== "" || readCardImages(OPTIMUS_KEY).length > 0) return;
+  appAtomRegistry.set(failedMessagesAtom, { inField: back, next: rest });
+  // The text has the tokens of its images, so it goes first: images without a token get a new one.
+  appAtomRegistry.set(optimusTextAtom, back.text === IMAGES_ONLY ? "" : back.text);
+  if (images !== undefined && rest.length === 0) putCardImages(OPTIMUS_KEY, images);
+  else if (back.imageCount > 0)
+    void loadImages(back.messageId).then((stored) => {
+      if (appAtomRegistry.get(failedMessagesAtom).inField === back)
+        putCardImages(OPTIMUS_KEY, stored);
+    });
+}
+
+/** The reader sends the message in the field or throws it away: what did not arrive is settled. */
+function leaveField() {
+  const { inField, next } = appAtomRegistry.get(failedMessagesAtom);
+  if (inField === null) return;
+  forget(inField);
+  appAtomRegistry.set(failedMessagesAtom, { inField: null, next });
+}
+
+export function writeOptimusText(text: string) {
+  appAtomRegistry.set(optimusTextAtom, text);
+  if (text !== "") return;
+  leaveField();
+  // The images of the tokens that the reader took out leave right after the text.
+  queueMicrotask(() => fillField());
 }
 
 export const isCardAnswered = (key: string) =>
@@ -278,7 +368,41 @@ export function answerCard(
   setUnconfirmed(item.key, true);
   setFailed(item.key, null);
   markDecisionDispatched(item.key);
-  void deliver(answer, images, send);
+  deliver(answer, images, send);
+}
+
+/** Empties the field for Optimus at once and sends the message in the background. */
+export function sendToOptimus(
+  thread: Pick<StackItem, "environmentId" | "threadId">,
+  turn: CardAnswer["turn"],
+  send?: SendAttempt,
+) {
+  const images = readCardImages(OPTIMUS_KEY);
+  const messageId = newMessageId();
+  const message: CardAnswer = {
+    key: `${OPTIMUS_KEY}:${messageId}`,
+    toOptimus: true,
+    environmentId: thread.environmentId,
+    threadId: thread.threadId,
+    label: "Optimus",
+    imagesKey: OPTIMUS_KEY,
+    imageCount: images.length,
+    text: appAtomRegistry.get(optimusTextAtom).trim() || IMAGES_ONLY,
+    turn,
+    commandId: CommandId.make(randomUUID()),
+    messageId,
+    answeredAt: Date.now(),
+    pageDrafts: {},
+  };
+  keep(message);
+  if (images.length > 0)
+    withImages("readwrite", (store) => store.put(images, messageId)).catch(() => {});
+  leaveField();
+  // The text goes first, else the images would take their tokens out of it.
+  appAtomRegistry.set(optimusTextAtom, "");
+  dropCardImages(OPTIMUS_KEY, images);
+  deliver(message, images, send);
+  fillField();
 }
 
 /** Sends the answers that an earlier run of the app left on the way. */
@@ -286,7 +410,5 @@ export function resumeAnswers() {
   const left = interrupted;
   interrupted = [];
   for (const answer of left)
-    void (answer.imageCount > 0 ? loadImages(answer.messageId) : Promise.resolve([])).then(
-      (images) => deliver(answer, images),
-    );
+    deliver(answer, answer.imageCount > 0 ? loadImages(answer.messageId) : []);
 }
