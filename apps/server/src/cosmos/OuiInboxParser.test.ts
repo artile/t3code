@@ -139,6 +139,19 @@ describe("extractOuiInboxFromHtml", () => {
     expect(parsed).toBeNull();
   });
 
+  it("reads the callout of a page that oui build drew as plain markup", () => {
+    const cfg = JSON.stringify({ parts: [{ type: "oui" }, { type: "shots" }], reply: "r.oui" });
+    const parsed = extractOuiInboxFromHtml({
+      html: `<div class="openui-callout openui-callout-warning"><span class="openui-callout-title">Look <b>here</b></span><span class="openui-callout-description"><div><p>Why</p></div></span></div><script>const CFG = ${cfg};</script>`,
+      attachmentId: "static-html",
+      fallbackTitle: "Page",
+      createdAt: "2026-12-28T10:00:00Z",
+    });
+
+    expect(parsed?.pendingNote).toMatchObject({ kind: "alert", title: "Look here", body: "Why" });
+    expect(parsed?.card?.name).toBe("r");
+  });
+
   it("extracts real plan context and steps from a proposed_plan markdown", () => {
     const decision = buildDecisionFromProposedPlan({
       planId: "plan-1",

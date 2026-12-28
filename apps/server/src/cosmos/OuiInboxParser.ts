@@ -204,6 +204,20 @@ function parseCalloutFromOuiText(text: string): {
   };
 }
 
+/** A page that `oui build` drew keeps the callout only in its markup. */
+function parseStaticDomCallout(html: string): ReturnType<typeof parseCalloutFromOuiText> {
+  const match =
+    /<div\s+class="openui-callout openui-callout-(\w+)"[^>]*>\s*<span\s+class="openui-callout-title">([\s\S]*?)<\/span>(?:\s*<span\s+class="openui-callout-description">([\s\S]*?)<\/span>\s*<\/div>)?/.exec(
+      html,
+    );
+  if (match === null) return null;
+  return {
+    variant: match[1]!,
+    title: stripTags(match[2]!),
+    description: stripTags(match[3] ?? ""),
+  };
+}
+
 function parseCardHeaderFromOuiText(text: string): string | null {
   const match = /CardHeader\(\s*"((?:[^"\\]|\\.)*)"\s*\)/.exec(text);
   return match ? unescapeJsString(match[1] ?? "") : null;
@@ -411,6 +425,7 @@ function extractOuiInboxFromHtmlInner(input: {
   if (statusLines.length === 0) {
     statusLines.push(...parseStaticDomStatusLines(input.html));
   }
+  callout ??= parseStaticDomCallout(input.html);
 
   // 1. `@turn` with questions -> Decision
   if (turnPart !== null && turnPart.questions !== undefined && turnPart.questions.length > 0) {
