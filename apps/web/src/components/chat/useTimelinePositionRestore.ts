@@ -32,9 +32,12 @@ export function settleListScroll(
       if (!element || offset === undefined || frames > SETTLE_MAX_FRAMES) return resolve();
       if (Math.abs(element.scrollTop - offset) > 1) {
         stableFrames = 0;
-        void list.scrollToOffset({ offset, animated: false }).then(() => {
-          requestAnimationFrame(reconcile);
-        });
+        void list.scrollToOffset({ offset, animated: false }).then(
+          () => {
+            requestAnimationFrame(reconcile);
+          },
+          () => resolve(),
+        );
         return;
       }
       if (stableFrames === 0) onAligned?.();
@@ -193,24 +196,28 @@ export function startTimelinePositionRestore({
         ? undefined
         : list.scrollToEnd({ animated: false });
   const settlesAtEnd = target === null && scrolling !== undefined;
-  void Promise.resolve(scrolling).then(async () => {
-    if (cancelled) return;
-    if (settlesAtEnd) {
-      await settleListScroll(list, measuredEndOffset, () => cancelled);
-    } else if (target !== null && index >= 0) {
-      // Keep the target row mounted until its measured position and the DOM agree.
-      await settleListScroll(
-        list,
-        (element) => {
-          const offset = rowTargetOffset(list, element, target);
-          return offset === undefined ? undefined : Math.min(offset, measuredEndOffset(element));
-        },
-        () => cancelled,
-        onAligned,
-      );
-    }
-    if (!cancelled) finish();
-  });
+  void Promise.resolve(scrolling)
+    .then(async () => {
+      if (cancelled) return;
+      if (settlesAtEnd) {
+        await settleListScroll(list, measuredEndOffset, () => cancelled);
+      } else if (target !== null && index >= 0) {
+        // Keep the target row mounted until its measured position and the DOM agree.
+        await settleListScroll(
+          list,
+          (element) => {
+            const offset = rowTargetOffset(list, element, target);
+            return offset === undefined ? undefined : Math.min(offset, measuredEndOffset(element));
+          },
+          () => cancelled,
+          onAligned,
+        );
+      }
+      if (!cancelled) finish();
+    })
+    .catch(() => {
+      if (!cancelled) finish();
+    });
   return stop;
 }
 

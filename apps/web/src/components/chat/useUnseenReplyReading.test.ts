@@ -2,7 +2,7 @@ import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/ba
 import { describe, expect, it } from "vite-plus/test";
 
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
-import { firstUnseenReplyRunId, replyStartIndices } from "./useReplyReading";
+import { firstUnseenReplyRunId, replyAnchorRowId, replyStartIndices } from "./useReplyReading";
 import { unseenReplyReadingRequest } from "./useUnseenReplyReading";
 
 const environmentId = EnvironmentId.make("env-1");
@@ -152,5 +152,7 @@ describe("firstUnseenReplyRunId", () => {
     ];
     expect(replyStartIndices(ouiRows)).toEqual([1, 3, 5]);
     expect(firstUnseenReplyRunId(ouiRows, "2026-12-07T10:02:30.000Z")).toBe("run-2");
+    expect(replyAnchorRowId(ouiRows, "hr2")).toBe("hr2");
+    expect(replyAnchorRowId(rows, MessageId.make("a2"))).toBe("message:a2");
   });
 });

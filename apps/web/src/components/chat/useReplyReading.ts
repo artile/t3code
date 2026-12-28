@@ -29,19 +29,30 @@ const Marker = Schema.Struct({ messageId: MessageId, lastUserId: Schema.NullOr(M
 const StoredReading = Schema.Struct({
   handled: Schema.NullOr(Schema.String),
   marker: Schema.NullOr(Marker),
-  anchor: Schema.NullOr(MessageId),
+  anchor: Schema.NullOr(Schema.String),
+  anchorLastUserId: Schema.optional(Schema.NullOr(MessageId)),
 });
 const decodeReading = Schema.decodeUnknownOption(Schema.fromJsonString(StoredReading));
 const storageKey = (identity: string) => `t3:reply-reading:${identity}`;
 function readReading(identity: string) {
   try {
-    return Option.getOrElse(decodeReading(sessionStorage.getItem(storageKey(identity))), () => ({
-      handled: null,
-      marker: null,
-      anchor: null,
-    }));
+    const stored = Option.getOrElse(
+      decodeReading(sessionStorage.getItem(storageKey(identity))),
+      () => ({
+        handled: null,
+        marker: null,
+        anchor: null,
+        anchorLastUserId: null,
+      }),
+    );
+    return {
+      handled: stored.handled,
+      marker: stored.marker,
+      anchor: stored.anchor,
+      anchorLastUserId: stored.anchorLastUserId ?? stored.marker?.lastUserId ?? null,
+    };
   } catch {
-    return { handled: null, marker: null, anchor: null };
+    return { handled: null, marker: null, anchor: null, anchorLastUserId: null };
   }
 }
 
@@ -132,13 +143,15 @@ export function firstUnseenReplyRunId(
 /** Fork: the row the reply anchor pins to the top: the same row the reading scroll targets. */
 export function replyAnchorRowId(
   rows: ReadonlyArray<MessagesTimelineRow>,
-  messageId: MessageId | null,
+  anchorId: string | null,
 ): string | null {
-  if (messageId === null) return null;
-  const final = rows.find((row) => row.kind === "message" && row.message.id === messageId);
-  if (final?.kind !== "message") return null;
-  const runId = final.message.runId;
-  return (runId ? replyStartRow(rows, runId)?.id : undefined) ?? final.id;
+  if (anchorId === null) return null;
+  const match = rows.find(
+    (row) => row.id === anchorId || (row.kind === "message" && row.message.id === anchorId),
+  );
+  if (!match) return null;
+  const runId = isReplyRow(match) ? replyRowRunId(match) : null;
+  return (runId ? replyStartRow(rows, runId)?.id : undefined) ?? match.id;
 }
 
 /**
@@ -157,6 +170,8 @@ function endSpaceCanDrop(
   return last.getBoundingClientRect().bottom >= node.getBoundingClientRect().bottom - 1;
 }
 
+const MAX_MISSING_INDEX_FRAMES = 5;
+
 export function useReplyReading({
   identity,
   request,
@@ -171,7 +186,7 @@ export function useReplyReading({
   rows: ReadonlyArray<MessagesTimelineRow>;
   entries: ReadonlyArray<TimelineEntry>;
   listRef: RefObject<LegendListRef | null>;
-  viewport: RefObject<TimelineViewport | null>;
+  viewport: TimelineViewport | null;
   listReady: boolean;
 }) {
   const [visit, setVisit] = useState(() => ({ identity, ...readReading(identity) }));
@@ -180,11 +195,17 @@ export function useReplyReading({
     (entry) => entry.kind === "message" && entry.message.role === "user",
   );
   const lastUserId = lastUser?.kind === "message" ? lastUser.message.id : null;
-  const marker = visit.identity === identity ? visit.marker : readReading(identity).marker;
-  const markerExpired = marker !== null && lastUserId !== null && marker.lastUserId !== lastUserId;
+  const storedVisit = visit.identity === identity ? visit : readReading(identity);
+  const marker = storedVisit.marker;
+  const activeAnchor = storedVisit.anchor;
+  const activeLastUserId = marker ? marker.lastUserId : storedVisit.anchorLastUserId;
+  const readingExpired =
+    (marker !== null || activeAnchor !== null) &&
+    lastUserId !== null &&
+    activeLastUserId !== lastUserId;
   // Fork: a new message ends the reading, so its end space goes with the marker.
-  if (markerExpired && visit.identity === identity)
-    setVisit({ ...visit, marker: null, anchor: null });
+  if (readingExpired && visit.identity === identity)
+    setVisit({ ...visit, marker: null, anchor: null, anchorLastUserId: null });
   const pending = request !== null && visit.handled !== request.key;
   const readingRunId = request
     ? request.unseenSince === undefined
@@ -195,6 +216,7 @@ export function useReplyReading({
   // Fork: open the reply at its start, not at its last message, so the reader reads top-down.
   const targetId = readingRunId ? (replyStartRow(rows, readingRunId)?.id ?? target?.id) : undefined;
   const targetMessageId = target?.kind === "message" ? target.message.id : null;
+  const targetAnchorId = targetMessageId ?? targetId ?? null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- persists the notification reading marker across a browser reload
   useEffect(() => {
@@ -202,7 +224,12 @@ export function useReplyReading({
     try {
       sessionStorage.setItem(
         storageKey(identity),
-        JSON.stringify({ handled: visit.handled, marker: visit.marker, anchor: visit.anchor }),
+        JSON.stringify({
+          handled: visit.handled,
+          marker: visit.marker,
+          anchor: visit.anchor,
+          anchorLastUserId: visit.anchorLastUserId,
+        }),
       );
     } catch {
       /* Storage can be disabled by the browser. */
@@ -212,60 +239,82 @@ export function useReplyReading({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- positions the virtual list on the notified final reply before revealing it
   useLayoutEffect(() => {
     const list = listRef.current;
-    const view = viewport.current;
-    if (!pending || !request || !listReady || !targetId || !targetMessageId || !list || !view)
-      return;
+    const view = viewport;
+    if (!pending || !request || !listReady || !targetId || !list || !view) return;
     view.navigate({ releasesFollow: true });
     const release = view.holdProgrammaticScroll();
     let stopped = false;
+    let retryFrame: number | null = null;
     const finish = (keepAnchor = true) => {
       if (stopped) return;
       stopped = true;
+      if (retryFrame !== null) {
+        cancelAnimationFrame(retryFrame);
+        retryFrame = null;
+      }
       release();
       unsubscribe();
       setVisit({
         identity,
         handled: request.key,
-        marker: { messageId: targetMessageId, lastUserId },
-        anchor: keepAnchor ? targetMessageId : null,
+        marker: targetMessageId ? { messageId: targetMessageId, lastUserId } : null,
+        anchor: keepAnchor ? targetAnchorId : null,
+        anchorLastUserId: keepAnchor ? lastUserId : null,
       });
     };
     const unsubscribe = view.subscribe(() => {
       finish(false);
       void list.scrollToOffset({ offset: view.scrollNode.scrollTop, animated: false });
     });
-    const index = list.getState().indexByKey(targetId);
-    if (index === undefined) {
-      release();
-      unsubscribe();
-      return;
-    }
-    void list
-      .scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: 24 })
-      .then(async () => {
-        if (stopped || listRef.current !== list) return;
-        await settleListScroll(
-          list,
-          (node) => {
-            const state = list.getState();
-            const current = state.indexByKey(targetId);
-            const element = current === undefined ? undefined : state.elementAtIndex(current);
-            return element
-              ? Math.max(
-                  0,
-                  node.scrollTop +
-                    element.getBoundingClientRect().top -
-                    node.getBoundingClientRect().top -
-                    24,
-                )
-              : undefined;
-          },
-          () => stopped || listRef.current !== list,
-        );
-        finish();
-      });
+    const attemptScroll = (missingFrames: number) => {
+      if (stopped || listRef.current !== list) return;
+      const index = list.getState().indexByKey(targetId);
+      if (index === undefined) {
+        if (missingFrames < MAX_MISSING_INDEX_FRAMES) {
+          retryFrame = requestAnimationFrame(() => {
+            retryFrame = null;
+            attemptScroll(missingFrames + 1);
+          });
+          return;
+        }
+        finish(false);
+        return;
+      }
+      void list
+        .scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: 24 })
+        .then(async () => {
+          if (stopped || listRef.current !== list) return;
+          await settleListScroll(
+            list,
+            (node) => {
+              const state = list.getState();
+              const current = state.indexByKey(targetId);
+              const element = current === undefined ? undefined : state.elementAtIndex(current);
+              return element
+                ? Math.max(
+                    0,
+                    node.scrollTop +
+                      element.getBoundingClientRect().top -
+                      node.getBoundingClientRect().top -
+                      24,
+                  )
+                : undefined;
+            },
+            () => stopped || listRef.current !== list,
+          );
+          finish();
+        })
+        .catch(() => {
+          finish(false);
+        });
+    };
+    attemptScroll(0);
     return () => {
       stopped = true;
+      if (retryFrame !== null) {
+        cancelAnimationFrame(retryFrame);
+        retryFrame = null;
+      }
       release();
       unsubscribe();
     };
@@ -275,6 +324,7 @@ export function useReplyReading({
     pending,
     targetId,
     targetMessageId,
+    targetAnchorId,
     lastUserId,
     listReady,
     listRef,
@@ -283,23 +333,25 @@ export function useReplyReading({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases notification end space when the reader explicitly moves the viewport
   useEffect(() => {
-    if (!visit.anchor || !listReady) return;
-    return viewport.current?.subscribe((navigation) => {
+    if (!visit.anchor || !listReady || !viewport) return;
+    return viewport.subscribe((navigation) => {
       if (navigation.source === "pointer") return;
       // Fork: under a short reply the viewport sits in the end space; dropping it there
       // clamps the scroll and jumps to the end. Keep it until the last row fills the viewport.
       const list = listRef.current;
-      const node = viewport.current?.scrollNode;
+      const node = viewport.scrollNode;
       if (list && node && !endSpaceCanDrop(list, node)) return;
-      setVisit((current) => (current.anchor ? { ...current, anchor: null } : current));
+      setVisit((current) =>
+        current.anchor ? { ...current, anchor: null, anchorLastUserId: null } : current,
+      );
     });
   }, [visit.anchor, listReady, listRef, viewport]);
 
   return {
-    anchorMessageId: pending ? targetMessageId : visit.anchor,
+    anchorId: pending ? targetAnchorId : readingExpired ? null : activeAnchor,
     // Fork: with rows shown and no unseen reply among them, the remembered position opens it.
     positioning: pending && targetId !== undefined,
     targetId: pending ? targetId : undefined,
-    markerId: markerExpired ? null : (marker?.messageId ?? null),
+    markerId: readingExpired ? null : (marker?.messageId ?? null),
   };
 }

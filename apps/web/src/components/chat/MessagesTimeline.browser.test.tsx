@@ -3700,3 +3700,56 @@ it.each(["short", "long"])(
     expect(screen.container.querySelector("[data-reply-reading-marker]")).toBeNull();
   },
 );
+
+it("reveals and scrolls to an unseen html-render reply whose trailing sentinel is suppressed", async () => {
+  setup();
+  const base = baseProps();
+  const runId = RunId.make("oui-only-run");
+  const visitedAt = "2026-12-28T15:20:00.000Z";
+  const repliedAt = "2026-12-28T15:25:53.000Z";
+  const entries = [
+    ...Array.from({ length: 16 }, (_, i) =>
+      message(
+        `Earlier ${i}\n\n${"line\n\n".repeat(6)}`,
+        { role: "assistant", createdAt: "2026-12-28T15:10:00.000Z" },
+        `earlier-oui-${i}`,
+      ),
+    ),
+    message("Show OUI card", { role: "user", runId, createdAt: repliedAt }, "oui-question"),
+    {
+      id: "html-render:oui-card",
+      kind: "html-render" as const,
+      createdAt: repliedAt,
+      runId,
+      htmlRender: {
+        attachmentId: "att-oui-card",
+        title: "OUI Summary",
+        height: 400,
+      },
+    },
+    message("↑", { role: "assistant", runId, createdAt: repliedAt }, "oui-sentinel"),
+  ];
+  await using screen = await renderElement(
+    <MessagesTimeline
+      {...base}
+      timelineEntries={entries}
+      liveFollowEnabled={false}
+      replyReadingRequest={{
+        environmentId: ENVIRONMENT_ID,
+        threadId: ThreadId.make("oui-thread"),
+        runId,
+        key: `unseen:${runId}:${visitedAt}`,
+        unseenSince: visitedAt,
+      }}
+    />,
+  );
+  const viewport = base.listRef.current!.getScrollableNode()!;
+  await vi.waitFor(() => {
+    expect(viewport.style.visibility).not.toBe("hidden");
+    const cardRow = screen.container.querySelector('[data-timeline-row-id="html-render:oui-card"]');
+    expect(cardRow).not.toBeNull();
+    expect(
+      Math.abs(cardRow!.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 24),
+    ).toBeLessThanOrEqual(2);
+  });
+});

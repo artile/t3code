@@ -959,7 +959,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     rows,
     entries: timelineEntries,
     listRef,
-    viewport: viewportRef,
+    viewport: attachedViewport,
     listReady: findListReady,
   });
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
@@ -1118,7 +1118,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const sendAnchorId = anchorIsFollowUp ? null : anchorMessageId;
   // Fork: a notified reply pins its first rendered page, not its final message, to the top.
   const replyAnchorRow =
-    sendAnchorId === null ? replyAnchorRowId(rows, replyReading.anchorMessageId) : null;
+    sendAnchorId === null ? replyAnchorRowId(rows, replyReading.anchorId) : null;
   const anchoredEndSpaceConfig = resolveChatListAnchoredEndSpace<MessagesTimelineRow, string>(
     rows,
     sendAnchorId ?? replyAnchorRow,
@@ -1814,6 +1814,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       viewport?.dispose();
       if (viewportRef.current === viewport) viewportRef.current = null;
       setAttachedViewport((current) => (current === viewport ? null : current));
+      setFindListReady(false);
       if (minimapRefreshFrameRef.current !== null) {
         cancelAnimationFrame(minimapRefreshFrameRef.current);
         minimapRefreshFrameRef.current = null;
