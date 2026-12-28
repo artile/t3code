@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -48,22 +49,22 @@ const noBrowser = new PreviewBrowser.PreviewBrowserUnsupportedError({
   platform: "test",
   arch: "test",
 });
-const layerHtmlRender = HtmlRender.layer.pipe(
-  Layer.provide(ThreadViewers.layer),
-  Layer.provide(McpProviderSessions.layer),
-  Layer.provide(
-    Layer.succeed(PreviewBrowser.PreviewBrowser, {
-      installed: Effect.succeedNone,
-      executable: Effect.fail(noBrowser),
-    }),
-  ),
+const layerPageHost = Layer.mergeAll(
+  ThreadViewers.layer,
+  McpProviderSessions.layer,
+  Layer.succeed(PreviewBrowser.PreviewBrowser, {
+    installed: Effect.succeedNone,
+    executable: Effect.fail(noBrowser),
+  }),
 );
+const layerHtmlRender = HtmlRender.layer.pipe(Layer.provide(layerPageHost));
 const layerTest = McpToolAccess.HandlersLayer.layer(CardHandlers.layer).pipe(
   Layer.provideMerge(QuestionCards.layer),
   Layer.provideMerge(layerHtmlRender),
   Layer.provideMerge(
     McpToolkitSupport.makeMcpTestBaseLayer({
       name: "mcp-card-show",
+      settings: { threadGroupsEnabled: true },
       adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
     }),
   ),
@@ -124,12 +125,12 @@ const show = Effect.fn(function* (
   };
 });
 
-const setup = Effect.gen(function* () {
+const createThread = Effect.fn(function* (id: ThreadId) {
   const threads = yield* ThreadManagement.ThreadManagementService;
   yield* threads.dispatch({
     type: "thread.create",
-    commandId: CommandId.make("create"),
-    threadId,
+    commandId: CommandId.make(`create:${id}`),
+    threadId: id,
     projectId: ProjectId.make("project:card"),
     title: "Cards",
     modelSelection: { instanceId, model },
@@ -140,6 +141,20 @@ const setup = Effect.gen(function* () {
     createdBy: "user",
     creationSource: "web",
   });
+});
+const snooze = Effect.fn(function* (id: ThreadId) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  yield* threads.dispatch({
+    type: "thread.snooze",
+    commandId: CommandId.make(`snooze:${id}:${yield* Clock.currentTimeMillis}`),
+    threadId: id,
+    snoozedUntil: "9999-12-31T23:59:59.000Z",
+  });
+});
+
+const setup = Effect.gen(function* () {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  yield* createThread(threadId);
   const waiting = threads
     .getThreadShell(threadId)
     .pipe(Effect.map((shell) => shell?.waitingCards ?? []));
@@ -191,7 +206,7 @@ it.effect("shows a card with no run, and the reader's answer takes it away", () 
 
 it.effect("an agent cannot take away a held message, or close a thread that asks the reader", () =>
   Effect.gen(function* () {
-    const { waiting, say } = yield* setup;
+    const { threads, waiting, say } = yield* setup;
     yield* say("go", "Go", "reader");
     yield* TestClock.adjust("1 minute");
     const ask = `ask-${"b2".repeat(16)}`;
@@ -204,7 +219,7 @@ it.effect("an agent cannot take away a held message, or close a thread that asks
 
     expect(yield* refusal("close_cards", [ask, GATE])).toContain(GATE);
     expect(yield* waiting).toHaveLength(2);
-    for (const action of ["settle", "archive"]) {
+    for (const action of ["settle", "archive", "snooze"]) {
       const refused = yield* refusal(action);
       expect(refused).toContain(GATE);
       expect(refused).toContain(ask);
@@ -213,6 +228,24 @@ it.effect("an agent cannot take away a held message, or close a thread that asks
     expect(yield* refusal("close_cards", [ask])).toBeNull();
     expect(yield* waiting).toMatchObject([{ name: GATE }]);
     expect(yield* refusal("settle")).toContain(GATE);
+    // Joining a group that sleeps does not put it to sleep either.
+    const sleeper = ThreadId.make("thread:sleeper");
+    yield* createThread(sleeper);
+    const group = { id: "group", name: "Group" };
+    yield* threads.dispatch({
+      type: "thread.group.set",
+      commandId: CommandId.make("group-sleeper"),
+      threadId: sleeper,
+      group,
+    });
+    yield* snooze(sleeper);
+    yield* threads.dispatch({
+      type: "thread.group.set",
+      commandId: CommandId.make("group-asking"),
+      threadId,
+      group,
+    });
+    expect((yield* threads.getThreadShell(threadId))?.snoozedUntil).toBeNull();
 
     // Aplink may, and so may the reader.
     expect((yield* organize({ action: "close_cards", threadId, cards: [GATE] })).isError).toBe(
@@ -222,10 +255,12 @@ it.effect("an agent cannot take away a held message, or close a thread that asks
   }).pipe(Effect.provide(layerWithThreadTools)),
 );
 
-it.effect("the reader can settle a thread whose question waits", () =>
+it.effect("the reader can snooze and settle a thread whose question waits", () =>
   Effect.gen(function* () {
     const { threads } = yield* setup;
     yield* show();
+    yield* snooze(threadId);
+    expect((yield* threads.getThreadShell(threadId))?.snoozedUntil).not.toBeNull();
     yield* threads.dispatch({
       type: "thread.settle",
       commandId: CommandId.make("settle"),

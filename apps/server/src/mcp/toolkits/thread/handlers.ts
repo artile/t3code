@@ -533,7 +533,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       const byOwnAgent = caller?.id === projection.thread.id;
-      if ((input.action === "settle" || input.action === "archive") && (yield* isAgentCall)) {
+      if (
+        (input.action === "settle" || input.action === "archive" || input.action === "snooze") &&
+        (yield* isAgentCall)
+      ) {
         const shell = yield* threads
           .getThreadShell(projection.thread.id)
           .pipe(Effect.mapError(unavailable));
@@ -541,7 +544,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         if (asking.length > 0) {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
-            message: `Not done: the thread's questions still wait for the user: ${asking.map((card) => card.name ?? card.id).join(", ")}. If one is void, take it off with close_cards first; else leave the thread open.`,
+            message: `Not done: the thread's questions still wait for the user: ${asking.map((card) => card.name ?? card.id).join(", ")}. If one is void, take it off with close_cards first; else leave the thread as it is.`,
           });
         }
       }
