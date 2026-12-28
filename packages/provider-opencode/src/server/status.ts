@@ -215,13 +215,21 @@ function inferDefaultVariant(
   return undefined;
 }
 
-/** The Default choice sends no variant, so a user who picked a level can return to OpenCode's own default. */
+/**
+ * The Default choice sends no variant, so a user who picked a level can return to OpenCode's own default.
+ * When OpenCode's config sets the model's effort, that level is what Default runs, so it shows as current.
+ */
 function openCodeVariantDescriptors(
   providerID: string,
   variants: ReadonlyArray<string>,
+  configuredEffort?: string,
 ): Array<ProviderOptionDescriptor> {
   if (variants.length === 0) return [];
-  const inferred = inferDefaultVariant(providerID, variants);
+  const configured =
+    configuredEffort !== undefined && variants.includes(configuredEffort)
+      ? configuredEffort
+      : undefined;
+  const inferred = configured ?? inferDefaultVariant(providerID, variants);
   const options = variants.map((id) => ({
     id,
     label: reasoningVariantLabel(id),
@@ -233,7 +241,7 @@ function openCodeVariantDescriptors(
       label: "Reasoning",
       type: "select",
       options: [{ id: DEFAULT_VARIANT_CHOICE_ID, label: "Default" }, ...options],
-      currentValue: DEFAULT_VARIANT_CHOICE_ID,
+      currentValue: configured ?? DEFAULT_VARIANT_CHOICE_ID,
     },
   ];
 }
@@ -530,6 +538,8 @@ export interface OpenCode2Model extends OpenCodeRelease {
   readonly name: string;
   readonly providerName?: string;
   readonly variants: ReadonlyArray<{ readonly id: string }>;
+  /** The effort OpenCode's config sets on the model, which runs when no variant is sent. */
+  readonly configuredEffort?: string | undefined;
   /** The model OpenCode itself would start a session with. */
   readonly isDefault?: boolean | undefined;
 }
@@ -554,6 +564,7 @@ const catalogFingerprint = (models: ReadonlyArray<OpenCode2Model>) =>
         model.name,
         model.providerName,
         model.variants.map((variant) => variant.id).toSorted(),
+        model.configuredEffort,
         model.family,
         model.released,
         model.deprecated,
@@ -918,6 +929,7 @@ function openCode2ModelCapabilities(model: OpenCode2Model): ModelCapabilities {
     optionDescriptors: openCodeVariantDescriptors(
       model.providerID,
       model.variants.map((variant) => variant.id),
+      model.configuredEffort,
     ),
   });
 }

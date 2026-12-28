@@ -35,7 +35,8 @@ import {
   OPENCODE_2_RESPONSES,
   replayOpenCodeServer,
 } from "./probeResponses.fixture.ts";
-import { DEFAULT_VARIANT_CHOICE_ID } from "@t3tools/shared/model";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_VARIANT_CHOICE_ID, getProviderOptionCurrentValue } from "@t3tools/shared/model";
 const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
 
 const DEFAULT_VERSION_STDOUT = "opencode 1.14.19\n";
@@ -886,6 +887,31 @@ it.effect("keeps the last listed catalog once its server has stopped", () =>
     NodeAssert.deepEqual(seen.at(-1), next);
   }),
 );
+
+it("shows the effort OpenCode's config sets as the current level", () => {
+  const variants = [{ id: "low" }, { id: "high" }, { id: "max" }];
+  const base = { providerID: "proxy", name: "DS Flash", variants };
+  const models = openCode2ProviderModels({ customModels: [] }, [
+    { ...base, id: "configured", configuredEffort: "high" },
+    { ...base, id: "unset" },
+    { ...base, id: "unknown-effort", configuredEffort: "medium" },
+  ]);
+  const shown = Object.fromEntries(
+    models.map((model) => [
+      model.slug,
+      getProviderOptionCurrentValue(model.capabilities?.optionDescriptors?.[0], {
+        instanceId: ProviderInstanceId.make("opencode"),
+        model: model.slug,
+      }),
+    ]),
+  );
+
+  NodeAssert.deepEqual(shown, {
+    "proxy/configured": "high",
+    "proxy/unset": DEFAULT_VARIANT_CHOICE_ID,
+    "proxy/unknown-effort": DEFAULT_VARIANT_CHOICE_ID,
+  });
+});
 
 it("marks a default OpenCode 2 model so clients do not take the alphabetically first one", () => {
   // OpenCode Go's Beam Contributor sorts first by name, is free, and trains on request data.

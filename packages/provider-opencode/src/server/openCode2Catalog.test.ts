@@ -84,6 +84,22 @@ describe("loadOpenCode2Catalog", () => {
     }),
   );
 
+  it.effect("reads the effort OpenCode's config sets on a model", () =>
+    Effect.gen(function* () {
+      const body = JSON.parse(MODELS_BODY);
+      body.data[1].settings.reasoningEffort = "high";
+      const models = yield* readCatalog({
+        "/api/model": JSON.stringify(body),
+        "/api/provider": PROVIDERS_BODY,
+      });
+
+      assert.deepStrictEqual(
+        models.map((model) => model.configuredEffort),
+        [undefined, "high"],
+      );
+    }),
+  );
+
   it.effect("marks the model OpenCode itself defaults to", () =>
     Effect.gen(function* () {
       const defaultModel = JSON.parse(MODELS_BODY).data[1];

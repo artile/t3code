@@ -41,6 +41,7 @@ const readCatalog = <E>(
       const providerNames = new Map(providers.map((provider) => [provider.id, provider.name]));
       return models.map((model) => {
         const providerName = providerNames.get(model.providerID);
+        const configuredEffort = model.settings?.reasoningEffort;
         const baseCost = model.cost.find((cost) => cost.tier === undefined);
         return {
           providerID: model.providerID,
@@ -48,6 +49,7 @@ const readCatalog = <E>(
           name: model.name,
           ...(providerName ? { providerName } : {}),
           variants: model.variants.map((variant) => ({ id: variant.id })),
+          ...(typeof configuredEffort === "string" ? { configuredEffort } : {}),
           family: model.family,
           released: model.time.released,
           deprecated: model.status === "deprecated",
