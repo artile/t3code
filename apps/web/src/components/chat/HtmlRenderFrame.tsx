@@ -152,7 +152,8 @@ export function HtmlRenderFrame(props: {
           containScroll
           awaitingHeight={knownHeight === undefined && !hasServerHeights}
           onContentHeight={(displayHeight, measured) => {
-            if (trace.phase() !== "rendered") {
+            const alreadyRendered = trace.phase() === "rendered";
+            if (!alreadyRendered) {
               trace.step(`height:${Math.round(measured.height)}`);
               trace.setPhase("rendered");
               trace.report("rendered");
@@ -165,7 +166,9 @@ export function HtmlRenderFrame(props: {
               held ? HTML_RENDER_MAX_FIT_HEIGHT : measured.height,
             );
             clearTimeout(settleTimer.current);
-            if (knownHeight === undefined) setContentHeight(displayHeight);
+            // Once rendered, apply interactive height updates (like OUI drawer toggles)
+            // immediately instead of holding them behind HEIGHT_SETTLE_MS.
+            if (knownHeight === undefined || alreadyRendered) setContentHeight(displayHeight);
             else
               settleTimer.current = setTimeout(
                 () => setContentHeight(displayHeight),
