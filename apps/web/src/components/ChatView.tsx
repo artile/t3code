@@ -282,7 +282,12 @@ import { newMessageId } from "~/lib/utils";
 import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
 import { HTML_RENDER_THREAD_MESSAGE_EVENT } from "./files/BrowserDocumentFrame";
 import { claimHtmlRenderThreadMessage } from "./chat/htmlRenderThreadMessage";
-import { CARD_FOCUS_EVENT, latestCardReply, useCardFocus } from "./chat/cardFocus";
+import {
+  CARD_FOCUS_EVENT,
+  isCardSentinel,
+  selectLastCardReply,
+  useCardFocus,
+} from "./chat/cardFocus";
 import { CardFocusOverlay } from "./chat/CardFocusOverlay";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -366,6 +371,7 @@ import {
   useThreadNodes,
   useThreadStructureValue,
   useQuietThreadProjection,
+  useAssistantMessageText,
   useQuietThreadVisibleTurnItemsValue,
   useThreadUpdatedAt,
   useThreadLastVisitedAt,
@@ -3439,6 +3445,12 @@ export default function ChatView(props: ChatViewProps) {
     pendingApprovals.length === 0 &&
     pendingUserInputs.length === 0 &&
     !queuedRunEdit.isEditing;
+  const lastCardRef = cardFocusAvailable ? routeThreadDetailRef : null;
+  const lastCard = useQuietThreadVisibleTurnItemsValue(lastCardRef, selectLastCardReply);
+  const lastCardEnding = useAssistantMessageText(
+    lastCard === null ? null : lastCardRef,
+    lastCard?.sentinelItemId ?? "",
+  );
   const hasUnsentDraft = useThreadHasUnsentDraft(activeThreadRef);
   const {
     openCard,
@@ -3446,7 +3458,7 @@ export default function ChatView(props: ChatViewProps) {
     onRequest: onCardFocusRequest,
   } = useCardFocus({
     threadKey: displayedTimelineKey,
-    card: cardFocusAvailable ? latestCardReply(timelineEntries) : null,
+    card: isCardSentinel(lastCardEnding) ? (lastCard?.card ?? null) : null,
     hasDraft: hasUnsentDraft,
     onLeave: (text) => {
       if (text) composerRef.current?.insertTextAtEnd(text);
@@ -4399,7 +4411,11 @@ export default function ChatView(props: ChatViewProps) {
                 if (!event.isPrimary || event.button !== 0) return;
                 lockSelectionDuringTimelineDrag(composerOverlayElement, view);
               }}
-              className="relative flex min-h-0 flex-1 flex-col bg-background"
+              inert={openCard !== null}
+              className={cn(
+                "relative flex min-h-0 flex-1 flex-col bg-background",
+                openCard !== null && "opacity-0",
+              )}
             >
               {inCoopThread && cosmosFacts !== undefined ? (
                 <CosmosThreadBrief facts={cosmosFacts} />

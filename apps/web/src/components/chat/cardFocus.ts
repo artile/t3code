@@ -1,9 +1,9 @@
+import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import { useLayoutEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { create } from "zustand";
-
-import type { TimelineEntry } from "../../session-logic";
-import { isSuppressedEmbeddedReplyText } from "./MessagesTimeline.logic";
 
 /** Asks the open chat view to show (`open`) or leave its card; it claims with preventDefault. */
 export const CARD_FOCUS_EVENT = "t3-fork:card-focus";
@@ -22,19 +22,27 @@ export const useCardFocusStore = create<{ readonly attachmentId: string | null }
   attachmentId: null,
 }));
 
-/** The page that is the thread's whole last answer: an html_render followed only by `↑`. */
-export function latestCardReply(entries: readonly TimelineEntry[]): HtmlRenderReference | null {
-  let sentinel = false;
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index]!;
-    if (entry.kind === "html-render") return sentinel ? entry.htmlRender : null;
-    if (entry.kind !== "message") continue;
-    if (entry.message.role !== "assistant" || !isSuppressedEmbeddedReplyText(entry.message.text))
-      return null;
-    if (entry.message.text.trim() === "↑") sentinel = true;
+/**
+ * The last answer when it is a page with one closing message, and that message's item. Rows carry
+ * no assistant text, so the caller must check that the message is only `↑` (isCardSentinel).
+ */
+export function selectLastCardReply(rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) {
+  let sentinelItemId: string | null = null;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const { item } = rows[index]!;
+    if (item.type === "user_message") return null;
+    if (item.type === "assistant_message") {
+      if (sentinelItemId !== null) return null;
+      sentinelItemId = item.id;
+    }
+    if (item.type !== "dynamic_tool" || item.status !== "completed") continue;
+    const card = htmlRenderFromToolItem(item);
+    if (card !== undefined) return sentinelItemId === null ? null : { card, sentinelItemId };
   }
   return null;
 }
+
+export const isCardSentinel = (text: string | null | undefined) => text?.trim() === "↑";
 
 /**
  * Fork: a thread whose last answer is a card opens with that card in front of the chat. Escape
@@ -68,7 +76,8 @@ export function useCardFocus(input: {
   }, [openCardId]);
 
   const leave = (text?: string) => {
-    setVisit({ threadKey, leftCardId: cardId });
+    // The composer is inert until the card is gone, and an inert editor takes no focus.
+    flushSync(() => setVisit({ threadKey, leftCardId: cardId }));
     input.onLeave(text);
   };
   const onRequest = (event: Event) => {

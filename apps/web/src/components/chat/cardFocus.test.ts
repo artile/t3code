@@ -1,31 +1,34 @@
+import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { TimelineEntry } from "../../session-logic";
-import { latestCardReply } from "./cardFocus";
+import { selectLastCardReply } from "./cardFocus";
 
-const card = {
+const row = (item: object) => ({ item }) as unknown as ThreadStructureVisibleTurnItem;
+const user = row({ id: "u", type: "user_message" });
+const reply = row({ id: "r", type: "assistant_message" });
+const checkpoint = row({ id: "c", type: "checkpoint" });
+const card = row({
   id: "card",
-  kind: "html-render",
-  htmlRender: { attachmentId: "a1", title: "Card", height: 200 },
-} as unknown as TimelineEntry;
-const message = (role: "user" | "assistant", text: string) =>
-  ({ id: text, kind: "message", message: { role, text } }) as unknown as TimelineEntry;
+  type: "dynamic_tool",
+  status: "completed",
+  toolName: "mcp__t3-code__html_render",
+  output: JSON.stringify({ htmlRender: { attachmentId: "a1", title: "Card", height: 200 } }),
+});
 
-describe("latestCardReply", () => {
-  it("finds the card that is the whole last answer", () => {
-    expect(latestCardReply([message("user", "go"), card, message("assistant", "↑")])).toMatchObject(
-      {
-        attachmentId: "a1",
-      },
-    );
+describe("selectLastCardReply", () => {
+  it("finds the page and its closing message past later work rows", () => {
+    expect(selectLastCardReply([user, card, reply, checkpoint])).toMatchObject({
+      card: { attachmentId: "a1", title: "Card" },
+      sentinelItemId: "r",
+    });
   });
 
   it.each([
-    ["the reader wrote after it", [card, message("assistant", "↑"), message("user", "next")]],
-    ["the answer goes on in text", [card, message("assistant", "And also this.")]],
-    ["the page is part of an answer that never closed with the arrow", [card]],
-    ["there is no page", [message("user", "go"), message("assistant", "Done")]],
-  ])("finds none when %s", (_name, entries) => {
-    expect(latestCardReply(entries)).toBeNull();
+    ["the reader wrote after it", [card, reply, user]],
+    ["more than one message follows it", [card, reply, reply]],
+    ["no message closes the answer", [user, card]],
+    ["there is no page", [user, reply]],
+  ])("finds none when %s", (_name, rows) => {
+    expect(selectLastCardReply(rows)).toBeNull();
   });
 });
