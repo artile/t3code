@@ -86,6 +86,7 @@ export function HtmlRenderFrame(props: {
   const [remembered] = useState(readRenderHeights);
   const knownHeight =
     contentHeight ?? remembered.get(renderHeightKey(props.environmentId, attachmentId, width));
+  const hasServerHeights = (props.htmlRender.heights?.length ?? 0) > 0;
   const height = htmlRenderFitHeight(props.htmlRender, width, knownHeight);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Fork: one trace per frame, so a page that stays blank leaves a record of where it stopped.
@@ -204,7 +205,7 @@ export function HtmlRenderFrame(props: {
             onCite={props.onCite}
             className="block size-full"
             containScroll
-            awaitingHeight={knownHeight === undefined}
+            awaitingHeight={knownHeight === undefined && !hasServerHeights}
             onContentHeight={(displayHeight, measured) => {
               if (trace.phase() !== "rendered") {
                 trace.step(`height:${Math.round(measured.height)}`);

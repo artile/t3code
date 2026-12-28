@@ -54,7 +54,6 @@ const CAPTURE_TIMEOUT = "20 seconds";
 const PAGE_ORIGIN = "http://t3-page.localhost";
 const PAGE_URL = `${PAGE_ORIGIN}/page.html`;
 const PAGE_NAME = "page.html";
-const MEASURE_CONCURRENCY = 3;
 const TEXT_READ_TIMEOUT_MS = 500;
 
 const textEncoder = new TextEncoder();
@@ -594,12 +593,34 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
             },
           ];
 
+    const resize = Effect.fnUntraced(function* (nextWidth: number) {
+      yield* send(
+        "Emulation.setDeviceMetricsOverride",
+        { width: nextWidth, height: VIEWPORT_HEIGHT, deviceScaleFactor: 1, mobile: false },
+        Ignored,
+        sessionId,
+      );
+      yield* send(
+        "Runtime.evaluate",
+        { expression: SETTLE_EXPRESSION, awaitPromise: true },
+        Ignored,
+        sessionId,
+      );
+      const measured = yield* send(
+        "Runtime.evaluate",
+        { expression: MEASURE_EXPRESSION, returnByValue: true },
+        Measured,
+        sessionId,
+      );
+      return Math.max(0, Math.ceil(measured.result.value));
+    });
+
     const close = send("Target.closeTarget", { targetId }, Ignored).pipe(
       Effect.ensuring(Effect.sync(() => pages.delete(sessionId))),
       Effect.ignore,
     );
 
-    return { load, readText, screenshot, consoleMessages, close };
+    return { load, resize, readText, screenshot, consoleMessages, close };
   });
 
   // Each capture opens one page per browser, so this note belongs to that page alone.
@@ -666,7 +687,7 @@ export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreen
   }),
 );
 
-/** Fresh load per width, since pages may lay out only at load. */
+/** Load once and resize across widths to avoid repeating base64 CDP transfers and cold parses. */
 export const measureHtmlRender = Effect.fn("headlessChrome.measureHtmlRender")(function* (input: {
   readonly executable: string;
   readonly noSandbox: boolean;
@@ -675,6 +696,7 @@ export const measureHtmlRender = Effect.fn("headlessChrome.measureHtmlRender")(f
   readonly onHeight: (width: number, height: number) => void;
   readonly urlFragment: string;
 }) {
+  if (input.widths.length === 0) return "";
   const path = yield* Path.Path;
   const directory = yield* scratchDirectory;
   const browser = yield* launchBrowser({
@@ -683,20 +705,25 @@ export const measureHtmlRender = Effect.fn("headlessChrome.measureHtmlRender")(f
     profileDirectory: path.join(directory, "profile"),
   });
   const body = pageBody(input.html);
+  // Start at the default desktop column width when present so readText runs on initial layout.
+  const orderedWidths = input.widths.includes(HTML_RENDER_COLUMN_WIDTH)
+    ? [
+        HTML_RENDER_COLUMN_WIDTH,
+        ...input.widths.filter((width) => width !== HTML_RENDER_COLUMN_WIDTH),
+      ]
+    : [...input.widths];
+  const [firstWidth, ...restWidths] = orderedWidths;
+  if (firstWidth === undefined) return "";
   let text = "";
-  yield* Effect.forEach(
-    input.widths,
-    (width) =>
-      browser.openPage(width, "dark").pipe(
-        Effect.flatMap((page) =>
-          Effect.gen(function* () {
-            const height = yield* page.load(body, input.urlFragment);
-            input.onHeight(width, height);
-            if (width === HTML_RENDER_COLUMN_WIDTH) text = yield* page.readText;
-          }).pipe(Effect.ensuring(page.close)),
-        ),
-      ),
-    { concurrency: MEASURE_CONCURRENCY, discard: true },
-  );
+  const page = yield* browser.openPage(firstWidth, "dark");
+  yield* Effect.gen(function* () {
+    const firstHeight = yield* page.load(body, input.urlFragment);
+    input.onHeight(firstWidth, firstHeight);
+    if (firstWidth === HTML_RENDER_COLUMN_WIDTH) text = yield* page.readText;
+    for (const width of restWidths) {
+      const height = yield* page.resize(width);
+      input.onHeight(width, height);
+    }
+  }).pipe(Effect.ensuring(page.close));
   return text;
 }, Effect.scoped);

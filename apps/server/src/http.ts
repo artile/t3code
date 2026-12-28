@@ -879,7 +879,18 @@ export const layerAssetRoute = HttpRouter.add(
       const html = url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM)
         ? `${asset.html}${HTML_RENDER_ESCAPE_SCRIPT}`
         : asset.html;
-      return HttpServerResponse.text(html, { headers: assetResponseHeaders("inline.html") });
+      const digest = yield* Digest.Digest;
+      const bytes = new TextEncoder().encode(html);
+      const hash = yield* digest.digestHex(Digest.sha256, bytes);
+      const etag = `W/"h-${hash.slice(0, 32)}"`;
+      const headers = { ...assetResponseHeaders("inline.html"), etag };
+      if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
+        return HttpServerResponse.empty({
+          status: 304,
+          headers: { ...headers, vary: "Accept-Encoding" },
+        });
+      }
+      return HttpServerResponse.text(html, { headers });
     }
     if (asset.kind === "bytes") {
       const digest = yield* Digest.Digest;

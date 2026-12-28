@@ -2374,6 +2374,8 @@ function renderFeedEntry(
     readonly workGroupScrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
     readonly expandedWorkRowHeights: Map<string, number>;
     readonly onWorkGroupResize: (key: string, height: number) => void;
+    readonly htmlRenderHeights: Record<string, number>;
+    readonly onHtmlRenderHeight: (rowId: string, height: number) => void;
     readonly unsettledTurnId: RunId | null;
     readonly runlessWorkActive: boolean;
     readonly compactionLabelsByEntryId: ReadonlyMap<string, { title: string; compacting: string }>;
@@ -2534,6 +2536,12 @@ function renderFeedEntry(
           props.onCiteAssistantText &&
           ((text) =>
             props.onCiteAssistantText?.(htmlRenderCitation(props, entry.itemId, text)) ?? false)
+        }
+        measuredHeight={props.htmlRenderHeights?.[entry.id]}
+        onContentHeight={
+          props.onHtmlRenderHeight
+            ? (nextHeight) => props.onHtmlRenderHeight?.(entry.id, nextHeight)
+            : undefined
         }
         environmentId={props.environmentId}
         threadId={props.threadId}
@@ -3756,6 +3764,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     previewTunnelOff ? null : loopbackUrlForDevice(href);
   // Recycling a row disposes its native audio player, so a started clip's row stays rendered.
   const [retainedMediaRowId, setRetainedMediaRowId] = useState<string | null>(null);
+  const [htmlRenderHeights, setHtmlRenderHeights] = useState<Record<string, number>>({});
   const focused = useIsFocused();
   if (!focused && retainedMediaRowId !== null) setRetainedMediaRowId(null);
   const { themeAppearance } = useAppearancePreferences();
@@ -4615,6 +4624,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     userBubbleColor,
     viewportWidth,
     contentWidth,
+    htmlRenderHeights,
     skills: props.skills,
     workflowOpening,
   };
@@ -5322,6 +5332,26 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // Without this, every row above the viewport is assumed to be
   // estimatedItemSize tall, and scrolling up through unmeasured content
   // corrects each row's height as it mounts — the feed visibly jumps.
+  const onHtmlRenderHeight = (rowId: string, nextHeight: number) => {
+    setHtmlRenderHeights((current) => {
+      const prev = current[rowId];
+      if (prev !== undefined && Math.abs(prev - nextHeight) <= 6) return current;
+      listRef.current?.setItemSize(rowId, { width: 0, height: htmlRenderRowHeight(nextHeight) });
+      return { ...current, [rowId]: nextHeight };
+    });
+  };
+  // Keep recent OUI html-render WebViews mounted across scrolls so LegendList doesn't cold-reboot them every 500px.
+  const retainedRowKeys: Array<string> = [];
+  if (focused) {
+    if (retainedMediaRowId) retainedRowKeys.push(retainedMediaRowId);
+    for (let i = groupedFeed.length - 1, kept = 0; i >= 0 && kept < 2; i -= 1) {
+      const row = groupedFeed[i];
+      if (row?.type === "html-render" && !retainedRowKeys.includes(row.id)) {
+        retainedRowKeys.push(row.id);
+        kept += 1;
+      }
+    }
+  }
   const getFixedItemSize = (entry: ThreadFeedRow, index: number) => {
     if (gapSeamsByRow.has(entry.id)) return undefined;
     if (entry.type === "guest-pending") return undefined;
@@ -5331,7 +5361,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         : resolveThreadFeedFixedItemSize("run-fold");
     }
     if (entry.type === "html-render") {
-      return htmlRenderRowHeight(htmlRenderFrameHeight(entry.render, contentWidth));
+      return htmlRenderRowHeight(
+        htmlRenderHeights[entry.id] ?? htmlRenderFrameHeight(entry.render, contentWidth),
+      );
     }
     if (workRowSizing.fixedRowHeight === undefined) {
       return undefined;
@@ -5501,6 +5533,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             workRowSizing,
             workGroupScrollPositions,
             expandedWorkRowHeights,
+            htmlRenderHeights,
+            onHtmlRenderHeight,
             unsettledTurnId,
             runlessWorkActive,
             compactionLabelsByEntryId,
@@ -5621,7 +5655,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             }}
             getFixedItemSize={getFixedItemSize}
             drawDistance={500}
-            {...(retainedMediaRowId ? { alwaysRender: { keys: [retainedMediaRowId] } } : {})}
+            {...(retainedRowKeys.length > 0 ? { alwaysRender: { keys: retainedRowKeys } } : {})}
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}
             // Android scrolls a tapped selectable message into view when it takes focus, which reads

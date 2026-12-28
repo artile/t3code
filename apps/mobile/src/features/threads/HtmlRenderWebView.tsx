@@ -5,7 +5,12 @@ import {
 } from "@t3tools/client-runtime/html-render-citation";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useNavigation } from "@react-navigation/native";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  MessageId,
+  type EnvironmentId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
   HTML_RENDER_NATIVE_SELECTION_SCRIPT,
@@ -19,7 +24,7 @@ import {
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
 import { T, useGT } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Dimensions,
   Platform,
@@ -40,6 +45,8 @@ import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
 import { useCutWebViewLoad } from "../../lib/useCutWebViewLoad";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { refreshAssetUrl, useAssetUrlState, useNewSession } from "../../state/assets";
+import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
+import { uuidv4 } from "../../lib/uuid";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 
@@ -70,24 +77,81 @@ function postTheme(view: WebView<object> | null, theme: HtmlRenderTheme) {
 }
 
 const OVERFLOW_MESSAGE_TYPE = "t3-html-render-overflow";
+const DYNAMIC_MAX_HEIGHT = 6_000;
 
-const OVERFLOW_SCRIPT = `(function(){var last;function report(){var d=document.documentElement,b=document.body;var x=Math.max(d.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1,y=Math.max(d.scrollHeight,b?b.scrollHeight:0)>window.innerHeight+1,o=x+","+y;if(o===last)return;last=o;window.ReactNativeWebView.postMessage(JSON.stringify({type:${JSON.stringify(OVERFLOW_MESSAGE_TYPE)},x:x,y:y}));}report();if(window.ResizeObserver){var r=new ResizeObserver(report);r.observe(document.documentElement);if(document.body)r.observe(document.body);}window.addEventListener("resize",report);})();true;`;
+const OVERFLOW_SCRIPT = `(function(){var last,lastH=0,sentReady=false;function measureH(){var d=document.documentElement,b=document.body;var sh=Math.max(d.scrollHeight,b?b.scrollHeight:0);var rh=b?Math.ceil(b.getBoundingClientRect().height):sh;return Math.ceil(sh>window.innerHeight+1?sh:Math.min(sh,Math.max(rh,80)));}function report(){var d=document.documentElement,b=document.body;var x=Math.max(d.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1,y=Math.max(d.scrollHeight,b?b.scrollHeight:0)>window.innerHeight+1,h=measureH(),o=x+","+y+","+h;if(o===last&&sentReady)return;last=o;sentReady=true;lastH=h;window.ReactNativeWebView.postMessage(JSON.stringify({type:${JSON.stringify(OVERFLOW_MESSAGE_TYPE)},x:x,y:y,height:h,ready:true}));}requestAnimationFrame(report);if(window.ResizeObserver){var r=new ResizeObserver(report);r.observe(document.documentElement);if(document.body)r.observe(document.body);}window.addEventListener("resize",report);})();true;`;
 
-type Overflow = { readonly x: boolean; readonly y: boolean };
+type Overflow = {
+  readonly x: boolean;
+  readonly y: boolean;
+  readonly height?: number;
+  readonly ready?: boolean;
+};
 
 const NO_OVERFLOW: Overflow = { x: false, y: false };
 
 function readOverflowMessage(message: unknown): Overflow | null {
-  return typeof message === "object" &&
-    message !== null &&
-    "type" in message &&
-    message.type === OVERFLOW_MESSAGE_TYPE &&
-    "x" in message &&
-    typeof message.x === "boolean" &&
-    "y" in message &&
-    typeof message.y === "boolean"
-    ? { x: message.x, y: message.y }
-    : null;
+  if (
+    typeof message !== "object" ||
+    message === null ||
+    !("type" in message) ||
+    message.type !== OVERFLOW_MESSAGE_TYPE ||
+    !("x" in message) ||
+    typeof message.x !== "boolean" ||
+    !("y" in message) ||
+    typeof message.y !== "boolean"
+  ) {
+    return null;
+  }
+  const height =
+    "height" in message && typeof message.height === "number" && Number.isFinite(message.height)
+      ? Math.max(80, Math.min(Math.ceil(message.height), DYNAMIC_MAX_HEIGHT))
+      : undefined;
+  const ready = "ready" in message && message.ready === true ? true : undefined;
+  return {
+    x: message.x,
+    y: message.y,
+    ...(height !== undefined ? { height } : {}),
+    ...(ready !== undefined ? { ready } : {}),
+  };
+}
+
+type OuiRpcRequest = {
+  readonly id: string | number;
+  readonly method: string;
+  readonly params?: Record<string, unknown>;
+};
+
+function readOuiRpcRequest(message: unknown): OuiRpcRequest | null {
+  if (
+    typeof message !== "object" ||
+    message === null ||
+    !("jsonrpc" in message) ||
+    message.jsonrpc !== "2.0" ||
+    !("method" in message) ||
+    typeof message.method !== "string" ||
+    !("id" in message) ||
+    (typeof message.id !== "string" && typeof message.id !== "number")
+  ) {
+    return null;
+  }
+  const params =
+    "params" in message && typeof message.params === "object" && message.params !== null
+      ? (message.params as Record<string, unknown>)
+      : undefined;
+  return { id: message.id, method: message.method, ...(params ? { params } : {}) };
+}
+
+function postRpcReply(
+  view: WebView<object> | null,
+  id: string | number,
+  reply: { readonly ok: true } | { readonly error: string },
+) {
+  const payload =
+    "ok" in reply
+      ? { jsonrpc: "2.0", id, result: {} }
+      : { jsonrpc: "2.0", id, error: { code: -32000, message: reply.error } };
+  view?.injectJavaScript(`window.postMessage(${JSON.stringify(payload)}, "*"); true;`);
 }
 
 function parseMessage(data: string): unknown {
@@ -115,7 +179,10 @@ const withoutFragment = (url: string) => url.split("#", 1)[0];
 export function HtmlRenderWebView(props: {
   readonly uri: string;
   readonly title: string;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly threadId?: ThreadId | undefined;
   readonly onCite?: ((text: string) => boolean) | undefined;
+  readonly onContentHeight?: ((height: number) => void) | undefined;
   readonly nested: boolean;
   readonly onLoad?: () => void;
   readonly onLoadError?: () => void;
@@ -136,7 +203,10 @@ export function HtmlRenderWebView(props: {
   const webView = useRef<WebView<object>>(null);
   const crashes = useRef(0);
   const shownTheme = useRef<HtmlRenderTheme | null>(null);
-  const source = { uri: props.uri + htmlRenderThemeFragment(initialTheme) };
+  const source = useMemo(
+    () => ({ uri: props.uri + htmlRenderThemeFragment(initialTheme) }),
+    [props.uri, initialTheme],
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts theme changes into the already loaded WebView
   useEffect(() => {
     if (shownTheme.current === null || shownTheme.current === theme) return;
@@ -218,6 +288,65 @@ export function HtmlRenderWebView(props: {
         }
         onMessage={(event: WebViewMessageEvent) => {
           const message = parseMessage(event.nativeEvent.data);
+          const rpc = readOuiRpcRequest(message);
+          if (rpc !== null) {
+            if (rpc.method === "ui/message") {
+              const content = Array.isArray(rpc.params?.content) ? rpc.params.content : [];
+              const text = content
+                .map((item) =>
+                  typeof item === "object" &&
+                  item !== null &&
+                  "text" in item &&
+                  typeof item.text === "string"
+                    ? item.text
+                    : "",
+                )
+                .filter(Boolean)
+                .join("\n")
+                .trim();
+              if (!text || !props.environmentId || !props.threadId) {
+                postRpcReply(webView.current, rpc.id, { error: "thread_unavailable" });
+                return;
+              }
+              void enqueueThreadOutboxMessage({
+                environmentId: props.environmentId,
+                threadId: props.threadId,
+                messageId: MessageId.make(uuidv4()),
+                commandId: CommandId.make(uuidv4()),
+                text,
+                attachments: [],
+                dispatchMode: "queue",
+                createdAt: new Date().toISOString(),
+              }).then(
+                () => postRpcReply(webView.current, rpc.id, { ok: true }),
+                (err) =>
+                  postRpcReply(webView.current, rpc.id, {
+                    error: err instanceof Error ? err.message : "send_failed",
+                  }),
+              );
+              return;
+            }
+            if (rpc.method === "ui/open-link") {
+              const url = typeof rpc.params?.url === "string" ? rpc.params.url : "";
+              if (/^https?:/i.test(url)) {
+                void openLink(url);
+                postRpcReply(webView.current, rpc.id, { ok: true });
+              } else {
+                postRpcReply(webView.current, rpc.id, { error: "invalid_url" });
+              }
+              return;
+            }
+            if (rpc.method === "t3/compose") {
+              const text = typeof rpc.params?.text === "string" ? rpc.params.text : "";
+              if (text && props.onCite?.(text)) {
+                postRpcReply(webView.current, rpc.id, { ok: true });
+              } else {
+                postRpcReply(webView.current, rpc.id, { error: "composer_unavailable" });
+              }
+              return;
+            }
+            return;
+          }
           const image = imagePreviewSource(message);
           if (image !== null) {
             setPreview(image);
@@ -237,7 +366,11 @@ export function HtmlRenderWebView(props: {
             );
           }
           const next = props.nested ? readOverflowMessage(message) : null;
-          if (next !== null) setOverflow(next);
+          if (next !== null) {
+            if (next.ready && !loaded) setLoaded(true);
+            if (next.height !== undefined) props.onContentHeight?.(next.height);
+            setOverflow({ x: next.x, y: next.y });
+          }
         }}
       />
       <FilePreviewModal source={preview} onRequestClose={() => setPreview(null)} />
@@ -285,6 +418,8 @@ function NewSessionListener(props: {
 
 export function ThreadHtmlRender(props: {
   readonly onCite?: ((text: string) => boolean) | undefined;
+  readonly onContentHeight?: ((height: number) => void) | undefined;
+  readonly measuredHeight?: number | undefined;
   readonly citeItemId: string | undefined;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -295,7 +430,7 @@ export function ThreadHtmlRender(props: {
   const gt = useGT();
   const navigation = useNavigation();
   const { attachmentId, title } = props.render;
-  const height = htmlRenderFrameHeight(props.render, props.frameWidth);
+  const height = props.measuredHeight ?? htmlRenderFrameHeight(props.render, props.frameWidth);
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,
@@ -368,7 +503,10 @@ export function ThreadHtmlRender(props: {
             key={`${uri}:${attempt}`}
             uri={uri}
             title={title}
+            environmentId={props.environmentId}
+            threadId={props.threadId}
             onCite={props.onCite}
+            onContentHeight={props.onContentHeight}
             nested
             onLoadError={handleLoadError}
           />
