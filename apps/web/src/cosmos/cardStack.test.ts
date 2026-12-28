@@ -9,6 +9,7 @@ import {
   currentCardItem,
   selectThreadCard,
   type StackItem,
+  settlesThread,
   successorOf,
   withCurrentCard,
 } from "./cardStack";
@@ -129,6 +130,36 @@ describe("an answer to a card", () => {
   });
 });
 
+describe("settlesThread", () => {
+  const cards = (names: readonly string[], source: object = {}) =>
+    shell("t", {
+      ...source,
+      waitingCards: names.map((name) => ({
+        id: `${name}-html`,
+        kind: "decision",
+        title: name,
+        createdAt: "2026-12-28T09:30:00.000Z",
+      })),
+    });
+
+  it.each([
+    ["the last card of an idle thread", cards(["a"]), NONE, true],
+    ["a card with others beside it", cards(["a", "b"]), NONE, false],
+    [
+      "a card whose last neighbour is put aside",
+      cards(["a", "b"]),
+      new Set(["local:t:b-html"]),
+      false,
+    ],
+    ["the last card while the agent works", cards(["a"], { activeRunId: "run-1" }), NONE, false],
+  ])("for %s", (_name, thread, aside, expected) => {
+    const stack = buildCardStack([thread, ...threads], aside, NONE, NOW);
+    const card = stack.waiting.find((item) => item.summary === "a")!;
+
+    expect(settlesThread(card, stack)).toBe(expected);
+  });
+});
+
 describe("successorOf", () => {
   const { waiting } = buildCardStack(threads, NONE, NONE, NOW);
   const order = waiting.map((item) => item.key);
@@ -156,7 +187,8 @@ describe("selectThreadCard", () => {
     updatedAt: DateTime.makeUnsafe("2026-12-28T10:00:00.000Z"),
     output: JSON.stringify({ htmlRender: { attachmentId: "p-html", title: "Card", height: 200 } }),
   });
-  const message = (createdBy: "user" | "agent") => row({ type: "user_message", createdBy });
+  const message = (createdBy: "user" | "agent", text = "") =>
+    row({ type: "user_message", createdBy, text });
   const reply = row({ type: "assistant_message" });
 
   it("keeps a card unanswered when only another agent wrote after it", () => {
@@ -165,6 +197,12 @@ describe("selectThreadCard", () => {
         cardId: "p-html",
         answered: false,
       },
+    );
+  });
+
+  it("counts an answer that came through cosmohub", () => {
+    expect(selectThreadCard([page, message("agent", "✓ Так\n\n— зі сторінки p")])?.answered).toBe(
+      true,
     );
   });
 

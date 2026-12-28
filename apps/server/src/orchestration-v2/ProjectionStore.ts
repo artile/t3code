@@ -129,7 +129,12 @@ import {
   extractOuiInboxFromHtml,
   type ParsedOuiInbox,
 } from "../cosmos/OuiInboxParser.ts";
-import { type ReaderMessage, type ShownPage, waitingCards } from "../cosmos/waitingCards.ts";
+import {
+  ANSWER_SIGNATURE,
+  type ReaderMessage,
+  type ShownPage,
+  waitingCards,
+} from "../cosmos/waitingCards.ts";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -14694,7 +14699,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND message.role = 'user'
                 AND message.updated_at > json_extract(wanted.value, '$.after')
               WHERE json_valid(message.payload_json)
-                AND json_extract(message.payload_json, '$.createdBy') = 'user'
+                AND (
+                  json_extract(message.payload_json, '$.createdBy') = 'user'
+                  -- A page that cannot reach T3 answers through cosmohub, which has no thread.
+                  OR (
+                    json_extract(message.payload_json, '$.creationSource') = 'mcp'
+                    AND json_extract(message.payload_json, '$.senderThreadId') IS NULL
+                    AND json_extract(message.payload_json, '$.text') LIKE ${`%${ANSWER_SIGNATURE}%`}
+                  )
+                )
                 AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
                 AND NOT ${isIdleCompactionMessage("message")}
             `;

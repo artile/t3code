@@ -16,7 +16,10 @@ export interface ReaderMessage {
   readonly sentAt: string;
 }
 
-const ANSWERED_PAGE = /^\s*— зі сторінки (\S+)\s*$/gm;
+/** What a card puts before its name under each answer. */
+// oxlint-disable-next-line t3code/no-em-dash-copy -- the exact text that the card pages write
+export const ANSWER_SIGNATURE = "— зі сторінки ";
+const ANSWERED_PAGE = new RegExp(`^\\s*${ANSWER_SIGNATURE}(\\S+)\\s*$`, "gm");
 
 /** The pages a message answers: a card signs each answer with its own name. */
 export const answeredPageNames = (text: string) =>

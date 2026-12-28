@@ -18,6 +18,7 @@ import {
   dismissedDecisionKeysAtom,
   dispatchedDecisionKeysAtom,
   doneCardKeysAtom,
+  isThreadActivelyRunning,
   isThreadSettled,
   isThreadSnoozed,
   type LiveDecisionItem,
@@ -67,6 +68,14 @@ export const sameThread = (
   a: Pick<StackItem, "environmentId" | "threadId">,
   b: Pick<StackItem, "environmentId" | "threadId">,
 ) => a.threadId === b.threadId && a.environmentId === b.environmentId;
+
+/**
+ * Whether closing this card also settles its thread: only the thread's last card does, and not while
+ * the agent works. T3 refuses to settle a working thread, and its next cards are still to come.
+ */
+export const settlesThread = (item: StackItem, { waiting, aside }: CardStack) =>
+  !isThreadActivelyRunning(item.thread) &&
+  ![...waiting, ...aside].some((other) => other.key !== item.key && sameThread(other, item));
 
 const byNeed = (a: StackItem, b: StackItem) =>
   KIND_RANK[a.kind] - KIND_RANK[b.kind] || a.createdAt.localeCompare(b.createdAt);
@@ -151,7 +160,11 @@ export function selectThreadCard(rows: ReadonlyArray<ThreadStructureVisibleTurnI
   let answered = false;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const { item } = rows[index]!;
-    if (item.type === "user_message" && item.createdBy === "user") answered = true;
+    if (item.type === "user_message") {
+      // A page that cannot reach T3 answers through cosmohub: no user, and no thread that sent it.
+      const relayed = item.senderThreadId === undefined && /^\s*— зі сторінки \S/m.test(item.text);
+      if (item.createdBy === "user" || relayed) answered = true;
+    }
     if (item.type !== "dynamic_tool" || item.status !== "completed") continue;
     const card = htmlRenderFromToolItem(item);
     if (card === undefined) continue;
@@ -351,7 +364,7 @@ export type CardStackRequest =
   /** `index`: the place in the list, from 0. */
   | { readonly type: "jump"; readonly index: number }
   | { readonly type: "aside" }
-  /** Marks the card done, and settles its thread with its last card. */
+  /** Marks the card done; see settlesThread. */
   | { readonly type: "done" }
   /** `text`: typed words the page could not take; they go to the thread's composer. */
   | { readonly type: "open-thread"; readonly text?: string };

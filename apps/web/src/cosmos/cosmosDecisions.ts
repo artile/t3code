@@ -329,7 +329,7 @@ export function isThreadSnoozed(thread: EnvironmentThreadShell, nowMs: number): 
   return untilMs !== null && untilMs > nowMs;
 }
 
-function isThreadActivelyRunning(thread: EnvironmentThreadShell): boolean {
+export function isThreadActivelyRunning(thread: EnvironmentThreadShell): boolean {
   const src = thread.source;
   if (src == null) return false;
   return (

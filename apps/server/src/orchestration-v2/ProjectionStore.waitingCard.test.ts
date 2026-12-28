@@ -133,7 +133,7 @@ it.layer(layerTest)("a thread with several cards", (it) => {
       const threadId = ThreadId.make("several");
       yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
       yield* store.apply(threadCreatedEvent("several:created", makeThread(threadId, at(0))));
-      const say = (id: string, minute: number, text: string) =>
+      const say = (id: string, minute: number, text: string, relayed: object = {}) =>
         store.apply(
           messageUpdatedEvent(
             `${id}:updated`,
@@ -141,6 +141,7 @@ it.layer(layerTest)("a thread with several cards", (it) => {
               role: "user",
               createdBy: "user",
               text,
+              ...relayed,
             }),
           ),
         );
@@ -198,7 +199,15 @@ it.layer(layerTest)("a thread with several cards", (it) => {
         ["bot", "decision"],
       ]);
 
-      yield* say("several:answer", 6, "✓ Yes\n\n— зі сторінки door");
+      // Another agent's message closes nothing, also when it quotes an answer.
+      const agent = { createdBy: "agent", creationSource: "mcp" } as const;
+      yield* say("several:agent", 5, "— зі сторінки door", {
+        ...agent,
+        senderThreadId: ThreadId.make("other"),
+      });
+      assert.strictEqual((yield* waiting)?.length, 3);
+
+      yield* say("several:answer", 6, "✓ Yes\n\n— зі сторінки door", agent);
       assert.deepStrictEqual(yield* waiting, [
         ["overview", "result"],
         ["bot", "decision"],

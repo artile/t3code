@@ -20,6 +20,7 @@ import {
   openCardStack,
   readStackMove,
   sameThread,
+  settlesThread,
   seenStackKeysAtom,
   showStackKey,
   shownStackCardIdAtom,
@@ -397,17 +398,13 @@ export function CardStackOverlay() {
 
   const markDone = async (item: StackItem) => {
     if (item.thread.settledOverride === "settled") return;
-    const lastOfThread = ![...waiting, ...aside].some(
-      (other) => other.key !== item.key && sameThread(other, item),
-    );
+    const settles = settlesThread(item, { waiting, aside });
     comeUpAfter(item);
-    if (!lastOfThread) {
-      markCardDone(item.key);
-      return;
-    }
+    markCardDone(item.key);
+    if (!settles) return;
     const result = await settleThread(refOf(item));
-    if (result._tag !== "Failure") markCardDone(item.key);
-    else toastManager.add({ type: "error", title: `Не вдалося закрити тред «${item.label}»` });
+    if (result._tag === "Failure")
+      toastManager.add({ type: "error", title: `Не вдалося закрити тред «${item.label}»` });
   };
 
   const onPageMessage = useEffectEvent((event: Event) => {
