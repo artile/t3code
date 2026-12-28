@@ -1,12 +1,10 @@
 /* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork Optimus screen is intentionally authored in Ukrainian */
 import { useAtomValue } from "@effect/atom-react";
-import { ArrowUpIcon, ExternalLinkIcon } from "lucide-react";
+import { ArrowUpIcon } from "lucide-react";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 
 import { cardImagesAtom } from "../../cosmos/cardImages";
 import { cn } from "../../lib/utils";
-import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { CardImageStrip } from "./CardImageStrip";
 import { OPTIMUS_SCENES, OptimusArt, type OptimusScene } from "./OptimusArt";
 import { useImageTokens } from "./useImageTokens";
@@ -34,7 +32,7 @@ function storedScene(): OptimusScene {
 }
 
 const TYPING_REST_MS = 1_200;
-const LINE_LENGTH = 70;
+const LINE_LENGTH = 100;
 
 /** He blinks now and then. A timer, since an endless CSS animation would keep the page drawing. */
 function useBlink(artRef: React.RefObject<HTMLElement | null>) {
@@ -73,7 +71,6 @@ export function OptimusComposer(props: {
   readonly onSend: () => void;
   /** Back to the cards, or out of Highlight mode when there are none. */
   readonly onLeave: () => void;
-  readonly onOpenThread: () => void;
 }) {
   const { text, sending, sent, waitingCount } = props;
   const [scene, setScene] = useState(storedScene);
@@ -108,7 +105,7 @@ export function OptimusComposer(props: {
   return (
     <div
       data-optimus="meeting"
-      className="mx-auto flex min-h-full w-full max-w-160 flex-col justify-center pb-10"
+      className="mx-auto flex min-h-full w-full max-w-220 flex-col justify-center pb-10"
       data-mood={mood}
       style={{ "--look": (column / LINE_LENGTH) * 2 - 1 } as CSSProperties}
     >
@@ -166,23 +163,7 @@ export function OptimusComposer(props: {
             }}
             className="field-sizing-content block max-h-60 min-h-14 w-full resize-none bg-transparent px-5 pt-8 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
           />
-          <CardImageStrip cardKey={OPTIMUS_KEY} className="px-5 pt-3" />
-          <div className="flex items-center justify-between p-3">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon-sm-pill"
-                    aria-label="Відкрити тред Optimus"
-                    onClick={props.onOpenThread}
-                  >
-                    <ExternalLinkIcon />
-                  </Button>
-                }
-              />
-              <TooltipPopup>Відкрити тред</TooltipPopup>
-            </Tooltip>
+          <div className="flex items-center justify-end p-3">
             <button
               type="button"
               aria-label="Надіслати"
@@ -200,6 +181,11 @@ export function OptimusComposer(props: {
               <ArrowUpIcon className="relative size-4.5" strokeWidth={2.25} />
             </button>
           </div>
+          {/* Out of the flow, so the field stays where it is when an image arrives. */}
+          <CardImageStrip
+            cardKey={OPTIMUS_KEY}
+            className="absolute inset-x-0 top-full px-3 pt-4 pb-8"
+          />
         </div>
       ) : null}
     </div>

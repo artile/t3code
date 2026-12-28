@@ -116,8 +116,6 @@ const PLAIN_KEYS = [
 
 const refOf = (item: StackItem) => scopeThreadRef(item.environmentId, item.threadId);
 let openedAtStart = false;
-const refOfThread = (thread: EnvironmentThreadShell) =>
-  scopeThreadRef(thread.environmentId, thread.id);
 
 function StackRow(props: {
   readonly item: StackItem;
@@ -743,7 +741,6 @@ export function CardStackOverlay() {
               sent={optimusState === "sent"}
               onSend={() => void onOptimusSend()}
               onLeave={leaveOptimus}
-              onOpenThread={() => optimus && goToThread(refOfThread(optimus))}
             />
           ) : null}
           {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
