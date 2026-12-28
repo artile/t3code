@@ -39,7 +39,7 @@ const credit = (id: string, expires_at = "2099-01-01T00:00:00Z") => ({
   reset_type: "codex_rate_limits",
 });
 const RequestBody = Schema.Struct({
-  auth_index: Schema.String,
+  auth_index: Schema.optional(Schema.String),
   method: Schema.optional(Schema.String),
   url: Schema.optional(Schema.String),
   header: Schema.optional(Schema.Record(Schema.String, Schema.String)),
@@ -76,13 +76,6 @@ function fixture(
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
       const parsed = new URL(request.url);
-      if (parsed.hostname === "api.fireworks.ai") {
-        return HttpClientResponse.fromWeb(
-          request,
-          options.fireworks?.(parsed.pathname, request.headers.authorization) ??
-            Response.json({}, { status: 404 }),
-        );
-      }
       expect(request.headers.authorization).toBe("Bearer management-secret");
       const path = parsed.pathname;
       const body =
@@ -113,6 +106,19 @@ function fixture(
           Response.json({}, { status: options.cooldownStatus ?? 200 }),
         );
       expect(path).toMatch(/\/v0\/management\/api-call$/);
+      if (body?.url?.startsWith("https://api.fireworks.ai/")) {
+        // The hub must call Fireworks: it can block the region of the T3 server.
+        const reply =
+          options.fireworks?.(new URL(body.url).pathname, body.header?.Authorization) ??
+          Response.json({}, { status: 404 });
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            status_code: reply.status,
+            body: yield* Effect.promise(() => reply.text()),
+          }),
+        );
+      }
       expect(body?.header?.Authorization).toBe("Bearer $TOKEN$");
       const upstream = options.upstream?.(body!) ?? {
         status: 200,

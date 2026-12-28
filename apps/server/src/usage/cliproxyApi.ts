@@ -250,9 +250,15 @@ const FireworksNexusPlanUsage = Schema.Struct({
   overageStatus: Schema.optional(Schema.String),
 });
 const decodeOpenAICompatibility = Schema.decodeUnknownEffect(OpenAICompatibilityResponse);
-const decodeFireworksAccounts = Schema.decodeUnknownEffect(FireworksAccountsResponse);
-const decodeFireworksUsers = Schema.decodeUnknownEffect(FireworksUsersResponse);
-const decodeFireworksNexusUsage = Schema.decodeUnknownEffect(FireworksNexusPlanUsage);
+const decodeFireworksAccounts = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(FireworksAccountsResponse),
+);
+const decodeFireworksUsers = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(FireworksUsersResponse),
+);
+const decodeFireworksNexusUsage = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(FireworksNexusPlanUsage),
+);
 
 function isFireworksBaseUrl(baseUrl: string | null | undefined): boolean {
   if (!baseUrl) return false;
@@ -650,42 +656,41 @@ export const makeCliproxyApi = Effect.gen(function* () {
     return (yield* decodeOpenAICompatibility(response))["openai-compatibility"] ?? [];
   });
 
+  // Fireworks blocks some regions at its edge, so the hub makes the request, as it does for inference.
   const fireworksGet = Effect.fn("CliproxyApi.fireworksGet")(function* (
+    hub: CliproxyHub,
     apiKey: string,
     path: string,
   ) {
-    const request = HttpClientRequest.get(`${FIREWORKS_API_BASE}/${path}`).pipe(
-      HttpClientRequest.setHeader("Authorization", `Bearer ${apiKey}`),
-      HttpClientRequest.setHeader("Accept", "application/json"),
+    const response = yield* decodeApiResponse(
+      yield* management(hub, "api-call", {
+        method: "GET",
+        url: `${FIREWORKS_API_BASE}/${path}`,
+        header: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      }),
     );
-    return yield* client.execute(request).pipe(
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.flatMap((response) => response.json),
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.timeout("8 seconds"),
-      Effect.mapError(
-        (error) =>
-          new UsageLimitSourceError({
-            detail:
-              HttpClientError.isHttpClientError(error) && error.reason._tag === "StatusCodeError"
-                ? `Fireworks answered with HTTP ${error.reason.response.status}.`
-                : "Could not read Fireworks Nexus usage.",
-          }),
-      ),
-    );
+    if (response.status_code < 200 || response.status_code >= 300) {
+      return yield* new UsageLimitSourceError({
+        detail: `Fireworks answered with HTTP ${response.status_code}.`,
+      });
+    }
+    return response.body;
   });
 
-  const readFireworksKey = Effect.fn("CliproxyApi.readFireworksKey")(function* (input: {
-    readonly entryName: string;
-    readonly keyIndex: number;
-    readonly apiKey: string;
-    readonly models: ReadonlyArray<string>;
-  }) {
+  const readFireworksKey = Effect.fn("CliproxyApi.readFireworksKey")(function* (
+    hub: CliproxyHub,
+    input: {
+      readonly entryName: string;
+      readonly keyIndex: number;
+      readonly apiKey: string;
+      readonly models: ReadonlyArray<string>;
+    },
+  ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const idPrefix = `fireworks:${input.entryName}:${input.keyIndex}`;
     const read = Effect.gen(function* () {
       const accountsResponse = yield* decodeFireworksAccounts(
-        yield* fireworksGet(input.apiKey, "accounts"),
+        yield* fireworksGet(hub, input.apiKey, "accounts"),
       );
       const account = accountsResponse.accounts?.[0];
       const accountId = account?.name.split("/").at(-1)?.trim();
@@ -695,7 +700,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
         });
       }
       const usersResponse = yield* decodeFireworksUsers(
-        yield* fireworksGet(input.apiKey, `accounts/${encodeURIComponent(accountId)}/users`),
+        yield* fireworksGet(hub, input.apiKey, `accounts/${encodeURIComponent(accountId)}/users`),
       );
       const user =
         usersResponse.users?.find(
@@ -704,6 +709,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
       const userId = user?.name.split("/").at(-1)?.trim() || accountId;
       const usageResponse = yield* decodeFireworksNexusUsage(
         yield* fireworksGet(
+          hub,
           input.apiKey,
           `accounts/${encodeURIComponent(accountId)}/users/${encodeURIComponent(userId)}/nexusPlanUsage`,
         ),
@@ -813,7 +819,9 @@ export const makeCliproxyApi = Effect.gen(function* () {
       : [];
     const fireworksAccounts =
       fireworksTargets.length > 0
-        ? yield* Effect.forEach(fireworksTargets, readFireworksKey, { concurrency: 4 })
+        ? yield* Effect.forEach(fireworksTargets, (target) => readFireworksKey(hub, target), {
+            concurrency: 4,
+          })
         : [];
     return {
       accounts: [
