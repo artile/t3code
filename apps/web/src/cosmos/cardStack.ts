@@ -1,5 +1,8 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
+import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -32,6 +35,8 @@ export type StackItem = StackItemBase &
   (
     | { readonly kind: "decision"; readonly decision: LiveDecisionItem }
     | { readonly kind: "alert" | "result"; readonly note: LiveHighSignalNote }
+    /** The open thread's last page, which the server does not count as waiting. */
+    | { readonly kind: "current"; readonly cardId: string }
   );
 
 export interface CardStack {
@@ -39,7 +44,7 @@ export interface CardStack {
   readonly aside: readonly StackItem[];
 }
 
-const KIND_RANK = { decision: 0, alert: 1, result: 2 } as const;
+const KIND_RANK = { decision: 0, alert: 1, result: 2, current: 3 } as const;
 const NONE: ReadonlySet<string> = new Set();
 const pageId = (id: string) => (id.endsWith("-html") ? id : null);
 
@@ -80,6 +85,45 @@ export function buildCardStack(
   return {
     waiting: items.filter((item) => !asideKeys.has(item.key)),
     aside: items.filter((item) => asideKeys.has(item.key)),
+  };
+}
+
+/**
+ * The last page a thread showed, and whether the reader wrote after it. The server lists only the
+ * page of the last run, so a message from another agent takes a card off its list unanswered.
+ */
+export function selectThreadCard(rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) {
+  let answered = false;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const { item } = rows[index]!;
+    if (item.type === "user_message" && item.createdBy === "user") answered = true;
+    if (item.type !== "dynamic_tool" || item.status !== "completed") continue;
+    const card = htmlRenderFromToolItem(item);
+    if (card === undefined) continue;
+    return {
+      cardId: card.attachmentId,
+      title: card.title,
+      createdAt: DateTime.formatIso(item.updatedAt),
+      answered,
+    };
+  }
+  return null;
+}
+
+export function currentCardItem(
+  thread: EnvironmentThreadShell,
+  card: NonNullable<ReturnType<typeof selectThreadCard>>,
+): StackItem {
+  return {
+    key: `${thread.environmentId}:${thread.id}:${card.cardId}`,
+    cardId: card.cardId,
+    environmentId: thread.environmentId,
+    threadId: thread.id,
+    label: thread.title,
+    summary: card.title,
+    createdAt: card.createdAt,
+    thread,
+    kind: "current",
   };
 }
 
@@ -188,17 +232,6 @@ export function markStackKeySeen(key: string) {
   });
 }
 
-/** One card on or back, round the ends. */
-export function stepCardStack(step: -1 | 1) {
-  const { waiting } = appAtomRegistry.get(cardStackAtom);
-  if (waiting.length === 0) return;
-  const shown = appAtomRegistry.get(shownStackKeyAtom);
-  const index = waiting.findIndex((item) => item.key === shown);
-  const next =
-    index === -1 ? waiting[0] : waiting[(index + step + waiting.length) % waiting.length];
-  showStackKey(next!.key, step === 1 ? "next" : "previous");
-}
-
 /** Folds a card away without an answer, or brings a folded one back. */
 export function toggleStackItemAside(item: StackItem, isAside: boolean) {
   if (isAside) bringBackKey(item.key);
@@ -211,6 +244,8 @@ export const CARD_STACK_EVENT = "t3-fork:card-stack";
 export type CardStackRequest =
   | { readonly type: "close" }
   | { readonly type: "step"; readonly step: -1 | 1 }
+  /** `index`: the place in the list, from 0. */
+  | { readonly type: "jump"; readonly index: number }
   | { readonly type: "aside" }
   /** `text`: typed words the page could not take; they go to the thread's composer. */
   | { readonly type: "open-thread"; readonly text?: string };

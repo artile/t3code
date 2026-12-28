@@ -1,7 +1,10 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildCardStack, type StackItem, successorOf } from "./cardStack";
+import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
+import * as DateTime from "effect/DateTime";
+
+import { buildCardStack, selectThreadCard, type StackItem, successorOf } from "./cardStack";
 
 const NOW = Date.parse("2026-12-28T12:00:00.000Z");
 const shell = (id: string, source: object) =>
@@ -64,5 +67,32 @@ describe("successorOf", () => {
 
   it("brings up none after the last card", () => {
     expect(successorOf(waiting.slice(0, 1), [ask], ask, NONE)).toBeNull();
+  });
+});
+
+describe("selectThreadCard", () => {
+  const row = (item: object) => ({ item }) as unknown as ThreadStructureVisibleTurnItem;
+  const page = row({
+    type: "dynamic_tool",
+    status: "completed",
+    toolName: "mcp__t3-code__html_render",
+    updatedAt: DateTime.makeUnsafe("2026-12-28T10:00:00.000Z"),
+    output: JSON.stringify({ htmlRender: { attachmentId: "p-html", title: "Card", height: 200 } }),
+  });
+  const message = (createdBy: "user" | "agent") => row({ type: "user_message", createdBy });
+  const reply = row({ type: "assistant_message" });
+
+  it("keeps a card unanswered when only another agent wrote after it", () => {
+    expect(selectThreadCard([message("user"), page, reply, message("agent"), reply])).toMatchObject(
+      {
+        cardId: "p-html",
+        answered: false,
+      },
+    );
+  });
+
+  it("knows the reader answered, and finds none in a thread without a page", () => {
+    expect(selectThreadCard([page, reply, message("user")])?.answered).toBe(true);
+    expect(selectThreadCard([message("user"), reply])).toBeNull();
   });
 });

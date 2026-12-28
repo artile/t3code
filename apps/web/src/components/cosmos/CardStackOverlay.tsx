@@ -10,6 +10,8 @@ import { useComposerDraftStore, useThreadHasUnsentDraft } from "../../composerDr
 import {
   CARD_SHOWN_EVENT,
   CARD_STACK_EVENT,
+  currentCardItem,
+  selectThreadCard,
   cardModeAtom,
   cardStackAtom,
   type CardStackRequest,
@@ -22,20 +24,23 @@ import {
   shownStackCardIdAtom,
   shownStackKeyAtom,
   type StackItem,
-  stepCardStack,
   successorOf,
   toggleCardStack,
   toggleStackItemAside,
 } from "../../cosmos/cardStack";
 import {
+  ackedNoteIdsAtom,
   decisionOverlayOpenAtom,
+  dispatchedDecisionKeysAtom,
   formatWaitingAge,
   markDecisionDispatched,
 } from "../../cosmos/cosmosDecisions";
+import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn, newMessageId } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerCommands } from "../../shortcuts/dispatcher";
+import { useQuietThreadVisibleTurnItemsValue, useThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
@@ -54,7 +59,25 @@ const KIND = {
   decision: { label: "Рішення", className: "bg-info/15 text-info" },
   alert: { label: "Увага", className: "bg-warning/15 text-warning" },
   result: { label: "Результат", className: "bg-success/15 text-success" },
+  current: { label: "Цей тред", className: "bg-muted text-muted-foreground" },
 } as const;
+
+const CARD_KEYS = [
+  [["↑", "↓"], "вибір"],
+  [["Tab"], "наступне питання"],
+  [["Space"], "позначити"],
+  [["Enter"], "надіслати"],
+  [["c"], "коментар"],
+  [["1", "2"], "тогли"],
+  [["⌥↑", "⌥↓"], "гортати"],
+] as const;
+const PLAIN_KEYS = [
+  [["↑", "↓"], "вибір"],
+  [["Space"], "позначити"],
+  [["Enter"], "надіслати"],
+  [["c"], "коментар"],
+  [["⌥↑", "⌥↓"], "гортати"],
+] as const;
 
 const refOf = (item: StackItem) => scopeThreadRef(item.environmentId, item.threadId);
 
@@ -63,6 +86,8 @@ function StackRow(props: {
   readonly shown: boolean;
   readonly unseen: boolean;
   readonly now: string | number;
+  /** Mod+1 to Mod+9 show the card at this place. */
+  readonly place?: number;
 }) {
   const { item } = props;
   return (
@@ -86,13 +111,15 @@ function StackRow(props: {
         </span>
       </span>
       <span className="line-clamp-2 text-sm leading-snug text-foreground/90">{item.summary}</span>
-      <span
-        className={cn(
-          "self-start rounded px-1.5 py-0.5 text-2xs font-medium",
-          KIND[item.kind].className,
-        )}
-      >
-        {KIND[item.kind].label}
+      <span className="flex w-full items-center justify-between">
+        <span
+          className={cn("rounded px-1.5 py-0.5 text-2xs font-medium", KIND[item.kind].className)}
+        >
+          {KIND[item.kind].label}
+        </span>
+        {props.place !== undefined && props.place <= 9 ? (
+          <span className="font-mono text-2xs text-muted-foreground/70">⌘{props.place}</span>
+        ) : null}
       </span>
     </button>
   );
@@ -137,7 +164,9 @@ function playArrival(card: HTMLElement) {
 export function CardStackOverlay() {
   const open = useAtomValue(decisionOverlayOpenAtom);
   const mode = useAtomValue(cardModeAtom);
-  const { waiting, aside } = useAtomValue(cardStackAtom);
+  const listed = useAtomValue(cardStackAtom);
+  const asideKeys = useAtomValue(ackedNoteIdsAtom);
+  const answeredKeys = useAtomValue(dispatchedDecisionKeysAtom);
   const shownKey = useAtomValue(shownStackKeyAtom);
   const seen = useAtomValue(seenStackKeysAtom);
   const now = useNowMinute();
@@ -150,14 +179,36 @@ export function CardStackOverlay() {
 
   const routeRef = resolveThreadRouteRef(useParams({ strict: false }));
   const routeKey = routeRef ? scopedThreadKey(routeRef) : null;
-  const routeItem = waiting.find((item) => scopedThreadKey(refOf(item)) === routeKey) ?? null;
+  const routeItem =
+    listed.waiting.find((item) => scopedThreadKey(refOf(item)) === routeKey) ?? null;
   const routeHasDraft = useThreadHasUnsentDraft(routeRef);
+  const routeThread = useThreadShell(routeRef);
+  const routeCard = useQuietThreadVisibleTurnItemsValue(routeRef, selectThreadCard);
+
+  // The open thread's own card always has a place here, also when the server does not list it.
+  const listedKeys = [...listed.waiting, ...listed.aside].map((item) => item.key);
+  const current = routeThread && routeCard ? currentCardItem(routeThread, routeCard) : null;
+  const unlisted = current !== null && !listedKeys.includes(current.key) ? current : null;
+  const unlistedAside = unlisted !== null && asideKeys.has(unlisted.key);
+  const unlistedAnswered =
+    unlisted !== null && (routeCard?.answered === true || answeredKeys.has(unlisted.key));
+  // An answered one stays only while the reader looks at it.
+  const unlistedShown =
+    unlisted !== null &&
+    !unlistedAside &&
+    (!unlistedAnswered || shownKey === null || shownKey === unlisted.key);
+  const waiting = unlistedShown ? [unlisted, ...listed.waiting] : listed.waiting;
+  const aside = unlistedAside ? [unlisted, ...listed.aside] : listed.aside;
 
   // The stack as it was while the shown card was in it, for what comes after that card.
   const [order, setOrder] = useState<readonly string[]>([]);
   const found = [...waiting, ...aside].find((item) => item.key === shownKey) ?? null;
   const shown =
-    found ?? (shownKey === null ? routeItem : null) ?? successorOf(waiting, order, shownKey, seen);
+    found ??
+    (shownKey === null
+      ? ([...waiting, ...aside].find((item) => item.key === current?.key) ?? routeItem)
+      : null) ??
+    successorOf(waiting, order, shownKey, seen);
   const shownIndex = waiting.findIndex((item) => item.key === shown?.key);
   const shownIsAside = shown !== null && shownIndex === -1;
   const waitingKeys = waiting.map((item) => item.key);
@@ -241,9 +292,15 @@ export function CardStackOverlay() {
   };
   const leaveAnswered = (item: StackItem) => {
     clearOuiDrafts(refOf(item));
-    const last = waiting.every((other) => other.key === item.key);
+    const next = successorOf(waiting, waitingKeys, item.key, seen);
     markDecisionDispatched(item.key);
-    if (last) toastManager.add({ type: "success", title: "Карток більше немає", timeout: 2_500 });
+    if (next) {
+      showStackKey(next.key, "advance");
+      return;
+    }
+    // Card mode stays on, so the next card that arrives in the open thread comes up by itself.
+    appAtomRegistry.set(decisionOverlayOpenAtom, false);
+    toastManager.add({ type: "success", title: "Карток більше немає", timeout: 2_500 });
   };
   const onPlainSend = async (item: StackItem, text: string) => {
     if (await answer(item, text)) leaveAnswered(item);
@@ -264,6 +321,17 @@ export function CardStackOverlay() {
     }
     closeCardStack();
     void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
+  };
+  const step = (by: -1 | 1) => {
+    if (waiting.length === 0) return;
+    const from = shownIndex === -1 ? (by === 1 ? -1 : 0) : shownIndex;
+    const next = waiting[(from + by + waiting.length) % waiting.length]!;
+    showStackKey(next.key, by === 1 ? "next" : "previous");
+  };
+  const jump = (index: number) => {
+    const item = waiting[index];
+    if (item && item.key !== shown?.key)
+      showStackKey(item.key, index > shownIndex ? "next" : "previous");
   };
   const putAside = (item: StackItem) => {
     const next = shownIsAside ? item : successorOf(waiting, waitingKeys, item.key, seen);
@@ -286,7 +354,8 @@ export function CardStackOverlay() {
   const onRequest = useEffectEvent((event: Event) => {
     const request = (event as CustomEvent<CardStackRequest>).detail;
     if (request.type === "close") closeCardStack();
-    else if (request.type === "step") stepCardStack(request.step);
+    else if (request.type === "step") step(request.step);
+    else if (request.type === "jump") jump(request.index);
     else if (shown !== null) {
       if (request.type === "aside") putAside(shown);
       else openThread(shown, request.text);
@@ -333,31 +402,57 @@ export function CardStackOverlay() {
       aria-modal="true"
       aria-label="Картки, що чекають на відповідь"
       data-card-stack
-      className="fixed inset-0 z-50 flex items-center justify-center bg-background/75 p-5 backdrop-blur-xs"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) closeCardStack();
-      }}
+      className="fixed inset-0 z-50 flex flex-col bg-background text-foreground"
       onClick={(event) => {
         if (event.target instanceof HTMLElement && !event.target.closest("textarea, input"))
           inputRef.current?.focus({ preventScroll: true });
       }}
     >
-      <div className="flex h-full max-h-205 w-full max-w-315 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl">
+      <header
+        className={cn(
+          "flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 border-border border-b px-4 text-sm",
+          isElectron && "drag-region pl-(--desktop-window-controls-inset,90px)",
+        )}
+      >
+        <h2 className="shrink-0 font-semibold">Картки</h2>
+        <span className="shrink-0 text-muted-foreground tabular-nums">{waiting.length}</span>
+        {unseenCount > 0 ? (
+          <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-primary text-xs">
+            Нових: {unseenCount}
+          </span>
+        ) : null}
+        <span className="min-w-0 flex-1 truncate text-center text-muted-foreground">
+          {shown?.label}
+          {shown?.key === unlisted?.key && unlistedAnswered ? " · ти вже відповів" : ""}
+        </span>
+        {shown ? (
+          <>
+            <Button variant="ghost" size="xs" onClick={() => putAside(shown)}>
+              {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
+            </Button>
+            <Button variant="ghost" size="xs" onClick={() => openThread(shown)}>
+              Відкрити тред <ExternalLinkIcon className="size-3" /> <Kbd>⌘I</Kbd>
+            </Button>
+          </>
+        ) : null}
+        <Button variant="ghost" size="xs" onClick={closeCardStack}>
+          До чату <Kbd>⌘G</Kbd>
+        </Button>
+      </header>
+
+      <div className="flex min-h-0 flex-1">
         <nav
           aria-label="Черга карток"
-          className="hidden w-64 shrink-0 flex-col gap-1 overflow-y-auto border-border border-r bg-background/35 p-2 md:flex"
+          className="hidden w-72 shrink-0 flex-col gap-1 overflow-y-auto border-border border-r p-2 md:flex"
         >
-          <h2 className="px-2.5 pt-1.5 pb-1 font-semibold text-sm">
-            Чекають на тебе{" "}
-            <span className="font-normal text-muted-foreground">{waiting.length}</span>
-          </h2>
-          {waiting.map((item) => (
+          {waiting.map((item, index) => (
             <StackRow
               key={item.key}
               item={item}
               shown={item.key === shown?.key}
               unseen={!seen.has(item.key)}
               now={now}
+              place={index + 1}
             />
           ))}
           {aside.length > 0 ? (
@@ -388,102 +483,90 @@ export function CardStackOverlay() {
             : null}
         </nav>
 
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div
-            data-oui-focus
-            className="relative min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both px-6 pt-9 pb-6"
-          >
-            {shown === null ? (
-              <p className="flex h-full items-center justify-center text-muted-foreground text-sm">
-                Жодна картка не чекає на відповідь.
-              </p>
-            ) : null}
-            {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
-            {shown?.cardId ? (
-              <textarea
-                ref={inputRef}
-                data-oui-focus-input
-                aria-label="Коментар до картки"
-                className="pointer-events-none fixed size-px resize-none opacity-0"
-              />
-            ) : null}
-            {pages.map((item) => {
-              const isShown = item.key === shown?.key;
-              return (
-                <div
-                  key={item.key}
-                  ref={isShown ? cardRef : undefined}
-                  inert={!isShown}
-                  data-oui-warm={isShown ? undefined : ""}
-                  className={cn(
-                    "mx-auto w-full max-w-200",
-                    isShown
-                      ? "relative isolate"
-                      : "invisible absolute inset-x-6 top-0 h-0 overflow-hidden",
-                  )}
-                >
-                  {isShown && !shownIsAside ? <StackPeeks count={waiting.length} /> : null}
-                  <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
-                    <HtmlRenderFrame
-                      environmentId={item.environmentId}
-                      htmlRender={{ attachmentId: item.cardId!, title: item.summary, height: 420 }}
-                      threadRef={refOf(item)}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-            {shown && !shown.cardId ? (
-              <div ref={cardRef} className="relative isolate mx-auto w-full max-w-200">
-                {shownIsAside ? null : <StackPeeks count={waiting.length} />}
+        <div
+          data-oui-focus
+          className="relative min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-gutter-both px-6 pt-9 pb-8"
+        >
+          {shown === null ? (
+            <p className="flex h-full items-center justify-center text-muted-foreground text-sm">
+              Жодна картка не чекає на відповідь.
+            </p>
+          ) : null}
+          {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
+          {shown?.cardId ? (
+            <textarea
+              ref={inputRef}
+              data-oui-focus-input
+              aria-label="Коментар до картки"
+              className="pointer-events-none fixed size-px resize-none opacity-0"
+            />
+          ) : null}
+          {pages.map((item) => {
+            const isShown = item.key === shown?.key;
+            return (
+              <div
+                key={item.key}
+                ref={isShown ? cardRef : undefined}
+                inert={!isShown}
+                data-oui-warm={isShown ? undefined : ""}
+                className={cn(
+                  "mx-auto w-full max-w-240",
+                  isShown
+                    ? "relative isolate"
+                    : "invisible absolute inset-x-6 top-0 h-0 overflow-hidden",
+                )}
+              >
+                {isShown && !shownIsAside ? <StackPeeks count={waiting.length} /> : null}
                 <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
-                  <PlainStackItem
-                    key={shown.key}
-                    item={shown}
-                    sending={sendingKey === shown.key}
-                    onSend={(text) => void onPlainSend(shown, text)}
+                  <HtmlRenderFrame
+                    environmentId={item.environmentId}
+                    htmlRender={{ attachmentId: item.cardId!, title: item.summary, height: 420 }}
+                    threadRef={refOf(item)}
                   />
                 </div>
               </div>
-            ) : null}
-          </div>
-
-          <footer className="flex shrink-0 items-center gap-1 border-border border-t px-4 py-2 text-xs">
-            {waiting.length > 1 ? (
-              <>
-                <Button variant="ghost" size="xs" onClick={() => stepCardStack(-1)}>
-                  <Kbd>←</Kbd>
-                </Button>
-                <span className="min-w-12 text-center text-muted-foreground tabular-nums">
-                  {shownIsAside ? "–" : shownIndex + 1} / {waiting.length}
-                </span>
-                <Button variant="ghost" size="xs" onClick={() => stepCardStack(1)}>
-                  <Kbd>→</Kbd>
-                </Button>
-              </>
-            ) : null}
-            {unseenCount > 0 ? (
-              <span className="rounded-full bg-primary/15 px-2 py-0.5 text-primary">
-                Нових: {unseenCount}
-              </span>
-            ) : null}
-            <span className="flex-1" />
-            {shown ? (
-              <>
-                <Button variant="ghost" size="xs" onClick={() => putAside(shown)}>
-                  {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
-                </Button>
-                <Button variant="ghost" size="xs" onClick={() => openThread(shown)}>
-                  Відкрити тред <ExternalLinkIcon className="size-3" /> <Kbd>⌘I</Kbd>
-                </Button>
-              </>
-            ) : null}
-            <Button variant="ghost" size="xs" onClick={closeCardStack}>
-              Сховати <Kbd>⌘G</Kbd>
-            </Button>
-          </footer>
+            );
+          })}
+          {shown && !shown.cardId ? (
+            <div ref={cardRef} className="relative isolate mx-auto w-full max-w-240">
+              {shownIsAside ? null : <StackPeeks count={waiting.length} />}
+              <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
+                <PlainStackItem
+                  key={shown.key}
+                  item={shown}
+                  sending={sendingKey === shown.key}
+                  onSend={(text) => void onPlainSend(shown, text)}
+                />
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
+
+      <footer className="flex h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs">
+        {waiting.length > 1 ? (
+          <span className="flex shrink-0 items-center gap-1">
+            <Button variant="ghost" size="xs" onClick={() => step(-1)}>
+              <Kbd>←</Kbd>
+            </Button>
+            <span className="min-w-10 text-center tabular-nums">
+              {shownIsAside ? "–" : shownIndex + 1} / {waiting.length}
+            </span>
+            <Button variant="ghost" size="xs" onClick={() => step(1)}>
+              <Kbd>→</Kbd>
+            </Button>
+            картки
+          </span>
+        ) : null}
+        {(shown?.cardId ? CARD_KEYS : shown ? PLAIN_KEYS : []).map(([keys, label]) => (
+          <span key={label} className="hidden shrink-0 items-center gap-1 lg:flex">
+            {keys.map((key) => (
+              <Kbd key={key}>{key}</Kbd>
+            ))}
+            {label}
+          </span>
+        ))}
+      </footer>
     </div>
   );
 }

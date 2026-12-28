@@ -214,6 +214,26 @@ describe("OuiNavControl with a card in front of the chat", () => {
     expect(oui.requests).toEqual([{ type: "step", step }]);
   });
 
+  it.each(["{ArrowDown}", "{ArrowUp}", "{Tab}"])(
+    "lights an option on the first %s, with no Space before it",
+    async (keys) => {
+      await using oui = await openFrontCard();
+      oui.actions.length = 0;
+
+      await userEvent.keyboard(`${keys}{ArrowDown}`);
+
+      await vi.waitFor(() => expect(oui.actions).toEqual(["enter", "down"]));
+    },
+  );
+
+  it("shows the card at a place on Cmd with a digit", async () => {
+    await using oui = await openFrontCard();
+
+    await userEvent.keyboard("{Meta>}3{/Meta}");
+
+    expect(oui.requests).toEqual([{ type: "jump", index: 2 }]);
+  });
+
   it("does not send on Enter before the reader chose", async () => {
     await using oui = await openFrontCard();
     oui.actions.length = 0;

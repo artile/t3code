@@ -24,6 +24,8 @@ interface NavDetail {
     top?: number;
     bottom?: number;
     picked?: boolean;
+    /** How many options the page offers. */
+    count?: number;
     key?: string;
     code?: string;
     shiftKey?: boolean;
@@ -31,6 +33,8 @@ interface NavDetail {
     commentText?: boolean;
   };
 }
+
+type ScrollKey = Pick<KeyboardEvent, "key" | "altKey" | "metaKey" | "ctrlKey" | "repeat">;
 
 interface NavKey {
   readonly key: string;
@@ -139,6 +143,7 @@ export function OuiNavControl() {
     let dismissedFor: HTMLIFrameElement | null = null;
     const threadRefs = new WeakMap<HTMLIFrameElement, ScopedThreadRef>();
     const picked = new WeakMap<HTMLIFrameElement, boolean>();
+    const optionCounts = new WeakMap<HTMLIFrameElement, number>();
     const takesText = new WeakSet<HTMLIFrameElement>();
     const nextThreadPlans = new WeakMap<HTMLIFrameElement, () => void>();
 
@@ -253,6 +258,29 @@ export function OuiNavControl() {
       return true;
     };
 
+    /** Scrolls a long card in the stack; Alt with an arrow, a page key, or an arrow with no option. */
+    const scrollStack = (event: ScrollKey, noOptions: boolean) => {
+      const { key } = event;
+      const line = (event.altKey && !event.metaKey && !event.ctrlKey) || noOptions;
+      const page = !event.altKey && !event.metaKey && !event.ctrlKey;
+      const scroller = document.querySelector("[data-oui-focus]");
+      if (!scroller) return false;
+      const height = scroller.clientHeight;
+      const by =
+        line && key === "ArrowDown"
+          ? 140
+          : line && key === "ArrowUp"
+            ? -140
+            : page && (key === "PageDown" || (noOptions && key === " "))
+              ? height * 0.85
+              : page && key === "PageUp"
+                ? -height * 0.85
+                : null;
+      if (by === null) return false;
+      scroller.scrollBy({ top: by, behavior: event.repeat ? "auto" : "smooth" });
+      return true;
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || isModalOrOverlayOpen()) return;
 
@@ -278,6 +306,20 @@ export function OuiNavControl() {
         askCardStack({ type: "open-thread" });
         return;
       }
+      if (cardInFront()) {
+        const front = active ?? latestFrame();
+        const noOptions = front !== null && !event.shiftKey && optionCounts.get(front) === 0;
+        if (scrollStack(event, noOptions)) {
+          consume();
+          return;
+        }
+        const place = /^Digit([1-9])$/.exec(event.code)?.[1];
+        if (event.metaKey && !event.shiftKey && !event.altKey && place) {
+          consume();
+          askCardStack({ type: "jump", index: Number(place) - 1 });
+          return;
+        }
+      }
       if (event.metaKey || event.ctrlKey || event.altKey) {
         // Same chord as the composer's "Send and Go to Next Thread".
         if (event.key !== "Enter" || event.altKey || event.shiftKey || event.repeat) return;
@@ -302,6 +344,13 @@ export function OuiNavControl() {
         }
         // A plan or a permission has no page; it reads its own keys.
         if (document.querySelector("[data-oui-plain]")) return;
+        // The first move lights the recommended option; Space and Enter then act on it.
+        if (!active && (action === "up" || action === "down" || /tab$/.test(action ?? ""))) {
+          consume();
+          const card = latestFrame();
+          if (card) activate(card, "enter");
+          return;
+        }
         if (action === "submit" && !active) {
           // Nothing chosen yet: Enter does nothing, and adds no line to the hidden input.
           consume();
@@ -367,7 +416,10 @@ export function OuiNavControl() {
     // A card that has focus sends its bare keys here, so one state decides for both sides.
     const onCardKey = (frame: HTMLIFrameElement, key: NavKey) => {
       if (document.activeElement !== frame || isModalOrOverlayOpen()) return;
-      if (cardInFront() && actOnStack(key)) return;
+      if (cardInFront()) {
+        const plain = { altKey: false, metaKey: false, ctrlKey: false, repeat: false };
+        if (actOnStack(key) || scrollStack({ ...plain, key: key.key }, false)) return;
+      }
       const action = cardAction(key);
       if (action === null) return;
       // A page can forge a key. Escape gives no user activation, and does nothing to guard.
@@ -422,6 +474,7 @@ export function OuiNavControl() {
         case "oui/nav-ready":
           if (dismissedFor && !dismissedFor.isConnected) dismissedFor = null;
           if (params?.commentText === true) takesText.add(frame);
+          if (typeof params?.count === "number") optionCounts.set(frame, params.count);
           // A page that loads again has lost its ring.
           if (armed === frame) armed = null;
           requestAnimationFrame(() => {
