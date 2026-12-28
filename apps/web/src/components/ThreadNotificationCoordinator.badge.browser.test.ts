@@ -82,6 +82,14 @@ vi.mock(import("../state/projects"), async (original) => {
     },
   };
 });
+// The behaviour before cards: every finished turn alerts (CardAlertCoordinator has the other one).
+vi.mock(import("../state/server"), async (original) => {
+  const { make } = await import("effect/reactivity/Atom");
+  return {
+    ...(await original()),
+    primaryServerSettingsAtom: make((get) => get(serverSettingsAtom)) as never,
+  };
+});
 vi.mock(import("../hooks/useSettings"), async (original) => ({
   ...(await original()),
   subscribeClientSettings: ((listener: () => void) => {
@@ -111,6 +119,7 @@ let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
+const serverSettingsAtom = Atom.make({ notifyForCardsOnly: false }).pipe(Atom.keepAlive);
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 const projectsAtom = Atom.make(
   ["project", "other"].map((id) => ({
@@ -338,6 +347,22 @@ it.each(["hasPendingApprovals"] as const)(
     expect(TestNotification.sent.map(({ title }) => title).toSorted()).toEqual([title, title]);
   },
 );
+
+it("stays silent for turns and requests while only new cards ring", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  registry.set(serverSettingsAtom, { notifyForCardsOnly: true });
+  app.start();
+  const completed = {
+    latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" },
+  };
+  state.shells.set("one", shell(completed));
+  state.shells.set("two", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS));
+  await vi.advanceTimersByTimeAsync(WORKING_EXIT_GRACE_MS);
+  expect(TestNotification.sent).toHaveLength(0);
+  expect(state.sound).not.toHaveBeenCalled();
+});
 
 it("presents completion notifications and sound after the working grace", async () => {
   await using app = setup();

@@ -529,6 +529,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.notificationMode !== DEFAULT_UNIFIED_SETTINGS.notificationMode
       ? [gt`Thread notifications`]
       : []),
+    ...(settings.notifyForCardsOnly !== DEFAULT_UNIFIED_SETTINGS.notifyForCardsOnly
+      ? [gt`Only for a new card`]
+      : []),
     ...(settings.notificationsOnlyWhenNeeded !==
     DEFAULT_UNIFIED_SETTINGS.notificationsOnlyWhenNeeded
       ? [gt`Only when a thread needs you`]
@@ -741,6 +744,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
       hostRequestNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.hostRequestNotificationsEnabled,
       inAppNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled,
+      notifyForCardsOnly: DEFAULT_UNIFIED_SETTINGS.notifyForCardsOnly,
       notificationsOnlyWhenNeeded: DEFAULT_UNIFIED_SETTINGS.notificationsOnlyWhenNeeded,
       wordWrap: DEFAULT_UNIFIED_SETTINGS.wordWrap,
       persistComposerContextStrip: DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip,
@@ -898,12 +902,28 @@ export function GeneralSettingsPanel() {
       <SettingsSection {...subsection("notifications")}>
         <NotificationSettings />
         <SettingsRow
+          {...setting("notify-for-cards-only")}
+          description={
+            <T>
+              Sounds, notifications and phone alerts mean that a new card waits in Highlight mode.
+              Turns that end without a card stay quiet. Off: every finished turn alerts.
+            </T>
+          }
+          control={
+            <Switch
+              checked={settings.notifyForCardsOnly}
+              onCheckedChange={(checked) => updateSettings({ notifyForCardsOnly: checked })}
+              aria-label={gt`Only for a new card`}
+            />
+          }
+        />
+        <SettingsRow
           {...setting("notifications-only-when-needed")}
           description={<T>Approvals, questions and failures. Finished turns stay quiet.</T>}
           control={
             <Switch
               checked={settings.notificationsOnlyWhenNeeded}
-              disabled={settings.notificationMode === "off"}
+              disabled={settings.notificationMode === "off" || settings.notifyForCardsOnly}
               onCheckedChange={(checked) =>
                 updateSettings({ notificationsOnlyWhenNeeded: checked })
               }

@@ -62,6 +62,7 @@ import {
 import { useUiStateStore } from "../uiStateStore";
 import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { primaryServerSettingsAtom } from "../state/server";
 import { isCoopThread } from "./Sidebar.logic";
 
 interface NotificationState extends ThreadNotificationObservation {
@@ -284,6 +285,8 @@ export function startThreadNotifications(
     m: MessageResolver,
   ) => {
     const { thread, status } = state;
+    // Fork: a turn alone never rings; its card does (CardAlertCoordinator).
+    if (registry.get(primaryServerSettingsAtom).notifyForCardsOnly) return;
     if (
       !inProjectScope(environmentId, thread) ||
       // Fork: CosmOS Cooperator threads are silent; ordinary coding threads notify normally.

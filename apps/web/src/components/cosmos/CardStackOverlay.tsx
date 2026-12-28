@@ -326,6 +326,7 @@ export function CardStackOverlay() {
   const { settleThread, snoozeThread, unsnoozeThread } = useThreadActions();
   const [sendingKey, setSendingKey] = useState<string | null>(null);
   const [asideOpen, setAsideOpen] = useState(false);
+  const [answersOpen, setAnswersOpen] = useState(false);
   const [workingOpen, setWorkingOpen] = useState(false);
   const [laterOpen, setLaterOpen] = useState(false);
   const [optimusText, setOptimusText] = useState("");
@@ -755,6 +756,14 @@ export function CardStackOverlay() {
               places={false}
             />
           ) : null}
+          <WorkRows
+            title="Відповіді без картки"
+            threads={listed.answers}
+            now={now}
+            open={answersOpen}
+            onToggle={() => setAnswersOpen(!answersOpen)}
+            onOpen={(thread) => goToThread(refOf(thread))}
+          />
           <WorkRows
             title="У роботі"
             threads={listed.working}

@@ -917,6 +917,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("notification sound alert completion input approval desktop")],
   },
   {
+    id: "notify-for-cards-only",
+    title: msg("Only for a new card"),
+    to: "/settings/general",
+    searchTerms: [msg("notification sound quiet card highlight phone push finished turn")],
+  },
+  {
     id: "notifications-only-when-needed",
     title: msg("Only when a thread needs you"),
     to: "/settings/general",
@@ -1851,6 +1857,7 @@ const SETTINGS_SUBSECTIONS = {
     title: msg("Notifications"),
     rows: [
       "thread-notifications",
+      "notify-for-cards-only",
       "notifications-only-when-needed",
       "in-app-notifications",
       "host-request-notifications",
