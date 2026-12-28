@@ -63,23 +63,44 @@ function fixture(
     upstream?: (request: RequestBody) => { status: number; body: unknown; delayMs?: number };
     cooldownStatus?: number;
     models?: (name: string) => Response;
+    openaiCompatibility?: ReadonlyArray<{
+      readonly name?: string;
+      readonly "base-url"?: string;
+      readonly "api-key-entries"?: ReadonlyArray<{ readonly "api-key"?: string }>;
+      readonly models?: ReadonlyArray<{ readonly name?: string; readonly alias?: string }>;
+    }>;
+    fireworks?: (path: string, authorization: string | undefined) => Response;
   } = {},
 ) {
   const requests: Array<{ path: string; body?: RequestBody }> = [];
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
+      const parsed = new URL(request.url);
+      if (parsed.hostname === "api.fireworks.ai") {
+        return HttpClientResponse.fromWeb(
+          request,
+          options.fireworks?.(parsed.pathname, request.headers.authorization) ??
+            Response.json({}, { status: 404 }),
+        );
+      }
       expect(request.headers.authorization).toBe("Bearer management-secret");
-      const path = new URL(request.url).pathname;
+      const path = parsed.pathname;
       const body =
         request.body._tag === "Uint8Array"
           ? decodeRequest(new TextDecoder().decode(request.body.body))
           : undefined;
       requests.push({ path, ...(body ? { body } : {}) });
+      if (path.endsWith("/openai-compatibility"))
+        return HttpClientResponse.fromWeb(
+          request,
+          options.openaiCompatibility !== undefined
+            ? Response.json({ "openai-compatibility": options.openaiCompatibility })
+            : Response.json({}, { status: 404 }),
+        );
       if (path.endsWith("/auth-files/models"))
         return HttpClientResponse.fromWeb(
           request,
-          options.models?.(new URL(request.url).searchParams.get("name")!) ??
-            Response.json({}, { status: 404 }),
+          options.models?.(parsed.searchParams.get("name")!) ?? Response.json({}, { status: 404 }),
         );
       if (path.endsWith("/auth-files"))
         return HttpClientResponse.fromWeb(
@@ -387,7 +408,12 @@ describe("CLIProxyAPI built-in management API", () => {
       expect((yield* api.consume(config, "first.json", "credit").pipe(Effect.result))._tag).toBe(
         "Failure",
       );
-      expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
+      expect(
+        test.requests.every(
+          (request) =>
+            request.path.endsWith("/auth-files") || request.path.endsWith("/openai-compatibility"),
+        ),
+      ).toBe(true);
     }),
   );
 
@@ -406,7 +432,86 @@ describe("CLIProxyAPI built-in management API", () => {
         accounts: [],
         unreadProviders: ["antigravity", "kimi-ai"],
       });
-      expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
+      expect(
+        test.requests.every(
+          (request) =>
+            request.path.endsWith("/auth-files") || request.path.endsWith("/openai-compatibility"),
+        ),
+      ).toBe(true);
+    }),
+  );
+
+  it.effect("reads Fireworks Nexus 5h and monthly plan usage from openai-compatibility", () =>
+    Effect.gen(function* () {
+      const test = fixture({
+        accounts: [],
+        openaiCompatibility: [
+          {
+            name: "fireworks-nexus",
+            "base-url": "https://api.fireworks.ai/inference/v1",
+            "api-key-entries": [{ "api-key": "fw_secret_key" }],
+            models: [{ name: "auto", alias: "fireworks-auto" }],
+          },
+          {
+            name: "opencode-go",
+            "base-url": "https://opencode.ai/zen/go/v1",
+            "api-key-entries": [{ "api-key": "ignored" }],
+          },
+        ],
+        fireworks: (path, auth) => {
+          expect(auth).toBe("Bearer fw_secret_key");
+          if (path === "/v1/accounts") {
+            return Response.json({
+              accounts: [{ name: "accounts/taraskin", email: "taras@myremotely.ai" }],
+            });
+          }
+          if (path === "/v1/accounts/taraskin/users") {
+            return Response.json({
+              users: [{ name: "accounts/taraskin/users/taraskin", email: "taras@myremotely.ai" }],
+            });
+          }
+          if (path === "/v1/accounts/taraskin/users/taraskin/nexusPlanUsage") {
+            return Response.json({
+              rollingWindow: {
+                startTime: "2026-12-28T13:55:50Z",
+                endTime: "2026-12-28T18:55:50Z",
+                usedPercent: 12.4,
+              },
+              monthly: {
+                startTime: "2026-12-28T00:00:00Z",
+                endTime: "2027-01-28T00:00:00Z",
+                usedPercent: 2.5,
+              },
+            });
+          }
+          return Response.json({}, { status: 404 });
+        },
+      });
+      const result = yield* (yield* test.api).readAccounts(config);
+      expect(result.accounts).toHaveLength(1);
+      expect(result.accounts[0]).toMatchObject({
+        id: "fireworks:fireworks-nexus:taraskin",
+        driver: "fireworks",
+        email: "taras@myremotely.ai",
+        plan: "Fireworks Nexus",
+        models: ["fireworks-auto"],
+      });
+      expect(result.accounts[0]?.usageLimits.windows).toMatchObject([
+        {
+          id: "rolling_window",
+          kind: "session",
+          label: "5h",
+          usedPercent: 12.4,
+          windowDurationMins: 300,
+        },
+        {
+          id: "monthly",
+          kind: "monthly",
+          label: "Monthly",
+          usedPercent: 2.5,
+          windowDurationMins: 44640,
+        },
+      ]);
     }),
   );
 });

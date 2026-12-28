@@ -810,7 +810,9 @@ function PoolSection({
   readonly links: readonly ExternalUsageLink[];
 }) {
   const color = barColor(pool.driver);
-  const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
+  const label =
+    providerClients.get(pool.driver)?.label ??
+    (pool.driver === "fireworks" ? "Fireworks" : String(pool.driver));
   const windows = displayLimitWindows(pool);
   const m = useMessages();
   return (

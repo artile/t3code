@@ -191,6 +191,108 @@ function grokUsageResponseToLimits(response: typeof GrokUsageResponse.Type, chec
 }
 
 const decodeGrokUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(GrokUsageResponse));
+const FIREWORKS_API_BASE = "https://api.fireworks.ai/v1";
+const OpenAICompatibilityKeyEntry = Schema.Struct({
+  "api-key": Schema.optional(Schema.String),
+});
+const OpenAICompatibilityEntry = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  "base-url": Schema.optional(Schema.String),
+  "api-key-entries": Schema.optional(Schema.Array(OpenAICompatibilityKeyEntry)),
+  keys: Schema.optional(Schema.Array(OpenAICompatibilityKeyEntry)),
+  models: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.optional(Schema.String),
+        alias: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
+});
+const OpenAICompatibilityResponse = Schema.Struct({
+  "openai-compatibility": Schema.optional(Schema.Array(OpenAICompatibilityEntry)),
+});
+const FireworksAccountsResponse = Schema.Struct({
+  accounts: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        email: Schema.optional(Schema.String),
+        displayName: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
+});
+const FireworksUsersResponse = Schema.Struct({
+  users: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        email: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
+});
+const FireworksNexusWindow = Schema.Struct({
+  startTime: Schema.optional(Schema.String),
+  endTime: Schema.optional(Schema.String),
+  usedPercent: Schema.optional(Schema.Number),
+});
+const FireworksNexusPlanUsage = Schema.Struct({
+  rollingWindow: Schema.optional(Schema.NullOr(FireworksNexusWindow)),
+  monthly: Schema.optional(Schema.NullOr(FireworksNexusWindow)),
+  overageStatus: Schema.optional(Schema.String),
+});
+const decodeOpenAICompatibility = Schema.decodeUnknownEffect(OpenAICompatibilityResponse);
+const decodeFireworksAccounts = Schema.decodeUnknownEffect(FireworksAccountsResponse);
+const decodeFireworksUsers = Schema.decodeUnknownEffect(FireworksUsersResponse);
+const decodeFireworksNexusUsage = Schema.decodeUnknownEffect(FireworksNexusPlanUsage);
+
+function isFireworksBaseUrl(baseUrl: string | undefined): boolean {
+  if (!baseUrl) return false;
+  const parsed = URL.parse(baseUrl);
+  if (!parsed) return false;
+  const host = parsed.hostname.toLowerCase();
+  return host === "api.fireworks.ai" || host.endsWith(".fireworks.ai");
+}
+
+function fireworksWindowToUsageWindow(
+  id: string,
+  kind: ServerProviderUsageWindow["kind"],
+  label: string,
+  window: typeof FireworksNexusWindow.Type | null | undefined,
+): ServerProviderUsageWindow | null {
+  if (!window || typeof window.usedPercent !== "number" || !Number.isFinite(window.usedPercent)) {
+    return null;
+  }
+  const start = parsePeriodBoundary(window.startTime);
+  const end = parsePeriodBoundary(window.endTime);
+  const windowDurationMins =
+    Number.isFinite(start) && Number.isFinite(end) && end > start
+      ? Math.round((end - start) / 60_000)
+      : undefined;
+  const reset = window.endTime ? DateTime.make(window.endTime) : Option.none();
+  return {
+    id,
+    kind,
+    label,
+    usedPercent: clampPercent(window.usedPercent),
+    ...(Option.isSome(reset) ? { resetsAt: DateTime.formatIso(reset.value) } : {}),
+    ...(windowDurationMins !== undefined && windowDurationMins > 0 ? { windowDurationMins } : {}),
+  };
+}
+
+function fireworksUsageResponseToLimits(
+  response: typeof FireworksNexusPlanUsage.Type,
+  checkedAt: string,
+) {
+  const windows = [
+    fireworksWindowToUsageWindow("rolling_window", "session", "5h", response.rollingWindow),
+    fireworksWindowToUsageWindow("monthly", "monthly", "Monthly", response.monthly),
+  ].filter((window): window is ServerProviderUsageWindow => window !== null);
+  return makeUsageLimits({ checkedAt, windows });
+}
+
 const isUsageLimitSourceError = Schema.is(UsageLimitSourceError);
 
 // Hub responses can contain credentials; expose only failure kind, HTTP status or Node code.
@@ -535,6 +637,100 @@ export const makeCliproxyApi = Effect.gen(function* () {
     return { id: account.id, driver: provider.driver, ...reading };
   });
 
+  const openaiCompatibility = Effect.fn("CliproxyApi.openaiCompatibility")(function* (
+    hub: CliproxyHub,
+  ) {
+    const response = yield* management(hub, "openai-compatibility");
+    return (yield* decodeOpenAICompatibility(response))["openai-compatibility"] ?? [];
+  });
+
+  const fireworksGet = Effect.fn("CliproxyApi.fireworksGet")(function* (
+    apiKey: string,
+    path: string,
+  ) {
+    const request = HttpClientRequest.get(`${FIREWORKS_API_BASE}/${path}`).pipe(
+      HttpClientRequest.setHeader("Authorization", `Bearer ${apiKey}`),
+      HttpClientRequest.setHeader("Accept", "application/json"),
+    );
+    return yield* client.execute(request).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.flatMap((response) => response.json),
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.timeout("8 seconds"),
+      Effect.mapError(
+        (error) =>
+          new UsageLimitSourceError({
+            detail:
+              HttpClientError.isHttpClientError(error) && error.reason._tag === "StatusCodeError"
+                ? `Fireworks answered with HTTP ${error.reason.response.status}.`
+                : "Could not read Fireworks Nexus usage.",
+          }),
+      ),
+    );
+  });
+
+  const readFireworksKey = Effect.fn("CliproxyApi.readFireworksKey")(function* (input: {
+    readonly entryName: string;
+    readonly keyIndex: number;
+    readonly apiKey: string;
+    readonly models: ReadonlyArray<string>;
+  }) {
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const idPrefix = `fireworks:${input.entryName}:${input.keyIndex}`;
+    const read = Effect.gen(function* () {
+      const accountsResponse = yield* decodeFireworksAccounts(
+        yield* fireworksGet(input.apiKey, "accounts"),
+      );
+      const account = accountsResponse.accounts?.[0];
+      const accountId = account?.name.split("/").at(-1)?.trim();
+      if (!account || !accountId) {
+        return yield* new UsageLimitSourceError({
+          detail: "Fireworks account could not be identified.",
+        });
+      }
+      const usersResponse = yield* decodeFireworksUsers(
+        yield* fireworksGet(input.apiKey, `accounts/${encodeURIComponent(accountId)}/users`),
+      );
+      const user =
+        usersResponse.users?.find(
+          (candidate) => candidate.email && candidate.email === account.email,
+        ) ?? usersResponse.users?.[0];
+      const userId = user?.name.split("/").at(-1)?.trim() || accountId;
+      const usageResponse = yield* decodeFireworksNexusUsage(
+        yield* fireworksGet(
+          input.apiKey,
+          `accounts/${encodeURIComponent(accountId)}/users/${encodeURIComponent(userId)}/nexusPlanUsage`,
+        ),
+      );
+      const email = user?.email ?? account.email;
+      return {
+        id: `fireworks:${input.entryName}:${accountId}`,
+        driver: ProviderDriverKind.make("fireworks"),
+        ...(email ? { email } : {}),
+        plan: "Fireworks Nexus",
+        ...(input.models.length > 0 ? { models: input.models } : {}),
+        usageLimits: fireworksUsageResponseToLimits(usageResponse, checkedAt),
+      } satisfies UsageLimitSourceAccount;
+    });
+    return yield* read.pipe(
+      Effect.catch((error) =>
+        Effect.succeed({
+          id: idPrefix,
+          driver: ProviderDriverKind.make("fireworks"),
+          plan: "Fireworks Nexus",
+          ...(input.models.length > 0 ? { models: input.models } : {}),
+          usageLimits: makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "probeFailed",
+            message: isUsageLimitSourceError(error)
+              ? error.detail
+              : "Could not read Fireworks Nexus usage.",
+          }),
+        } satisfies UsageLimitSourceAccount),
+      ),
+    );
+  });
+
   const readAccounts = Effect.fn("CliproxyApi.readAccounts")(function* (
     hub: CliproxyHub,
   ): Effect.fn.Return<
@@ -564,9 +760,8 @@ export const makeCliproxyApi = Effect.gen(function* () {
         ),
       ),
     ].toSorted();
-    // Model lists are optional, so their lookups run apart from the quota reads and stop at one
-    // short deadline; a slow lookup must not push a refresh past its budget.
-    const [readings, models] = yield* Effect.all(
+    // Model lists and OpenAI-compatible entries are optional, so their lookups stop at a short deadline.
+    const [readings, models, compatEntries] = yield* Effect.all(
       [
         Effect.forEach(readable, ({ account, provider }) => readAccount(hub, account, provider), {
           concurrency: 16,
@@ -580,14 +775,48 @@ export const makeCliproxyApi = Effect.gen(function* () {
             ),
           { concurrency: "unbounded" },
         ),
+        openaiCompatibility(hub).pipe(
+          Effect.timeoutOption("2 seconds"),
+          Effect.orElseSucceed(() => Option.none()),
+        ),
       ],
-      { concurrency: 2 },
+      { concurrency: 3 },
     );
+    const fireworksTargets = Option.isSome(compatEntries)
+      ? compatEntries.value.flatMap((entry) => {
+          if (!isFireworksBaseUrl(entry["base-url"])) return [];
+          const entryName = entry.name?.trim() || "fireworks";
+          const rawKeys = [...(entry["api-key-entries"] ?? []), ...(entry.keys ?? [])]
+            .map((item) => item["api-key"]?.trim() ?? "")
+            .filter((key) => key.length > 0);
+          const uniqueKeys = [...new Set(rawKeys)];
+          const entryModels = [
+            ...new Set(
+              (entry.models ?? [])
+                .map((model) => model.alias?.trim() || model.name?.trim() || "")
+                .filter((id) => id.length > 0),
+            ),
+          ];
+          return uniqueKeys.map((apiKey, keyIndex) => ({
+            entryName,
+            keyIndex,
+            apiKey,
+            models: entryModels,
+          }));
+        })
+      : [];
+    const fireworksAccounts =
+      fireworksTargets.length > 0
+        ? yield* Effect.forEach(fireworksTargets, readFireworksKey, { concurrency: 4 })
+        : [];
     return {
-      accounts: readings.map((reading, index) => {
-        const listed = models[index];
-        return listed && Option.isSome(listed) ? { ...reading, models: listed.value } : reading;
-      }),
+      accounts: [
+        ...readings.map((reading, index) => {
+          const listed = models[index];
+          return listed && Option.isSome(listed) ? { ...reading, models: listed.value } : reading;
+        }),
+        ...fireworksAccounts,
+      ],
       unreadProviders,
     };
   });
