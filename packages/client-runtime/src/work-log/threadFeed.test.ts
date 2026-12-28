@@ -4222,3 +4222,37 @@ it("holds back a run-less reply's footer only while run-less work is active", ()
   );
   expect(feedReplyIsInProgress(imported, { ...idle, runlessWorkActive: true })).toBe(true);
 });
+
+it("suppresses bare ↑ and blank assistant replies after html-render in the same run", () => {
+  const htmlRenderItem: OrchestrationV2TurnItem = {
+    ...base("oui-page", "2026-12-28T16:00:00.000Z", 1),
+    type: "dynamic_tool",
+    toolName: "mcp__t3-code__html_render",
+    input: {},
+    output: { htmlRender: { attachmentId: "oui-1", title: "OUI", height: 600 } },
+  };
+  const sentinelReply: OrchestrationV2TurnItem = {
+    ...assistantMessage(),
+    text: "↑",
+  };
+  const feed = buildThreadFeed([
+    projected(userMessage(), 0),
+    projected(htmlRenderItem, 1),
+    projected(sentinelReply, 2),
+  ]);
+  const presented = deriveThreadFeedPresentation(feed, null, new Set());
+  expect(presented.some((entry) => entry.type === "html-render")).toBe(true);
+  expect(
+    presented.some((entry) => entry.type === "message" && entry.message.role === "assistant"),
+  ).toBe(false);
+
+  const realFeed = buildThreadFeed([
+    projected(userMessage(), 0),
+    projected(htmlRenderItem, 1),
+    projected({ ...assistantMessage(), text: "Extra note" }, 2),
+  ]);
+  const realPresented = deriveThreadFeedPresentation(realFeed, null, new Set());
+  expect(
+    realPresented.some((entry) => entry.type === "message" && entry.message.role === "assistant"),
+  ).toBe(true);
+});

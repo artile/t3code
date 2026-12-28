@@ -1995,6 +1995,15 @@ function deriveTimelineTurnFolds(
   });
 }
 
+/**
+ * Assistant text that is only a minimal placeholder/sentinel (blank or bare `↑`)
+ * emitted after an embedded `html-render` / `mcp-app` in the same run.
+ */
+export function isSuppressedEmbeddedReplyText(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.length === 0 || trimmed === "↑";
+}
+
 export function deriveMessagesTimelineRows(
   input: {
     locale?: string;
@@ -2912,6 +2921,21 @@ export function deriveMessagesTimelineRows(
       terminalAssistantMessageIds.has(timelineEntry.message.id) &&
       !assistantResponseStillInProgress;
 
+    const suppressEmptyResponse =
+      timelineEntry.message.role === "assistant" &&
+      timelineEntry.message.runId != null &&
+      embeddedResultRunIds.has(timelineEntry.message.runId);
+
+    if (
+      suppressEmptyResponse &&
+      !timelineEntry.message.streaming &&
+      isSuppressedEmbeddedReplyText(timelineEntry.message.text) &&
+      (timelineEntry.message.attachments?.length ?? 0) === 0 &&
+      timelineEntry.projectedItem?.item.status !== "interrupted"
+    ) {
+      continue;
+    }
+
     nextRows.push({
       kind: "message",
       id: timelineEntry.id,
@@ -2921,10 +2945,7 @@ export function deriveMessagesTimelineRows(
         ? {}
         : { projectedItem: timelineEntry.projectedItem }),
       showAssistantMeta,
-      suppressEmptyResponse:
-        timelineEntry.message.role === "assistant" &&
-        timelineEntry.message.runId != null &&
-        embeddedResultRunIds.has(timelineEntry.message.runId),
+      suppressEmptyResponse,
       showAssistantCopyButton: showAssistantMeta,
       assistantCopyStreaming: timelineEntry.message.streaming || assistantResponseStillInProgress,
       revertTurnCount:

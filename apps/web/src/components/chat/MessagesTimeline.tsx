@@ -131,6 +131,7 @@ import {
   timelineTurnFoldRunIdsByEntryId,
   timelineRowHistoryEndOrdinal,
   liveAnswerPreview,
+  isSuppressedEmbeddedReplyText,
   type MessagesTimelineRow,
   type TimelineLatestRun,
   timelineEntryRunId,
@@ -2287,10 +2288,17 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     (row.kind === "work-toggle" || row.kind === "work-live" || row.kind === "thinking") &&
     row.expanded === true;
 
+  const isSuppressedSentinelRow =
+    row.kind === "message" &&
+    row.message.role === "assistant" &&
+    row.suppressEmptyResponse === true &&
+    isSuppressedEmbeddedReplyText(row.message.text) &&
+    row.projectedItem?.item.status !== "interrupted";
+
   return (
     <div
       className={cn(
-        isWorkLogRow || isWorkLogEvent
+        isWorkLogRow || isWorkLogEvent || isSuppressedSentinelRow
           ? undefined
           : row.kind === "turn-fold" || row.kind === "working"
             ? "pb-1.5"

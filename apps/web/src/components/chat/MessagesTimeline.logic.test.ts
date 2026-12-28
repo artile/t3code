@@ -4343,3 +4343,84 @@ describe("deferredTurn anchors under toolCallVisibility", () => {
     },
   );
 });
+
+it("suppresses bare sentinel and blank assistant replies in runs that rendered html-render", () => {
+  const runId = RunId.make("run-oui-sentinel");
+  const at = "2026-12-28T16:00:00.000Z";
+  const makeEntries = (text: string, includeHtmlRender: boolean): TimelineEntry[] => [
+    {
+      id: "u1",
+      kind: "message",
+      createdAt: at,
+      message: {
+        id: MessageId.make("u1"),
+        role: "user",
+        text: "show reply",
+        createdAt: at,
+        updatedAt: at,
+        runId,
+        streaming: false,
+      },
+    },
+    ...(includeHtmlRender
+      ? [
+          {
+            id: "hr1",
+            kind: "html-render" as const,
+            createdAt: at,
+            runId,
+            htmlRender: {
+              attachmentId: "att-1",
+              title: "OUI reply",
+              height: 600,
+            },
+          },
+        ]
+      : []),
+    {
+      id: "a1",
+      kind: "message",
+      createdAt: at,
+      message: {
+        id: MessageId.make("a1"),
+        role: "assistant",
+        text,
+        createdAt: at,
+        updatedAt: at,
+        runId,
+        streaming: false,
+      },
+    },
+  ];
+
+  for (const sentinel of ["↑", "  ↑  ", "", "   "]) {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: makeEntries(sentinel, true),
+      latestRun: { runId, status: "completed", startedAt: at, completedAt: at },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(rows.map((r) => r.kind)).toEqual(["message", "html-render"]);
+  }
+
+  // Substantive assistant text after html-render stays visible.
+  const substantive = deriveMessagesTimelineRows({
+    timelineEntries: makeEntries("See note below.", true),
+    latestRun: { runId, status: "completed", startedAt: at, completedAt: at },
+    isWorking: false,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  });
+  expect(substantive.map((r) => r.kind)).toEqual(["message", "html-render", "message"]);
+
+  // Bare ↑ without html-render in the run stays visible.
+  const plain = deriveMessagesTimelineRows({
+    timelineEntries: makeEntries("↑", false),
+    latestRun: { runId, status: "completed", startedAt: at, completedAt: at },
+    isWorking: false,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  });
+  expect(plain.map((r) => r.kind)).toEqual(["message", "message"]);
+});

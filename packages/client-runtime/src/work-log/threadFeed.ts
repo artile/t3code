@@ -2577,6 +2577,12 @@ export function deriveThreadFeedPresentation(
       }
     }
   }
+  const embeddedResultRunIds = new Set<RunId>();
+  for (const entry of feed) {
+    if ((entry.type === "html-render" || entry.type === "mcp-app") && entry.runId !== null) {
+      embeddedResultRunIds.add(entry.runId);
+    }
+  }
   for (let index = start; index < feed.length; index += 1) {
     let entry = feed[index]!;
     if (
@@ -2586,6 +2592,18 @@ export function deriveThreadFeedPresentation(
       entry.type === "viewed-images"
     )
       continue;
+    if (
+      entry.type === "message" &&
+      entry.message.role === "assistant" &&
+      !entry.message.streaming &&
+      entry.message.runId !== null &&
+      embeddedResultRunIds.has(entry.message.runId) &&
+      (entry.message.text.trim().length === 0 || entry.message.text.trim() === "↑") &&
+      entry.message.attachments.length === 0 &&
+      entry.message.projectedItem?.item.status !== "interrupted"
+    ) {
+      continue;
+    }
     const runId = feedEntryRunId(entry);
     if (runId !== null) {
       if (!firstEntryByRun.has(runId)) firstEntryByRun.set(runId, index);
