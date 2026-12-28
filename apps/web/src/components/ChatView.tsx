@@ -288,8 +288,8 @@ import {
   type HtmlRenderThreadMessageDetail,
 } from "./files/BrowserDocumentFrame";
 import { claimHtmlRenderThreadMessage } from "./chat/htmlRenderThreadMessage";
-import { dropCardImages, readCardImages } from "../cosmos/cardImages";
-import { markCardAnswered } from "../cosmos/cardStack";
+import { answerCard } from "../cosmos/cardAnswers";
+import { cardKey } from "../cosmos/cardStack";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
@@ -2382,11 +2382,28 @@ export default function ChatView(props: ChatViewProps) {
         : null,
       send: async (text) => {
         const card = frame.closest<HTMLElement>("[data-html-render-id]")?.dataset.htmlRenderId;
-        const images = card ? readCardImages(card) : [];
-        await sendHtmlRenderMessage(text, images);
-        if (!card) return;
-        dropCardImages(card, images);
-        markCardAnswered(cardThreadRef, card);
+        if (!card || !isServerThread || !activeThread) {
+          await sendHtmlRenderMessage(text, []);
+          return;
+        }
+        const { environmentId, threadId } = cardThreadRef;
+        const modelSelection = composer?.getSendContext().selectedModelSelection;
+        answerCard(
+          {
+            key: cardKey(environmentId, threadId, card),
+            environmentId,
+            threadId,
+            label: activeThread.title,
+            cardId: card,
+          },
+          text,
+          {
+            ...(modelSelection ? { modelSelection } : {}),
+            runtimeMode,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            dispatchMode: composer?.resolveDispatchMode() ?? "auto",
+          },
+        );
       },
     });
   };

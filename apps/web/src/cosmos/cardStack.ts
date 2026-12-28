@@ -24,6 +24,7 @@ import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import type { CardAnswer } from "./cardAnswers";
 import { environmentThreadShells } from "../state/threads";
 import {
   ackedNoteIdsAtom,
@@ -40,7 +41,6 @@ import {
   isThreadSnoozed,
   type LiveDecisionItem,
   type LiveHighSignalNote,
-  markDecisionDispatched,
   roleBadgeFor,
 } from "./cosmosDecisions";
 
@@ -88,7 +88,7 @@ export interface CardStack {
 const KIND_RANK = { urgent: 0, decision: 1, alert: 2, result: 3, current: 4 } as const;
 const NONE: ReadonlySet<string> = new Set();
 const isPage = (id: string) => id.endsWith("-html");
-const cardKey = (environmentId: EnvironmentId, threadId: ThreadId, cardId: string) =>
+export const cardKey = (environmentId: EnvironmentId, threadId: ThreadId, cardId: string) =>
   `${environmentId}:${threadId}:${cardId}`;
 
 export const sameThread = (
@@ -648,11 +648,29 @@ export const seenStackKeysAtom = Atom.make<ReadonlySet<string>>(
   new Set((readStored(SEEN_KEY) ?? "").split("\n").filter(Boolean)),
 ).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-seen"));
 
-/** The cards seen here, without the one in front: that one stays until the reader moves on. */
+/** Answers that did not arrive, by the key of their card, which waits again. */
+export const failedAnswersAtom = Atom.make<ReadonlyMap<string, CardAnswer>>(new Map()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("web-card-answers-failed"),
+);
+/** The keys of cards whose answer the server has not confirmed. */
+export const unconfirmedCardKeysAtom = Atom.make<ReadonlySet<string>>(NONE).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("web-card-answers-unconfirmed"),
+);
+
+/**
+ * The cards seen here, without the one in front: that one stays until the reader moves on. A card
+ * with an answer on the way is not through yet, for the server can refuse the answer.
+ */
 export const leftStackKeysAtom = Atom.make((get): ReadonlySet<string> => {
   const seen = get(seenStackKeysAtom);
   const front = get(decisionOverlayOpenAtom) ? get(shownStackKeyAtom) : null;
-  return front === null ? seen : new Set([...seen].filter((key) => key !== front));
+  const unconfirmed = get(unconfirmedCardKeysAtom);
+  const failed = get(failedAnswersAtom);
+  return new Set(
+    [...seen].filter((key) => key !== front && !unconfirmed.has(key) && !failed.has(key)),
+  );
 }).pipe(Atom.withLabel("web-card-stack-left"));
 
 /** Promises fall due with time alone. */
@@ -691,9 +709,13 @@ function setCardMode(on: boolean) {
 export type StackMove = "open" | "next" | "previous" | "advance";
 let lastMove: StackMove = "open";
 export const readStackMove = () => lastMove;
+let advancedAt = -Infinity;
+/** A second Enter so soon was for the card before: the next one comes up faster than a double press. */
+export const hasJustAdvanced = () => performance.now() - advancedAt < 400;
 
 export function showStackKey(key: string | null, move: StackMove) {
   lastMove = move;
+  if (move === "advance") advancedAt = performance.now();
   appAtomRegistry.set(shownStackKeyAtom, key);
 }
 
@@ -735,11 +757,6 @@ export function markStackKeySeen(key: string) {
     store(SEEN_KEY, [...next].join("\n"));
     return next;
   });
-}
-
-/** Takes a card off the stack at once when the reader answers it in the chat. */
-export function markCardAnswered(threadRef: ScopedThreadRef, cardId: string) {
-  markDecisionDispatched(cardKey(threadRef.environmentId, threadRef.threadId, cardId));
 }
 
 /** A page of the chat was in view. */

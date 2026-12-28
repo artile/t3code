@@ -209,6 +209,15 @@ export function markDecisionDispatched(decisionKey: string): void {
   });
 }
 
+/** The answer did not arrive: the card waits again. */
+export function unmarkDecisionDispatched(decisionKey: string): void {
+  appAtomRegistry.update(dispatchedDecisionKeysAtom, (current) => {
+    const next = new Set(current);
+    next.delete(decisionKey);
+    return next;
+  });
+}
+
 export function updateDecisionDraft(
   decisionKey: string,
   updater: (draft: DecisionDraft) => DecisionDraft,

@@ -44,6 +44,12 @@ export function dropCardImages(cardKey: string, sent: readonly CardImage[]) {
   update(cardKey, (images) => images.filter((image) => !ids.has(image.id)));
 }
 
+/** Puts back images that went out with an answer that did not arrive. */
+export function putCardImages(cardKey: string, back: readonly CardImage[]) {
+  const ids = new Set(back.map((image) => image.id));
+  update(cardKey, (images) => [...back, ...images.filter((image) => !ids.has(image.id))]);
+}
+
 export const imageFilesOf = (data: DataTransfer | null): File[] =>
   [...(data?.files ?? [])].filter((file) => file.type.startsWith("image/"));
 

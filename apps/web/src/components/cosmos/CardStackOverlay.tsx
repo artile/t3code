@@ -4,7 +4,6 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
 import {
@@ -19,6 +18,12 @@ import {
 
 import { useComposerDraftStore, useThreadHasUnsentDraft } from "../../composerDraftStore";
 import {
+  answerCard,
+  isCardAnswered,
+  resumeAnswers,
+  waitingAnswersAtom,
+} from "../../cosmos/cardAnswers";
+import {
   CARD_SHOWN_EVENT,
   CARD_STACK_EVENT,
   currentCardItem,
@@ -28,6 +33,7 @@ import {
   type CardStackRequest,
   closeCardStack,
   composingAtom,
+  failedAnswersAtom,
   findOptimusThread,
   leftStackKeysAtom,
   markStackKeySeen,
@@ -56,7 +62,6 @@ import {
   formatWaitingAge,
   doneCardKeysAtom,
   markCardDone,
-  markDecisionDispatched,
 } from "../../cosmos/cosmosDecisions";
 import {
   addCardImages,
@@ -85,7 +90,6 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
 import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
 import {
-  clearOuiDrafts,
   HTML_RENDER_THREAD_MESSAGE_EVENT,
   type HtmlRenderThreadMessageDetail,
 } from "../files/BrowserDocumentFrame";
@@ -103,6 +107,8 @@ const KIND = {
   result: { label: "Результат", className: "bg-success/15 text-success" },
   current: { label: "Цей тред", className: "bg-muted text-muted-foreground" },
 } as const;
+
+const NOT_SENT = { label: "Не надіслано", className: "bg-destructive/15 text-destructive" };
 
 const CARD_KEYS = [
   [["↑", "↓"], "вибір"],
@@ -138,7 +144,7 @@ function StackRow(props: {
   readonly grouped: boolean;
 }) {
   const { item } = props;
-  const kind = KIND[item.kind];
+  const kind = useAtomValue(failedAnswersAtom).has(item.key) ? NOT_SENT : KIND[item.kind];
   const place =
     props.place !== undefined && props.place <= 9 ? (
       <span className="shrink-0 font-mono text-2xs text-muted-foreground/70">⌘{props.place}</span>
@@ -332,7 +338,8 @@ export function CardStackOverlay() {
   const navigate = useNavigate();
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const { settleThread, snoozeThread, unsnoozeThread } = useThreadActions();
-  const [sendingKey, setSendingKey] = useState<string | null>(null);
+  const failedAnswers = useAtomValue(failedAnswersAtom);
+  const waitingAnswers = useAtomValue(waitingAnswersAtom);
   const [asideOpen, setAsideOpen] = useState(false);
   const [answersOpen, setAnswersOpen] = useState(false);
   const [workingOpen, setWorkingOpen] = useState(false);
@@ -500,18 +507,14 @@ export function CardStackOverlay() {
     if (result._tag === "Failure") return null;
     return () => dropCardImages(imagesKey, images);
   };
-  const answer = async (item: StackItem, text: string) => {
-    setSendingKey(item.key);
-    const dropImages = await sendTo(item.thread, item.cardId ?? item.key, text);
-    setSendingKey(null);
-    dropImages?.();
-    return dropImages !== null;
-  };
-  const leaveAnswered = (item: StackItem, text: string) => {
-    if (item.cardId !== null) clearOuiDrafts(refOf(item), text);
-    markDecisionDispatched(item.key);
+  const answer = (item: StackItem, text: string) => {
+    if (isCardAnswered(item.key)) return;
+    const { modelSelection, runtimeMode, interactionMode } = item.thread;
+    answerCard(item, text, { modelSelection, runtimeMode, interactionMode });
     comeUpAfter(item);
   };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends what the app had on the way when it closed
+  useEffect(resumeAnswers, []);
   const comeUpAfter = (item: StackItem) => {
     const next = successorOf(waiting, waitingKeys, item.key, seen);
     if (next) {
@@ -519,15 +522,6 @@ export function CardStackOverlay() {
       return;
     }
     showStackKey(null, "advance");
-  };
-  const onPlainSend = async (item: StackItem, text: string) => {
-    if (await answer(item, text)) leaveAnswered(item, text);
-    else
-      toastManager.add({
-        type: "error",
-        title: `Не вдалося надіслати в «${item.label}»`,
-        description: "Спробуй ще раз або відкрий тред.",
-      });
   };
 
   const optimus = findOptimusThread(threads, projects);
@@ -623,11 +617,9 @@ export function CardStackOverlay() {
       .detail;
     if (shown === null || kind !== "send" || !frame.closest("[data-oui-focus]")) return;
     event.preventDefault();
-    const item = shown;
-    void answer(item, text).then((sent) => {
-      reply(sent ? undefined : HTML_RENDER_THREAD_MESSAGE_ERRORS.sendFailed);
-      if (sent) leaveAnswered(item, text);
-    });
+    answer(shown, text);
+    // The answer is safe on the device. Without a reply the page would send it another way.
+    reply();
   });
   const onRequest = useEffectEvent((event: Event) => {
     const request = (event as CustomEvent<CardStackRequest>).detail;
@@ -679,12 +671,23 @@ export function CardStackOverlay() {
   };
 
   const upcoming = shown ? successorOf(waiting, waitingKeys, shown.key, seen) : null;
-  // The next page loads behind the shown one. Stack order keeps both frames in place in the DOM.
+  const afterUpcoming = upcoming
+    ? successorOf(
+        waiting.filter((item) => item.key !== shown?.key),
+        waitingKeys,
+        upcoming.key,
+        seen,
+      )
+    : null;
+  // The next two pages load behind the shown one: a busy server needs seconds to hand one out, and
+  // the reader may answer sooner. Stack order keeps the frames in place in the DOM.
+  const loadedKeys = new Set([shown?.key, upcoming?.key, afterUpcoming?.key]);
   const pages = [...waiting, ...aside].filter(
-    (item) => item.cardId !== null && (item.key === shown?.key || item.key === upcoming?.key),
+    (item) => item.cardId !== null && loadedKeys.has(item.key),
   );
   const shownSiblings =
     shown === null || shownIsAside ? [] : waiting.filter((item) => sameThread(item, shown));
+  const failedAnswer = shown === null ? undefined : failedAnswers.get(shown.key);
   const unseenCount = waiting.filter((item) => !seen.has(item.key)).length;
 
   return (
@@ -726,6 +729,13 @@ export function CardStackOverlay() {
             </span>
           ) : null}
         </span>
+        {waitingAnswers.length > 0 ? (
+          <span role="status" className="min-w-0 shrink truncate text-muted-foreground text-xs">
+            {waitingAnswers.length === 1
+              ? `Відповідь у «${waitingAnswers[0]!.label}» чекає на зв'язок, дійде сама`
+              : `Відповідей чекає на зв'язок: ${waitingAnswers.length}, дійдуть самі`}
+          </span>
+        ) : null}
         {shown ? (
           <>
             <Button
@@ -852,6 +862,27 @@ export function CardStackOverlay() {
               className="pointer-events-none fixed size-px resize-none opacity-0"
             />
           ) : null}
+          {failedAnswer && shown ? (
+            <div
+              role="alert"
+              className="mx-auto mb-6 flex w-full max-w-240 items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="font-medium text-destructive">Відповідь не дійшла.</span>{" "}
+                {failedAnswer.failed === "images-lost"
+                  ? "Зображення не збереглися: додай їх ще раз."
+                  : null}
+                <span className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">
+                  {failedAnswer.text}
+                </span>
+              </span>
+              {failedAnswer.failed === "images-lost" ? null : (
+                <Button size="xs" onClick={() => answer(shown, failedAnswer.text)}>
+                  Надіслати ще раз
+                </Button>
+              )}
+            </div>
+          ) : null}
           {pages.map((item) => {
             const isShown = item.key === shown?.key;
             return (
@@ -886,8 +917,7 @@ export function CardStackOverlay() {
                 <PlainStackItem
                   key={shown.key}
                   item={shown}
-                  sending={sendingKey === shown.key}
-                  onSend={(text) => void onPlainSend(shown, text)}
+                  onSend={(text) => answer(shown, text)}
                 />
               </div>
             </div>

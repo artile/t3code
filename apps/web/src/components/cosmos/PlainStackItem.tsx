@@ -259,7 +259,6 @@ function decisionOf(item: PlainItem): Omit<LiveDecisionItem, "source" | "decisio
 /** A waiting plan, permission or note that has no page of its own. */
 export function PlainStackItem(props: {
   readonly item: PlainItem;
-  readonly sending: boolean;
   readonly onSend: (text: string) => void;
 }) {
   const { item } = props;
@@ -299,7 +298,7 @@ export function PlainStackItem(props: {
   const ready = chosen || hasImages;
   const canSend = ready || shown.options.length > 0;
   const submit = () => {
-    if (canSend && !props.sending) {
+    if (canSend) {
       props.onSend(!chosen && hasImages ? IMAGES_ONLY : formatDecisionReplyText(shown, draft));
     }
   };
@@ -383,9 +382,9 @@ export function PlainStackItem(props: {
             onChange={(event) => onEdit(event.target)}
             className="min-w-0 flex-1 resize-y rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm focus:border-primary/70 focus:outline-none"
           />
-          <Button size="sm" disabled={!canSend || props.sending} onClick={submit}>
+          <Button size="sm" disabled={!canSend} onClick={submit}>
             <SendIcon className="size-3.5" />
-            {props.sending ? "Надсилаю…" : ready ? "Надіслати" : "Прийняти рекомендоване"}
+            {ready ? "Надіслати" : "Прийняти рекомендоване"}
           </Button>
         </div>
         <CardImageStrip cardKey={item.key} className="mt-3" />

@@ -5,6 +5,7 @@ import { planAdvanceToNextThread } from "../advanceToNextThread";
 import {
   askCardStack,
   CARD_SHOWN_EVENT,
+  hasJustAdvanced,
   isCardDoneKey,
   isComposeKey,
   toggleComposing,
@@ -311,6 +312,10 @@ export function OuiNavControl() {
       if (isCardDoneKey(event) && cardInFront()) {
         consume();
         if (!event.repeat) askCardStack({ type: "done" });
+        return;
+      }
+      if (event.key === "Enter" && cardInFront() && hasJustAdvanced()) {
+        consume();
         return;
       }
       if (inOtherInput) return;
