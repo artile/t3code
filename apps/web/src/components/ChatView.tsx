@@ -92,7 +92,10 @@ import {
   AuthTerminalOperateScope,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
+import type {
+  ChatFileAttachment,
+  UploadChatImageAttachment,
+} from "@t3tools/contracts/chatAttachment";
 import type {
   ResponseContextRecord,
   ThreadContextRecord,
@@ -285,6 +288,7 @@ import {
   type HtmlRenderThreadMessageDetail,
 } from "./files/BrowserDocumentFrame";
 import { claimHtmlRenderThreadMessage } from "./chat/htmlRenderThreadMessage";
+import { dropCardImages, readCardImages } from "../cosmos/cardImages";
 import { markCardAnswered } from "../cosmos/cardStack";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -2334,7 +2338,10 @@ export default function ChatView(props: ChatViewProps) {
   };
   const sendAppMessageStable = useStableCallback(sendAppMessage);
   // Fork: an html_render page in this thread sends a message or writes into the composer.
-  const sendHtmlRenderMessage = async (text: string) => {
+  const sendHtmlRenderMessage = async (
+    text: string,
+    attachments: ReadonlyArray<UploadChatImageAttachment>,
+  ) => {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(HTML_RENDER_THREAD_MESSAGE_ERRORS.threadNotStarted);
     }
@@ -2344,7 +2351,7 @@ export default function ChatView(props: ChatViewProps) {
       environmentId,
       input: {
         threadId: activeThreadId,
-        message: { messageId: newMessageId(), role: "user", text, attachments: [] },
+        message: { messageId: newMessageId(), role: "user", text, attachments },
         ...(modelSelection ? { modelSelection } : {}),
         runtimeMode,
         interactionMode: DEFAULT_INTERACTION_MODE,
@@ -2374,9 +2381,12 @@ export default function ChatView(props: ChatViewProps) {
           }
         : null,
       send: async (text) => {
-        await sendHtmlRenderMessage(text);
         const card = frame.closest<HTMLElement>("[data-html-render-id]")?.dataset.htmlRenderId;
-        if (card) markCardAnswered(cardThreadRef, card);
+        const images = card ? readCardImages(card) : [];
+        await sendHtmlRenderMessage(text, images);
+        if (!card) return;
+        dropCardImages(card, images);
+        markCardAnswered(cardThreadRef, card);
       },
     });
   };

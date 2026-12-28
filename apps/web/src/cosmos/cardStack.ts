@@ -409,14 +409,29 @@ export function showStackKey(key: string | null, move: StackMove) {
   appAtomRegistry.set(shownStackKeyAtom, key);
 }
 
+/** The message to Optimus is in front; the card that was there comes back after it. */
+export const composingAtom = Atom.make(false).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("web-card-stack-composing"),
+);
+
+export function toggleComposing() {
+  setCardMode(true);
+  const composing = appAtomRegistry.get(composingAtom);
+  appAtomRegistry.set(composingAtom, !composing);
+  appAtomRegistry.set(decisionOverlayOpenAtom, true);
+}
+
 export function openCardStack(key: string | null = null) {
   setCardMode(true);
+  appAtomRegistry.set(composingAtom, false);
   showStackKey(key, "open");
   appAtomRegistry.set(decisionOverlayOpenAtom, true);
 }
 
 export function closeCardStack() {
   setCardMode(false);
+  appAtomRegistry.set(composingAtom, false);
   appAtomRegistry.set(decisionOverlayOpenAtom, false);
 }
 
@@ -454,6 +469,25 @@ export function openCardStackAt(threadRef: ScopedThreadRef, cardId: string) {
   openCardStack(cardKey(threadRef.environmentId, threadRef.threadId, cardId));
 }
 
+/** Optimus's own thread: the one named after him in the project that is. */
+export function findOptimusThread(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  projects: ReadonlyArray<{ readonly id: string; readonly title: string }>,
+): EnvironmentThreadShell | null {
+  const projectIds = new Set(
+    projects.filter(({ title }) => title === "Optimus").map((project) => project.id),
+  );
+  return (
+    threads.find(
+      (thread) =>
+        thread.title === "Optimus" &&
+        projectIds.has(thread.projectId) &&
+        thread.archivedAt == null &&
+        thread.deletedAt == null,
+    ) ?? null
+  );
+}
+
 /** Folds a card away without an answer, or brings a folded one back. */
 export function toggleStackItemAside(item: StackItem, isAside: boolean) {
   if (isAside) bringBackKey(item.key);
@@ -477,6 +511,12 @@ export type CardStackRequest =
 export const isCardDoneKey = (
   key: Pick<KeyboardEvent, "code" | "metaKey" | "altKey" | "shiftKey">,
 ) => key.metaKey && !key.altKey && key.code === (key.shiftKey ? "KeyS" : "KeyW");
+/** Mod+` or Mod+~ over a card: write to Optimus. ISO keyboards report the key by its other name. */
+export const isComposeKey = (key: Pick<KeyboardEvent, "code" | "metaKey" | "altKey" | "ctrlKey">) =>
+  key.metaKey &&
+  !key.altKey &&
+  !key.ctrlKey &&
+  (key.code === "Backquote" || key.code === "IntlBackslash");
 export const askCardStack = (detail: CardStackRequest) =>
   window.dispatchEvent(new CustomEvent(CARD_STACK_EVENT, { detail }));
 /** Another page is in front, or the stack closed. */

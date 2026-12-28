@@ -2,10 +2,19 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
-import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  type SyntheticEvent,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { useComposerDraftStore, useThreadHasUnsentDraft } from "../../composerDraftStore";
 import {
@@ -17,6 +26,8 @@ import {
   cardStackAtom,
   type CardStackRequest,
   closeCardStack,
+  composingAtom,
+  findOptimusThread,
   markStackKeySeen,
   openCardStack,
   readStackMove,
@@ -30,6 +41,7 @@ import {
   type StackItem,
   successorOf,
   toggleCardStack,
+  toggleComposing,
   toggleStackItemAside,
   withCurrentCard,
 } from "../../cosmos/cardStack";
@@ -42,14 +54,25 @@ import {
   markCardDone,
   markDecisionDispatched,
 } from "../../cosmos/cosmosDecisions";
+import {
+  addCardImages,
+  dropCardImages,
+  IMAGES_ONLY,
+  imageFilesOf,
+  readCardImages,
+} from "../../cosmos/cardImages";
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { cn, newMessageId } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerCommands } from "../../shortcuts/dispatcher";
-import { useQuietThreadVisibleTurnItemsValue, useThreadShell } from "../../state/entities";
-import { threadEnvironment } from "../../state/threads";
+import {
+  useProjects,
+  useQuietThreadVisibleTurnItemsValue,
+  useThreadShell,
+} from "../../state/entities";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
 import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
@@ -61,6 +84,8 @@ import {
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { toastManager } from "../ui/toast";
+import { CardImageStrip } from "./CardImageStrip";
+import { OPTIMUS_KEY, OptimusComposer } from "./OptimusComposer";
 import { PlainStackItem } from "./PlainStackItem";
 
 const KIND = {
@@ -77,6 +102,7 @@ const CARD_KEYS = [
   [["Space"], "позначити"],
   [["Enter"], "надіслати"],
   [["c"], "коментар"],
+  [["n"], "нова справа"],
   [["1", "2"], "тогли"],
   [["⌥↑", "⌥↓"], "гортати"],
 ] as const;
@@ -89,6 +115,8 @@ const PLAIN_KEYS = [
 ] as const;
 
 const refOf = (item: StackItem) => scopeThreadRef(item.environmentId, item.threadId);
+const refOfThread = (thread: EnvironmentThreadShell) =>
+  scopeThreadRef(thread.environmentId, thread.id);
 
 function StackRow(props: {
   readonly item: StackItem;
@@ -228,6 +256,7 @@ export function CardStackOverlay() {
   const answeredKeys = useAtomValue(dispatchedDecisionKeysAtom);
   const doneKeys = useAtomValue(doneCardKeysAtom);
   const shownKey = useAtomValue(shownStackKeyAtom);
+  const composing = useAtomValue(composingAtom);
   const seen = useAtomValue(seenStackKeysAtom);
   const now = useNowMinute();
   const navigate = useNavigate();
@@ -236,6 +265,10 @@ export function CardStackOverlay() {
   const [sendingKey, setSendingKey] = useState<string | null>(null);
   const [asideOpen, setAsideOpen] = useState(false);
   const [workingOpen, setWorkingOpen] = useState(false);
+  const [optimusText, setOptimusText] = useState("");
+  const [optimusState, setOptimusState] = useState<"idle" | "sending" | "sent">("idle");
+  const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
+  const projects = useProjects();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
@@ -260,12 +293,13 @@ export function CardStackOverlay() {
   // The stack as it was while the shown card was in it, for what comes after that card.
   const [order, setOrder] = useState<readonly string[]>([]);
   const found = [...waiting, ...aside].find((item) => item.key === shownKey) ?? null;
-  const shown =
-    found ??
-    (shownKey === null
-      ? (routeItem ?? [...waiting, ...aside].find((item) => item.key === current?.key))
-      : null) ??
-    successorOf(waiting, order, shownKey, seen);
+  const shown = composing
+    ? null
+    : (found ??
+      (shownKey === null
+        ? (routeItem ?? [...waiting, ...aside].find((item) => item.key === current?.key))
+        : null) ??
+      successorOf(waiting, order, shownKey, seen));
   const shownIndex = waiting.findIndex((item) => item.key === shown?.key);
   const shownIsAside = shown !== null && shownIndex === -1;
   const waitingKeys = waiting.map((item) => item.key);
@@ -293,16 +327,16 @@ export function CardStackOverlay() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the root overlay when the route or its thread's card changes
   useEffect(() => onVisit(visitKey), [visitKey]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the shown card when it left the stack, and closes an emptied stack
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the shown card when it left the stack
   useLayoutEffect(() => {
     if (!open) return;
     if (shown === null) {
-      if (shownKey !== null) appAtomRegistry.set(decisionOverlayOpenAtom, false);
+      if (!composing && shownKey !== null) showStackKey(null, "advance");
       return;
     }
     if (shown.key !== shownKey) showStackKey(shown.key, shownKey === null ? "open" : "advance");
     markStackKeySeen(shown.key);
-  }, [open, shown, shownKey]);
+  }, [open, composing, shown, shownKey]);
 
   const shownCardId = open ? (shown?.cardId ?? null) : null;
   const frontKey = open ? (shown?.key ?? null) : null;
@@ -330,22 +364,28 @@ export function CardStackOverlay() {
     };
   }, [open]);
 
-  const answer = async (item: StackItem, text: string) => {
-    setSendingKey(item.key);
-    const { thread } = item;
+  const sendTo = async (thread: EnvironmentThreadShell, imagesKey: string, text: string) => {
+    const images = readCardImages(imagesKey);
     const result = await startTurn({
-      environmentId: item.environmentId,
+      environmentId: thread.environmentId,
       input: {
-        threadId: item.threadId,
-        message: { messageId: newMessageId(), role: "user", text, attachments: [] },
+        threadId: thread.id,
+        message: { messageId: newMessageId(), role: "user", text, attachments: images },
         modelSelection: thread.modelSelection,
         runtimeMode: thread.runtimeMode,
         interactionMode: thread.interactionMode,
         createdAt: new Date().toISOString(),
       },
     });
+    const sent = result._tag !== "Failure";
+    if (sent) dropCardImages(imagesKey, images);
+    return sent;
+  };
+  const answer = async (item: StackItem, text: string) => {
+    setSendingKey(item.key);
+    const sent = await sendTo(item.thread, item.cardId ?? item.key, text);
     setSendingKey(null);
-    return result._tag !== "Failure";
+    return sent;
   };
   const leaveAnswered = (item: StackItem, text: string) => {
     if (item.cardId !== null) clearOuiDrafts(refOf(item), text);
@@ -358,9 +398,7 @@ export function CardStackOverlay() {
       showStackKey(next.key, "advance");
       return;
     }
-    // Card mode stays on, so the next card that arrives in the open thread comes up by itself.
-    appAtomRegistry.set(decisionOverlayOpenAtom, false);
-    toastManager.add({ type: "success", title: "Карток більше немає", timeout: 2_500 });
+    showStackKey(null, "advance");
   };
   const onPlainSend = async (item: StackItem, text: string) => {
     if (await answer(item, text)) leaveAnswered(item, text);
@@ -372,6 +410,22 @@ export function CardStackOverlay() {
       });
   };
 
+  const optimus = findOptimusThread(threads, projects);
+  const onOptimusSend = async () => {
+    if (optimus === null) return;
+    setOptimusState("sending");
+    const sent = await sendTo(optimus, OPTIMUS_KEY, optimusText.trim() || IMAGES_ONLY);
+    setOptimusState(sent ? "sent" : "idle");
+    if (!sent) {
+      toastManager.add({ type: "error", title: "Не вдалося надіслати Optimus. Текст лишився." });
+      return;
+    }
+    setOptimusText("");
+    if (waiting.length === 0) return;
+    setOptimusState("idle");
+    toastManager.add({ type: "success", title: "Optimus прийняв справу", timeout: 2_500 });
+    appAtomRegistry.set(composingAtom, false);
+  };
   const goToThread = (threadRef: ReturnType<typeof refOf>) => {
     closeCardStack();
     void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
@@ -424,6 +478,11 @@ export function CardStackOverlay() {
       toastManager.add({ type: "error", title: `Не вдалося закрити тред «${item.label}»` });
   };
 
+  const leaveOptimus = () => {
+    if (waiting.length > 0) appAtomRegistry.set(composingAtom, false);
+    else closeCardStack();
+  };
+
   const onPageMessage = useEffectEvent((event: Event) => {
     if (event.defaultPrevented) return;
     const { frame, kind, text, reply } = (event as CustomEvent<HtmlRenderThreadMessageDetail>)
@@ -458,7 +517,9 @@ export function CardStackOverlay() {
       if (!(event.target instanceof HTMLElement)) return;
       if (!event.target.closest("[data-chat-composer-overlay]")) return;
       requestAnimationFrame(() => {
-        const target = inputRef.current ?? document.querySelector<HTMLElement>("[data-oui-plain]");
+        const target =
+          inputRef.current ??
+          document.querySelector<HTMLElement>("[data-optimus-input], [data-oui-plain]");
         target?.focus({ preventScroll: true });
       });
     };
@@ -473,6 +534,15 @@ export function CardStackOverlay() {
   }, [open]);
 
   if (!open) return null;
+
+  const takeImages = (event: SyntheticEvent, data: DataTransfer) => {
+    const files = imageFilesOf(data);
+    if (files.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (shown === null) setOptimusState("idle");
+    void addCardImages(shown === null ? OPTIMUS_KEY : (shown.cardId ?? shown.key), files);
+  };
 
   const upcoming = shown ? successorOf(waiting, waitingKeys, shown.key, seen) : null;
   // The next page loads behind the shown one. Stack order keeps both frames in place in the DOM.
@@ -491,6 +561,11 @@ export function CardStackOverlay() {
       aria-label="Highlight mode"
       data-card-stack
       className="fixed inset-0 z-50 flex flex-col bg-background text-foreground"
+      onPaste={(event) => takeImages(event, event.clipboardData)}
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+      }}
+      onDrop={(event) => takeImages(event, event.dataTransfer)}
       onClick={(event) => {
         if (event.target instanceof HTMLElement && !event.target.closest("textarea, input"))
           inputRef.current?.focus({ preventScroll: true });
@@ -537,6 +612,16 @@ export function CardStackOverlay() {
             </Button>
           </>
         ) : null}
+        {shown === null && waiting.length === 0 ? null : (
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-pressed={composing}
+            onClick={() => (shown === null ? leaveOptimus() : toggleComposing())}
+          >
+            {shown === null ? "До карток" : "Optimus"} <Kbd>⌘~</Kbd>
+          </Button>
+        )}
         <Button variant="ghost" size="xs" onClick={closeCardStack}>
           До чату <Kbd>⌘G</Kbd>
         </Button>
@@ -618,9 +703,24 @@ export function CardStackOverlay() {
           className="relative min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-gutter-both px-6 pt-9 pb-8"
         >
           {shown === null ? (
-            <p className="flex h-full items-center justify-center text-muted-foreground text-sm">
-              Жодна картка не чекає на відповідь.
-            </p>
+            <OptimusComposer
+              key={composing ? "message" : "empty"}
+              thread={optimus}
+              waitingCount={waiting.length}
+              workingCount={listed.working.length}
+              text={optimusText}
+              onText={(text) => {
+                setOptimusText(text);
+                setOptimusState("idle");
+                // A card that arrives now waits until the message is out.
+                if (!composing && text !== "") appAtomRegistry.set(composingAtom, true);
+              }}
+              sending={optimusState === "sending"}
+              sent={optimusState === "sent"}
+              onSend={() => void onOptimusSend()}
+              onLeave={leaveOptimus}
+              onOpenThread={() => optimus && goToThread(refOfThread(optimus))}
+            />
           ) : null}
           {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
           {shown?.cardId ? (
@@ -653,6 +753,7 @@ export function CardStackOverlay() {
                     htmlRender={{ attachmentId: item.cardId!, title: item.summary, height: 420 }}
                     threadRef={refOf(item)}
                   />
+                  <CardImageStrip cardKey={item.cardId!} className="p-2" />
                 </div>
               </div>
             );

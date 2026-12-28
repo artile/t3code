@@ -27,6 +27,7 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { useAtomValue } from "@effect/atom-react";
 import { shownStackCardIdAtom } from "../../cosmos/cardStack";
+import { CardImageStrip } from "../cosmos/CardImageStrip";
 import { FoldedCardRow } from "./FoldedCardRow";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
@@ -505,6 +506,7 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
           onFullscreenChange={onFullscreenChange}
         />
       </AssistantCitationSource>
+      {inFront ? null : <CardImageStrip cardKey={row.htmlRender.attachmentId} className="pt-2" />}
       {/* The highlight observer needs a data-thread-find-text node to notice this row mounting. */}
       <span
         aria-hidden

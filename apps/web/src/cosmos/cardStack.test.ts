@@ -7,6 +7,7 @@ import * as DateTime from "effect/DateTime";
 import {
   buildCardStack,
   currentCardItem,
+  findOptimusThread,
   selectThreadCard,
   type StackItem,
   settlesThread,
@@ -250,6 +251,27 @@ describe("settlesThread", () => {
     const card = stack.waiting.find((item) => item.summary === "a")!;
 
     expect(settlesThread(card, stack)).toBe(expected);
+  });
+});
+
+describe("findOptimusThread", () => {
+  const thread = (id: string, projectId: string, title: string, archivedAt: string | null = null) =>
+    ({ ...shell(id, {}), projectId, title, archivedAt }) as EnvironmentThreadShell;
+  const projects = [
+    { id: "op", title: "Optimus" },
+    { id: "web", title: "web-app" },
+  ];
+
+  it("is his live thread in his project, not a namesake elsewhere", () => {
+    const threads = [
+      thread("namesake", "web", "Optimus"),
+      thread("old", "op", "Optimus", "2026-12-28T10:00:00.000Z"),
+      thread("worker", "op", "Manager"),
+      thread("his", "op", "Optimus"),
+    ];
+
+    expect(findOptimusThread(threads, projects)?.id).toBe("his");
+    expect(findOptimusThread(threads.slice(0, 3), projects)).toBeNull();
   });
 });
 

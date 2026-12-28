@@ -6,7 +6,8 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../test/render";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
-import { CARD_STACK_EVENT, type CardStackRequest } from "../cosmos/cardStack";
+import { CARD_STACK_EVENT, type CardStackRequest, composingAtom } from "../cosmos/cardStack";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { HtmlRenderDocument } from "./files/BrowserDocumentFrame";
 import { OuiNavControl } from "./OuiNavControl";
 
@@ -236,6 +237,17 @@ describe("OuiNavControl with a card in front of the chat", () => {
     await vi.waitFor(() =>
       expect(oui.actions.filter((action) => action !== "arm")).toEqual(["comment"]),
     );
+  });
+
+  it("opens the message to Optimus on Cmd+` and on n", async () => {
+    await using _oui = await openFrontCard();
+    appAtomRegistry.set(composingAtom, false);
+
+    await userEvent.keyboard("{Meta>}`{/Meta}");
+    expect(appAtomRegistry.get(composingAtom)).toBe(true);
+
+    await userEvent.keyboard("n");
+    expect(appAtomRegistry.get(composingAtom)).toBe(false);
   });
 
   it("marks the card done on the settle keys, which must not reach the thread behind it", async () => {

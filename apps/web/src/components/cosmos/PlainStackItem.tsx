@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { cardImagesAtom, IMAGES_ONLY } from "../../cosmos/cardImages";
 import type { StackItem } from "../../cosmos/cardStack";
 import {
   decisionDraftsAtom,
@@ -27,6 +28,7 @@ import { cn } from "../../lib/utils";
 import { useEnvironmentThread } from "../../state/threads";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
+import { CardImageStrip } from "./CardImageStrip";
 
 function InlineCodeText({ text }: { readonly text: string }) {
   const tokens: Array<{ readonly key: string; readonly code: boolean; readonly value: string }> =
@@ -283,10 +285,14 @@ export function PlainStackItem(props: {
         ? current.selectedOptionIds.filter((id) => id !== optionId)
         : [...current.selectedOptionIds, optionId],
     }));
-  const ready = isDraftReady(draft);
+  const hasImages = (useAtomValue(cardImagesAtom).get(item.key)?.length ?? 0) > 0;
+  const chosen = isDraftReady(draft);
+  const ready = chosen || hasImages;
   const canSend = ready || shown.options.length > 0;
   const submit = () => {
-    if (canSend && !props.sending) props.onSend(formatDecisionReplyText(shown, draft));
+    if (canSend && !props.sending) {
+      props.onSend(!chosen && hasImages ? IMAGES_ONLY : formatDecisionReplyText(shown, draft));
+    }
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
@@ -376,6 +382,7 @@ export function PlainStackItem(props: {
             {props.sending ? "Надсилаю…" : ready ? "Надіслати" : "Прийняти рекомендоване"}
           </Button>
         </div>
+        <CardImageStrip cardKey={item.key} className="mt-3" />
       </div>
     </div>
   );

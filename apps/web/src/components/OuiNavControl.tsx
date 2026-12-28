@@ -2,7 +2,13 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useEffect } from "react";
 
 import { planAdvanceToNextThread } from "../advanceToNextThread";
-import { askCardStack, CARD_SHOWN_EVENT, isCardDoneKey } from "../cosmos/cardStack";
+import {
+  askCardStack,
+  CARD_SHOWN_EVENT,
+  isCardDoneKey,
+  isComposeKey,
+  toggleComposing,
+} from "../cosmos/cardStack";
 
 /**
  * Fork: keyboard control for OUI pages. An empty composer arms the last card; Card Mode then ends
@@ -292,19 +298,23 @@ export function OuiNavControl() {
         !editor &&
         target !== null &&
         (target.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-      if (inOtherInput) return;
-      if (active && !active.isConnected) active = null;
-
       const consume = () => {
         event.preventDefault();
         event.stopPropagation();
       };
-
+      // These act on the stack from its own text fields too, never on the thread behind it.
+      if (cardInFront() && isComposeKey(event)) {
+        consume();
+        if (!event.repeat) toggleComposing();
+        return;
+      }
       if (isCardDoneKey(event) && cardInFront()) {
         consume();
         if (!event.repeat) askCardStack({ type: "done" });
         return;
       }
+      if (inOtherInput) return;
+      if (active && !active.isConnected) active = null;
       // Not Mod+O: that opens the project in the favorite editor, also behind a card.
       if (event.metaKey && event.code === "KeyI" && !event.shiftKey && cardInFront()) {
         consume();
@@ -345,6 +355,11 @@ export function OuiNavControl() {
       if (cardInFront()) {
         if (actOnStack(event)) {
           consume();
+          return;
+        }
+        if (event.code === "KeyN" && !event.shiftKey) {
+          consume();
+          if (!event.repeat) toggleComposing();
           return;
         }
         // A plan or a permission has no page; it reads its own keys.

@@ -190,6 +190,8 @@ import {
   useEnvironmentScope,
   useEnvironmentsWithScope,
 } from "../state/session";
+import { toggleComposing } from "../cosmos/cardStack";
+import { decisionOverlayOpenAtom } from "../cosmos/cosmosDecisions";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
@@ -3819,7 +3821,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     window.addEventListener("keydown", onKeyDown);
     // On macOS Cmd+` arrives through the desktop View menu.
     const unregisterMenuAction = registerMenuAction("view.toggleCosmos", () => {
-      if (!isCommandPaletteOpen()) toggleCosmosShelf();
+      if (isCommandPaletteOpen()) return;
+      // Over the card stack the same key writes to Optimus; see OuiNavControl for the page's side.
+      if (appAtomRegistry.get(decisionOverlayOpenAtom)) toggleComposing();
+      else toggleCosmosShelf();
     });
     return () => {
       window.removeEventListener("keydown", onKeyDown);
