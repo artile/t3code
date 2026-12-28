@@ -168,7 +168,7 @@ const setup = Effect.gen(function* () {
         ),
         Effect.map((card) => (card.shown ? card.attachmentId : "")),
       );
-  return { sender, sent, aplink, say, ask, dispatch };
+  return { sender, sent, aplink, threads, say, ask, dispatch };
 });
 
 const turnOn = saveQuestionSettings({ url: "https://aplink.test/", token: "secret-token" });
@@ -294,6 +294,57 @@ it.effect("tells an answered card from one that was replaced", () =>
       { id: answered, answeredAt: "1970-01-01T00:00:04.000Z" },
     ]);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("reads every thread again for each full send, also when the clock went back", () =>
+  Effect.gen(function* () {
+    const { sender, sent, threads, ask } = yield* setup;
+    yield* turnOn;
+    yield* TestClock.adjust("1 hour");
+    yield* ask("price");
+    const date = yield* ask("date");
+    yield* sender.look();
+    /** Closes a card, and nobody tells the sender. */
+    const closeUnheard = (card: string) =>
+      threads.dispatch({
+        type: "thread.visit",
+        commandId: CommandId.make(`close:${card}`),
+        threadId,
+        visitedAt: "1970-01-01T00:00:00.000Z",
+        closeCards: [card],
+      });
+    yield* closeUnheard(date);
+    yield* TestClock.adjust("1 minute");
+    yield* sender.look();
+    expect(sent).toHaveLength(1);
+    for (let minute = 0; minute < 9; minute += 1) {
+      yield* TestClock.adjust("1 minute");
+      yield* sender.look();
+    }
+    expect(sent).toHaveLength(2);
+    expect(idsOf(sent.at(-1))).toEqual(["price"]);
+
+    yield* TestClock.setTime(Date.parse("1970-01-01T00:30:00.000Z"));
+    yield* sender.look();
+    expect(sent).toHaveLength(3);
+    yield* sender.look();
+    expect(sent).toHaveLength(3);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("listens again after the events stop, and then reads what it missed", () =>
+  Effect.gen(function* () {
+    const log: Array<string> = [];
+    const ends = [Effect.fail("gone"), Effect.die("defect"), Effect.never];
+    const listen = Effect.suspend(() => {
+      log.push("listen");
+      return ends.shift()!;
+    });
+    const lost = Effect.sync(() => log.push("read all"));
+    yield* Effect.forkChild(OperatorQuestions.keepListening(listen, lost));
+    yield* TestClock.adjust("30 seconds");
+    expect(log).toEqual(["listen", "listen", "read all", "listen", "read all"]);
+  }),
 );
 
 it.effect("a closed card leaves the list and is no answer", () =>

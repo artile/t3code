@@ -35,6 +35,7 @@ import { type ReaderAnswers, readReaderAnswers } from "./readerAnswers.ts";
 /** The list goes out after this much quiet, or after so many rests when there is none. */
 const REST = Duration.seconds(1);
 const MAX_RESTS = 5;
+const RELISTEN = Duration.seconds(5);
 /** Looks again this often: a snooze ends with time alone, and the settings may be new. */
 const TICK_MS = 30_000;
 /** A longer gap between two looks means that the machine slept. */
@@ -260,12 +261,13 @@ export const makeSender = Effect.gen(function* () {
   let sent = never;
   let failures = 0;
   let lookedAt: number | null = null;
+  let lostEvents = false;
 
   /** Reads what changed, sends the list if it is news, and tells how long to wait before the next. */
   const look = Effect.fn("OperatorQuestions.look")(function* () {
     const settings = yield* readQuestionSettings.pipe(Effect.provideContext(services));
     const nowMs = yield* Clock.currentTimeMillis;
-    const slept = lookedAt !== null && nowMs - lookedAt > SLEPT_MS;
+    const slept = lookedAt !== null && Math.abs(nowMs - lookedAt) > SLEPT_MS;
     lookedAt = nowMs;
     on = settings !== null;
     if (settings === null) {
@@ -276,6 +278,12 @@ export const makeSender = Effect.gen(function* () {
       failures = 0;
       return TICK_MS;
     }
+    const sinceSent = nowMs - sent.at;
+    // A clock that went back gives a time before the last send.
+    const fullSend = sinceSent < 0 || sinceSent >= FULL_SEND_MS;
+    // Reads every thread again, so that a change nobody told of stays wrong for minutes only.
+    if (fullSend || slept || lostEvents) asking = null;
+    lostEvents = false;
     const retry = () => {
       failures += 1;
       return Math.min(MAX_RETRY_MS, 1000 * 2 ** failures);
@@ -290,12 +298,11 @@ export const makeSender = Effect.gen(function* () {
     );
     if (list === null) return retry();
     const body = [settings, list.questions, list.answered];
-    const sinceSent = nowMs - sent.at;
     const isNews =
       failures > 0 ||
       slept ||
       !Equal.equals(body, sent.body) ||
-      sinceSent >= FULL_SEND_MS ||
+      fullSend ||
       (list.readerActiveAt !== sent.activeAt && sinceSent >= ACTIVITY_SEND_MS);
     if (!isNews) return TICK_MS;
     const outcome = yield* send(settings, list, nowMs);
@@ -309,6 +316,10 @@ export const makeSender = Effect.gen(function* () {
 
   return {
     look,
+    /** Events were lost, so the next look reads every thread. */
+    loseEvents: () => {
+      lostEvents = true;
+    },
     /** After a failure the wait stands, so that changes do not hurry the next try. */
     isFailing: () => failures > 0,
     /** True when the list may have changed. */
@@ -319,6 +330,24 @@ export const makeSender = Effect.gen(function* () {
     },
   };
 });
+
+/**
+ * Listens again after the events stop, also with an error or a defect. `onLost` runs when the new
+ * subscription has had time to start, for what happened between the two.
+ */
+export const keepListening = <E, R, R2>(
+  listen: Effect.Effect<void, E, R>,
+  onLost: Effect.Effect<unknown, never, R2>,
+) =>
+  listen.pipe(
+    Effect.exit,
+    Effect.tap((ended) =>
+      Effect.logWarning("Lost the thread events that change open questions", { ended }),
+    ),
+    Effect.andThen(Effect.sleep(RELISTEN)),
+    Effect.andThen(Effect.forkChild(Effect.sleep(REST).pipe(Effect.andThen(onLost)))),
+    Effect.forever,
+  );
 
 const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -341,12 +370,14 @@ const make = Effect.gen(function* () {
     }),
   );
   yield* forkParked(
-    Stream.runForEach(threads.streamReactorEvents("withTurnItems"), (event) =>
-      sender.hear(event) ? Queue.offer(wake, undefined) : Effect.void,
-    ).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Lost the thread events that change open questions", { cause }),
+    keepListening(
+      Stream.runForEach(threads.streamReactorEvents("withTurnItems"), (event) =>
+        sender.hear(event) ? Queue.offer(wake, undefined) : Effect.void,
       ),
+      Effect.suspend(() => {
+        sender.loseEvents();
+        return Queue.offer(wake, undefined);
+      }),
     ),
   );
 });
