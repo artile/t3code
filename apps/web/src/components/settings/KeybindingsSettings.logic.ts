@@ -662,6 +662,7 @@ const LATE_COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   // Fork commands.
   "view.focusMode": msg("View: Focus Mode"),
   "view.toggleCosmos": msg("View: Open or Close CosmOS"),
+  "view.toggleLimits": msg("View: Open or Close Limits"),
   "decisions.toggle": msg("Decisions: Open or Close Overlay"),
   "thread.scrollToEnd": msg("Thread: Scroll to End"),
   "thread.switchRecent": msg("Thread: Switch to Recent"),

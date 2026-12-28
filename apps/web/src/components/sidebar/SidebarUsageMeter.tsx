@@ -4,9 +4,10 @@ import type { LimitPresentations } from "@t3tools/shared/usageLimits";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { ChevronDownIcon, FilterIcon } from "lucide-react";
-import { memo } from "react";
+import { memo, useEffect } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { registerCommands } from "../../shortcuts/dispatcher";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -274,6 +275,18 @@ export function SidebarUsageMeterView({
     "t3code:sidebar-usage-meter:collapsed",
     false,
     Schema.Boolean,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the global keybinding dispatcher (⌘L)
+  useEffect(
+    () =>
+      registerCommands({
+        "view.toggleLimits": (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) setCollapsed((value) => !value);
+        },
+      }),
+    [setCollapsed],
   );
   const [mode, setMode] = useLocalStorage(
     "t3code:sidebar-usage-meter:mode",

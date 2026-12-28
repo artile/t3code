@@ -93,6 +93,7 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "rightPanel.toggleMaximized",
   "view.focusMode",
   "view.toggleCosmos",
+  "view.toggleLimits",
   "decisions.toggle",
   "thread.previousReply",
   "thread.nextReply",

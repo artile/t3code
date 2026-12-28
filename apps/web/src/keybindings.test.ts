@@ -801,4 +801,13 @@ describe("fork CosmOS shortcuts", () => {
     assert.notEqual(press(key, { terminalFocus: true }), "view.toggleCosmos");
     assert.notEqual(press(key, { previewFocus: true }), "view.toggleCosmos");
   });
+
+  it.each([
+    ["a US layout", { key: "l", code: "KeyL" }],
+    ["a Ukrainian layout", { key: "д", code: "KeyL" }],
+  ])("toggles the limits with Mod+L on %s", (_name, key) => {
+    assert.equal(press(key), "view.toggleLimits");
+    assert.notEqual(press(key, { terminalFocus: true }), "view.toggleLimits");
+    assert.equal(press(key, { previewFocus: true }), "preview.focusUrl");
+  });
 });

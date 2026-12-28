@@ -237,5 +237,28 @@ describe("SidebarUsageMeter", () => {
 
     await screen.getByRole("button", { name: "Розгорнути ліміти" }).click();
     expect(screen.container.querySelector('[data-sidebar-usage-meter="expanded"]')).not.toBeNull();
+
+    // Fork: ⌘L closes and opens the panel, also on a Ukrainian layout.
+    const press = (key: string) => {
+      const mac = navigator.platform.startsWith("Mac");
+      const event = new KeyboardEvent("keydown", {
+        key,
+        code: "KeyL",
+        metaKey: mac,
+        ctrlKey: !mac,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.body.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    };
+    press("l");
+    await expect
+      .poll(() => screen.container.querySelector('[data-sidebar-usage-meter="collapsed"]'))
+      .not.toBeNull();
+    press("д");
+    await expect
+      .poll(() => screen.container.querySelector('[data-sidebar-usage-meter="expanded"]'))
+      .not.toBeNull();
   });
 });
