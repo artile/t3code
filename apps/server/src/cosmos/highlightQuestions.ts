@@ -82,9 +82,12 @@ function plainQuestion(thread: Shell, nowMs: number): HighlightQuestion | null {
   };
 }
 
+/** The thread goes on at another machine, whose server asks its questions. */
+const hasMoved = ({ handoff }: Shell) => handoff?.state === "departed";
+
 /** The pages of a thread that ask the reader and wait. It must stay open for them. */
 export const waitingQuestionCards = (thread: Shell) =>
-  speaksToParent(thread) ? [] : (thread.waitingCards ?? []).filter(isQuestion);
+  speaksToParent(thread) || hasMoved(thread) ? [] : (thread.waitingCards ?? []).filter(isQuestion);
 
 /**
  * Whether the reader would not see this question, since its thread sleeps. One that waits there
@@ -110,6 +113,7 @@ export const isHiddenBySnooze = (
 export function highlightQuestions(thread: Shell, nowMs: number): HighlightQuestion[] {
   if (thread.archivedAt !== null || thread.deletedAt !== null) return [];
   if (isSettled(thread) || isSnoozed(thread, nowMs) || speaksToParent(thread)) return [];
+  if (hasMoved(thread)) return [];
   const pages = waitingQuestionCards(thread).map((card) => ({
     id: card.id,
     name: card.name ?? card.id,

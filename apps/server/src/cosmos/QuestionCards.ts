@@ -28,7 +28,12 @@ export type ShownCard =
   | { readonly shown: true; readonly attachmentId: string }
   | {
       readonly shown: false;
-      readonly reason: "thread_not_found" | "thread_archived" | "thread_not_listed" | "not_waiting";
+      readonly reason:
+        | "thread_not_found"
+        | "thread_archived"
+        | "thread_moved"
+        | "thread_not_listed"
+        | "not_waiting";
     };
 
 export class QuestionCards extends Context.Service<
@@ -57,6 +62,8 @@ const make = Effect.gen(function* () {
     if (target === null || target.deletedAt !== null)
       return { shown: false, reason: "thread_not_found" } as const;
     if (target.archivedAt !== null) return { shown: false, reason: "thread_archived" } as const;
+    if (target.handoff?.state === "departed")
+      return { shown: false, reason: "thread_moved" } as const;
     // Highlight mode leaves out a thread that speaks to its parent.
     if (!isListedThreadLineage(target.lineage))
       return { shown: false, reason: "thread_not_listed" } as const;

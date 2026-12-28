@@ -70,6 +70,20 @@ it.each([
     { waitingCards, lineage: subagent },
     ["a-html", "b-html"],
   ],
+  [
+    "none of a thread that moved to another machine",
+    {
+      waitingCards,
+      pendingRuntimeRequest: request,
+      handoff: { state: "departed", handoffId: "h", environmentId: "e", label: "L", threadId: "t" },
+    },
+    [],
+  ],
+  [
+    "one that did not get there",
+    { waitingCards, handoff: { state: "failed", handoffId: "h", environmentId: "e", label: "L" } },
+    ["a-html", "b-html"],
+  ],
   ["a request", { pendingRuntimeRequest: request, status: "running" }, ["req:r1"]],
   [
     "a request the reader wrote after",
