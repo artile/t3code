@@ -188,6 +188,7 @@ export const CosmosWaitingCard = Schema.Struct({
   /** The page's attachment. */
   id: TrimmedNonEmptyString,
   kind: Schema.Literals(["urgent", "decision", "alert", "result"]),
+  /** Its question, or what a page without one says first. */
   title: Schema.String,
   createdAt: Schema.String,
 });

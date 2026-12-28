@@ -17,15 +17,17 @@ import {
   dismissDecision,
   dismissedDecisionKeysAtom,
   dispatchedDecisionKeysAtom,
+  doneCardKeysAtom,
+  isThreadSettled,
+  isThreadSnoozed,
   type LiveDecisionItem,
   type LiveHighSignalNote,
   markDecisionDispatched,
+  roleBadgeFor,
 } from "./cosmosDecisions";
 
 interface StackItemBase {
   readonly key: string;
-  /** The page the agent showed. Null for a plan or a permission, which has no page. */
-  readonly cardId: string | null;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly label: string;
@@ -35,10 +37,19 @@ interface StackItemBase {
 }
 export type StackItem = StackItemBase &
   (
-    | { readonly kind: "decision"; readonly decision: LiveDecisionItem }
-    | { readonly kind: "alert" | "result"; readonly note: LiveHighSignalNote }
-    /** The open thread's last page, which the server does not count as waiting. */
-    | { readonly kind: "current"; readonly cardId: string }
+    | {
+        /** The page the agent showed. */
+        readonly cardId: string;
+        /** `current`: the open thread's last page, which the server does not count as waiting. */
+        readonly kind: "urgent" | "decision" | "alert" | "result" | "current";
+      }
+    /** A plan or a permission, which has no page. */
+    | { readonly cardId: null; readonly kind: "decision"; readonly decision: LiveDecisionItem }
+    | {
+        readonly cardId: null;
+        readonly kind: "alert" | "result";
+        readonly note: LiveHighSignalNote;
+      }
   );
 
 export interface CardStack {
@@ -46,22 +57,42 @@ export interface CardStack {
   readonly aside: readonly StackItem[];
 }
 
-const KIND_RANK = { decision: 0, alert: 1, result: 2, current: 3 } as const;
+const KIND_RANK = { urgent: 0, decision: 1, alert: 2, result: 3, current: 4 } as const;
 const NONE: ReadonlySet<string> = new Set();
-const pageId = (id: string) => (id.endsWith("-html") ? id : null);
+const isPage = (id: string) => id.endsWith("-html");
+const cardKey = (environmentId: EnvironmentId, threadId: ThreadId, cardId: string) =>
+  `${environmentId}:${threadId}:${cardId}`;
 
-/** Every thread's last unanswered card: questions, then alerts, then results, oldest first. */
+export const sameThread = (
+  a: Pick<StackItem, "environmentId" | "threadId">,
+  b: Pick<StackItem, "environmentId" | "threadId">,
+) => a.threadId === b.threadId && a.environmentId === b.environmentId;
+
+const byNeed = (a: StackItem, b: StackItem) =>
+  KIND_RANK[a.kind] - KIND_RANK[b.kind] || a.createdAt.localeCompare(b.createdAt);
+
+/** Keeps a thread's cards together. Its most urgent card decides the thread's place. */
+function groupByThread(items: readonly StackItem[]): StackItem[] {
+  const groups = Map.groupBy([...items].sort(byNeed), (item) =>
+    cardKey(item.environmentId, item.threadId, ""),
+  );
+  return [...groups.values()].flat();
+}
+
+/** Every card that waits, by thread: urgent questions, questions, alerts, results, oldest first. */
 export function buildCardStack(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   asideKeys: ReadonlySet<string>,
   answeredKeys: ReadonlySet<string>,
-  nowMs?: number,
+  nowMs: number = Date.now(),
 ): CardStack {
   const inbox = buildDecisionInbox(threads, NONE, answeredKeys, NONE, nowMs);
-  const items: StackItem[] = [
-    ...inbox.decisions.map((decision) => ({
+  // A server that lists a thread's cards one by one tells of its pages only there.
+  const listsCards = (thread: EnvironmentThreadShell) => thread.source?.waitingCards !== undefined;
+  const items: StackItem[] = [];
+  for (const decision of inbox.decisions) {
+    const base = {
       key: decision.key,
-      cardId: pageId(decision.decisionId),
       environmentId: decision.environmentId,
       threadId: decision.threadId,
       label: decision.roleLabel,
@@ -69,11 +100,13 @@ export function buildCardStack(
       createdAt: decision.createdAt,
       thread: decision.thread,
       kind: "decision" as const,
-      decision,
-    })),
-    ...inbox.notes.map((note) => ({
+    };
+    if (!isPage(decision.decisionId)) items.push({ ...base, cardId: null, decision });
+    else if (!listsCards(decision.thread)) items.push({ ...base, cardId: decision.decisionId });
+  }
+  for (const note of inbox.notes) {
+    const base = {
       key: note.key,
-      cardId: pageId(note.noteId),
       environmentId: note.environmentId,
       threadId: note.threadId,
       label: note.roleLabel,
@@ -81,12 +114,32 @@ export function buildCardStack(
       createdAt: note.createdAt,
       thread: note.thread,
       kind: note.kind,
-      note,
-    })),
-  ].sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || a.createdAt.localeCompare(b.createdAt));
+    };
+    if (!isPage(note.noteId)) items.push({ ...base, cardId: null, note });
+    else if (!listsCards(note.thread)) items.push({ ...base, cardId: note.noteId });
+  }
+  for (const thread of threads) {
+    if (thread.archivedAt != null || thread.deletedAt != null) continue;
+    if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;
+    for (const card of thread.source?.waitingCards ?? []) {
+      const key = cardKey(thread.environmentId, thread.id, card.id);
+      if (answeredKeys.has(key)) continue;
+      items.push({
+        key,
+        cardId: card.id,
+        environmentId: thread.environmentId,
+        threadId: thread.id,
+        label: roleBadgeFor(thread),
+        summary: card.title,
+        createdAt: card.createdAt,
+        thread,
+        kind: card.kind,
+      });
+    }
+  }
   return {
-    waiting: items.filter((item) => !asideKeys.has(item.key)),
-    aside: items.filter((item) => asideKeys.has(item.key)),
+    waiting: groupByThread(items.filter((item) => !asideKeys.has(item.key))),
+    aside: groupByThread(items.filter((item) => asideKeys.has(item.key))),
   };
 }
 
@@ -117,7 +170,7 @@ export function currentCardItem(
   card: NonNullable<ReturnType<typeof selectThreadCard>>,
 ): StackItem {
   return {
-    key: `${thread.environmentId}:${thread.id}:${card.cardId}`,
+    key: cardKey(thread.environmentId, thread.id, card.cardId),
     cardId: card.cardId,
     environmentId: thread.environmentId,
     threadId: thread.id,
@@ -130,9 +183,10 @@ export function currentCardItem(
 }
 
 /**
- * The stack with the open thread's last card in it, first, when the server does not list it. A card
- * the reader answered in the chat, or whose thread is settled, has no place here: a second answer
- * from here would reach the agent twice.
+ * The stack with the open thread's last card in it, first, when the server lists none of that
+ * thread. A card the reader answered in the chat, or whose thread is settled, has no place here: a
+ * second answer from here would reach the agent twice. A server that lists cards one by one knows
+ * best what is answered: a question stays when the reader wrote about something else.
  */
 export function withCurrentCard(
   listed: CardStack,
@@ -141,17 +195,22 @@ export function withCurrentCard(
   asideKeys: ReadonlySet<string>,
 ): CardStack {
   if (current === null) return listed;
+  const all = [...listed.waiting, ...listed.aside];
+  if (current.thread.source?.waitingCards !== undefined) {
+    if (answered || all.some((item) => sameThread(item, current))) return listed;
+  }
   const others = (items: readonly StackItem[]) => items.filter((item) => item.key !== current.key);
   if (answered) return { waiting: others(listed.waiting), aside: others(listed.aside) };
-  if ([...listed.waiting, ...listed.aside].some((item) => item.key === current.key)) return listed;
+  if (all.some((item) => item.key === current.key)) return listed;
   return asideKeys.has(current.key)
     ? { waiting: listed.waiting, aside: [current, ...listed.aside] }
     : { waiting: [current, ...listed.waiting], aside: listed.aside };
 }
 
 /**
- * The card that comes up when `left` leaves the stack: the first unseen one, else the nearest after
- * it, else the nearest before it. `order` is the stack as it was with `left` in it.
+ * The card that comes up when `left` leaves the stack: the nearest one of the same thread, else the
+ * first unseen one, else the nearest. Nearest is the first after it, else the last before it.
+ * `order` is the stack as it was with `left` in it.
  */
 export function successorOf(
   waiting: readonly StackItem[],
@@ -160,16 +219,19 @@ export function successorOf(
   seen: ReadonlySet<string>,
 ): StackItem | null {
   const rest = waiting.filter((item) => item.key !== left);
-  const unseen = rest.find((item) => !seen.has(item.key));
-  if (unseen) return unseen;
   const at = left === null ? -1 : order.indexOf(left);
-  if (at >= 0) {
-    for (const key of [...order.slice(at + 1), ...order.slice(0, at).toReversed()]) {
-      const next = rest.find((item) => item.key === key);
+  const nearest = at < 0 ? [] : [...order.slice(at + 1), ...order.slice(0, at).toReversed()];
+  const nearestOf = (items: readonly StackItem[]) => {
+    for (const key of nearest) {
+      const next = items.find((item) => item.key === key);
       if (next) return next;
     }
-  }
-  return rest[0] ?? null;
+    return items[0];
+  };
+  const siblings = rest.filter((item) =>
+    left?.startsWith(cardKey(item.environmentId, item.threadId, "")),
+  );
+  return nearestOf(siblings) ?? rest.find((item) => !seen.has(item.key)) ?? nearestOf(rest) ?? null;
 }
 
 const CARD_MODE_KEY = "t3:oui-card-mode";
@@ -210,7 +272,7 @@ export const cardStackAtom = Atom.make((get): CardStack =>
   buildCardStack(
     get(environmentThreadShells.threadShellsAtom),
     new Set([...get(ackedNoteIdsAtom), ...get(dismissedDecisionKeysAtom)]),
-    get(dispatchedDecisionKeysAtom),
+    new Set([...get(dispatchedDecisionKeysAtom), ...get(doneCardKeysAtom)]),
   ),
 ).pipe(Atom.withLabel("web-card-stack"));
 
@@ -254,22 +316,30 @@ export function markStackKeySeen(key: string) {
   });
 }
 
-/** Takes a thread's card off the stack at once when the reader answers it in the chat. */
-export function markThreadCardAnswered(threadRef: ScopedThreadRef) {
-  const { waiting, aside } = appAtomRegistry.get(cardStackAtom);
-  for (const item of [...waiting, ...aside])
-    if (
-      item.cardId !== null &&
-      item.threadId === threadRef.threadId &&
-      item.environmentId === threadRef.environmentId
-    )
-      markDecisionDispatched(item.key);
+/** Takes a card off the stack at once when the reader answers it in the chat. */
+export function markCardAnswered(threadRef: ScopedThreadRef, cardId: string) {
+  markDecisionDispatched(cardKey(threadRef.environmentId, threadRef.threadId, cardId));
+}
+
+/** Whether a page of the chat still waits for the reader. */
+export function cardStateIn(
+  { waiting, aside }: CardStack,
+  threadRef: ScopedThreadRef,
+  cardId: string,
+): "waiting" | "aside" | "closed" {
+  const key = cardKey(threadRef.environmentId, threadRef.threadId, cardId);
+  const has = (items: readonly StackItem[]) => items.some((item) => item.key === key);
+  return has(waiting) ? "waiting" : has(aside) ? "aside" : "closed";
+}
+
+export function openCardStackAt(threadRef: ScopedThreadRef, cardId: string) {
+  openCardStack(cardKey(threadRef.environmentId, threadRef.threadId, cardId));
 }
 
 /** Folds a card away without an answer, or brings a folded one back. */
 export function toggleStackItemAside(item: StackItem, isAside: boolean) {
   if (isAside) bringBackKey(item.key);
-  else if (item.kind === "decision") dismissDecision(item.key);
+  else if (item.kind === "decision" || item.kind === "urgent") dismissDecision(item.key);
   else acknowledgeNote(item.key);
 }
 
@@ -281,7 +351,7 @@ export type CardStackRequest =
   /** `index`: the place in the list, from 0. */
   | { readonly type: "jump"; readonly index: number }
   | { readonly type: "aside" }
-  /** Settles the card's thread. */
+  /** Marks the card done, and settles its thread with its last card. */
   | { readonly type: "done" }
   /** `text`: typed words the page could not take; they go to the thread's composer. */
   | { readonly type: "open-thread"; readonly text?: string };

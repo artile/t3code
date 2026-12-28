@@ -161,7 +161,7 @@ it.layer(layerTest)("a thread with several cards", (it) => {
         const attachmentId = `several-00000000-0000-4000-8000-00000000000${index}-html`;
         const cfg = {
           parts: [
-            { type: "oui", text: 'Callout("success", "Ready", "Pick one")' },
+            { type: "oui", text: `Callout("success", "${name}", "Pick one")` },
             ...(name === "overview" ? [] : [{ type: "questions" }]),
           ],
           reply: `${name}.oui`,

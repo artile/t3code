@@ -4,7 +4,7 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { useComposerDraftStore, useThreadHasUnsentDraft } from "../../composerDraftStore";
 import {
@@ -19,6 +19,7 @@ import {
   markStackKeySeen,
   openCardStack,
   readStackMove,
+  sameThread,
   seenStackKeysAtom,
   showStackKey,
   shownStackCardIdAtom,
@@ -34,6 +35,8 @@ import {
   decisionOverlayOpenAtom,
   dispatchedDecisionKeysAtom,
   formatWaitingAge,
+  doneCardKeysAtom,
+  markCardDone,
   markDecisionDispatched,
 } from "../../cosmos/cosmosDecisions";
 import { isElectron } from "../../env";
@@ -58,6 +61,7 @@ import { toastManager } from "../ui/toast";
 import { PlainStackItem } from "./PlainStackItem";
 
 const KIND = {
+  urgent: { label: "Терміново", className: "bg-destructive/15 text-destructive" },
   decision: { label: "Рішення", className: "bg-info/15 text-info" },
   alert: { label: "Увага", className: "bg-warning/15 text-warning" },
   result: { label: "Результат", className: "bg-success/15 text-success" },
@@ -90,8 +94,15 @@ function StackRow(props: {
   readonly now: string | number;
   /** Mod+1 to Mod+9 show the card at this place. */
   readonly place?: number;
+  /** The thread's name stands above its cards. */
+  readonly grouped: boolean;
 }) {
   const { item } = props;
+  const kind = KIND[item.kind];
+  const place =
+    props.place !== undefined && props.place <= 9 ? (
+      <span className="shrink-0 font-mono text-2xs text-muted-foreground/70">⌘{props.place}</span>
+    ) : null;
   return (
     <button
       type="button"
@@ -107,24 +118,67 @@ function StackRow(props: {
     >
       <span className="flex w-full items-center gap-1.5 text-xs">
         {props.unseen ? <span className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
-        <span className="min-w-0 flex-1 truncate font-semibold">{item.label}</span>
+        {props.grouped ? (
+          <span className={cn("rounded px-1.5 py-0.5 text-2xs font-medium", kind.className)}>
+            {kind.label}
+          </span>
+        ) : (
+          <span className="min-w-0 truncate font-semibold">{item.label}</span>
+        )}
+        <span className="flex-1" />
         <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
           {formatWaitingAge(item.createdAt, props.now)}
         </span>
       </span>
-      <span className="line-clamp-2 text-sm leading-snug text-foreground/90">{item.summary}</span>
-      <span className="flex w-full items-center justify-between">
-        <span
-          className={cn("rounded px-1.5 py-0.5 text-2xs font-medium", KIND[item.kind].className)}
-        >
-          {KIND[item.kind].label}
+      <span className="flex w-full items-end gap-1.5">
+        <span className="line-clamp-2 min-w-0 flex-1 text-sm leading-snug text-foreground/90">
+          {item.summary}
         </span>
-        {props.place !== undefined && props.place <= 9 ? (
-          <span className="font-mono text-2xs text-muted-foreground/70">⌘{props.place}</span>
-        ) : null}
+        {props.grouped ? place : null}
       </span>
+      {props.grouped ? null : (
+        <span className="flex w-full items-center justify-between">
+          <span className={cn("rounded px-1.5 py-0.5 text-2xs font-medium", kind.className)}>
+            {kind.label}
+          </span>
+          {place}
+        </span>
+      )}
     </button>
   );
+}
+
+/** The cards of the list. A thread with several shows its name once, above them. */
+function StackRows(props: {
+  readonly items: readonly StackItem[];
+  readonly shownKey: string | undefined;
+  readonly isUnseen: (item: StackItem) => boolean;
+  readonly now: string | number;
+  readonly places: boolean;
+}) {
+  const { items } = props;
+  return items.map((item, index) => {
+    const siblings = items.filter((other) => sameThread(other, item)).length;
+    const first = index === 0 || !sameThread(items[index - 1]!, item);
+    return (
+      <Fragment key={item.key}>
+        {siblings > 1 && first ? (
+          <h3 className="mt-2 flex items-center gap-1.5 px-2.5 text-xs">
+            <span className="min-w-0 truncate font-semibold">{item.label}</span>
+            <span className="shrink-0 text-muted-foreground tabular-nums">{siblings}</span>
+          </h3>
+        ) : null}
+        <StackRow
+          item={item}
+          shown={item.key === props.shownKey}
+          unseen={props.isUnseen(item)}
+          now={props.now}
+          grouped={siblings > 1}
+          {...(props.places ? { place: index + 1 } : {})}
+        />
+      </Fragment>
+    );
+  });
 }
 
 /** The edges of the cards behind the shown one. */
@@ -169,6 +223,7 @@ export function CardStackOverlay() {
   const listed = useAtomValue(cardStackAtom);
   const asideKeys = useAtomValue(ackedNoteIdsAtom);
   const answeredKeys = useAtomValue(dispatchedDecisionKeysAtom);
+  const doneKeys = useAtomValue(doneCardKeysAtom);
   const shownKey = useAtomValue(shownStackKeyAtom);
   const seen = useAtomValue(seenStackKeysAtom);
   const now = useNowMinute();
@@ -194,6 +249,7 @@ export function CardStackOverlay() {
     current !== null &&
     (routeCard?.answered === true ||
       answeredKeys.has(current.key) ||
+      doneKeys.has(current.key) ||
       current.thread.settledOverride === "settled");
   const { waiting, aside } = withCurrentCard(listed, current, currentAnswered, asideKeys);
 
@@ -287,8 +343,8 @@ export function CardStackOverlay() {
     setSendingKey(null);
     return result._tag !== "Failure";
   };
-  const leaveAnswered = (item: StackItem) => {
-    clearOuiDrafts(refOf(item));
+  const leaveAnswered = (item: StackItem, text: string) => {
+    if (item.cardId !== null) clearOuiDrafts(refOf(item), text);
     markDecisionDispatched(item.key);
     comeUpAfter(item);
   };
@@ -303,7 +359,7 @@ export function CardStackOverlay() {
     toastManager.add({ type: "success", title: "Карток більше немає", timeout: 2_500 });
   };
   const onPlainSend = async (item: StackItem, text: string) => {
-    if (await answer(item, text)) leaveAnswered(item);
+    if (await answer(item, text)) leaveAnswered(item, text);
     else
       toastManager.add({
         type: "error",
@@ -341,10 +397,17 @@ export function CardStackOverlay() {
 
   const markDone = async (item: StackItem) => {
     if (item.thread.settledOverride === "settled") return;
+    const lastOfThread = ![...waiting, ...aside].some(
+      (other) => other.key !== item.key && sameThread(other, item),
+    );
     comeUpAfter(item);
+    if (!lastOfThread) {
+      markCardDone(item.key);
+      return;
+    }
     const result = await settleThread(refOf(item));
-    if (result._tag === "Failure")
-      toastManager.add({ type: "error", title: `Не вдалося закрити тред «${item.label}»` });
+    if (result._tag !== "Failure") markCardDone(item.key);
+    else toastManager.add({ type: "error", title: `Не вдалося закрити тред «${item.label}»` });
   };
 
   const onPageMessage = useEffectEvent((event: Event) => {
@@ -356,7 +419,7 @@ export function CardStackOverlay() {
     const item = shown;
     void answer(item, text).then((sent) => {
       reply(sent ? undefined : HTML_RENDER_THREAD_MESSAGE_ERRORS.sendFailed);
-      if (sent) leaveAnswered(item);
+      if (sent) leaveAnswered(item, text);
     });
   });
   const onRequest = useEffectEvent((event: Event) => {
@@ -402,6 +465,8 @@ export function CardStackOverlay() {
   const pages = [...waiting, ...aside].filter(
     (item) => item.cardId !== null && (item.key === shown?.key || item.key === upcoming?.key),
   );
+  const shownSiblings =
+    shown === null || shownIsAside ? [] : waiting.filter((item) => sameThread(item, shown));
   const unseenCount = waiting.filter((item) => !seen.has(item.key)).length;
 
   return (
@@ -432,6 +497,13 @@ export function CardStackOverlay() {
         ) : null}
         <span className="min-w-0 flex-1 truncate text-center text-muted-foreground">
           {shown?.label}
+          {shownSiblings.length > 1 ? (
+            <span className="tabular-nums">
+              {" "}
+              · {shownSiblings.findIndex((item) => item.key === shown?.key) + 1} з{" "}
+              {shownSiblings.length}
+            </span>
+          ) : null}
         </span>
         {shown ? (
           <>
@@ -461,16 +533,13 @@ export function CardStackOverlay() {
           aria-label="Черга карток"
           className="hidden w-72 shrink-0 flex-col gap-1 overflow-y-auto border-border border-r p-2 md:flex"
         >
-          {waiting.map((item, index) => (
-            <StackRow
-              key={item.key}
-              item={item}
-              shown={item.key === shown?.key}
-              unseen={!seen.has(item.key)}
-              now={now}
-              place={index + 1}
-            />
-          ))}
+          <StackRows
+            items={waiting}
+            shownKey={shown?.key}
+            isUnseen={(item) => !seen.has(item.key)}
+            now={now}
+            places
+          />
           {aside.length > 0 ? (
             <button
               type="button"
@@ -486,17 +555,15 @@ export function CardStackOverlay() {
               Відкладені {aside.length}
             </button>
           ) : null}
-          {asideOpen || shownIsAside
-            ? aside.map((item) => (
-                <StackRow
-                  key={item.key}
-                  item={item}
-                  shown={item.key === shown?.key}
-                  unseen={false}
-                  now={now}
-                />
-              ))
-            : null}
+          {asideOpen || shownIsAside ? (
+            <StackRows
+              items={aside}
+              shownKey={shown?.key}
+              isUnseen={() => false}
+              now={now}
+              places={false}
+            />
+          ) : null}
         </nav>
 
         <div
@@ -543,7 +610,7 @@ export function CardStackOverlay() {
               </div>
             );
           })}
-          {shown && !shown.cardId ? (
+          {shown && shown.cardId === null ? (
             <div ref={cardRef} className="relative isolate mx-auto w-full max-w-240">
               {shownIsAside ? null : <StackPeeks count={waiting.length} />}
               <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">

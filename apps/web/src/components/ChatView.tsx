@@ -285,7 +285,7 @@ import {
   type HtmlRenderThreadMessageDetail,
 } from "./files/BrowserDocumentFrame";
 import { claimHtmlRenderThreadMessage } from "./chat/htmlRenderThreadMessage";
-import { markThreadCardAnswered } from "../cosmos/cardStack";
+import { markCardAnswered } from "../cosmos/cardStack";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
@@ -2375,7 +2375,8 @@ export default function ChatView(props: ChatViewProps) {
         : null,
       send: async (text) => {
         await sendHtmlRenderMessage(text);
-        markThreadCardAnswered(cardThreadRef);
+        const card = frame.closest<HTMLElement>("[data-html-render-id]")?.dataset.htmlRenderId;
+        if (card) markCardAnswered(cardThreadRef, card);
       },
     });
   };

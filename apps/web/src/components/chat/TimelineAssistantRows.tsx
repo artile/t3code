@@ -27,6 +27,7 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { useAtomValue } from "@effect/atom-react";
 import { shownStackCardIdAtom } from "../../cosmos/cardStack";
+import { FoldedCardRow } from "./FoldedCardRow";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
@@ -454,6 +455,19 @@ export function HtmlRenderTimelineRow({
 }: {
   row: Extract<TimelineRow, { kind: "html-render" }>;
 }) {
+  const { threadRef, renderHtmlRender } = use(TimelineRowCtx);
+  const [unfolded, setUnfolded] = useState(false);
+  if (!row.folded || unfolded || !threadRef || renderHtmlRender) return <PageRow row={row} />;
+  return (
+    <FoldedCardRow
+      threadRef={threadRef}
+      htmlRender={row.htmlRender}
+      onUnfold={() => setUnfolded(true)}
+    />
+  );
+}
+
+function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }) {
   const ctx = use(TimelineRowCtx);
   const active = use(ThreadFindTimelineContext)?.activeFindMatch?.entryId === row.id;
   const { onAppFullscreenChange } = ctx;

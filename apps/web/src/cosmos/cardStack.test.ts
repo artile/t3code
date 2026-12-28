@@ -46,6 +46,53 @@ describe("buildCardStack", () => {
     expect(waiting[0]?.cardId).toBe("ask-html");
   });
 
+  const several = shell("many", {
+    // What an older client reads; a list of cards takes its place.
+    pendingNote: {
+      id: "m0-html",
+      kind: "result",
+      title: "m0",
+      body: "m0",
+      createdAt: "2026-12-28T09:30:00.000Z",
+    },
+    waitingCards: (["result", "decision", "urgent", "decision"] as const).map((kind, index) => ({
+      id: `m${index}-html`,
+      kind,
+      title: `m${index}`,
+      createdAt: `2026-12-28T09:3${index}:00.000Z`,
+    })),
+  });
+  const titles = (items: readonly StackItem[]) => items.map((item) => item.summary);
+
+  it("keeps a thread's cards together, at the place of its most urgent one", () => {
+    const { waiting } = buildCardStack([...threads, several], NONE, NONE, NOW);
+
+    expect(titles(waiting)).toEqual(["m2", "m1", "m3", "m0", "ask", "alert", "early", "late"]);
+  });
+
+  it("takes an answered card or one put aside out of its thread, and leaves the others", () => {
+    const stack = buildCardStack(
+      [several],
+      new Set(["local:many:m1-html"]),
+      new Set(["local:many:m2-html"]),
+      NOW,
+    );
+
+    expect(titles(stack.waiting)).toEqual(["m3", "m0"]);
+    expect(titles(stack.aside)).toEqual(["m1"]);
+  });
+
+  it("goes on with the same thread after an answer, then with the first unseen card", () => {
+    const { waiting } = buildCardStack([...threads, several], NONE, NONE, NOW);
+    const order = waiting.map((item) => item.key);
+    const after = (index: number, left: readonly StackItem[]) =>
+      successorOf(left, order, order[index]!, NONE)?.summary;
+
+    expect(after(1, waiting)).toBe("m3");
+    expect(after(3, waiting)).toBe("m3");
+    expect(after(3, waiting.slice(4))).toBe("ask");
+  });
+
   it("folds away what the reader put aside and drops what was answered", () => {
     const stack = buildCardStack(
       threads,
@@ -143,6 +190,25 @@ describe("withCurrentCard", () => {
     expect(ids(withCurrentCard(listed, here, false, NONE).waiting)[0]).toBe("here");
     expect(ids(withCurrentCard(listed, here, false, new Set([here.key])).aside)).toEqual(["here"]);
     expect(withCurrentCard(listed, cardOf("early"), false, NONE)).toBe(listed);
+  });
+
+  it("trusts a server that lists cards one by one", () => {
+    const thread = shell("many", {
+      waitingCards: [
+        { id: "q-html", kind: "decision", title: "q", createdAt: "2026-12-28T09:30:00.000Z" },
+      ],
+    });
+    const stack = buildCardStack([thread], NONE, NONE, NOW);
+    const last = (cardId: string) =>
+      currentCardItem(thread, {
+        cardId,
+        title: "last",
+        createdAt: "2026-12-28T11:50:00.000Z",
+        answered: true,
+      });
+
+    expect(withCurrentCard(stack, last("q-html"), true, NONE)).toBe(stack);
+    expect(withCurrentCard(stack, last("other-html"), false, NONE)).toBe(stack);
   });
 
   it("drops a card the reader answered in the chat, also while the server still lists it", () => {

@@ -141,7 +141,12 @@ export function HtmlRenderFrame(props: {
   const { onFullscreenChange } = props;
 
   return (
-    <div ref={observeBox} className="group/html-render relative" style={{ height }}>
+    <div
+      ref={observeBox}
+      data-html-render-id={attachmentId}
+      className="group/html-render relative"
+      style={{ height }}
+    >
       {props.suspended ? null : src !== null ? (
         <HtmlRenderDocument
           key={documentKey}

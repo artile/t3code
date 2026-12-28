@@ -576,6 +576,27 @@ type AgentDisclosure = {
 
 const LIVE_ACTIVITY_ROW_ID = "live-activity-row";
 
+/**
+ * Fork: the cards that take one line. A turn with several cards shows the first one in full; each
+ * further question is a line, and so is a card that a later one of its name replaced.
+ */
+export function foldedCards(entries: ReadonlyArray<TimelineEntry>): ReadonlySet<string> {
+  const folded = new Set<string>();
+  const pages = entries.filter((entry) => entry.kind === "html-render");
+  const latest = new Map<string, string>();
+  const nameOf = (page: (typeof pages)[number]) => `${page.runId}:${page.htmlRender.card?.name}`;
+  for (const page of pages) latest.set(nameOf(page), page.id);
+  const runsWithPage = new Set<string>();
+  for (const page of pages) {
+    if (page.runId === null || page.htmlRender.card === undefined) continue;
+    if (latest.get(nameOf(page)) !== page.id) folded.add(page.id);
+    else if (page.htmlRender.card.asks !== undefined && runsWithPage.has(page.runId))
+      folded.add(page.id);
+    else runsWithPage.add(page.runId);
+  }
+  return folded;
+}
+
 export type MessagesTimelineRow = MessagesTimelineRowContent & {
   readonly continuesWorkLog?: boolean;
   readonly historyEndOrdinal?: number | undefined;
@@ -761,6 +782,8 @@ type MessagesTimelineRowContent =
       createdAt: string;
       runId?: RunId | null;
       htmlRender: HtmlRenderReference;
+      /** Fork: one line in place of the page. */
+      folded?: true;
     }
   | {
       kind: "sent-message";
@@ -2082,6 +2105,7 @@ export function deriveMessagesTimelineRows(
     };
   }
   const timelineEntries = timelineRowEntries(input);
+  const foldedCardIds = foldedCards(timelineEntries);
   const embeddedResultRunIds = new Set<RunId>();
   for (const entry of timelineEntries) {
     if ((entry.kind === "html-render" || entry.kind === "mcp-app") && entry.runId !== null) {
@@ -2881,6 +2905,7 @@ export function deriveMessagesTimelineRows(
         createdAt: timelineEntry.createdAt,
         runId: timelineEntry.runId,
         htmlRender: timelineEntry.htmlRender,
+        ...(foldedCardIds.has(timelineEntry.id) ? { folded: true as const } : {}),
       });
       continue;
     }
@@ -3603,6 +3628,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.createdAt === bh.createdAt &&
         a.runId === bh.runId &&
+        a.folded === bh.folded &&
         htmlRenderReferencesEqual(a.htmlRender, bh.htmlRender)
       );
     }

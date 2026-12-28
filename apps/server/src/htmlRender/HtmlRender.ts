@@ -769,8 +769,15 @@ const make = Effect.gen(function* () {
         const reference: HtmlRenderReference = {
           ...baseReference,
           ...(measured === undefined ? {} : { heights: measured.heights }),
-          ...(card?.keepsQuestions === true && card.asks
-            ? { asks: card.urgent ? ("urgent" as const) : ("decision" as const) }
+          ...(card?.keepsQuestions === true && card.name !== null
+            ? {
+                card: {
+                  name: card.name,
+                  ...(card.asks
+                    ? { asks: card.urgent ? ("urgent" as const) : ("decision" as const) }
+                    : {}),
+                },
+              }
             : {}),
         };
         return mcpSessions

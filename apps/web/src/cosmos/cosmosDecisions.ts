@@ -13,7 +13,6 @@ import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { environmentThreadShells } from "../state/threads";
 
 /** Kept for compatibility with existing tests; HQ polling is retired in favor of live T3 threads. */
 export const DECISION_COUNT_POLL_MS = 5_000;
@@ -101,6 +100,7 @@ export interface DecisionInboxSnapshot {
 
 const ACKED_NOTES_STORAGE_KEY = "t3code:cosmos-acked-notes";
 const DISMISSED_DECISIONS_STORAGE_KEY = "t3code:cosmos-dismissed-decisions";
+const DONE_CARDS_STORAGE_KEY = "t3code:cosmos-done-cards";
 /** Stale fallback runtime-requests / plans older than 14 days are hidden as dead threads. */
 const STALE_FALLBACK_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -137,6 +137,11 @@ export const dismissedDecisionKeysAtom = Atom.make<ReadonlySet<string>>(
   loadStoredIdSet(DISMISSED_DECISIONS_STORAGE_KEY),
 ).pipe(Atom.keepAlive, Atom.withLabel("web-decision-dismissed-keys"));
 
+/** Cards the reader marked done without an answer, so the server still counts them as waiting. */
+export const doneCardKeysAtom = Atom.make<ReadonlySet<string>>(
+  loadStoredIdSet(DONE_CARDS_STORAGE_KEY),
+).pipe(Atom.keepAlive, Atom.withLabel("web-decision-done-cards"));
+
 export const dispatchedDecisionKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
   Atom.keepAlive,
   Atom.withLabel("web-decision-dispatched-keys"),
@@ -162,6 +167,14 @@ export function dismissDecision(decisionKey: string): void {
     const next = new Set(current);
     next.add(decisionKey);
     saveStoredIdSet(DISMISSED_DECISIONS_STORAGE_KEY, next);
+    return next;
+  });
+}
+
+export function markCardDone(key: string): void {
+  appAtomRegistry.update(doneCardKeysAtom, (current) => {
+    const next = new Set(current).add(key);
+    saveStoredIdSet(DONE_CARDS_STORAGE_KEY, next);
     return next;
   });
 }
@@ -248,7 +261,7 @@ function toIsoString(value: DateTime.Utc | string | null | undefined, fallback: 
   return typeof value === "string" ? value : DateTime.formatIso(value);
 }
 
-function roleBadgeFor(thread: EnvironmentThreadShell): string {
+export function roleBadgeFor(thread: EnvironmentThreadShell): string {
   const role = thread.source?.cosmos?.role;
   if (role) {
     if (role.startsWith("coop@")) return `coop ${role.slice(5)}`;
@@ -300,7 +313,7 @@ function cleanVisibleText(text: string | null | undefined): string | null {
   return trimmed;
 }
 
-function isThreadSettled(thread: EnvironmentThreadShell): boolean {
+export function isThreadSettled(thread: EnvironmentThreadShell): boolean {
   const src = thread.source;
   if (src == null) return false;
   if (src.settledOverride === "settled") return true;
@@ -311,7 +324,7 @@ function isThreadSettled(thread: EnvironmentThreadShell): boolean {
   return unsettledMs === null || settledMs >= unsettledMs;
 }
 
-function isThreadSnoozed(thread: EnvironmentThreadShell, nowMs: number): boolean {
+export function isThreadSnoozed(thread: EnvironmentThreadShell, nowMs: number): boolean {
   const untilMs = toEpochMs(thread.source?.snoozedUntil);
   return untilMs !== null && untilMs > nowMs;
 }
@@ -735,19 +748,6 @@ export function hydrateDecisionFromProjection(
 
   return decision;
 }
-
-/**
- * Live zero-HQ Decision & High-Signal Notes inbox derived directly from T3 thread shells.
- * Low-signal runs (quiet, background wakes, ordinary done turns without a note/decision) are filtered out.
- */
-export const decisionInboxAtom = Atom.make((get): DecisionInboxSnapshot =>
-  buildDecisionInbox(
-    get(environmentThreadShells.threadShellsAtom),
-    get(ackedNoteIdsAtom),
-    get(dispatchedDecisionKeysAtom),
-    get(dismissedDecisionKeysAtom),
-  ),
-).pipe(Atom.withLabel("web-decision-inbox"));
 
 export function formatWaitingAge(isoTime: string, now: number | string = Date.now()): string {
   const nowMs = typeof now === "number" ? now : Date.parse(now);

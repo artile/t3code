@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { GitForkIcon } from "lucide-react";
 
-import { toggleCardStack } from "~/cosmos/cardStack";
-import { decisionInboxAtom, decisionOverlayOpenAtom } from "~/cosmos/cosmosDecisions";
+import { cardStackAtom, toggleCardStack } from "~/cosmos/cardStack";
+import { decisionOverlayOpenAtom } from "~/cosmos/cosmosDecisions";
 import { isMacPlatform } from "~/lib/utils";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
@@ -12,11 +12,13 @@ import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
  * Replaces the legacy HQ deck link: shows live un-acked fork/note counts and hotkey hint.
  */
 export function SidebarDecisionsItem(props: { readonly onOpen?: () => void }) {
-  const inbox = useAtomValue(decisionInboxAtom);
+  const { waiting } = useAtomValue(cardStackAtom);
   const overlayOpen = useAtomValue(decisionOverlayOpenAtom);
-  const decisionsCount = inbox.decisions.length;
-  const notesCount = inbox.notes.length;
-  const totalCount = decisionsCount + notesCount;
+  const totalCount = waiting.length;
+  const decisionsCount = waiting.filter(
+    ({ kind }) => kind === "urgent" || kind === "decision",
+  ).length;
+  const notesCount = totalCount - decisionsCount;
   const shortcut = isMacPlatform(typeof navigator !== "undefined" ? navigator.platform : "")
     ? "⌘G"
     : "Ctrl+G";

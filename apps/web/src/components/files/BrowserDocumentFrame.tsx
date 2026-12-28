@@ -111,12 +111,17 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
 const ouiDraftPrefix = (threadRef: ScopedThreadRef | undefined) =>
   `t3:oui-draft:${threadRef ? `${threadRef.environmentId}:${threadRef.threadId}` : "global"}:`;
 
-/** Drops the saved picks of an answered card, whose page may be gone before it can. */
-export function clearOuiDrafts(threadRef: ScopedThreadRef) {
+/**
+ * Drops the saved picks of an answered card, whose page may be gone before it can. The page signs
+ * its answer with its name, which also ends its draft key; other cards of the thread keep theirs.
+ */
+export function clearOuiDrafts(threadRef: ScopedThreadRef, answer: string) {
   const prefix = ouiDraftPrefix(threadRef);
+  const name = /— зі сторінки (\S+)\s*$/.exec(answer)?.[1];
+  const suffix = name === undefined ? "" : `:${name}.oui`;
   try {
     for (const key of Object.keys(window.localStorage))
-      if (key.startsWith(prefix)) window.localStorage.removeItem(key);
+      if (key.startsWith(prefix) && key.endsWith(suffix)) window.localStorage.removeItem(key);
   } catch {}
 }
 

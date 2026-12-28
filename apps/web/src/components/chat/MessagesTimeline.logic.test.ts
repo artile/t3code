@@ -32,6 +32,7 @@ import type { TurnDiffSummary } from "../../types";
 import { describe, expect, it } from "vite-plus/test";
 import {
   computeStableMessagesTimelineRows,
+  foldedCards,
   deriveMessagesTimelineRows,
   liveAnswerPreview,
   deriveMessagesTimelineRowsWithState,
@@ -4561,4 +4562,39 @@ it("folds pre-html-render narration into turn-fold and collapses active working 
     supportsConversationRollback: false,
   });
   expect(settled.map((r) => r.kind)).toEqual(["message", "turn-fold", "html-render"]);
+});
+
+describe("foldedCards", () => {
+  const page = (id: string, card?: { name: string; asks?: "decision" }, runId = "run-1") =>
+    ({
+      kind: "html-render",
+      id,
+      runId,
+      createdAt: "2026-12-28T10:00:00.000Z",
+      htmlRender: { attachmentId: id, title: id, height: 200, ...(card ? { card } : {}) },
+    }) as unknown as Parameters<typeof foldedCards>[0][number];
+
+  it("folds every question after the first card of a turn", () => {
+    const entries = [
+      page("overview", { name: "overview" }),
+      page("door", { name: "door", asks: "decision" }),
+      page("bot", { name: "bot", asks: "decision" }),
+      page("next", { name: "next", asks: "decision" }, "run-2"),
+    ];
+
+    expect([...foldedCards(entries)]).toEqual(["door", "bot"]);
+  });
+
+  it("folds a card that a later one of its name replaced, not the later one", () => {
+    const entries = [
+      page("first", { name: "door", asks: "decision" }),
+      page("again", { name: "door", asks: "decision" }),
+    ];
+
+    expect([...foldedCards(entries)]).toEqual(["first"]);
+  });
+
+  it("leaves pages without a name as they are", () => {
+    expect(foldedCards([page("a"), page("b")]).size).toBe(0);
+  });
 });

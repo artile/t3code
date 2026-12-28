@@ -64,7 +64,12 @@ export function waitingCards(
       return targets.length === 0 || targets.some((target) => !turnNames.has(target));
     });
     if (!answered)
-      waiting.push({ id: page.attachmentId, kind, title: page.title, createdAt: page.shownAt });
+      waiting.push({
+        id: page.attachmentId,
+        kind,
+        title: page.inbox.pendingDecision?.question ?? page.inbox.pendingNote?.title ?? page.title,
+        createdAt: page.shownAt,
+      });
   }
   return waiting.toReversed();
 }

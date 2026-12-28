@@ -237,8 +237,10 @@ function OuiOptionRow({
   );
 }
 
+type PlainItem = Extract<StackItem, { readonly cardId: null }>;
+
 /** A note reads like a decision whose question is what to do next. */
-function decisionOf(item: StackItem): Omit<LiveDecisionItem, "source" | "decisionId" | "channel"> {
+function decisionOf(item: PlainItem): Omit<LiveDecisionItem, "source" | "decisionId" | "channel"> {
   if (item.kind === "decision") return item.decision;
   const { note } = item;
   return {
@@ -253,7 +255,7 @@ function decisionOf(item: StackItem): Omit<LiveDecisionItem, "source" | "decisio
 
 /** A waiting plan, permission or note that has no page of its own. */
 export function PlainStackItem(props: {
-  readonly item: StackItem;
+  readonly item: PlainItem;
   readonly sending: boolean;
   readonly onSend: (text: string) => void;
 }) {
