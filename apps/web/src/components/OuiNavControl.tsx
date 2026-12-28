@@ -2,7 +2,8 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useEffect } from "react";
 
 import { planAdvanceToNextThread } from "../advanceToNextThread";
-import { requestCardFocus } from "./chat/cardFocus";
+import { requestCardFocus, setCardMode, showCard } from "./chat/cardFocus";
+import { planCard } from "./chat/cardQueue";
 
 /**
  * Fork: keyboard control for OUI pages. An empty composer arms the last card; Card Mode then ends
@@ -53,6 +54,12 @@ function cardAction({ key, code, shiftKey }: NavKey): string | null {
   if (key === " ") return "toggle";
   if (key === "Enter") return "submit";
   return key === "Escape" ? "exit" : null;
+}
+
+/** The way from card to card while one is in front of the chat. */
+function cardStep({ key, shiftKey }: NavKey): -1 | 1 | null {
+  if (key === "ArrowRight" || (shiftKey && key === "ArrowDown")) return 1;
+  return key === "ArrowLeft" || (shiftKey && key === "ArrowUp") ? -1 : null;
 }
 
 function send(frame: HTMLIFrameElement, action: string, text?: string) {
@@ -202,9 +209,10 @@ export function OuiNavControl() {
       if (plan) nextThreadPlans.set(frame, plan);
     };
 
+    // A card in front moves on after every answer (see ChatView), so there Enter does the same.
     const submitNext = (frame: HTMLIFrameElement) => {
-      planNextThread(frame);
-      send(frame, "submit-next");
+      if (!cardInFront()) planNextThread(frame);
+      send(frame, cardInFront() ? "submit" : "submit-next");
       active = null;
       armed = null;
     };
@@ -229,8 +237,37 @@ export function OuiNavControl() {
       }
     };
 
+    /** The keys of a card in front that act on the popup, not on the card. */
+    const leaveOrStep = (key: NavKey & { readonly repeat?: boolean }) => {
+      const step = cardStep(key);
+      if (step === null && key.key !== "Escape") return false;
+      if (key.repeat) return true;
+      active = null;
+      armed = null;
+      requestCardFocus(step === null ? { type: "leave" } : { type: "step", step });
+      return true;
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || isModalOrOverlayOpen()) return;
+
+      if (
+        event.code === "KeyI" &&
+        event.metaKey &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        if (cardInFront()) requestCardFocus({ type: "leave" });
+        else if (!requestCardFocus({ type: "enter", orNext: true })) {
+          setCardMode(true);
+          showCard(planCard(null, 1));
+        }
+        return;
+      }
 
       const target = event.target instanceof HTMLElement ? event.target : null;
       // The limits panel moves its own selection with these keys.
@@ -265,13 +302,17 @@ export function OuiNavControl() {
 
       const composerEmpty = isComposerEmpty(editor ?? getComposer());
       const action = cardAction(event);
-      // Escape or the way back through older cards leaves the card in front for the chat.
-      if ((action === "exit" || action === "previous-card") && cardInFront()) {
-        consume();
-        active = null;
-        armed = null;
-        requestCardFocus({ open: false });
-        return;
+      if (cardInFront()) {
+        if (leaveOrStep(event)) {
+          consume();
+          return;
+        }
+        if (action === "submit" && !active) {
+          // Nothing chosen yet: Enter does nothing, and adds no line to the hidden input.
+          consume();
+          if (!event.repeat && armed?.isConnected && picked.get(armed)) submitNext(armed);
+          return;
+        }
       }
 
       if (active) {
@@ -322,7 +363,7 @@ export function OuiNavControl() {
       }
 
       if (action !== "up" || (editor && !caretOnFirstLine(editor))) return;
-      if (composerEmpty && !cardInFront() && requestCardFocus({ open: true })) {
+      if (composerEmpty && !cardInFront() && requestCardFocus({ type: "enter" })) {
         consume();
         return;
       }
@@ -334,15 +375,13 @@ export function OuiNavControl() {
 
     // A card that has focus sends its bare keys here, so one state decides for both sides.
     const onCardKey = (frame: HTMLIFrameElement, key: NavKey) => {
+      if (document.activeElement !== frame || isModalOrOverlayOpen()) return;
+      if (cardInFront() && leaveOrStep(key)) return;
       const action = cardAction(key);
-      if (action === null || document.activeElement !== frame || isModalOrOverlayOpen()) return;
+      if (action === null) return;
       // A page can forge a key. Escape gives no user activation, and does nothing to guard.
       if (action !== "exit" && navigator.userActivation?.isActive === false) return;
       focusComposer();
-      if ((action === "exit" || action === "previous-card") && cardInFront()) {
-        requestCardFocus({ open: false });
-        return;
-      }
       if (active !== frame) {
         if (action === "exit") {
           armLatest();
@@ -356,11 +395,12 @@ export function OuiNavControl() {
 
     const commentOnFrontCard = (input: HTMLTextAreaElement) => {
       const text = input.value;
-      input.value = "";
-      if (text.length === 0) return;
       const frame = latestFrame();
-      if (!frame || !takesText.has(frame)) {
-        requestCardFocus({ open: false, text });
+      // The card still loads: its text waits in the input until the page is ready.
+      if (text.length === 0 || !frame) return;
+      input.value = "";
+      if (!takesText.has(frame)) {
+        requestCardFocus({ type: "leave-with-text", text });
         return;
       }
       active = null;
@@ -393,7 +433,11 @@ export function OuiNavControl() {
           if (params?.commentText === true) takesText.add(frame);
           // A page that loads again has lost its ring.
           if (armed === frame) armed = null;
-          requestAnimationFrame(() => armLatest(false));
+          requestAnimationFrame(() => {
+            armLatest(false);
+            const input = document.querySelector<HTMLTextAreaElement>(FRONT_INPUT);
+            if (input) commentOnFrontCard(input);
+          });
           return;
         case "oui/nav-picked":
           picked.set(frame, params?.picked === true);
@@ -410,9 +454,10 @@ export function OuiNavControl() {
           if (frame === active) stepDown();
           return;
         case "oui/nav-plan-next":
-          if (document.activeElement === frame) planNextThread(frame);
+          if (document.activeElement === frame && !cardInFront()) planNextThread(frame);
           return;
         case "oui/nav-next-thread": {
+          if (cardInFront()) return;
           const focused = document.activeElement === frame;
           if (!nextThreadPlans.has(frame) && focused) planNextThread(frame);
           const goToNextThread = nextThreadPlans.get(frame);

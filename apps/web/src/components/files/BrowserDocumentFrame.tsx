@@ -108,6 +108,18 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   ...MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 ]);
 
+const ouiDraftPrefix = (threadRef: ScopedThreadRef | undefined) =>
+  `t3:oui-draft:${threadRef ? `${threadRef.environmentId}:${threadRef.threadId}` : "global"}:`;
+
+/** Drops the saved picks of an answered card, whose page may be gone before it can. */
+export function clearOuiDrafts(threadRef: ScopedThreadRef) {
+  const prefix = ouiDraftPrefix(threadRef);
+  try {
+    for (const key of Object.keys(window.localStorage))
+      if (key.startsWith(prefix)) window.localStorage.removeItem(key);
+  } catch {}
+}
+
 /**
  * Fork: a page asked to send a message into its thread or to write into its composer. The
  * frame passed the reader gate; the chat view that shows `threadRef` claims the event with
@@ -620,10 +632,7 @@ export function HtmlRenderDocument(props: {
             ? (params as Record<string, unknown>)
             : null;
         const rawKey = typeof rec?.key === "string" ? rec.key.slice(0, 160) : "";
-        const scope = props.threadRef
-          ? `${props.threadRef.environmentId}:${props.threadRef.threadId}`
-          : "global";
-        const storageKey = rawKey ? `t3:oui-draft:${scope}:${rawKey}` : "";
+        const storageKey = rawKey ? `${ouiDraftPrefix(props.threadRef)}${rawKey}` : "";
         if (method === "oui/draft-get" && (typeof id === "string" || typeof id === "number")) {
           let value: string | null = null;
           if (storageKey) {

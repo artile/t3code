@@ -201,6 +201,41 @@ async function openFrontCard(commentText = true) {
 }
 
 describe("OuiNavControl with a card in front of the chat", () => {
+  it.each([
+    ["{ArrowRight}", 1],
+    ["{Shift>}{ArrowDown}{/Shift}", 1],
+    ["{ArrowLeft}", -1],
+    ["{Shift>}{ArrowUp}{/Shift}", -1],
+  ])("goes to another card on %s", async (keys, step) => {
+    await using oui = await openFrontCard();
+
+    await userEvent.keyboard(keys);
+
+    expect(oui.requests).toEqual([{ type: "step", step }]);
+  });
+
+  it("leaves on Cmd+I, and does not send on Enter before the reader chose", async () => {
+    await using oui = await openFrontCard();
+    oui.actions.length = 0;
+
+    await userEvent.keyboard("{Enter}1");
+    await vi.waitFor(() => expect(oui.actions).toEqual(["drawer-1"]));
+
+    await userEvent.keyboard("{Meta>}i{/Meta}");
+    expect(oui.requests).toEqual([{ type: "leave" }]);
+  });
+
+  it("sends a chosen answer on Enter and on Cmd+Enter alike", async () => {
+    await using oui = await openFrontCard();
+    oui.actions.length = 0;
+
+    await userEvent.keyboard(" {Enter}");
+    await vi.waitFor(() => expect(oui.actions).toEqual(["toggle", "submit"]));
+
+    await userEvent.keyboard(" {Meta>}{Enter}{/Meta}");
+    await vi.waitFor(() => expect(oui.actions).toEqual(["toggle", "submit", "toggle", "submit"]));
+  });
+
   it("drives the card with bare keys and leaves for the chat on one Escape", async () => {
     await using oui = await openFrontCard();
     oui.actions.length = 0;
@@ -210,7 +245,7 @@ describe("OuiNavControl with a card in front of the chat", () => {
     expect(oui.requests).toEqual([]);
 
     await userEvent.keyboard("{Escape}");
-    expect(oui.requests).toEqual([{ open: false }]);
+    expect(oui.requests).toEqual([{ type: "leave" }]);
   });
 
   it("puts dictated text into the card's comment", async () => {
@@ -228,6 +263,6 @@ describe("OuiNavControl with a card in front of the chat", () => {
 
     await oui.input.fill("dictated");
 
-    expect(oui.requests).toEqual([{ open: false, text: "dictated" }]);
+    expect(oui.requests).toEqual([{ type: "leave-with-text", text: "dictated" }]);
   });
 });
