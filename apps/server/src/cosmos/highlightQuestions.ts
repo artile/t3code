@@ -85,7 +85,8 @@ function plainQuestion(thread: Shell, nowMs: number): HighlightQuestion | null {
 /**
  * The questions of a thread that Highlight mode shows and that wait. The same rule as
  * `buildCardStack` in apps/web/src/cosmos/cardStack.ts with `buildDecisionInbox` in
- * cosmosDecisions.ts, less what only one browser knows: cards put aside or marked done there.
+ * cosmosDecisions.ts, less what only one browser knows: cards put aside there, and plans and
+ * requests marked done there. A page marked done is closed on the server and does not get here.
  */
 export function highlightQuestions(thread: Shell, nowMs: number): HighlightQuestion[] {
   if (thread.archivedAt !== null || thread.deletedAt !== null) return [];

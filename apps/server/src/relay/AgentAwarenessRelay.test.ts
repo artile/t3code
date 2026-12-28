@@ -805,10 +805,12 @@ describe("AgentAwarenessRelay", () => {
       ...over,
     });
     type Cards = Pick<OrchestrationV2ThreadShell, "waitingCards" | "promise" | "limitRecovery">;
-    const setup = Effect.fnUntraced(function* () {
+    const setup = Effect.fnUntraced(function* (
+      domainEvents: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty,
+    ) {
       yield* TestClock.setTime(Date.parse(NOW));
       const cards = yield* Ref.make<Cards>({});
-      const test = yield* makeTestRelay({ readCards: () => Ref.get(cards) });
+      const test = yield* makeTestRelay({ readCards: () => Ref.get(cards), domainEvents });
       const publish = Effect.fnUntraced(function* (thread: OrchestrationV2ThreadShell) {
         yield* Ref.set(test.currentShell, thread);
         yield* test.relay.publishThread(THREAD_ID);
@@ -865,6 +867,53 @@ describe("AgentAwarenessRelay", () => {
           waitingCards: [card(), card({ id: "q-html", name: "q", kind: "decision" })],
         });
         assert.deepEqual(rings(), ["waiting_for_input"]);
+      }),
+    );
+
+    it.effect("a page with no run rings once, as news of now", () =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const { cards, turn, rings, publications, relay } = yield* setup(Stream.fromQueue(events));
+        yield* turn({});
+        yield* relay.start();
+        yield* TestClock.setTime(Date.parse(AT(30)));
+        yield* relay.drain;
+        yield* Ref.set(cards, {
+          waitingCards: [card({ id: "q-html", name: "q", kind: "decision", createdAt: AT(30) })],
+        });
+        const at = DateTime.makeUnsafe(AT(30));
+        for (const id of ["page", "page-again"]) {
+          yield* Queue.offer(events, {
+            id: EventId.make(id),
+            type: "turn-item.updated",
+            threadId: THREAD_ID,
+            occurredAt: at,
+            payload: {
+              id: TurnItemId.make("page"),
+              threadId: THREAD_ID,
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: "Question",
+              startedAt: at,
+              completedAt: at,
+              updatedAt: at,
+              type: "dynamic_tool",
+              toolName: "mcp__t3-code__html_render",
+              input: {},
+              output: {},
+            },
+          });
+          yield* TestClock.adjust("5 seconds");
+          yield* relay.drain;
+        }
+        assert.deepEqual(rings(), ["waiting_for_input"]);
+        assert.equal(publications.at(-1)?.state?.updatedAt, AT(30));
       }),
     );
 

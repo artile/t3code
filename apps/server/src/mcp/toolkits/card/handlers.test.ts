@@ -13,6 +13,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
@@ -25,6 +27,7 @@ import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdap
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../../../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../../../preview/PreviewBrowser.ts";
+import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as CardHandlers from "./handlers.ts";
@@ -64,6 +67,11 @@ const layerTest = McpToolAccess.HandlersLayer.layer(CardHandlers.layer).pipe(
     }),
   ),
   Layer.provideMerge(NodeServices.layer),
+);
+
+const layerWithThreadTools = McpHttpServer.layerThreadToolkit.pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(layerTest),
 );
 
 const aplink: McpInvocationContext.McpInvocationScope = {
@@ -183,6 +191,50 @@ it.effect("an answer from Telegram takes the card away", () =>
     );
     expect(yield* waiting).toEqual([]);
   }).pipe(Effect.provide(layerTest)),
+);
+
+const mcpClient = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "aplink", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "aplink", version: "1" },
+  },
+  getClient: Effect.die("unused"),
+});
+
+it.effect("a caller with no thread closes its card by name, and can show it again", () =>
+  Effect.gen(function* () {
+    const { waiting } = yield* setup;
+    const server = yield* McpServer.McpServer;
+    const close = (input: Record<string, unknown>) =>
+      server
+        .callTool({ name: "t3_thread_organize", arguments: { action: "close_cards", ...input } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, aplink),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+    yield* show();
+    yield* show({ name: "own" });
+    expect((yield* close({ threadId, cards: [GATE] })).structuredContent).toEqual({
+      closed: [GATE],
+      waiting: ["own"],
+    });
+    expect(yield* waiting).toMatchObject([{ name: "own" }]);
+    expect((yield* close({ threadId, cards: [GATE] })).structuredContent).toEqual({
+      closed: [],
+      waiting: ["own"],
+    });
+    // It has no thread of its own to mean.
+    expect((yield* close({ cards: ["own"] })).isError).toBe(true);
+
+    yield* TestClock.adjust("1 minute");
+    expect((yield* show()).shown).toBe(true);
+    expect(yield* waiting).toMatchObject([{ name: "own" }, { name: GATE }]);
+  }).pipe(Effect.provide(layerWithThreadTools)),
 );
 
 it.effect("wakes a settled or snoozed thread, and tells why a card is not shown", () =>

@@ -78,10 +78,11 @@ function touchesQuestions(event: OrchestrationV2DomainEvent, hasQuestions: boole
       return true;
     case "run.updated":
       return event.payload.completedAt !== null;
-    // A new title, or a card that an agent closed.
     case "thread.metadata-updated":
-    case "thread.visit-recorded":
       return hasQuestions;
+    // Also when no question is known here yet: a read may be under way that still sees the card.
+    case "thread.visit-recorded":
+      return event.payload.closedCards !== undefined;
     case "turn-item.updated": {
       const item = event.payload;
       return (

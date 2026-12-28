@@ -296,6 +296,39 @@ it.effect("tells an answered card from one that was replaced", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a closed card leaves the list and is no answer", () =>
+  Effect.gen(function* () {
+    const { sender, sent, ask, dispatch } = yield* setup;
+    yield* turnOn;
+    const visit = (id: string, closeCards?: ReadonlyArray<string>) =>
+      dispatch({
+        type: "thread.visit",
+        commandId: CommandId.make(id),
+        threadId,
+        visitedAt: "1970-01-01T00:01:00.000Z",
+        ...(closeCards === undefined ? {} : { closeCards }),
+      });
+    const price = yield* ask("price");
+    const date = yield* ask("date");
+    yield* sender.look();
+    expect(idsOf(sent.at(-1))).toEqual(["price", "date"]);
+
+    // Only a visit that closes a card is news.
+    const [plain] = (yield* visit("seen")).storedEvents;
+    expect(sender.hear(plain!.event)).toBe(false);
+    const [closing] = (yield* visit("close", [price])).storedEvents;
+    expect(sender.hear(closing!.event)).toBe(true);
+    yield* sender.look();
+    expect(idsOf(sent.at(-1))).toEqual(["date"]);
+    yield* visit("close-last", [date]);
+    yield* sender.look();
+    expect(idsOf(sent.at(-1))).toEqual([]);
+    expect(sent.at(-1)?.body.answered).toEqual([]);
+    // The thread is not in the list now, as it is not while its first card is being read.
+    expect(sender.hear(closing!.event)).toBe(true);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("tries again with a growing wait and the newest list, but not a refused one", () =>
   Effect.gen(function* () {
     const { sender, sent, aplink, ask } = yield* setup;
