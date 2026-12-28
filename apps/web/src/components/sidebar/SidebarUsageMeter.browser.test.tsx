@@ -192,7 +192,29 @@ describe("SidebarUsageMeter", () => {
     expect(rows[0]!.textContent).toContain("Claude");
     expect(rows[0]!.textContent).toContain("повільно");
     expect(rows[0]!.textContent).toContain("76%");
-    expect(rows[0]!.querySelectorAll("svg line").length).toBe(2);
+    const tickLines = rows[0]!.querySelectorAll("svg line");
+    expect(tickLines.length).toBe(2);
+    // Pace tick endpoints stay strictly within the ring's outer radius (never poking outside).
+    const circle = rows[0]!.querySelector("svg circle")!;
+    const cx = Number(circle.getAttribute("cx"));
+    const cy = Number(circle.getAttribute("cy"));
+    const r = Number(circle.getAttribute("r"));
+    const sw = Number(circle.getAttribute("stroke-width"));
+    const outerLimit = r + sw / 2 + 0.01;
+    const innerLimit = r - sw / 2 - 0.01;
+    for (const line of tickLines) {
+      const d1 = Math.hypot(
+        Number(line.getAttribute("x1")) - cx,
+        Number(line.getAttribute("y1")) - cy,
+      );
+      const d2 = Math.hypot(
+        Number(line.getAttribute("x2")) - cx,
+        Number(line.getAttribute("y2")) - cy,
+      );
+      expect(d1).toBeGreaterThanOrEqual(innerLimit);
+      expect(d2).toBeLessThanOrEqual(outerLimit);
+      expect(line.getAttribute("stroke-linecap")).toBe("butt");
+    }
     expect(rows[2]!.textContent).toContain("Codex");
     expect(rows[2]!.textContent).toContain("prolite");
     expect(rows[2]!.textContent).toContain("швидко");

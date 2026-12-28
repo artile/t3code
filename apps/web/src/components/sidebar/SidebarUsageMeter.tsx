@@ -58,8 +58,9 @@ function UsageDonut({
       ((Math.max(0, Math.min(100, row.paceTickPercent)) / 100) * 360 - 90) * (Math.PI / 180);
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
-    const inner = radius - strokeWidth / 2 - 0.6;
-    const outer = radius + strokeWidth / 2 + 0.6;
+    // Keep the pace tick strictly flush within the ring stroke bounds (never poking past the circle radius).
+    const inner = radius - strokeWidth / 2;
+    const outer = radius + strokeWidth / 2;
     tickCoords = {
       x1: center + cos * inner,
       y1: center + sin * inner,
@@ -119,7 +120,7 @@ function UsageDonut({
             stroke="var(--foreground)"
             strokeOpacity={0.85}
             strokeWidth={size >= 28 ? 1.4 : 1.1}
-            strokeLinecap="round"
+            strokeLinecap="butt"
           />
         </>
       ) : null}

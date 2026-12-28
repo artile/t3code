@@ -193,43 +193,49 @@ function grokUsageResponseToLimits(response: typeof GrokUsageResponse.Type, chec
 const decodeGrokUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(GrokUsageResponse));
 const FIREWORKS_API_BASE = "https://api.fireworks.ai/v1";
 const OpenAICompatibilityKeyEntry = Schema.Struct({
-  "api-key": Schema.optional(Schema.String),
+  "api-key": Schema.optional(Schema.NullOr(Schema.String)),
 });
 const OpenAICompatibilityEntry = Schema.Struct({
-  name: Schema.optional(Schema.String),
-  "base-url": Schema.optional(Schema.String),
-  "api-key-entries": Schema.optional(Schema.Array(OpenAICompatibilityKeyEntry)),
-  keys: Schema.optional(Schema.Array(OpenAICompatibilityKeyEntry)),
+  name: Schema.optional(Schema.NullOr(Schema.String)),
+  "base-url": Schema.optional(Schema.NullOr(Schema.String)),
+  "api-key-entries": Schema.optional(Schema.NullOr(Schema.Array(OpenAICompatibilityKeyEntry))),
+  keys: Schema.optional(Schema.NullOr(Schema.Array(OpenAICompatibilityKeyEntry))),
   models: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        name: Schema.optional(Schema.String),
-        alias: Schema.optional(Schema.String),
-      }),
+    Schema.NullOr(
+      Schema.Array(
+        Schema.Struct({
+          name: Schema.optional(Schema.NullOr(Schema.String)),
+          alias: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
+      ),
     ),
   ),
 });
 const OpenAICompatibilityResponse = Schema.Struct({
-  "openai-compatibility": Schema.optional(Schema.Array(OpenAICompatibilityEntry)),
+  "openai-compatibility": Schema.optional(Schema.NullOr(Schema.Array(OpenAICompatibilityEntry))),
 });
 const FireworksAccountsResponse = Schema.Struct({
   accounts: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        email: Schema.optional(Schema.String),
-        displayName: Schema.optional(Schema.String),
-      }),
+    Schema.NullOr(
+      Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          email: Schema.optional(Schema.NullOr(Schema.String)),
+          displayName: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
+      ),
     ),
   ),
 });
 const FireworksUsersResponse = Schema.Struct({
   users: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        email: Schema.optional(Schema.String),
-      }),
+    Schema.NullOr(
+      Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          email: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
+      ),
     ),
   ),
 });
@@ -248,7 +254,7 @@ const decodeFireworksAccounts = Schema.decodeUnknownEffect(FireworksAccountsResp
 const decodeFireworksUsers = Schema.decodeUnknownEffect(FireworksUsersResponse);
 const decodeFireworksNexusUsage = Schema.decodeUnknownEffect(FireworksNexusPlanUsage);
 
-function isFireworksBaseUrl(baseUrl: string | undefined): boolean {
+function isFireworksBaseUrl(baseUrl: string | null | undefined): boolean {
   if (!baseUrl) return false;
   const parsed = URL.parse(baseUrl);
   if (!parsed) return false;

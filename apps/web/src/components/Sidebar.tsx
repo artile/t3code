@@ -286,6 +286,7 @@ import {
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { SidebarUsageMeter } from "./sidebar/SidebarUsageMeter";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
@@ -3898,6 +3899,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
+      <div className="shrink-0 px-2 pb-1 empty:hidden">
+        <SidebarUsageMeter />
+      </div>
       <SidebarContent
         ref={sidebarContentRef}
         className={cn(
