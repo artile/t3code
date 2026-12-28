@@ -98,6 +98,8 @@ import { environmentThreadDetails } from "../../state/threads";
 import { type SideThreadOpenIntent, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
+import { isOpenWorkTask } from "@t3tools/shared/openWork";
+import { openWorkNowItem } from "../cosmos/OpenWorkNow";
 const RELATED_THREAD_SHELL_WAIT_MS = 1_000;
 
 function actionErrorMessage(error: unknown, m: M): string {
@@ -450,7 +452,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const handleSwitchCheckoutToThreadStable = useStableCallback(() => {
     void handleSwitchCheckoutToThread();
   });
-  const activeBackgroundTasks = activeThread ? pendingBackgroundTasks : [];
+  // Fork: work in other threads has a line of its own, and Stop does not reach it.
+  const activeBackgroundTasks = activeThread
+    ? pendingBackgroundTasks.filter((task) => !isOpenWorkTask(task))
+    : [];
   const [backgroundWorkStops, setBackgroundWorkStops] = useState<
     Record<string, BackgroundWorkStopRequest | undefined>
   >({});
@@ -719,6 +724,14 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         messages,
       )
     : null;
+  const openWorkNow = activeThread
+    ? openWorkNowItem({
+        environmentId,
+        threadId: activeThread.id,
+        items: activeThreadShell?.source.openWork ?? [],
+        onOpenThread: onOpenRelatedThreadStable,
+      })
+    : null;
   const snoozedUntil = activeThreadShell?.snoozedUntil ?? null;
   const settledAt = activeThreadShell?.settledAt ?? null;
   const threadStatusLine = activeThreadSnoozed ? (
@@ -863,6 +876,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       runStop?.state === "unresponsive"
         ? runStopNow
         : (backgroundWorkNow?.userAction ?? childInputNow),
+    openWorkNow,
     workNow: runStop?.state === "stopping" ? runStopNow : (backgroundWorkNow?.background ?? null),
     childInputNow,
     goalNow,

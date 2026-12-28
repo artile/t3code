@@ -23,8 +23,10 @@ import {
   hasGoneSilent,
   isQuestion,
   type RingingCard,
+  silentWork,
 } from "@t3tools/shared/cardAlerts";
 import { answeredPageNames, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
+import { dropWorkLabel, openWorkKey } from "@t3tools/shared/openWork";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
@@ -93,6 +95,7 @@ export interface CardStack {
 
 const KIND_RANK = { urgent: 0, decision: 1, alert: 2, result: 3, current: 4 } as const;
 const NONE: ReadonlySet<string> = new Set();
+const OPEN_WORK_NAMES = 3;
 const isPage = (id: string) => id.endsWith("-html");
 export const cardKey = (environmentId: EnvironmentId, threadId: ThreadId, cardId: string) =>
   `${environmentId}:${threadId}:${cardId}`;
@@ -275,6 +278,7 @@ function readWork(
   for (const thread of sortWorkingThreadsBySend(listed)) {
     if (thread.deletedAt != null) continue;
     const promise = thread.source?.promise ?? null;
+    const openWork = thread.source?.openWork ?? [];
     const status = resolveThreadListStatus(thread);
     const label = roleBadgeFor(thread);
     const row = {
@@ -300,6 +304,14 @@ function readWork(
           status === "waiting" ? (promise?.text ?? waitText(thread)) : "Немає зв'язку з машиною",
         since: promise?.createdAt ?? thread.updatedAt,
       });
+    } else if (openWork.length > 0) {
+      const names = openWork.slice(0, OPEN_WORK_NAMES).map((item) => item.title);
+      const more = openWork.length - names.length;
+      later.push({
+        ...row,
+        text: `Чекає: ${names.join(", ")}${more > 0 ? ` і ще ${more}` : ""}`,
+        since: openWork[0]!.askedAt,
+      });
     } else if (promise !== null && !isOverdue(thread, promise, nowMs)) {
       later.push({ ...row, text: promise.text, since: promise.createdAt });
     }
@@ -311,16 +323,44 @@ const isOverdue = (thread: EnvironmentThreadShell, promise: CosmosPromise, nowMs
   hasGoneSilent(
     {
       promise,
-      waitingCards: thread.source?.waitingCards,
       working: isThreadActivelyRunning(thread),
     },
     nowMs,
   );
 
+const SILENT_BECAUSE = {
+  stopped: "зупинився без звіту",
+  late: "не прислав звіт вчасно",
+  unreachable: "не відповідає: немає зв'язку з його машиною",
+} as const;
+
+/** Work that nobody answered for. T3 told the agent that sent it, and the agent did nothing. */
+function silentWorkAlerts(thread: EnvironmentThreadShell): StackItem[] {
+  if (thread.archivedAt != null || thread.deletedAt != null) return [];
+  return silentWork(thread.source ?? {}).map((item) =>
+    plainAlert(thread, {
+      id: `silent:${openWorkKey(item)}:${item.silentAt}`,
+      createdAt: item.silentAt!,
+      title: "Агент замовк",
+      summary: `Агент замовк: ${item.title}`,
+      body: `«${item.title}» ${SILENT_BECAUSE[item.wokenFor ?? "stopped"]}. T3 розбудив «${thread.title}», який дав цю роботу, але той нічого не зробив.`,
+      nextActions: [
+        {
+          id: "resume",
+          label: `Розберися з «${item.title}»: доведи до кінця і покажи результат`,
+          recommended: true,
+        },
+        { id: "drop", label: dropWorkLabel(item.title) },
+      ],
+    }),
+  );
+}
+
 /** Agents that did not come back when they said: only the reader can notice. */
 function readSilent(threads: ReadonlyArray<EnvironmentThreadShell>, nowMs: number): StackItem[] {
   const silent: StackItem[] = [];
   for (const thread of threads) {
+    silent.push(...silentWorkAlerts(thread));
     const promise = thread.source?.promise;
     if (!promise || thread.archivedAt != null || thread.deletedAt != null) continue;
     if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;

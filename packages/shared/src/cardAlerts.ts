@@ -1,4 +1,8 @@
-import type { CosmosPromise, CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
+import type {
+  CosmosOpenWorkItem,
+  CosmosPromise,
+  CosmosWaitingCard,
+} from "@t3tools/contracts/cosmosConsole";
 
 /**
  * The one rule for sounds and notifications on every device: they mean that a new card waits for
@@ -47,12 +51,12 @@ export const FAILURE_GRACE_MS = 30_000;
 export const hasGoneSilent = (
   thread: {
     readonly promise?: CosmosPromise | null | undefined;
-    readonly waitingCards?: ReadonlyArray<unknown> | undefined;
     readonly working: boolean;
   },
   nowMs: number,
-) =>
-  thread.promise != null &&
-  Date.parse(thread.promise.dueAt) <= nowMs &&
-  !thread.working &&
-  (thread.waitingCards ?? []).length === 0;
+) => thread.promise != null && Date.parse(thread.promise.dueAt) <= nowMs && !thread.working;
+
+/** Work the thread sent out that nobody answered, and that its agent did nothing about. */
+export const silentWork = (thread: {
+  readonly openWork?: ReadonlyArray<CosmosOpenWorkItem> | undefined;
+}) => (thread.openWork ?? []).filter((item) => item.silentAt !== undefined);

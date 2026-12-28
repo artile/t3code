@@ -64,6 +64,7 @@ import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { primaryServerSettingsAtom } from "../state/server";
 import { isCoopThread } from "./Sidebar.logic";
+import { isOpenWorkTask } from "@t3tools/shared/openWork";
 
 interface NotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
@@ -85,7 +86,9 @@ const RESTING_STATUSES: ReadonlySet<OrchestrationV2ThreadShell["status"]> = new 
 
 /** No run is working or queued, and no background work holds the last run's completion. */
 const isAtRest = (thread: OrchestrationV2ThreadShell) =>
-  RESTING_STATUSES.has(thread.status) && (thread.pendingBackgroundTasks ?? []).length === 0;
+  RESTING_STATUSES.has(thread.status) &&
+  // Fork: other threads' work goes on elsewhere, and this one can rest.
+  (thread.pendingBackgroundTasks ?? []).every(isOpenWorkTask);
 
 /** Whether the row shows a run that ended after the one in the older row. A rollback shows an earlier one. */
 const hasNewerResult = (older: OrchestrationV2ThreadShell, row: OrchestrationV2ThreadShell) =>

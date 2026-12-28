@@ -61,7 +61,6 @@ describe("hasGoneSilent", () => {
     ["its time passed", { promise, working: false }, late, true],
     ["its time has not come", { promise, working: false }, Date.parse(at(14)), false],
     ["it works", { promise, working: true }, late, false],
-    ["its card waits", { promise, working: false, waitingCards: [card("a", 1)] }, late, false],
     ["it promised nothing", { promise: null, working: false }, late, false],
   ])("when %s", (_name, thread, now, expected) => {
     expect(hasGoneSilent(thread, now)).toBe(expected);

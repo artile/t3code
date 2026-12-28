@@ -143,26 +143,44 @@ describe("a promise to come back", () => {
     expect(late.waiting).toMatchObject([{ kind: "alert", cardId: null }]);
   });
 
-  it.each([
-    ["the agent works", { activeRunId: "run-1" }],
-    [
-      "a card of the thread waits",
-      {
-        waitingCards: [
-          { id: "c-html", kind: "result", title: "c", createdAt: "2026-12-28T11:20:00Z" },
-        ],
-      },
-    ],
-  ])("does not raise a card while %s", (_name, source) => {
-    const { waiting } = buildCardStack([promising(source)], NONE, NONE, NOW);
+  it.each([["the agent works", { activeRunId: "run-1" }]])(
+    "does not raise a card while %s",
+    (_name, source) => {
+      const { waiting } = buildCardStack([promising(source)], NONE, NONE, NOW);
 
-    expect(waiting.filter((item) => item.kind === "alert")).toEqual([]);
-  });
+      expect(waiting.filter((item) => item.kind === "alert")).toEqual([]);
+    },
+  );
 
   it("stays away once the reader closed it", () => {
     const [card] = buildCardStack([promising()], NONE, NONE, NOW).waiting;
 
     expect(buildCardStack([promising()], NONE, new Set([card!.key]), NOW).waiting).toEqual([]);
+  });
+});
+
+describe("work that a thread sent to other threads", () => {
+  const work = (title: string, over: object = {}) => ({
+    threadId: title,
+    title,
+    askedAt: "2026-12-28T09:00:00.000Z",
+    ...over,
+  });
+
+  it("is listed while it goes on, and is a card once its agent did nothing about its silence", () => {
+    const silent = work("coop", { silentAt: "2026-12-28T11:00:00.000Z", wokenFor: "stopped" });
+    const boss = (openWork: object[], source: object = {}) =>
+      buildCardStack([shell("boss", { waitingCards: [], openWork, ...source })], NONE, NONE, NOW);
+
+    const goesOn = boss(["a", "b", "c", "d", "e"].map((title) => work(title)));
+    expect(goesOn.later.map(({ text }) => text)).toEqual(["Чекає: a, b, c і ще 2"]);
+    expect(goesOn.waiting).toEqual([]);
+
+    const card = { id: "q-html", kind: "decision", title: "Q", createdAt: "2026-12-28T10:00:00Z" };
+    expect(boss([silent, work("a")], { waitingCards: [card] }).waiting).toMatchObject([
+      { summary: "Q" },
+      { kind: "alert", summary: "Агент замовк: coop" },
+    ]);
   });
 });
 
