@@ -12,7 +12,6 @@ import {
 import { CommandId, type MessageId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 
-import { playOptimus } from "../components/cosmos/optimusSound";
 import { toastManager } from "../components/ui/toast";
 import { clearOuiDrafts, readOuiDrafts, writeOuiDrafts } from "../lib/ouiDrafts";
 import { newMessageId, randomUUID } from "../lib/utils";
@@ -268,7 +267,6 @@ async function bringBack(back: CardAnswer, images: readonly CardImage[]) {
   if (back.toOptimus) {
     keep(back);
     returnMessage(back, images);
-    playOptimus("failed");
     toastManager.add({
       type: "error",
       title: "Повідомлення для Optimus не дійшло",

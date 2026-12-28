@@ -95,7 +95,6 @@ import { Kbd } from "../ui/kbd";
 import { toastManager } from "../ui/toast";
 import { CardImageStrip } from "./CardImageStrip";
 import { OptimusComposer } from "./OptimusComposer";
-import { playOptimus } from "./optimusSound";
 import { PlainStackItem } from "./PlainStackItem";
 
 const KIND = {
@@ -514,8 +513,6 @@ export function CardStackOverlay() {
       { modelSelection, runtimeMode, interactionMode },
     );
     if (waiting.length === 0) return;
-    // The card is back before he can answer, so his voice does.
-    playOptimus("send");
     showStackKey(shownKey, "advance");
     appAtomRegistry.set(composingAtom, false);
   };
@@ -572,7 +569,6 @@ export function CardStackOverlay() {
   };
 
   const leaveOptimus = () => {
-    playOptimus("leave");
     if (waiting.length > 0) appAtomRegistry.set(composingAtom, false);
     else closeCardStack();
   };

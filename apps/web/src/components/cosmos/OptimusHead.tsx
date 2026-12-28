@@ -7,8 +7,6 @@ import { SCENE } from "./optimusBlobs/glsl";
 import type { BlobMood } from "./optimusBlobs/motion";
 import { BlobHost } from "./optimusBlobs/stage";
 import swarm from "./optimusBlobs/swarm";
-import { OptimusVoiceButton } from "./OptimusVoiceButton";
-import { playOptimus } from "./optimusSound";
 
 const REDUCED = "(prefers-reduced-motion: reduce)";
 /** He follows the pointer this long after it stops, then looks around on his own. */
@@ -33,15 +31,10 @@ export function OptimusHead(props: {
     if (host === null) return;
     const before = last.current;
     last.current = { text, waitingCount };
-    if (mood !== host.motion.mood && (mood === "sending" || mood === "sent"))
-      playOptimus(mood === "sending" ? "send" : "sent");
     host.motion.setMood(mood);
     host.motion.setWaiting(waitingCount > 0, waitingCount > before.waitingCount);
     if (mood === "typing") {
-      if (text !== before.text) {
-        host.motion.stroke();
-        playOptimus("key");
-      }
+      if (text !== before.text) host.motion.stroke();
       const field = fieldRef.current;
       host.motion.target = field && canvasRef.current && caretAim(field, canvasRef.current);
     } else host.motion.target = null;
@@ -52,12 +45,7 @@ export function OptimusHead(props: {
   useEffect(() => {
     const host = new BlobHost(canvasRef.current!, swarm);
     host.motion.reduced = window.matchMedia(REDUCED).matches;
-    host.onReady = () => {
-      setReady(true);
-      host.motion.appear();
-      host.refresh();
-      if (!host.motion.reduced) playOptimus("arrive");
-    };
+    host.onReady = () => setReady(true);
     hostRef.current = host;
     tellNow();
     return () => {
@@ -101,12 +89,12 @@ export function OptimusHead(props: {
   }, []);
 
   return (
-    <div className="group/head relative w-[min(27rem,80%,52vh)]">
+    <div className="relative w-[min(27rem,80%,52vh)]">
       <canvas
         ref={canvasRef}
         aria-hidden
         style={{ aspectRatio: `${SCENE.width} / ${SCENE.height}` }}
-        className={cn("block w-full", !ready && "opacity-0")}
+        className={cn("block w-full transition-opacity duration-300", !ready && "opacity-0")}
       />
       <button
         type="button"
@@ -115,13 +103,11 @@ export function OptimusHead(props: {
         // The caret stays in the field.
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => {
-          playOptimus("poke");
           hostRef.current?.motion.poke();
           hostRef.current?.refresh();
         }}
         className="absolute inset-x-[18%] top-[14%] bottom-[10%] outline-none"
       />
-      <OptimusVoiceButton className="absolute top-1/2 left-full" />
     </div>
   );
 }

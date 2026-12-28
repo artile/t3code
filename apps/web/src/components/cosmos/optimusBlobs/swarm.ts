@@ -276,7 +276,7 @@ vec4 bead(vec2 q, float kind) {
 // Only the shade on the field; the beads come over it.
 vec4 blob(vec2 p) {
   float d = length(p / vec2(mix(.92, 1.12, 1. - uAwake) * (1. - uHop * .7), .075));
-  float deep = uArrive * uArrive * .42 * (1. - uHop * 1.8);
+  float deep = .42 * (1. - uHop * 1.8);
   float a = d < .6 ? mix(1., .55, d / .6) : mix(.55, 0., sat((d - .6) / .4));
   return vec4(6., 8., 30., 255.) / 255. * deep * a;
 }
@@ -424,28 +424,13 @@ vec4 blob(vec2 p) {
           if (stream > 0.5 && c > 0.45) row = SPARK;
           shade = mix(shade, 0.3 + 0.4 * a, stream);
         }
-        if (s.arrive < 1) {
-          // They rise from the field in a loose twist and find their places, the low ones first.
-          const here = ease((s.arrive - 0.34 * (0.6 * sat(o.y / 1.7) + 0.4 * a)) / 0.62);
-          const turn = (1 - here) * (2.2 + 1.6 * b);
-          const wide = 1 + (1 - here) * 0.7 * (c - 0.35);
-          const sx0 = (x * cos(turn) - z * sin(turn)) * wide;
-          z = (z * cos(turn) + x * sin(turn)) * wide;
-          x = sx0;
-          y = mix(-0.75 - 0.5 * b, y, here);
-          r *= skin ? mix(0.55, 1, here) : ease(here * 2.5 - 1.5);
-          // Out of nothing, not from behind an edge.
-          r *= mix(ease((y + 0.18) / 0.7), 1, here ** 3);
-          if (r < 0.002) continue;
-        }
         place(x, y, z, r, skin ? a * a : 0, row, shade);
       }
 
       // The eyes: a line for a blink, an arc for a smile.
       const smile = ease(s.sent);
       const doze = ease(nap);
-      const lit = ease((s.arrive - 0.78) / 0.2);
-      for (let i = 0; i < EYE_BEADS * 2 && lit > 0; i++) {
+      for (let i = 0; i < EYE_BEADS * 2; i++) {
         const side = i < EYE_BEADS ? -1 : 1;
         const n = i % EYE_BEADS;
         const v = (n % 7) / 3 - 1;
@@ -463,7 +448,7 @@ vec4 blob(vec2 p) {
           x * mix(1, 1.12, doze),
           y * mix(1, 0.44, doze),
           mix(0.47 - x * x * 0.1, 0.56, doze),
-          0.0195 * lit,
+          0.0195,
           0,
           EYE,
           mix(mix(light, 0.75, smile), 0.35, doze),
