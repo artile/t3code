@@ -296,7 +296,7 @@ export function SidebarUsageMeterView({
         data-sidebar-usage-meter="collapsed"
         className="flex items-center gap-1 rounded-lg border border-border/50 bg-accent/35 px-2 py-1"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+        <div className="flex min-w-0 flex-1 items-center justify-between gap-1 overflow-hidden">
           {rows.map((row) => (
             <Tooltip key={String(row.driver)}>
               <TooltipTrigger
@@ -311,7 +311,8 @@ export function SidebarUsageMeterView({
               >
                 <UsageDonut row={row} size={18} />
                 <span className={cn("text-2xs font-semibold tabular-nums", percentClass(row))}>
-                  {row.displayedPercent}%
+                  {/* No % sign, so four rings fit the narrowest sidebar; the label and tooltip have it. */}
+                  {row.displayedPercent}
                 </span>
               </TooltipTrigger>
               <TooltipPopup side="right" sideOffset={8}>
