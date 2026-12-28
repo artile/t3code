@@ -9,11 +9,16 @@ import {
   sortWorkingThreadsBySend,
 } from "@t3tools/client-runtime/state/thread-inbox";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
-import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
+import {
+  resolveThreadListStatus,
+  resolveThreadRequest,
+} from "@t3tools/client-runtime/state/thread-status";
+import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CosmosPromise } from "@t3tools/contracts/cosmosConsole";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
+import { FAILURE_GRACE_MS, hasGoneSilent, type RingingCard } from "@t3tools/shared/cardAlerts";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
@@ -47,6 +52,10 @@ interface StackItemBase {
   readonly summary: string;
   readonly createdAt: string;
   readonly thread: EnvironmentThreadShell;
+  /** The agent's name for the card: one shown again under it takes the place of the old one. */
+  readonly name?: string | undefined;
+  /** How long T3 may still set it right by itself; it rings after that. */
+  readonly graceMs?: number;
 }
 export type StackItem = StackItemBase &
   (
@@ -72,6 +81,8 @@ export interface CardStack {
   readonly working: readonly WorkingThread[];
   /** Idle, but the agent promised to come back. */
   readonly later: readonly WorkingThread[];
+  /** Plain-text answers to the reader's own messages, which made no card and so no sound. */
+  readonly answers: readonly WorkingThread[];
 }
 
 const KIND_RANK = { urgent: 0, decision: 1, alert: 2, result: 3, current: 4 } as const;
@@ -141,6 +152,106 @@ function waitText(thread: EnvironmentThreadShell): string {
   return `Чекає: ${about}`;
 }
 
+/** A card that no page stands for: T3 itself tells the reader what happened. */
+function plainAlert(
+  thread: EnvironmentThreadShell,
+  alert: Pick<LiveHighSignalNote, "title" | "body" | "nextActions" | "createdAt"> & {
+    readonly id: string;
+    readonly summary?: string;
+    readonly graceMs?: number;
+  },
+): StackItem {
+  const { id, summary = alert.title, graceMs, ...said } = alert;
+  const base = {
+    key: cardKey(thread.environmentId, thread.id, id),
+    environmentId: thread.environmentId,
+    threadId: thread.id,
+    createdAt: alert.createdAt,
+    thread,
+  };
+  const label = roleBadgeFor(thread);
+  return {
+    ...base,
+    ...(graceMs === undefined ? {} : { graceMs }),
+    label,
+    cardId: null,
+    kind: "alert",
+    summary,
+    note: {
+      ...base,
+      ...said,
+      noteId: id,
+      threadTitle: thread.title,
+      roleLabel: label,
+      kind: "alert",
+      details: [],
+      statusLines: [],
+      facts: [],
+      files: [],
+    },
+  };
+}
+
+const BLOCKED_LIMIT_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** What stops a thread until the reader acts and has no card of its own. */
+function blockedAlert(thread: EnvironmentThreadShell): StackItem | null {
+  const run = thread.latestRun;
+  const request = resolveThreadRequest(thread);
+  if (request !== null) {
+    // The agent's own question or permission is a decision card (buildDecisionInbox).
+    if (request !== "action" && thread.source?.pendingRuntimeRequest != null) return null;
+    const task = (thread.pendingBackgroundTasks ?? []).find(
+      ({ needsUserAction }) => needsUserAction,
+    );
+    const title = {
+      action: "Потрібна твоя дія",
+      approval: "Субагент просить дозвіл",
+      input: "Субагент має запитання",
+      request: "Гість просить дозвіл",
+    }[request];
+    return plainAlert(thread, {
+      id: `${request}:${task?.taskId ?? run?.runId ?? ""}`,
+      createdAt: task?.needsUserActionAt ?? run?.startedAt ?? thread.updatedAt,
+      title,
+      summary: task?.description ? `${title}: ${task.description}` : title,
+      body: `${task?.description ? `${task.description}\n` : ""}Відкрий тред (⌘I), щоб відповісти. Без цього робота стоїть.`,
+      nextActions: [],
+    });
+  }
+  const status = resolveThreadListStatus(thread);
+  const failed =
+    status === "failed" || status === "limited" || (status === "ready" && run?.status === "failed");
+  // T3 goes on by itself when the usage limit resets.
+  if (!failed || thread.source?.limitRecovery?.autoResume === true) return null;
+  const title = status === "limited" ? "Ліміт вичерпано" : "Робота зупинилася через помилку";
+  const reason = thread.runtime?.lastError?.trim();
+  return plainAlert(thread, {
+    id: `failed:${run?.runId ?? ""}`,
+    graceMs: FAILURE_GRACE_MS,
+    createdAt: run?.completedAt ?? thread.updatedAt,
+    title,
+    body: `${reason ? `${reason}\n` : ""}Сам агент далі не піде.`,
+    nextActions: [
+      { id: "resume", label: "Продовжуй з місця, де зупинився", recommended: true },
+      { id: "drop", label: "Уже не треба: закрий тред" },
+    ],
+  });
+}
+
+/** Whether the reader's own message started the last run, and its answer is still unread. */
+function answeredInText(thread: EnvironmentThreadShell): boolean {
+  const { source, latestRun, lastVisitedAt } = thread;
+  if (latestRun?.status !== "completed" || latestRun.completedAt == null) return false;
+  if (source.latestRunQuiet === true || isThreadActivelyRunning(thread)) return false;
+  const wroteAt = source.latestUserAuthoredMessageAt?.epochMilliseconds;
+  const askedAt = source.latestRunRequestedAt?.epochMilliseconds;
+  if (wroteAt === undefined || askedAt === undefined) return false;
+  // The run is asked for a moment after the message lands.
+  if (wroteAt < askedAt - 5_000 && source.latestRunBackgroundWake !== true) return false;
+  return lastVisitedAt == null || Date.parse(latestRun.completedAt) > Date.parse(lastVisitedAt);
+}
+
 /**
  * `working`: what T3's sidebar counts as Working, plus a snoozed thread whose agent runs. `later`:
  * T3 follows nothing there, only the agent's promise says that a result will come. A subagent and
@@ -190,11 +301,15 @@ function readWork(
   return { working: [...running, ...waiting], later };
 }
 
-/** The time of a promise has passed in an idle thread with no card. */
 const isOverdue = (thread: EnvironmentThreadShell, promise: CosmosPromise, nowMs: number) =>
-  Date.parse(promise.dueAt) <= nowMs &&
-  !isThreadActivelyRunning(thread) &&
-  (thread.source?.waitingCards ?? []).length === 0;
+  hasGoneSilent(
+    {
+      promise,
+      waitingCards: thread.source?.waitingCards,
+      working: isThreadActivelyRunning(thread),
+    },
+    nowMs,
+  );
 
 /** Agents that did not come back when they said: only the reader can notice. */
 function readSilent(threads: ReadonlyArray<EnvironmentThreadShell>, nowMs: number): StackItem[] {
@@ -204,34 +319,14 @@ function readSilent(threads: ReadonlyArray<EnvironmentThreadShell>, nowMs: numbe
     if (!promise || thread.archivedAt != null || thread.deletedAt != null) continue;
     if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;
     if (!isOverdue(thread, promise, nowMs)) continue;
-    const base = {
-      environmentId: thread.environmentId,
-      threadId: thread.id,
-      label: roleBadgeFor(thread),
-      createdAt: promise.createdAt,
-    };
-    const key = cardKey(thread.environmentId, thread.id, `silent:${promise.createdAt}`);
-    const title = "Агент замовк";
-    silent.push({
-      ...base,
-      key,
-      cardId: null,
-      kind: "alert",
-      summary: `${title}: ${promise.text}`,
-      thread,
-      note: {
-        ...base,
-        key,
-        noteId: `silent:${promise.createdAt}`,
-        threadTitle: thread.title,
-        roleLabel: base.label,
-        kind: "alert",
-        title,
+    silent.push(
+      plainAlert(thread, {
+        id: `silent:${promise.createdAt}`,
+        // It is news from the moment it fell due.
+        createdAt: promise.dueAt,
+        title: "Агент замовк",
+        summary: `Агент замовк: ${promise.text}`,
         body: `Він обіцяв повернутися: «${promise.text.replace(/\.$/, "")}». Час минув, картки немає, агент не працює.`,
-        details: [],
-        statusLines: [],
-        facts: [],
-        files: [],
         nextActions: [
           {
             id: "resume",
@@ -240,21 +335,31 @@ function readSilent(threads: ReadonlyArray<EnvironmentThreadShell>, nowMs: numbe
           },
           { id: "drop", label: "Уже не треба: зупини роботу і закрий тред" },
         ],
-        thread,
-      },
-    });
+      }),
+    );
   }
   return silent;
 }
 
+/** A subagent's thread speaks to its parent, not to the reader, until the reader writes there. */
+const speaksToParent = (thread: EnvironmentThreadShell, underParent: ReadonlySet<string>) =>
+  thread.lineage !== undefined &&
+  isShownUnderParent(
+    { environmentId: thread.environmentId, threadId: thread.id },
+    thread.lineage,
+    underParent,
+  ) &&
+  thread.source?.latestUserAuthoredMessageAt == null;
+
 /** Every card that waits, by thread: urgent questions, questions, alerts, results, oldest first. */
 export function buildCardStack(
-  threads: ReadonlyArray<EnvironmentThreadShell>,
+  allThreads: ReadonlyArray<EnvironmentThreadShell>,
   asideKeys: ReadonlySet<string>,
   answeredKeys: ReadonlySet<string>,
   nowMs: number = Date.now(),
   delegatedUnderParent: ReadonlySet<string> = NONE,
 ): CardStack {
+  const threads = allThreads.filter((thread) => !speaksToParent(thread, delegatedUnderParent));
   const inbox = buildDecisionInbox(threads, NONE, answeredKeys, NONE, nowMs);
   // A server that lists a thread's cards one by one tells of its pages only there.
   const listsCards = (thread: EnvironmentThreadShell) => thread.source?.waitingCards !== undefined;
@@ -308,16 +413,59 @@ export function buildCardStack(
         createdAt: card.createdAt,
         thread,
         kind: card.kind,
+        name: card.name,
       });
     }
+  }
+  const quietThreads: EnvironmentThreadShell[] = [];
+  for (const thread of threads) {
+    if (thread.archivedAt != null || thread.deletedAt != null) continue;
+    if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;
+    const blocked = blockedAlert(thread);
+    if (blocked === null) quietThreads.push(thread);
+    else if (
+      nowMs - Date.parse(blocked.createdAt) < BLOCKED_LIMIT_MS &&
+      !answeredKeys.has(blocked.key)
+    )
+      items.push(blocked);
   }
   items.push(...readSilent(threads, nowMs).filter((item) => !answeredKeys.has(item.key)));
   return {
     waiting: groupByThread(items.filter((item) => !asideKeys.has(item.key))),
     aside: groupByThread(items.filter((item) => asideKeys.has(item.key))),
     ...readWork(threads, delegatedUnderParent, nowMs),
+    answers: quietThreads
+      .filter(
+        (thread) =>
+          answeredInText(thread) &&
+          thread.source.promise == null &&
+          !items.some((item) =>
+            sameThread(item, { environmentId: thread.environmentId, threadId: thread.id }),
+          ),
+      )
+      .map((thread) => ({
+        key: cardKey(thread.environmentId, thread.id, "answer"),
+        environmentId: thread.environmentId,
+        threadId: thread.id,
+        label: roleBadgeFor(thread),
+        text: thread.source.latestVisibleMessage?.text.trim() ?? "",
+        running: false,
+        since: thread.latestRun?.completedAt ?? thread.updatedAt,
+      }))
+      // The arrow ends a turn whose card the reader has closed since.
+      .filter(({ text }) => text !== "" && text !== "↑"),
   };
 }
+
+/** What the shared rule for sounds needs to know of a card. */
+export const ringingCardOf = (item: StackItem): RingingCard & { readonly item: StackItem } => ({
+  id: item.key,
+  ...(item.name === undefined ? {} : { name: item.name }),
+  kind: item.kind === "current" ? "result" : item.kind,
+  title: item.summary,
+  createdAt: item.createdAt,
+  item,
+});
 
 /**
  * The last page a thread showed, and whether the reader wrote after it. The server lists only the

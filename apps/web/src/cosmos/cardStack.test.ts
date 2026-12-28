@@ -448,3 +448,121 @@ describe("withCurrentCard", () => {
     ]);
   });
 });
+
+describe("a thread that waits for the reader without a page", () => {
+  const listed = (id: string, source: object, rest: object = {}) =>
+    ({
+      ...shell(id, { status: "completed", waitingCards: [], ...source }),
+      lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+      runtime: null,
+      latestRun: { runId: "run", status: "completed", completedAt: "2026-12-28T11:00:00.000Z" },
+      lastVisitedAt: "2026-12-28T10:00:00.000Z",
+      ...rest,
+    }) as unknown as EnvironmentThreadShell;
+  const failedRun = { runId: "run", status: "failed", completedAt: "2026-12-28T11:00:00.000Z" };
+  const titles = (thread: EnvironmentThreadShell, answered = NONE) =>
+    buildCardStack([thread], NONE, answered, NOW).waiting.map((item) => item.summary);
+
+  it("gets a card when its run failed, until the reader closes it", () => {
+    const failed = listed(
+      "f",
+      { status: "failed" },
+      { latestRun: failedRun, runtime: { status: "failed", lastError: "Socket closed" } },
+    );
+
+    expect(titles(failed)).toEqual(["Робота зупинилася через помилку"]);
+    expect(titles(failed, new Set(["local:f:failed:run"]))).toEqual([]);
+  });
+
+  it("gets a card at a usage limit, unless T3 goes on by itself", () => {
+    const limited = (limitRecovery: object | null) =>
+      listed(
+        "l",
+        { status: "failed", limitRecovery },
+        {
+          latestRun: failedRun,
+          runtime: { status: "failed", lastError: "Limit", lastErrorClass: "usage_limit" },
+        },
+      );
+
+    expect(titles(limited(null))).toEqual(["Ліміт вичерпано"]);
+    expect(titles(limited({ autoResume: true }))).toEqual([]);
+  });
+
+  it("gets a card for a sign-in and for what its subagent asks", () => {
+    const task = { taskId: "t", kind: "command", needsUserAction: true, description: "Увійди" };
+    const signIn = listed("s", {}, { hasPendingUserInput: true, pendingBackgroundTasks: [task] });
+    const child = listed("c", {}, { pendingSubagentRequest: "approval" });
+
+    expect(titles(signIn)).toEqual(["Потрібна твоя дія: Увійди"]);
+    expect(titles(child)).toEqual(["Субагент просить дозвіл"]);
+  });
+
+  it("gets none as a subagent, a settled thread or one that failed long ago", () => {
+    const failed = { latestRun: failedRun, runtime: { status: "failed", lastError: null } };
+    const lineage = { rootThreadId: "r", parentThreadId: "r", relationshipToParent: "subagent" };
+
+    const child = (source: object) => listed("a", source, { ...failed, lineage });
+    const page = {
+      id: "p-html",
+      kind: "result",
+      title: "p",
+      createdAt: "2026-12-28T11:00:00.000Z",
+    };
+    expect(titles(child({ waitingCards: [page] }))).toEqual([]);
+    // Once the reader writes there, it is a conversation like any other.
+    const wrote = { latestUserAuthoredMessageAt: DateTime.makeUnsafe("2026-12-28T10:00:00.000Z") };
+    expect(titles(child(wrote))).toEqual(["Робота зупинилася через помилку"]);
+    expect(titles(listed("b", { settledOverride: "settled" }, failed))).toEqual([]);
+    expect(
+      titles(
+        listed(
+          "d",
+          {},
+          { ...failed, latestRun: { ...failedRun, completedAt: "2026-12-01T11:00:00.000Z" } },
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  describe("a plain answer to the reader", () => {
+    const at = (time: string) => DateTime.makeUnsafe(`2026-12-28T${time}.000Z`);
+    const answered = (source: object = {}, rest: object = {}) =>
+      buildCardStack(
+        [
+          listed(
+            "q",
+            {
+              latestUserAuthoredMessageAt: at("10:50:00"),
+              latestRunRequestedAt: at("10:50:01"),
+              latestVisibleMessage: { text: "Так, працює." },
+              ...source,
+            },
+            rest,
+          ),
+        ],
+        NONE,
+        NONE,
+        NOW,
+      );
+
+    it("is listed apart, and is no card", () => {
+      expect(answered().answers.map(({ text }) => text)).toEqual(["Так, працює."]);
+      expect(answered().waiting).toEqual([]);
+    });
+
+    it("is not listed once read, for another agent's message, or after a card or a promise", () => {
+      const later = { lastVisitedAt: "2026-12-28T11:30:00.000Z" };
+      const promise = {
+        text: "CI",
+        createdAt: "2026-12-28T11:59:00Z",
+        dueAt: "2026-12-28T13:00:00Z",
+      };
+
+      expect(answered({}, later).answers).toEqual([]);
+      expect(answered({ latestRunRequestedAt: at("10:58:00") }).answers).toEqual([]);
+      expect(answered({ latestVisibleMessage: { text: "↑" } }).answers).toEqual([]);
+      expect(answered({ promise }).answers).toEqual([]);
+    });
+  });
+});
