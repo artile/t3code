@@ -16,7 +16,7 @@ import {
   agentWorkingDirectories,
 } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
-import { use, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { GitForkIcon, LayoutGridIcon, ReplyIcon } from "lucide-react";
@@ -26,7 +26,13 @@ import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { useAtomValue } from "@effect/atom-react";
-import { shownStackCardIdAtom } from "../../cosmos/cardStack";
+import {
+  cardStackAtom,
+  isUnseenResult,
+  markCardSeen,
+  shownStackCardIdAtom,
+} from "../../cosmos/cardStack";
+import { isMostlyInView, whenRead } from "../../cosmos/whenRead";
 import { CardImageStrip } from "../cosmos/CardImageStrip";
 import { FoldedCardRow } from "./FoldedCardRow";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
@@ -476,6 +482,20 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
   // The card in front is the live one. This row mounts again after it and reads its saved draft.
   const inFront = useAtomValue(shownStackCardIdAtom) === row.htmlRender.attachmentId;
   const { threadRef } = ctx;
+  const laneRef = useRef<HTMLDivElement>(null);
+  const cardId = row.htmlRender.attachmentId;
+  const unseen = useAtomValue(
+    cardStackAtom,
+    (stack) => threadRef != null && !inFront && isUnseenResult(stack, threadRef, cardId),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the scroll place and the window's focus while the result is new
+  useEffect(() => {
+    if (!unseen || threadRef == null) return;
+    return whenRead(
+      () => laneRef.current !== null && isMostlyInView(laneRef.current),
+      () => markCardSeen(threadRef, cardId),
+    );
+  }, [unseen, threadRef, cardId]);
   const selectionAction = (action: typeof ctx.onCiteAssistantText) =>
     threadRef && action
       ? (text: string) => action(htmlRenderCitation(threadRef, row.id, text))
@@ -485,7 +505,7 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
     return <div className="min-w-0 px-1">{ctx.renderHtmlRender(row)}</div>;
   }
   return (
-    <div className="html-preview-lane relative min-w-0 px-1">
+    <div ref={laneRef} className="html-preview-lane relative min-w-0 px-1">
       <AssistantCitationSource
         messageId={MessageId.make(row.id)}
         itemKey={row.id}

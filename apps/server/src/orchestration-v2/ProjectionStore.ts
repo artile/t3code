@@ -2023,7 +2023,7 @@ const shellIndexLineage = (row: {
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 // Tool rows with inline output that a shell read checks per thread for pages that still wait.
-const WAITING_CARD_PAGE_WINDOW = 24;
+const WAITING_CARD_PAGE_WINDOW = 60;
 // Recent messages of a thread that a shell read checks for a promise to come back.
 const PROMISE_MESSAGE_WINDOW = 60;
 const encodeThreadsAfter = Schema.encodeSync(
@@ -14704,11 +14704,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ? []
         : yield* sql<{
             readonly thread_id: string;
-            readonly run_id: string | null;
             readonly payload_json: string;
             readonly updated_at: string;
           }>`
-            SELECT i.thread_id, i.run_id, i.payload_json, i.updated_at
+            SELECT i.thread_id, i.payload_json, i.updated_at
             FROM json_each(${encodeIdList(threadIds)}) AS wanted
             CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = wanted.value
             CROSS JOIN json_each((
@@ -15095,7 +15094,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             shownPages.push({
               attachmentId: reference.attachmentId,
               title: reference.title,
-              runId: page.run_id,
               shownAt: page.updated_at,
               inbox,
             });
@@ -15108,7 +15106,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ouiInbox,
             ...(rows.hasPageFiles
               ? {
-                  waitingCards: waitingCards(shownPages, readerMessages),
+                  waitingCards: waitingCards(
+                    shownPages,
+                    readerMessages,
+                    new Set(state.thread.closedCards),
+                  ),
                   promise: openPromise({
                     closingMessages: closingMessagesByThread.get(row.thread_id) ?? [],
                     lastPageAt: shownPages[0]?.shownAt ?? null,

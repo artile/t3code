@@ -46,7 +46,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread, `snoozedUntil` to never wake. This thread settles or archives at turn end; a failed turn or queued message cancels it.",
+    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread, `snoozedUntil` to never wake. close_cards: take pages you showed off the user's waiting list, by file name in `cards`, once their message in the chat answers or drops them; returns the names that still wait. This thread settles or archives at turn end; a failed turn or queued message cancels it.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -60,10 +60,16 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
       "archive",
       "unarchive",
       "mark_unread",
+      "close_cards",
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
+    cards: Schema.optional(Schema.Array(Schema.String)),
   }),
   success: Schema.Union([
+    Schema.Struct({
+      closed: Schema.Array(Schema.String),
+      waiting: Schema.Array(Schema.String),
+    }),
     OrchestrationV2DispatchCommandResult,
     Schema.Struct({ settlesWhenTurnEnds: Schema.Literal(true) }),
     Schema.Struct({ archivesWhenTurnEnds: Schema.Literal(true) }),

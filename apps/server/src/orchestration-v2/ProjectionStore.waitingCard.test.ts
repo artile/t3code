@@ -131,13 +131,14 @@ it.layer(layerTest)("a thread with several cards", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const threadId = ThreadId.make("several");
+      const day = (minute: number) => DateTime.add(at(minute), { days: 1 });
       yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
-      yield* store.apply(threadCreatedEvent("several:created", makeThread(threadId, at(0))));
+      yield* store.apply(threadCreatedEvent("several:created", makeThread(threadId, day(0))));
       const say = (id: string, minute: number, text: string, relayed: object = {}) =>
         store.apply(
           messageUpdatedEvent(
             `${id}:updated`,
-            makeMessage(threadId, MessageId.make(id), at(minute), {
+            makeMessage(threadId, MessageId.make(id), day(minute), {
               role: "user",
               createdBy: "user",
               text,
@@ -151,7 +152,7 @@ it.layer(layerTest)("a thread with several cards", (it) => {
         runEvent(
           `${runId}:created`,
           "run.created",
-          makeRun(threadId, runId, at(1), {
+          makeRun(threadId, runId, day(1), {
             userMessageId: MessageId.make("several:ask"),
             status: "running",
             completedAt: null,
@@ -175,7 +176,7 @@ it.layer(layerTest)("a thread with several cards", (it) => {
         yield* store.apply(
           turnItemUpdatedEvent(
             `several:page:${name}`,
-            makeDynamicToolItem(threadId, TurnItemId.make(`several:page:${name}`), at(2 + index), {
+            makeDynamicToolItem(threadId, TurnItemId.make(`several:page:${name}`), day(2 + index), {
               runId,
               ordinal: 1_000_001 + index,
               toolName: "mcp__t3-code__html_render",
@@ -214,6 +215,16 @@ it.layer(layerTest)("a thread with several cards", (it) => {
       ]);
 
       yield* say("several:chat", 7, "One more thing");
+      assert.strictEqual((yield* waiting)?.length, 2);
+
+      yield* store.apply({
+        ...threadCreatedEvent("several:seen", makeThread(threadId, day(0))),
+        type: "thread.visit-recorded",
+        payload: {
+          lastVisitedAt: null,
+          closedCards: ["several-00000000-0000-4000-8000-000000000000-html"],
+        },
+      });
       assert.deepStrictEqual(yield* waiting, [["bot", "decision"]]);
     }),
   );

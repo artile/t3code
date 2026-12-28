@@ -9,6 +9,7 @@ import {
   buildCardStack,
   currentCardItem,
   findOptimusThread,
+  findUnreportedCards,
   selectThreadCard,
   type StackItem,
   settlesThread,
@@ -564,5 +565,40 @@ describe("a thread that waits for the reader without a page", () => {
       expect(answered({ latestVisibleMessage: { text: "↑" } }).answers).toEqual([]);
       expect(answered({ promise }).answers).toEqual([]);
     });
+  });
+});
+
+describe("a result the reader saw", () => {
+  const card = (id: string, kind: string) => ({
+    id: `${id}-html`,
+    kind,
+    title: id,
+    createdAt: `2026-12-28T10:0${id.length}:00.000Z`,
+  });
+  const thread = shell("t", {
+    waitingCards: [card("a", "result"), card("bb", "alert"), card("ccc", "decision")],
+  });
+  const key = (id: string) => `local:t:${id}-html`;
+  const all = new Set([key("a"), key("bb"), key("ccc")]);
+  const left = (aside: ReadonlySet<string>) => {
+    const stack = buildCardStack([thread], aside, NONE, NOW, NONE, all);
+    return [stack.waiting.map((item) => item.summary), stack.aside.map((item) => item.summary)];
+  };
+
+  it("leaves, but a seen question or alert waits on, and so does a result put aside", () => {
+    expect(left(NONE)).toEqual([["ccc", "bb"], []]);
+    expect(left(new Set([key("a")]))).toEqual([["ccc", "bb"], ["a"]]);
+  });
+
+  it("is reported to its server, with the cards marked done", () => {
+    expect(findUnreportedCards([thread], NONE, new Set([key("bb")]), all)).toEqual([
+      {
+        environmentId: "local",
+        threadId: "t",
+        visitedAt: "2026-12-28T10:02:00.000Z",
+        cardIds: ["a-html", "bb-html"],
+      },
+    ]);
+    expect(findUnreportedCards([thread], new Set([key("a")]), NONE, all)).toEqual([]);
   });
 });

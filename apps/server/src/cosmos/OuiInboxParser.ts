@@ -391,7 +391,7 @@ function extractOuiInboxFromHtmlInner(input: {
   readonly createdAt: string;
 }): ParsedOuiInbox | null {
   const cfg = extractConstCfg(input.html);
-  if (cfg === null || !Array.isArray(cfg.parts) || cfg.parts.length === 0) return null;
+  if (cfg === null || !Array.isArray(cfg.parts)) return null;
 
   const recs = new Set((cfg.recs ?? []).map((entry) => entry.trim()));
   let callout: {

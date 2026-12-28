@@ -13,6 +13,7 @@ import type {
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -528,6 +529,32 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         return yield* threads
           .closeThread({ ...common, action: input.action, byOwnAgent })
           .pipe(Effect.mapError(dispatchFailure));
+      }
+      if (input.action === "close_cards") {
+        const shell = yield* threads
+          .getThreadShell(projection.thread.id)
+          .pipe(Effect.mapError(unavailable));
+        const open = shell?.waitingCards ?? [];
+        const nameOf = (card: (typeof open)[number]) => card.name ?? card.id;
+        const wanted = new Set(input.cards?.map((name) => name.replace(/\.(?:oui|html)$/, "")));
+        const closing = open.filter((card) => wanted.has(nameOf(card)));
+        if (closing.length > 0) {
+          yield* threads
+            .dispatch({
+              ...common,
+              type: "thread.visit",
+              // The agent closes them, so the user has read nothing new.
+              visitedAt: DateTime.formatIso(
+                projection.thread.lastVisitedAt ?? projection.thread.createdAt,
+              ),
+              closeCards: closing.map((card) => card.id),
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+        }
+        return {
+          closed: closing.map(nameOf),
+          waiting: open.filter((card) => !closing.includes(card)).map(nameOf),
+        };
       }
       let command: OrchestrationV2Command;
       switch (input.action) {

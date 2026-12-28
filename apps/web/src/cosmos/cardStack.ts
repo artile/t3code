@@ -351,6 +351,55 @@ const speaksToParent = (thread: EnvironmentThreadShell, underParent: ReadonlySet
   ) &&
   thread.source?.latestUserAuthoredMessageAt == null;
 
+/** A result the reader saw leaves the stack, unless they put it aside to come back to it. */
+const hasLeft = (
+  item: Pick<StackItem, "key" | "kind" | "cardId">,
+  asideKeys: ReadonlySet<string>,
+  leftKeys: ReadonlySet<string>,
+) =>
+  item.cardId !== null &&
+  (item.kind === "result" || item.kind === "current") &&
+  leftKeys.has(item.key) &&
+  !asideKeys.has(item.key);
+
+export interface ClosedCards {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  /** The newest of the cards: closing them is a visit to the thread up to there. */
+  readonly visitedAt: string;
+  readonly cardIds: readonly string[];
+}
+
+/**
+ * The cards that the reader is through with on this device, but that their server still lists. It
+ * has to hear of them, so that the reader's other devices drop them too.
+ */
+export function findUnreportedCards(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  asideKeys: ReadonlySet<string>,
+  doneKeys: ReadonlySet<string>,
+  leftKeys: ReadonlySet<string>,
+): ClosedCards[] {
+  return threads.flatMap(({ environmentId, id: threadId, source }) => {
+    const closed = (source?.waitingCards ?? []).filter((card) => {
+      const key = cardKey(environmentId, threadId, card.id);
+      return (
+        doneKeys.has(key) || hasLeft({ key, kind: card.kind, cardId: card.id }, asideKeys, leftKeys)
+      );
+    });
+    const newest = closed.at(-1);
+    if (newest === undefined) return [];
+    return [
+      {
+        environmentId,
+        threadId,
+        visitedAt: newest.createdAt,
+        cardIds: closed.map((card) => card.id),
+      },
+    ];
+  });
+}
+
 /** Every card that waits, by thread: urgent questions, questions, alerts, results, oldest first. */
 export function buildCardStack(
   allThreads: ReadonlyArray<EnvironmentThreadShell>,
@@ -358,6 +407,8 @@ export function buildCardStack(
   answeredKeys: ReadonlySet<string>,
   nowMs: number = Date.now(),
   delegatedUnderParent: ReadonlySet<string> = NONE,
+  /** Seen, and no more in front: a result needs nothing else from the reader. */
+  leftKeys: ReadonlySet<string> = NONE,
 ): CardStack {
   const threads = allThreads.filter((thread) => !speaksToParent(thread, delegatedUnderParent));
   const inbox = buildDecisionInbox(threads, NONE, answeredKeys, NONE, nowMs);
@@ -430,9 +481,10 @@ export function buildCardStack(
       items.push(blocked);
   }
   items.push(...readSilent(threads, nowMs).filter((item) => !answeredKeys.has(item.key)));
+  const open = items.filter((item) => !hasLeft(item, asideKeys, leftKeys));
   return {
-    waiting: groupByThread(items.filter((item) => !asideKeys.has(item.key))),
-    aside: groupByThread(items.filter((item) => asideKeys.has(item.key))),
+    waiting: groupByThread(open.filter((item) => !asideKeys.has(item.key))),
+    aside: groupByThread(open.filter((item) => asideKeys.has(item.key))),
     ...readWork(threads, delegatedUnderParent, nowMs),
     answers: quietThreads
       .filter(
@@ -596,6 +648,13 @@ export const seenStackKeysAtom = Atom.make<ReadonlySet<string>>(
   new Set((readStored(SEEN_KEY) ?? "").split("\n").filter(Boolean)),
 ).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-seen"));
 
+/** The cards seen here, without the one in front: that one stays until the reader moves on. */
+export const leftStackKeysAtom = Atom.make((get): ReadonlySet<string> => {
+  const seen = get(seenStackKeysAtom);
+  const front = get(decisionOverlayOpenAtom) ? get(shownStackKeyAtom) : null;
+  return front === null ? seen : new Set([...seen].filter((key) => key !== front));
+}).pipe(Atom.withLabel("web-card-stack-left"));
+
 /** Promises fall due with time alone. */
 const nowMinuteAtom = Atom.make((get): number => {
   const read = () => Date.parse(`${minuteTick.getSnapshot()}Z`);
@@ -610,8 +669,18 @@ export const cardStackAtom = Atom.make((get): CardStack =>
     new Set([...get(dispatchedDecisionKeysAtom), ...get(doneCardKeysAtom)]),
     get(nowMinuteAtom),
     get(environmentThreadShells.delegatedUnderParentAtom),
+    get(leftStackKeysAtom),
   ),
 ).pipe(Atom.withLabel("web-card-stack"));
+
+export const unreportedCardsAtom = Atom.make((get) =>
+  findUnreportedCards(
+    get(environmentThreadShells.threadShellsAtom),
+    new Set([...get(ackedNoteIdsAtom), ...get(dismissedDecisionKeysAtom)]),
+    get(doneCardKeysAtom),
+    get(leftStackKeysAtom),
+  ),
+).pipe(Atom.withLabel("web-card-stack-unreported"));
 
 function setCardMode(on: boolean) {
   appAtomRegistry.set(cardModeAtom, on);
@@ -672,6 +741,21 @@ export function markStackKeySeen(key: string) {
 export function markCardAnswered(threadRef: ScopedThreadRef, cardId: string) {
   markDecisionDispatched(cardKey(threadRef.environmentId, threadRef.threadId, cardId));
 }
+
+/** A page of the chat was in view. */
+export function markCardSeen(threadRef: ScopedThreadRef, cardId: string) {
+  markStackKeySeen(cardKey(threadRef.environmentId, threadRef.threadId, cardId));
+}
+
+/** A result that leaves the stack once the reader saw it in the chat. */
+export const isUnseenResult = (
+  { waiting }: Pick<CardStack, "waiting">,
+  threadRef: ScopedThreadRef,
+  cardId: string,
+) => {
+  const key = cardKey(threadRef.environmentId, threadRef.threadId, cardId);
+  return waiting.some((item) => item.key === key && item.kind === "result");
+};
 
 /** Whether a page of the chat still waits for the reader. */
 export function cardStateIn(

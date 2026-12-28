@@ -322,6 +322,9 @@ const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
 );
 
+// More than the pages of a thread that a shell read looks at.
+const CLOSED_CARDS_LIMIT = 200;
+
 /** Option values are exact, so a blank or padded one is still an answer when it names an option. */
 function isQuestionAnswered(
   question: { readonly options: ReadonlyArray<{ readonly value?: string | undefined }> },
@@ -5470,7 +5473,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.searchQuery,
         )
       : null;
-    if (!movesForward && opens === null) return;
+    const closedBefore = thread.closedCards ?? [];
+    const closing = new Set(command.closeCards).difference(new Set(closedBefore));
+    if (!movesForward && opens === null && closing.size === 0) return;
     // Viewing a thread changes read state only. Loading its transcript, bumping
     // updatedAt, or copying the thread into the event makes a read receipt scale with it.
     yield* emit(
@@ -5484,6 +5489,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: {
         lastVisitedAt: movesForward ? visitedAt.value : thread.lastVisitedAt,
         ...(opens ? { opens } : {}),
+        ...(closing.size > 0
+          ? { closedCards: [...closedBefore, ...closing].slice(-CLOSED_CARDS_LIMIT) }
+          : {}),
       },
     });
   });

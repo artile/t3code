@@ -585,6 +585,49 @@ it.effect("snoozes a thread indefinitely when an agent gives no wake time", () =
   );
 });
 
+it.effect("closes cards by name and tells which ones still wait", () => {
+  const dispatched: Array<unknown> = [];
+  const card = (name: string) => ({
+    id: `${name}-page`,
+    name,
+    kind: "result" as const,
+    title: name,
+    createdAt: "2026-12-29T10:00:00.000Z",
+  });
+  const shell = {
+    ...McpToolAccessTestkit.liveThreadShell(threadId),
+    waitingCards: [card("overview"), card("bot")],
+  };
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const result = yield* server
+      .callTool({
+        name: "t3_thread_organize",
+        arguments: { action: "close_cards", cards: ["bot.html", "unknown"] },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(result.structuredContent).toEqual({ closed: ["bot"], waiting: ["overview"] });
+    expect(dispatched).toMatchObject([{ type: "thread.visit", closeCards: ["bot-page"] }]);
+  }).pipe(
+    Effect.provide(
+      layerThreadServer({
+        seedThreads: [shell],
+        wrapThreads: () => ({
+          getThreadShell: () => Effect.succeed(shell),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command);
+              return { sequence: 1 } as never;
+            }),
+        }),
+      }),
+    ),
+  );
+});
+
 it.effect("keeps unexpected handler defects private through the production registration", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;

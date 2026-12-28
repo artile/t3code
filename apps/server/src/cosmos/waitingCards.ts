@@ -7,7 +7,6 @@ import type { ParsedOuiInbox } from "./OuiInboxParser.ts";
 export interface ShownPage {
   readonly attachmentId: string;
   readonly title: string;
-  readonly runId: string | null;
   readonly shownAt: string;
   readonly inbox: ParsedOuiInbox;
 }
@@ -47,37 +46,39 @@ export const cardKind = ({ card, pendingNote }: ParsedOuiInbox) =>
         : ("result" as const);
 
 /**
- * A thread's cards that still wait for the reader, oldest first. An answer closes its own card. A
+ * Earlier pages keep the rule they were shown under: any message of the reader took a result away.
+ * Without this line, every result that ever left so would come back at once.
+ */
+const CARDS_STAY_SINCE = "2026-12-28T19:53:57.000Z";
+
+/**
+ * A thread's cards that still wait for the reader, oldest first. An answer closes its own card, a
  * page shown again under the same name replaces the earlier one, and a later card can close others
- * by name. A question then stays through every other message; a result leaves with the reader's next
- * message, unless that answers another card of the same turn.
+ * by name. `closedIds` left without an answer: seen, marked done, or closed by the agent. A message
+ * about something else closes nothing.
  */
 export function waitingCards(
   pagesNewestFirst: readonly ShownPage[],
   messages: readonly ReaderMessage[],
+  closedIds: ReadonlySet<string>,
 ): CosmosWaitingCard[] {
-  const nameOf = (page: ShownPage) => page.inbox.card?.name ?? page.attachmentId;
   const gone = new Set<string>();
   const waiting: CosmosWaitingCard[] = [];
   for (const page of pagesNewestFirst) {
-    const name = nameOf(page);
+    const name = page.inbox.card?.name ?? page.attachmentId;
     if (gone.has(name)) continue;
     gone.add(name);
     for (const closed of page.inbox.card?.closes ?? []) gone.add(closed);
+    if (closedIds.has(page.attachmentId)) continue;
 
     const kind = cardKind(page.inbox);
     const stays =
-      page.inbox.card?.keepsQuestions === true && (kind === "decision" || kind === "urgent");
-    const turnNames = new Set(
-      pagesNewestFirst.filter((other) => other.runId === page.runId).map(nameOf),
+      page.shownAt >= CARDS_STAY_SINCE ||
+      (page.inbox.card?.keepsQuestions === true && (kind === "decision" || kind === "urgent"));
+    const answered = messages.some(
+      ({ text, sentAt }) =>
+        sentAt > page.shownAt && (!stays || answeredPageNames(text).includes(name)),
     );
-    const answered = messages.some(({ text, sentAt }) => {
-      if (sentAt <= page.shownAt) return false;
-      const targets = answeredPageNames(text);
-      if (targets.includes(name)) return true;
-      if (stays) return false;
-      return targets.length === 0 || targets.some((target) => !turnNames.has(target));
-    });
     if (!answered)
       waiting.push({
         id: page.attachmentId,

@@ -149,6 +149,7 @@ export interface VisitThreadInput extends ThreadCommandInput {
   /** Counts toward search frecency; `searchQuery` is the palette query that picked it. */
   readonly opened?: boolean;
   readonly searchQuery?: string;
+  readonly closeCards?: ReadonlyArray<string>;
 }
 
 export type MarkThreadUnreadInput = ThreadCommandInput;
@@ -836,6 +837,7 @@ export const visitThread = Effect.fn("EnvironmentCommands.visitThread")(function
     visitedAt: input.visitedAt,
     ...(input.opened ? { opened: true } : {}),
     ...(input.searchQuery ? { searchQuery: input.searchQuery } : {}),
+    ...(input.closeCards ? { closeCards: input.closeCards } : {}),
   });
 });
 

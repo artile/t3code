@@ -725,6 +725,27 @@ it.effect("mark unread leaves a future snooze untouched", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("closing cards keeps the read mark and what was closed before", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { threadId } = yield* completeAndSnoozeThread("close-cards", 60);
+    const before = yield* projections.getThread(threadId);
+    for (const closeCards of [["a-html"], ["a-html", "b-html"]])
+      yield* orchestrator.dispatch({
+        type: "thread.visit",
+        commandId: CommandId.make(`close-${closeCards.length}`),
+        threadId,
+        visitedAt: DateTime.formatIso(before.lastVisitedAt ?? before.createdAt),
+        closeCards,
+      });
+    const { closedCards, ...after } = yield* projections.getThread(threadId);
+    assert.deepEqual(closedCards, ["a-html", "b-html"]);
+    assert.deepEqual(after.updatedAt, before.updatedAt);
+    assert.deepEqual(after.snoozedUntil, before.snoozedUntil);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect(
   "dispatches metadata, queue resume and request controls without hydrating unrelated history",
   () =>

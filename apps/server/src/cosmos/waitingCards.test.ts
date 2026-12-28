@@ -3,22 +3,21 @@ import { describe, expect, it } from "vite-plus/test";
 import type { ParsedOuiInbox } from "./OuiInboxParser.ts";
 import { answeredPageNames, type ShownPage, waitingCards } from "./waitingCards.ts";
 
-const at = (minute: number) => `2026-12-28T10:${String(minute).padStart(2, "0")}:00.000Z`;
+const at = (minute: number) => `2026-12-29T10:${String(minute).padStart(2, "0")}:00.000Z`;
 const page = (
   name: string,
   minute: number,
-  options: { ask?: boolean; urgent?: boolean; run?: string; closes?: string[]; old?: boolean } = {},
+  options: { ask?: boolean; urgent?: boolean; closes?: string[] } = {},
 ): ShownPage => ({
   attachmentId: `${name}@${minute}`,
   title: name,
-  runId: options.run ?? "run-1",
   shownAt: at(minute),
   inbox: {
     pendingNote: { kind: "result" },
     card: {
       name,
       asks: options.ask === true,
-      keepsQuestions: options.old !== true,
+      keepsQuestions: true,
       urgent: options.urgent === true,
       closes: options.closes ?? [],
     },
@@ -29,8 +28,11 @@ const answer = (name: string, minute: number) => ({
   sentAt: at(minute),
 });
 const plain = (minute: number) => ({ text: "and one more thing", sentAt: at(minute) });
-const titles = (pages: ShownPage[], messages: Parameters<typeof waitingCards>[1] = []) =>
-  waitingCards(pages.toReversed(), messages).map((card) => card.title);
+const titles = (
+  pages: ShownPage[],
+  messages: Parameters<typeof waitingCards>[1] = [],
+  closed: string[] = [],
+) => waitingCards(pages.toReversed(), messages, new Set(closed)).map((card) => card.title);
 
 describe("waitingCards", () => {
   const turn = [
@@ -40,7 +42,9 @@ describe("waitingCards", () => {
   ];
 
   it("keeps each card of one turn, and says which is a question", () => {
-    expect(waitingCards(turn.toReversed(), []).map(({ title, kind }) => [title, kind])).toEqual([
+    expect(
+      waitingCards(turn.toReversed(), [], new Set()).map(({ title, kind }) => [title, kind]),
+    ).toEqual([
       ["overview", "result"],
       ["door", "urgent"],
       ["bot", "decision"],
@@ -51,32 +55,46 @@ describe("waitingCards", () => {
     expect(titles(turn, [answer("door", 5)])).toEqual(["overview", "bot"]);
   });
 
-  it("keeps questions through a plain message, but not results", () => {
-    expect(titles(turn, [plain(5)])).toEqual(["door", "bot"]);
+  it("keeps every card through a plain message and an answer to a later card", () => {
+    const later = page("next", 7, { ask: true });
+
+    expect(titles([...turn, later], [plain(5), answer("next", 8)])).toEqual([
+      "overview",
+      "door",
+      "bot",
+    ]);
   });
 
-  it("lets a result go once the reader answers a card of a later turn", () => {
-    const later = page("next", 7, { ask: true, run: "run-2" });
+  it("drops a closed page, but not a later one of the same name", () => {
+    expect(titles(turn, [], ["overview@1"])).toEqual(["door", "bot"]);
+    expect(titles([...turn, page("overview", 6)], [], ["overview@1"])).toEqual([
+      "door",
+      "bot",
+      "overview",
+    ]);
+  });
 
-    expect(titles([...turn, later], [answer("next", 8)])).toEqual(["door", "bot"]);
+  it("does not bring back results of the time when any message took them away", () => {
+    const old = { ...page("old", 1), shownAt: "2026-12-28T10:00:00.000Z" };
+
+    expect(titles([old], [plain(5)])).toEqual([]);
+    expect(titles([old])).toEqual(["old"]);
   });
 
   it("replaces a card shown again under its name, also after an answer to the first one", () => {
-    const again = page("door", 6, { ask: true, run: "run-2" });
+    const again = page("door", 6, { ask: true });
 
     expect(
-      waitingCards([again, ...turn.toReversed()], [answer("door", 5)]).map(({ id }) => id),
+      waitingCards([again, ...turn.toReversed()], [answer("door", 5)], new Set()).map(
+        ({ id }) => id,
+      ),
     ).toEqual(["overview@1", "bot@3", "door@6"]);
   });
 
   it("closes the cards a later card names", () => {
-    const later = page("done", 7, { run: "run-2", closes: ["bot", "overview"] });
+    const later = page("done", 7, { closes: ["bot", "overview"] });
 
     expect(titles([...turn, later])).toEqual(["door", "done"]);
-  });
-
-  it("closes a question of an older page on any message, as before", () => {
-    expect(titles([page("old", 1, { ask: true, old: true })], [plain(2)])).toEqual([]);
   });
 });
 

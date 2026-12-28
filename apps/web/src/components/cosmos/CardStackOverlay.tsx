@@ -2,6 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
+import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
 import { useNavigate, useParams } from "@tanstack/react-router";
@@ -28,6 +29,7 @@ import {
   closeCardStack,
   composingAtom,
   findOptimusThread,
+  leftStackKeysAtom,
   markStackKeySeen,
   openCardStack,
   readStackMove,
@@ -43,6 +45,7 @@ import {
   toggleCardStack,
   toggleComposing,
   toggleStackItemAside,
+  unreportedCardsAtom,
   withCurrentCard,
   type WorkingThread,
 } from "../../cosmos/cardStack";
@@ -62,6 +65,7 @@ import {
   imageFilesOf,
   readCardImages,
 } from "../../cosmos/cardImages";
+import { whenRead } from "../../cosmos/whenRead";
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useThreadActions } from "../../hooks/useThreadActions";
@@ -73,8 +77,10 @@ import {
   useProjects,
   useQuietThreadVisibleTurnItemsValue,
   useThreadShell,
+  useThreadStructureValue,
 } from "../../state/entities";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
 import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
@@ -118,6 +124,7 @@ const PLAIN_KEYS = [
 
 const refOf = (item: Pick<StackItem, "environmentId" | "threadId">) =>
   scopeThreadRef(item.environmentId, item.threadId);
+const readClosedCards = (structure: ThreadStructure | null) => structure?.thread.closedCards;
 let openedAtStart = false;
 
 function StackRow(props: {
@@ -320,6 +327,7 @@ export function CardStackOverlay() {
   const shownKey = useAtomValue(shownStackKeyAtom);
   const composing = useAtomValue(composingAtom);
   const seen = useAtomValue(seenStackKeysAtom);
+  const leftKeys = useAtomValue(leftStackKeysAtom);
   const now = useNowMinute();
   const navigate = useNavigate();
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
@@ -342,6 +350,7 @@ export function CardStackOverlay() {
     listed.waiting.find((item) => scopedThreadKey(refOf(item)) === routeKey) ?? null;
   const routeHasDraft = useThreadHasUnsentDraft(routeRef);
   const routeThread = useThreadShell(routeRef);
+  const closedCards = useThreadStructureValue(routeRef, readClosedCards);
   const routeCard = useQuietThreadVisibleTurnItemsValue(routeRef, selectThreadCard);
 
   // The server lists only a waiting card; the open thread's rows tell more, and sooner.
@@ -351,6 +360,8 @@ export function CardStackOverlay() {
     (routeCard?.answered === true ||
       answeredKeys.has(current.key) ||
       doneKeys.has(current.key) ||
+      leftKeys.has(current.key) ||
+      closedCards?.includes(current.cardId!) === true ||
       current.thread.settledOverride === "settled");
   const { waiting, aside } = withCurrentCard(listed, current, currentAnswered, asideKeys);
 
@@ -416,8 +427,36 @@ export function CardStackOverlay() {
       return;
     }
     if (shown.key !== shownKey) showStackKey(shown.key, shownKey === null ? "open" : "advance");
-    markStackKeySeen(shown.key);
   }, [open, composing, shown, shownKey]);
+
+  const unseenInFront = open && shown !== null && !seen.has(shown.key) ? shown.key : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the window's focus while a new card is in front
+  useEffect(() => {
+    if (unseenInFront === null) return;
+    return whenRead(
+      () => true,
+      () => markStackKeySeen(unseenInFront),
+    );
+  }, [unseenInFront]);
+
+  const unreported = useAtomValue(unreportedCardsAtom);
+  const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const reportedRef = useRef(new Set<string>());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells each server which of its cards the reader is through with
+  useEffect(() => {
+    const reported = reportedRef.current;
+    for (const { environmentId, threadId, visitedAt, cardIds } of unreported) {
+      const closeCards = cardIds.filter((id) => !reported.has(id)).slice(0, 100);
+      if (closeCards.length === 0) continue;
+      for (const id of closeCards) reported.add(id);
+      void visitThread({ environmentId, input: { threadId, visitedAt, closeCards } }).then(
+        (result) => {
+          // The next change of the list tries again.
+          if (result._tag === "Failure") for (const id of closeCards) reported.delete(id);
+        },
+      );
+    }
+  }, [unreported, visitThread]);
 
   const shownCardId = open ? (shown?.cardId ?? null) : null;
   const frontKey = open ? (shown?.key ?? null) : null;
