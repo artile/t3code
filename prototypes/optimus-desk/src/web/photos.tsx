@@ -88,19 +88,35 @@ export function removeScopePhotoAt(scope: string, index: number) {
   setScopePhotos(scope, (prev) => prev.filter((_, i) => i !== index));
 }
 
-export function restoreScopePhotos(scope: string, attachments: readonly DeskImageAttachment[]) {
-  if (attachments.length === 0) return;
-  setScopePhotos(scope, (prev) => {
-    let total = prev.reduce((sum, item) => sum + item.sizeBytes, 0);
-    const next = [...prev];
-    for (const item of attachments) {
-      if (next.length >= MAX_PHOTOS) break;
-      if (total + item.sizeBytes > MAX_TOTAL_IMAGE_BYTES) break;
-      next.push({ ...item, id: crypto.randomUUID() });
-      total += item.sizeBytes;
-    }
-    return next;
-  });
+/** Returns false (without mutating the draft) if restoring would exceed 6 photos or 12 MiB. */
+export function restoreScopePhotos(
+  scope: string,
+  attachments: readonly DeskImageAttachment[],
+): boolean {
+  if (attachments.length === 0) return true;
+  const current = readScopePhotos(scope);
+  const currentBytes = current.reduce((sum, item) => sum + item.sizeBytes, 0);
+  const addedBytes = attachments.reduce((sum, item) => sum + item.sizeBytes, 0);
+  if (current.length + attachments.length > MAX_PHOTOS) {
+    say(
+      `У чернетці не вистачає місця для ${attachments.length} фото (максимум ${MAX_PHOTOS}). Прибери зайві й спробуй ще раз.`,
+      {
+        tone: "error",
+      },
+    );
+    return false;
+  }
+  if (currentBytes + addedBytes > MAX_TOTAL_IMAGE_BYTES) {
+    say("Разом із чернеткою фото перевищують 12 МБ. Прибери зайві й спробуй ще раз.", {
+      tone: "error",
+    });
+    return false;
+  }
+  setScopePhotos(scope, (prev) => [
+    ...prev,
+    ...attachments.map((item) => ({ ...item, id: crypto.randomUUID() })),
+  ]);
+  return true;
 }
 
 function readAsDataUrl(blob: Blob): Promise<string> {

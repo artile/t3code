@@ -10,6 +10,7 @@ import type {
 import { chatStore, deskStateStore, goTo, setAside, showCard } from "./desk.ts";
 import { type Drafts, pageScope, putDrafts, takeDrafts } from "./drafts.ts";
 import { call, HttpError } from "./net.ts";
+import { restoreScopePhotos } from "./photos.tsx";
 import { createStore } from "./store.ts";
 import { say, showSent } from "./toast.tsx";
 
@@ -166,6 +167,10 @@ function settle(parcel: Parcel, result: ActionResult) {
     return;
   }
   putDrafts(parcel.drafts);
+  const keptPhotos = parcelAttachments.get(parcel.requestId);
+  if (parcel.kind === "answer" && keptPhotos && keptPhotos.length > 0) {
+    restoreScopePhotos(parcel.key, keptPhotos);
+  }
   write({ ...parcel, failed: result.message });
   say(
     parcel.kind === "done"
@@ -256,13 +261,13 @@ export function markDone(card: DeskCard) {
 
 const parcelMatchesEntry = (parcel: Parcel, entry: ChatEntry) => {
   const count = parcel.attachmentCount ?? 0;
-  const expected = [
-    parcel.text.trim() || (count > 0 ? "Дивись зображення." : ""),
-    ...(count > 0 ? [`_Вкладень: ${count}_`] : []),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-  return entry.text.trim() === expected || entry.text.trim() === parcel.text.trim();
+  if (count > 0) {
+    const expected = [parcel.text.trim() || "Дивись зображення.", `_Вкладень: ${count}_`]
+      .filter(Boolean)
+      .join("\n\n");
+    return entry.text.trim() === expected;
+  }
+  return entry.text.trim() === parcel.text.trim();
 };
 
 /** The messages that the talk does not show yet. */
@@ -270,6 +275,7 @@ export function unshownMessages(parcels: readonly Parcel[], entries: readonly Ch
   const taken = new Set<string>();
   return parcels.filter((parcel) => {
     if (parcel.kind !== "chat") return false;
+    if (parcel.failed !== undefined) return true;
     const from = entries.findIndex((entry) => entry.id === parcel.after) + 1;
     const shown = entries
       .slice(from)

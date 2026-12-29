@@ -93,15 +93,26 @@ function InlinePage(props: {
     flushPendingComments();
   };
   const [height, setHeight] = useState<number>();
-  const [answered, setAnswered] = useState(false);
-  const card = state?.cards.find((it) => it.key === page.cardKey);
+  const [answeredKey, setAnsweredKey] = useState<string | null>(null);
+  const effectiveCardKey = page.cardKey ?? answeredKey;
+  const card = state?.cards.find((it) => it.key === effectiveCardKey);
   const parcel =
-    page.cardKey === null
+    effectiveCardKey === null
       ? undefined
-      : parcels.find((it) => it.kind !== "chat" && it.key === page.cardKey && !it.failed);
-  const sent = page.cardKey !== null && leftKeys(parcels).has(page.cardKey);
+      : parcels.find((it) => it.kind !== "chat" && it.key === effectiveCardKey && !it.failed);
+  const failedParcel =
+    effectiveCardKey === null
+      ? undefined
+      : parcels.find(
+          (it) => it.kind !== "chat" && it.key === effectiveCardKey && it.failed !== undefined,
+        );
+  const sent = effectiveCardKey !== null && leftKeys(parcels).has(effectiveCardKey);
   const confirmed =
-    parcel?.arrivedAt !== undefined || (answered && card === undefined && parcel === undefined);
+    parcel?.arrivedAt !== undefined ||
+    (answeredKey !== null &&
+      card === undefined &&
+      parcel === undefined &&
+      failedParcel === undefined);
   const sending = sent && !confirmed;
   // The same card is live in the other view: only one of the two may hold his picks.
   const live = near && (visible || card === undefined);
@@ -169,7 +180,7 @@ function InlinePage(props: {
                       if (!answerCard(card, text, undefined, attached))
                         return "Відповідь уже пішла.";
                       clearScopePhotos(photoScope);
-                      setAnswered(true);
+                      setAnsweredKey(card.key);
                       return undefined;
                     }
                   : undefined
@@ -352,8 +363,9 @@ function Outgoing({ parcel, online }: { readonly parcel: Parcel; readonly online
             size="xs"
             className="pointer-coarse:h-11"
             onClick={() => {
-              const kept = takeParcelAttachments(parcel.requestId);
-              if (kept.length > 0) restoreScopePhotos(CHAT_MIC_OWNER, kept);
+              const kept = attachmentsOf(parcel.requestId);
+              if (kept.length > 0 && !restoreScopePhotos(CHAT_MIC_OWNER, kept)) return;
+              takeParcelAttachments(parcel.requestId);
               if (parcel.text)
                 textStore.set((text) => (text ? `${parcel.text}\n${text}` : parcel.text));
               forget(parcel.requestId);

@@ -116,6 +116,11 @@ function plainCommand(
 }
 
 type Send = () => Promise<ActionResult>;
+/** Top-level factory so V8 never captures `once()`'s `prepare` closure (or image payloads). */
+const resolved =
+  (result: ActionResult): Send =>
+  () =>
+    Promise.resolve(result);
 
 export function makeActions(input: {
   readonly hosts: Hosts;
@@ -154,10 +159,9 @@ export function makeActions(input: {
     };
     const settle = (result: ActionResult | null) => {
       if (result?.ok) {
-        // Release the prepared closure (and any image attachments) once accepted.
         send = undefined;
         running = undefined;
-        attempts.set(requestId, () => Promise.resolve(result));
+        attempts.set(requestId, resolved(result));
         return;
       }
       running = undefined;

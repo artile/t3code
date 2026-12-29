@@ -327,24 +327,26 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       const releaseLargeSlot = needsLargeSlot ? acquireAttachBodySlot() : () => {};
       if (releaseLargeSlot === null)
         return refuse(res, 429, "Забагато одночасних завантажень. Зачекай кілька секунд.");
-      let body: Record<string, unknown>;
       try {
-        body = await readBody(req, bodyLimit);
+        const body = await readBody(req, bodyLimit);
+        if (!isLive(session.id)) return refuse(res, 401);
+        if (path === "/api/cards/answer")
+          return await act(res, () => bridge.answer(answerOf(body)));
+        if (path === "/api/cards/done")
+          return await act(res, () => bridge.done(text(body.key, 500)));
+        if (path === "/api/cards/seen")
+          return await act(res, () => bridge.seen(text(body.key, 500)));
+        if (path === "/api/chat/send") return await act(res, () => bridge.send(sendOf(body)));
+        if (path === "/api/logout") {
+          signIn.revoke(session.id);
+          res.writeHead(204, { ...API_HEADERS, "Set-Cookie": cookieOf("", 0) });
+          res.end();
+          return closeDead();
+        }
+        return refuse(res, 404);
       } finally {
         releaseLargeSlot();
       }
-      if (!isLive(session.id)) return refuse(res, 401);
-      if (path === "/api/cards/answer") return act(res, () => bridge.answer(answerOf(body)));
-      if (path === "/api/cards/done") return act(res, () => bridge.done(text(body.key, 500)));
-      if (path === "/api/cards/seen") return act(res, () => bridge.seen(text(body.key, 500)));
-      if (path === "/api/chat/send") return act(res, () => bridge.send(sendOf(body)));
-      if (path === "/api/logout") {
-        signIn.revoke(session.id);
-        res.writeHead(204, { ...API_HEADERS, "Set-Cookie": cookieOf("", 0) });
-        res.end();
-        return closeDead();
-      }
-      return refuse(res, 404);
     }
 
     if (path.startsWith("/api/")) {
