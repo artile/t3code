@@ -44,8 +44,8 @@ function OpenWorkRow(props: {
   const notes = [
     isStalled || timing.type === "reader" ? null : stateOf(item, thread),
     timingText(timing, nowMs),
-    item.wokenAt === undefined || isStalled ? null : "T3 нагадав агенту",
-    (item.frontWakes ?? 0) === 0 ? null : "T3 розбудив Optimus",
+    // Whoever that is now: its sender first, then the front thread.
+    item.wokenAt === undefined && (item.frontWakes ?? 0) === 0 ? null : "T3 нагадав агенту",
   ].filter((note) => note !== null);
   return (
     <ThreadDetailsControl

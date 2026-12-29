@@ -18,7 +18,7 @@ describe("the time of a thread at work", () => {
         [{ type: "check", at: at(5) }, `перевірка о ${clock(5)}`],
         [{ type: "check", at: at(-1) }, "T3 перевіряє"],
         [{ type: "stalled", retryAt: null }, "застрягло"],
-        [{ type: "stalled", retryAt: at(60) }, `застрягло, знову о ${clock(60)}`],
+        [{ type: "stalled", retryAt: at(60) }, `застрягло, T3 нагадає о ${clock(60)}`],
       ] satisfies Array<[WorkTiming, string]>
     ).map(([timing, text]) => [timingText(timing, NOW), text]);
     for (const [said, expected] of texts) expect(said).toBe(expected);

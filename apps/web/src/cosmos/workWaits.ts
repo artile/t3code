@@ -67,7 +67,7 @@ export function timingText(timing: WorkTiming, nowMs: number): string {
     case "stalled":
       return timing.retryAt === null || Date.parse(timing.retryAt) <= nowMs
         ? "застрягло"
-        : `застрягло, знову о ${clockOf(timing.retryAt, nowMs)}`;
+        : `застрягло, T3 нагадає о ${clockOf(timing.retryAt, nowMs)}`;
   }
 }
 
