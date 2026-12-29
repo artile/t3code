@@ -439,10 +439,8 @@ function ClosedCardView(props: {
               imageIds={photos.map((photo) => photo.id)}
               onAddImages={(files) => void addPhotosToScope(photoScope, files)}
               onRemoveImage={(index) => removeScopePhotoAt(photoScope, index)}
-              onCommentChannel={(sendComment) => {
-                commentRef.current = sendComment;
-                setCanComment(sendComment !== null);
-              }}
+              onCanComment={setCanComment}
+              commentRef={commentRef}
               onAnswer={(replyText) => {
                 if (sending) return "Надсилаю…";
                 if (isScopePreparingPhotos(photoScope)) return "Зачекай, фото ще готуються.";
