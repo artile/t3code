@@ -25,7 +25,6 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
-import type { CosmosThreadGroup } from "@t3tools/contracts/cosmosConsole";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
@@ -205,9 +204,7 @@ export const animateSidebarLayoutChanges: AnimateLayoutChanges = (args) =>
 
 // Snoozed rows cannot accept drops without a wake time. Working rows only drag out as chat context.
 
-// Fork: "cosmos" lists threads whose project a CosmOS Organization/Project claims. Like Snoozed,
-// it takes no drops: a CosmOS thread is only a view of a CosmOS Thread.
-export type SidebarSection = ThreadListSection | "cosmos";
+export type SidebarSection = ThreadListSection;
 
 const SIDEBAR_MARKER_PREFIX = "sidebar-marker-";
 
@@ -218,9 +215,6 @@ export type SidebarListMarker =
   | "pinned-divider"
   | "working-header"
   | "snoozed-header"
-  | "cosmos-header"
-  | "cosmos-group"
-  | "cosmos-panel"
   | "settled-header";
 
 export function sidebarMarkerId(marker: SidebarListMarker): string {
@@ -245,25 +239,10 @@ export type SidebarListItem =
       readonly group: string;
       readonly collapsed?: true;
     }
-  | {
-      readonly kind: "marker";
-      readonly marker: SidebarListMarker;
-      /** Set on a "cosmos-group" marker. */
-      readonly cosmos?: CosmosGroupHeading;
-    };
-
-/** Fork: an Organization (level 1) or Project (level 2) heading in the CosmOS category. */
-export interface CosmosGroupHeading {
-  readonly key: string;
-  readonly level: 1 | 2;
-  readonly label: string;
-  readonly count: number;
-  readonly collapsed: boolean;
-}
+  | { readonly kind: "marker"; readonly marker: SidebarListMarker };
 
 export function sidebarListItemId(item: SidebarListItem): string {
-  if (item.kind !== "marker") return item.key;
-  return item.cosmos === undefined ? sidebarMarkerId(item.marker) : item.cosmos.key;
+  return item.kind === "marker" ? sidebarMarkerId(item.marker) : item.key;
 }
 
 function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number): SidebarSection {
@@ -271,11 +250,9 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
   for (let i = 0; i < index && i < items.length; i += 1) {
     const item = items[i]!;
     if (item.kind !== "marker") continue;
-    if (item.marker === "pinned-header") section = "pinned";
-    else if (item.marker === "pinned-divider") section = "active";
+    if (item.marker === "pinned-divider") section = "active";
     else if (item.marker === "working-header") section = "working";
     else if (item.marker === "snoozed-header") section = "snoozed";
-    else if (item.marker === "cosmos-header") section = "cosmos";
     else if (item.marker === "settled-header") section = "settled";
   }
   return section;
@@ -349,7 +326,7 @@ export function resolveSidebarDropTarget(
   }
   const moved = [...rest.slice(0, at), ...block, ...rest.slice(at)];
   const section = sectionAtSidebarSlot(moved, at);
-  if (section === "working" || section === "snoozed" || section === "cosmos") return null;
+  if (section === "working" || section === "snoozed") return null;
   if (active.kind === "group" && (section !== active.section || section === "settled")) return null;
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
@@ -359,9 +336,7 @@ export function resolveSidebarDropTarget(
   let currentSection: SidebarSection = "pinned";
   for (const item of moved) {
     if (item.kind === "marker") {
-      if (item.marker === "cosmos-header") currentSection = "cosmos";
-      else if (item.marker === "pinned-header") currentSection = "pinned";
-      else if (item.marker === "pinned-divider") currentSection = "active";
+      if (item.marker === "pinned-divider") currentSection = "active";
       else if (
         item.marker === "working-header" ||
         item.marker === "snoozed-header" ||
@@ -370,7 +345,6 @@ export function resolveSidebarDropTarget(
         break;
       continue;
     }
-    if (currentSection === "cosmos") continue;
     (currentSection === "pinned" ? pinnedRows : activeRows).push(item.key);
     if (item.kind === "thread")
       (currentSection === "pinned" ? pinnedOrder : activeOrder).push(item.key);
@@ -491,8 +465,7 @@ export function resolveSidebarDropVerb(
   from: SidebarSection,
   to: SidebarSection | null,
 ): SidebarDropVerb | null {
-  if (to === null || to === from || to === "working" || to === "snoozed" || to === "cosmos")
-    return null;
+  if (to === null || to === from || to === "working" || to === "snoozed") return null;
   if (to === "pinned") return "pin";
   if (to === "settled") return "settle";
   if (from === "pinned") return "unpin";
@@ -623,8 +596,7 @@ export function planSidebarThreadDrop(input: {
   } = input;
   // An unpinned member of a pinned group has a section other than its row's. Without this, a
   // drop back on its own place would pin it.
-  if (activeSection === "working" || activeSection === "cosmos" || target.stays)
-    return { kind: "none" };
+  if (activeSection === "working" || target.stays) return { kind: "none" };
   if (input.supportsSettlement === false && (target.section === "settled" || activeSettled)) {
     return { kind: "none" };
   }
@@ -1544,144 +1516,14 @@ export function sortScopedProjectsForSidebar<
   );
 }
 
-type CosmosSplitThread = {
-  readonly environmentId: string;
-  readonly projectId: string;
-  readonly title?: string | null;
-  readonly source?: { readonly cosmos?: unknown };
-};
-interface CosmosSplitSections<T> {
-  readonly pinnedThreads: readonly T[];
-  readonly activeThreads: readonly T[];
-  readonly workingThreads: readonly T[];
-  readonly snoozedThreads: readonly T[];
-  readonly settledThreads: readonly T[];
-}
-const EMPTY_COSMOS_THREADS: readonly never[] = [];
 const COOP_THREAD_TITLE_PATTERN = /^coop(?:\b|@)/i;
 
 /** Fork: true when a thread is a persistent CosmOS Cooperator (`coop`) thread. */
-export function isCoopThread(thread: CosmosSplitThread): boolean {
+export function isCoopThread(thread: {
+  readonly title?: string | null;
+  readonly source?: { readonly cosmos?: unknown };
+}): boolean {
   if (thread.source?.cosmos !== undefined) return true;
   const title = thread.title?.trim();
   return title !== undefined && COOP_THREAD_TITLE_PATTERN.test(title);
-}
-
-/**
- * Fork: moves CosmOS Cooperator (`coop`) threads, and the sessions in `cosmosProjectKeys` (the
- * Projects only a Cooperator works in), out of every section into the top CosmOS shelf. Ordinary
- * coding threads stay in Working/Active/Settled.
- */
-export function splitCosmosThreads<T extends CosmosSplitThread, P extends CosmosSplitSections<T>>(
-  partition: P & CosmosSplitSections<T>,
-  cosmosProjectKeys: ReadonlySet<string>,
-): { partition: P; cosmosThreads: readonly T[] } {
-  const inShelf = (thread: T) =>
-    isCoopThread(thread) || cosmosProjectKeys.has(`${thread.environmentId}:${thread.projectId}`);
-  const cosmosThreads: T[] = [];
-  const take = (list: readonly T[]) => {
-    if (!list.some(inShelf)) return list;
-    return list.filter((thread) => {
-      if (!inShelf(thread)) return true;
-      cosmosThreads.push(thread);
-      return false;
-    });
-  };
-  // Working first, then by section, so live Runs lead the category.
-  const workingThreads = take(partition.workingThreads);
-  const pinnedThreads = take(partition.pinnedThreads);
-  const activeThreads = take(partition.activeThreads);
-  const snoozedThreads = take(partition.snoozedThreads);
-  const settledThreads = take(partition.settledThreads);
-  if (cosmosThreads.length === 0) return { partition, cosmosThreads: EMPTY_COSMOS_THREADS };
-  return {
-    partition: {
-      ...partition,
-      pinnedThreads,
-      activeThreads,
-      workingThreads,
-      snoozedThreads,
-      settledThreads,
-    },
-    cosmosThreads,
-  };
-}
-
-type CosmosRowThread = {
-  readonly key: string;
-  readonly group: CosmosThreadGroup | null;
-};
-
-/**
- * Fork: the CosmOS category as Organization > Project, in console order. Threads with no Project
- * list right under their Organization. A collapsed heading hides its threads, except the open one.
- */
-export function buildCosmosGroupRows<T extends CosmosRowThread>(input: {
-  readonly threads: readonly T[];
-  readonly organizations: readonly { readonly id: string }[];
-  readonly projects: readonly { readonly slug: string; readonly organization: string }[];
-  readonly collapsed: ReadonlySet<string>;
-  readonly routeKey: string | null;
-}): Array<{ readonly heading: CosmosGroupHeading } | { readonly thread: T }> {
-  const byOrganization = new Map<string, T[]>();
-  for (const thread of input.threads) {
-    const organization = thread.group?.organization ?? "";
-    const list = byOrganization.get(organization) ?? [];
-    list.push(thread);
-    byOrganization.set(organization, list);
-  }
-  const order = [
-    ...input.organizations.map((organization) => organization.id),
-    ...[...byOrganization.keys()].filter(
-      (id) => !input.organizations.some((organization) => organization.id === id),
-    ),
-  ];
-  const rows: Array<{ readonly heading: CosmosGroupHeading } | { readonly thread: T }> = [];
-  const shown = (thread: T, hidden: boolean) =>
-    hidden && thread.key !== input.routeKey ? [] : [{ thread }];
-  for (const organization of order) {
-    const threads = byOrganization.get(organization);
-    if (threads === undefined || threads.length === 0) continue;
-    const organizationKey = `cosmos-org:${organization}`;
-    const organizationCollapsed = input.collapsed.has(organizationKey);
-    rows.push({
-      heading: {
-        key: organizationKey,
-        level: 1,
-        label: organization,
-        count: threads.length,
-        collapsed: organizationCollapsed,
-      },
-    });
-    for (const thread of threads) {
-      if (thread.group?.project == null) rows.push(...shown(thread, organizationCollapsed));
-    }
-    const projectOrder = [
-      ...input.projects
-        .filter((project) => project.organization === organization)
-        .map((project) => project.slug),
-      ...new Set(threads.flatMap((thread) => thread.group?.project ?? [])),
-    ].filter((slug, index, all) => all.indexOf(slug) === index);
-    for (const slug of projectOrder) {
-      const members = threads.filter((thread) => thread.group?.project === slug);
-      if (members.length === 0) continue;
-      const projectKey = `cosmos-project:${organization}/${slug}`;
-      const projectCollapsed = input.collapsed.has(projectKey);
-      if (!organizationCollapsed) {
-        rows.push({
-          heading: {
-            key: projectKey,
-            level: 2,
-            label: slug,
-            count: members.length,
-            collapsed: projectCollapsed,
-          },
-        });
-      }
-      for (const thread of members) {
-        rows.push(...shown(thread, organizationCollapsed || projectCollapsed));
-      }
-    }
-  }
-  return rows;
 }

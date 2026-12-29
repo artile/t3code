@@ -425,11 +425,11 @@ export const make = Effect.gen(function* () {
             : []),
           { type: "separator" },
           // Fork: macOS keeps Cmd+` for its window switch and never sends it to the page; a menu
-          // item gets the key first. Mod+0 still reaches the page.
+          // item gets the key first.
           ...(environment.platform === "darwin"
             ? [
                 {
-                  label: m(msg("Open or Close CosmOS")),
+                  label: m(msg("Write to Optimus")),
                   accelerator: "Command+`",
                   click: () =>
                     runMenuEffect("toggle-cosmos", dispatchMenuAction("view.toggleCosmos")),
@@ -437,8 +437,7 @@ export const make = Effect.gen(function* () {
                 { type: "separator" as const },
               ]
             : []),
-          // Fork: Mod+0 opens the CosmOS category, so Actual Size has no shortcut.
-          { label: m(msg("Actual Size")), click: zoomClick("reset") },
+          { label: m(msg("Actual Size")), accelerator: "CmdOrCtrl+0", click: zoomClick("reset") },
           { label: m(msg("Zoom In")), accelerator: "CmdOrCtrl+=", click: zoomClick("in") },
           {
             label: m(msg("Zoom In")),

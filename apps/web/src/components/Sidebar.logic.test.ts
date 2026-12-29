@@ -34,8 +34,6 @@ import {
   resolveSidebarDropVerb,
   groupSidebarThreadsByProject,
   withoutRemovedCheckout,
-  splitCosmosThreads,
-  buildCosmosGroupRows,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -1098,105 +1096,5 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
-  });
-});
-
-describe("splitCosmosThreads", () => {
-  const thread = (id: string, projectId: string, title?: string, withCosmos = false) => ({
-    id,
-    environmentId: "env",
-    projectId,
-    ...(title === undefined ? {} : { title }),
-    ...(withCosmos ? { source: { cosmos: { role: `coop@${projectId}` } } } : {}),
-  });
-  it("moves coop threads and the sessions of their Projects into the shelf, leaving ordinary threads in place", () => {
-    const partition = {
-      pinnedThreads: [thread("p1", "vhr", "coop VHR"), thread("p2", "cosmos", "cosmos ci")],
-      activeThreads: [
-        thread("a1", "other", "regular task"),
-        thread("a2", "cosmos", "coop COSM"),
-        thread("a3", "cosmos", "cosmos"),
-        thread("a4", "vhr", "Landing page copy"),
-      ],
-      workingThreads: [thread("w1", "myremotely", "coop MR"), thread("w2", "cosmos", "build")],
-      snoozedThreads: [],
-      settledThreads: [thread("s1", "fp", "FP ops", true)],
-    };
-    const split = splitCosmosThreads(partition, new Set(["env:vhr"]));
-    expect(split.cosmosThreads.map((item) => item.id)).toEqual(["w1", "p1", "a2", "a4", "s1"]);
-    expect(split.partition.pinnedThreads.map((item) => item.id)).toEqual(["p2"]);
-    expect(split.partition.activeThreads.map((item) => item.id)).toEqual(["a1", "a3"]);
-    expect(split.partition.workingThreads.map((item) => item.id)).toEqual(["w2"]);
-  });
-
-  it("passes the partition through when there are no coop threads", () => {
-    const partition = {
-      pinnedThreads: [thread("p1", "cosmos", "cosmos ci")],
-      activeThreads: [],
-      workingThreads: [],
-      snoozedThreads: [],
-      settledThreads: [],
-    };
-    expect(splitCosmosThreads(partition, new Set(["env:vhr"])).partition).toBe(partition);
-  });
-});
-
-describe("buildCosmosGroupRows", () => {
-  const thread = (key: string, organization: string, project: string | null) => ({
-    key,
-    group: { organization, project },
-  });
-  const threads = [
-    thread("a", "cosmos", "todoer"),
-    thread("b", "citata", null),
-    thread("c", "cosmos", null),
-    thread("d", "cosmos", "todoer"),
-  ];
-  const organizations = [{ id: "cosmos" }, { id: "citata" }];
-  const projects = [{ slug: "todoer", organization: "cosmos" }];
-  const shape = (rows: ReturnType<typeof buildCosmosGroupRows>) =>
-    rows.map((row) =>
-      "heading" in row
-        ? `${row.heading.level}:${row.heading.label}:${row.heading.count}`
-        : row.thread.key,
-    );
-
-  it("nests threads as Organization > Project in console order", () => {
-    expect(
-      shape(
-        buildCosmosGroupRows({
-          threads,
-          organizations,
-          projects,
-          collapsed: new Set(),
-          routeKey: null,
-        }),
-      ),
-    ).toEqual(["1:cosmos:3", "c", "2:todoer:2", "a", "d", "1:citata:1", "b"]);
-  });
-
-  it("hides the threads of a collapsed heading but keeps the open thread", () => {
-    expect(
-      shape(
-        buildCosmosGroupRows({
-          threads,
-          organizations,
-          projects,
-          collapsed: new Set(["cosmos-org:cosmos"]),
-          routeKey: "d",
-        }),
-      ),
-    ).toEqual(["1:cosmos:3", "d", "1:citata:1", "b"]);
-    expect(
-      shape(
-        buildCosmosGroupRows({
-          threads,
-          organizations,
-          projects,
-          collapsed: new Set(["cosmos-project:cosmos/todoer"]),
-          routeKey: null,
-        }),
-      ),
-    ).toEqual(["1:cosmos:3", "c", "2:todoer:2", "1:citata:1", "b"]);
   });
 });

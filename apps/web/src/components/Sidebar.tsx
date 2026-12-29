@@ -15,10 +15,6 @@ import {
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
-import { cosmosConsoleAtom, cosmosCoopsAtom, cosmosProjectKeysAtom } from "../cosmos/cosmosConsole";
-import { orderCosmosCoopList } from "../cosmos/cosmosTab";
-import { SidebarCosmosShelf } from "./sidebar/SidebarCosmosTab";
-import { cosmosGroupResolverAtom, cosmosViewAtom } from "../cosmos/cosmosView";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
@@ -56,11 +52,7 @@ import {
   THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
 } from "@t3tools/client-runtime/state/thread-list";
-import {
-  activeSortKeys,
-  resolveThreadActivityTimestamp,
-  sortSettledThreads,
-} from "@t3tools/client-runtime/state/thread-sort";
+import { activeSortKeys, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import {
   pinnedThreadsByGroup,
   threadGroupDestinations,
@@ -244,7 +236,6 @@ import {
   useThreadJumpHintsVisible,
   type SidebarListItem,
   type SidebarSection,
-  splitCosmosThreads,
 } from "./Sidebar.logic";
 import {
   createSidebarCollisionDetection,
@@ -326,7 +317,6 @@ import {
 } from "./sidebar/SidebarProjectFolderHeader";
 import {
   SidebarDragBoundary,
-  SidebarCosmosShelfMarker,
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
@@ -438,8 +428,6 @@ const REVEAL_ROW_CLASS_NAME =
   "flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground aria-disabled:cursor-default";
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
-const COSMOS_SHELF_EXPANDED_KEY = "t3code:sidebar:cosmos-expanded";
-const COSMOS_CATEGORY_LABEL = "CosmOS";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
 
 const inboxReturns = createInboxReturnTracker();
@@ -604,16 +592,6 @@ function useSidebarThreads(input: {
     false,
     Schema.Boolean,
   );
-  // Fork: the CosmOS category starts collapsed.
-  const [cosmosShelfExpanded, setCosmosShelfExpanded] = useLocalStorage(
-    COSMOS_SHELF_EXPANDED_KEY,
-    false,
-    Schema.Boolean,
-  );
-  const cosmosProjectKeys = useAtomValue(cosmosProjectKeysAtom);
-  const cosmosView = useAtomValue(cosmosViewAtom);
-  const cosmosCoops = useAtomValue(cosmosCoopsAtom);
-  const cosmosGroups = useAtomValue(cosmosGroupResolverAtom);
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
@@ -630,29 +608,17 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
-  const { partition, cosmosThreads: boundCosmosThreads } = splitCosmosThreads(
-    partitionSidebarThreads({
-      threads,
-      scopedProjectKeys,
-      delegatedUnderParent,
-      serverConfigs,
-      connectedEnvironmentIds,
-      optimisticDrop,
-      workingShelfEnabled,
-      sortActiveBySend: folderGroups !== null,
-      clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
-    }),
-    cosmosProjectKeys,
-  );
-  // Fork: the category has no filter and no groups: newest activity first.
-  const cosmosThreads = orderCosmosCoopList({
-    threads: boundCosmosThreads.map((thread) => ({ ...thread, key: threadShellKey(thread) })),
-    coops: cosmosCoops,
-    threadIdOf: (thread) => thread.id,
-    activityOf: (thread) => resolveThreadActivityTimestamp(thread) ?? thread.updatedAt,
-  }).map((row) => row.thread);
-  // Collapsed, the shelf keeps even the open Cooperator thread inside.
-  const visibleCosmosThreads = cosmosShelfExpanded ? cosmosThreads : EMPTY_THREADS;
+  const partition = partitionSidebarThreads({
+    threads,
+    scopedProjectKeys,
+    delegatedUnderParent,
+    serverConfigs,
+    connectedEnvironmentIds,
+    optimisticDrop,
+    workingShelfEnabled,
+    sortActiveBySend: folderGroups !== null,
+    clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
+  });
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
@@ -716,9 +682,7 @@ function useSidebarThreads(input: {
             canShowLess: showAll && hidden.length > 0,
           };
         });
-  // Fork: the CosmOS category leads the list, so its first row takes Mod+1.
   const orderedThreads = [
-    ...visibleCosmosThreads,
     ...pinnedThreads,
     ...(projectFolders === null
       ? activeThreads
@@ -733,7 +697,6 @@ function useSidebarThreads(input: {
     [activeThreads, "active"],
     [workingThreads, "working"],
     [snoozedThreads, "snoozed"],
-    [cosmosThreads, "cosmos"],
     [settledThreads, "settled"],
   ] as const) {
     for (const thread of list) sectionByThreadKey.set(threadShellKey(thread), section);
@@ -743,22 +706,15 @@ function useSidebarThreads(input: {
     workingShelfEnabled,
     threads,
     searchableThreads:
-      optimisticDrop === null && cosmosThreads.length === 0
+      optimisticDrop === null
         ? partition.searchableThreads
         : [
-            ...cosmosThreads,
             ...pinnedThreads,
             ...activeThreads,
             ...workingThreads,
             ...snoozedThreads,
             ...settledThreads,
           ],
-    cosmosThreads,
-    visibleCosmosThreads,
-    cosmosShelfExpanded,
-    cosmosView,
-    cosmosGroups,
-    toggleCosmosShelf: () => setCosmosShelfExpanded((value) => !value),
     settledVisibleCount,
     settledCount,
     olderSettledShelf,
@@ -1548,10 +1504,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     toggleSettledShelf,
     snoozedShelfExpanded,
     toggleSnoozedShelf,
-    cosmosThreads,
-    visibleCosmosThreads,
-    cosmosShelfExpanded,
-    toggleCosmosShelf,
     workingShelfExpanded,
     toggleWorkingShelf,
     projectFolders,
@@ -1591,8 +1543,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
     useSidebarOutlines({
       sections: [
-        // Fork: the CosmOS category leads, as it does on screen.
-        ["cosmos", cosmosShelfExpanded ? visibleCosmosThreads : []],
         ["pinned", pinnedThreads],
         ["active", projectFolders === null ? activeThreads : []],
         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
@@ -1606,14 +1556,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   const pinnedByGroup = pinnedThreadsByGroup(threads);
   const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
-    // Fork: the CosmOS shelf has no pinned twin, so its heading acts on its own members.
-    outline.section === "cosmos"
-      ? outline.members
-      : threadGroupPinTargets(
-          { section: outline.section, groupId: outline.group.id },
-          outline.members,
-          pinnedByGroup,
-        );
+    threadGroupPinTargets(
+      { section: outline.section, groupId: outline.group.id },
+      outline.members,
+      pinnedByGroup,
+    );
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.
@@ -2579,7 +2526,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             composerDraftHasUserContent(store.draftsByThreadKey[draftKey])),
       ),
   );
-  const cosmosConsole = useAtomValue(cosmosConsoleAtom);
   const sidebarListItemsFresh = ((): readonly SidebarListItem[] => {
     const rowsOf = (
       list: readonly EnvironmentThreadShell[],
@@ -2615,8 +2561,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // Boring mode keeps a pinned open project or one the user filtered to, so it can start a thread.
     if (
       !hasProjectFolders &&
-      cosmosThreads.length +
-        pinnedThreads.length +
+      pinnedThreads.length +
         activeThreads.length +
         workingThreads.length +
         snoozedThreads.length +
@@ -2626,13 +2571,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return [];
     }
     const items: SidebarListItem[] = [];
-    // Fork: the CosmOS category leads the list, right under search: the Cooperators and the
-    // sessions they run. Expanded, it shows one plain list.
-    if (cosmosThreads.length > 0) {
-      items.push({ kind: "marker", marker: "cosmos-header" });
-      // Plain thread rows, like every other section.
-      items.push(...rowsOf(visibleCosmosThreads, "cosmos"));
-    }
     items.push({ kind: "marker", marker: "pinned-header" });
     const pinnedRows = rowsOf(pinnedThreads, "pinned");
     items.push(...pinnedRows);
@@ -2658,9 +2596,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const sidebarListItemsKey = sidebarListItemsFresh
     .map((item) =>
       item.kind === "marker"
-        ? item.cosmos === undefined
-          ? item.marker
-          : `${item.cosmos.key}:${item.cosmos.count}:${item.cosmos.collapsed}`
+        ? item.marker
         : item.section +
           ":" +
           item.key +
@@ -2706,7 +2642,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const shelfLayoutKey = [
     workingShelfExpanded,
     snoozedShelfExpanded,
-    cosmosShelfExpanded,
     settledShelfExpanded,
     showEmptyState,
   ].join(":");
@@ -3803,8 +3738,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadByKey,
   ]);
 
-  // Fork: Mod+0 and Mod+` open or close the CosmOS category.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener for the CosmOS shortcut
+  // Fork: Mod+` writes to Optimus over the card stack; see OuiNavControl for the page's side.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener for the Optimus shortcut
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || isCommandPaletteOpen()) return;
@@ -3813,24 +3748,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         platform: navigator.platform,
         readContext: () => threadShortcutContext(routeThreadRef),
       });
-      if (command !== "view.toggleCosmos") return;
+      if (command !== "view.toggleCosmos" || !appAtomRegistry.get(decisionOverlayOpenAtom)) return;
       event.preventDefault();
       event.stopPropagation();
-      toggleCosmosShelf();
+      toggleComposing();
     };
     window.addEventListener("keydown", onKeyDown);
     // On macOS Cmd+` arrives through the desktop View menu.
     const unregisterMenuAction = registerMenuAction("view.toggleCosmos", () => {
       if (isCommandPaletteOpen()) return;
-      // Over the card stack the same key writes to Optimus; see OuiNavControl for the page's side.
       if (appAtomRegistry.get(decisionOverlayOpenAtom)) toggleComposing();
-      else toggleCosmosShelf();
     });
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       unregisterMenuAction();
     };
-  }, [keybindings, routeThreadRef, toggleCosmosShelf]);
+  }, [keybindings, routeThreadRef]);
 
   const showJumpHints = useThreadJumpHintsVisible(keybindings, shortcutPanelRef);
   const draftJumpLabelById = showJumpHints
@@ -4176,12 +4109,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
                       );
-                      // Fork: CosmOS rows show model and server icons, like Active.
                       const isCard =
-                        section === "active" ||
-                        section === "pinned" ||
-                        section === "working" ||
-                        section === "cosmos";
+                        section === "active" || section === "pinned" || section === "working";
                       const outline = outlines.get(threadKey);
                       const rowVariant = outline
                         ? "outline"
@@ -4533,33 +4462,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               toggle={{
                                 expanded: snoozedShelfExpanded,
                                 onToggle: toggleSnoozedShelf,
-                              }}
-                            />,
-                          );
-                          break;
-                        case "cosmos-panel":
-                          items.push(
-                            <SidebarCosmosShelfMarker key="cosmos-shelf-panel">
-                              <SidebarCosmosShelf
-                                threads={cosmosThreads}
-                                routeThreadKey={routeRowThreadKey}
-                                onSelect={(thread) =>
-                                  navigateToThread(scopeThreadRef(thread.environmentId, thread.id))
-                                }
-                              />
-                            </SidebarCosmosShelfMarker>,
-                          );
-                          break;
-                        case "cosmos-header":
-                          items.push(
-                            <SidebarSectionHeader
-                              key="cosmos-shelf-header"
-                              marker="cosmos-header"
-                              label={cosmosConsole?.config.category ?? COSMOS_CATEGORY_LABEL}
-                              count={cosmosThreads.length}
-                              toggle={{
-                                expanded: cosmosShelfExpanded,
-                                onToggle: toggleCosmosShelf,
                               }}
                             />,
                           );

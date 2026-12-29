@@ -1,14 +1,9 @@
-import {
-  borrowCosmosConsole,
-  type CosmosConsoleConfig,
-  findCosmosBinding,
-} from "@t3tools/contracts/cosmosConsole";
+import { borrowCosmosConsole, type CosmosConsoleConfig } from "@t3tools/contracts/cosmosConsole";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Atom from "effect/reactivity/Atom";
 
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
-import { environmentProjects } from "../state/projects";
 import { environmentServerConfigsAtom } from "../state/server";
 
 /** The CosmOS console a client applies to one T3 environment. */
@@ -61,57 +56,6 @@ export const environmentCosmosConsolesAtom = Atom.make(
   },
 ).pipe(Atom.withLabel("web-cosmos-environment-consoles"));
 
-/**
- * Fork: `environmentId:projectId` of every T3 project bound to a CosmOS Project that has a
- * Cooperator (`t3_thread`). The CosmOS category holds the Cooperators and the sessions they run in
- * their Projects; an Organization's own folder (such as the CosmOS repo) stays in the plain list.
- */
-export function resolveCosmosProjectKeys(
-  projects: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly id: string;
-    readonly workspaceRoot: string;
-  }>,
-  consoles: ReadonlyMap<EnvironmentId, Pick<EnvironmentCosmosConsole, "config">>,
-): ReadonlySet<string> {
-  const keys = new Set<string>();
-  for (const project of projects) {
-    const console = consoles.get(project.environmentId)?.config;
-    const binding = findCosmosBinding(console, project);
-    const coop =
-      binding?.project === undefined
-        ? undefined
-        : console?.projects?.find(
-            (entry) => entry.slug === binding.project && entry.t3Thread !== undefined,
-          );
-    // A Project in its Organization's own folder (`/root/cosmos`) shares it with the operator's
-    // threads, so only its Cooperator belongs to the category.
-    const sharesOrganizationFolder = console?.bindings.some(
-      (entry) => entry.project === undefined && entry.t3Project === binding?.t3Project,
-    );
-    if (coop !== undefined && sharesOrganizationFolder !== true) {
-      keys.add(`${project.environmentId}:${project.id}`);
-    }
-  }
-  return keys;
-}
-
-const EMPTY_KEYS: ReadonlySet<string> = new Set();
-let previousKeys = EMPTY_KEYS;
-
-export const cosmosProjectKeysAtom = Atom.make((get): ReadonlySet<string> => {
-  const next = resolveCosmosProjectKeys(
-    get(environmentProjects.projectsAtom),
-    get(environmentCosmosConsolesAtom),
-  );
-  // Keep the identity while the set is unchanged, so the sidebar list stays memoized.
-  if (next.size === previousKeys.size && [...next].every((key) => previousKeys.has(key))) {
-    return previousKeys;
-  }
-  previousKeys = next.size === 0 ? EMPTY_KEYS : next;
-  return previousKeys;
-}).pipe(Atom.withLabel("web-cosmos-project-keys"));
-
 export interface CosmosConsoleTarget {
   readonly environmentId: EnvironmentId;
   readonly config: CosmosConsoleConfig;
@@ -161,29 +105,3 @@ export const cosmosConsoleAtom = Atom.make((get): CosmosConsoleTarget | null => 
   previousConsole = next;
   return next;
 }).pipe(Atom.withLabel("web-cosmos-console"));
-
-export function isCosmosThread(
-  keys: ReadonlySet<string>,
-  thread: { readonly environmentId: EnvironmentId; readonly projectId: string },
-): boolean {
-  return keys.has(`${thread.environmentId}:${thread.projectId}`);
-}
-
-const EMPTY_COOPS: readonly { readonly project: string; readonly threadId: string }[] = [];
-let previousCoops = EMPTY_COOPS;
-
-/** Fork: each `[project.*]` Cooperator (`t3_thread`) of every console, in console order. */
-export const cosmosCoopsAtom = Atom.make((get) => {
-  const coops = new Map<string, { readonly project: string; readonly threadId: string }>();
-  for (const { config } of get(environmentCosmosConsolesAtom).values()) {
-    for (const project of config.projects ?? []) {
-      if (project.t3Thread !== undefined && !coops.has(project.t3Thread)) {
-        coops.set(project.t3Thread, { project: project.slug, threadId: project.t3Thread });
-      }
-    }
-  }
-  const next = [...coops.values()];
-  if (JSON.stringify(next) === JSON.stringify(previousCoops)) return previousCoops;
-  previousCoops = next.length === 0 ? EMPTY_COOPS : next;
-  return previousCoops;
-}).pipe(Atom.withLabel("web-cosmos-coops"));

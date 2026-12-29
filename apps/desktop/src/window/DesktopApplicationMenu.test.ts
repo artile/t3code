@@ -320,7 +320,7 @@ describe("DesktopApplicationMenu", () => {
     }),
   );
 
-  it.effect("toggles the CosmOS category with Cmd+` on macOS only", () =>
+  it.effect("writes to Optimus with Cmd+` on macOS only", () =>
     Effect.gen(function* () {
       for (const platform of ["darwin", "linux"] as const) {
         const selectedAction = yield* Deferred.make<string>();

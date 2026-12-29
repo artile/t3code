@@ -12,15 +12,13 @@ import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRow";
 
 function SortableSidebarMarker(props: {
   marker: SidebarListMarker;
-  /** Overrides the marker's id, for a marker kind that appears more than once. */
-  id?: string;
   className?: string;
   children?: ReactNode;
   revealOverflow?: boolean;
   "data-testid"?: string;
 }) {
   const { node, setNodeRef, transform, transition } = useSortable({
-    id: props.id ?? sidebarMarkerId(props.marker),
+    id: sidebarMarkerId(props.marker),
     disabled: SIDEBAR_SORTABLE_DRAG_DISABLED,
     animateLayoutChanges: animateSidebarLayoutChanges,
   });
@@ -113,7 +111,7 @@ export function SidebarDragBoundary(props: {
 }
 
 export function SidebarSectionHeader(props: {
-  marker: "working-header" | "snoozed-header" | "cosmos-header" | "settled-header";
+  marker: "working-header" | "snoozed-header" | "settled-header";
   label: string;
   /** A muted trailing count. */
   count: number;
@@ -121,106 +119,29 @@ export function SidebarSectionHeader(props: {
   dragging?: boolean;
   isDropTarget?: boolean;
   toggle: { expanded: boolean; onToggle: () => void };
-  /** Controls beside the toggle, outside its button. */
-  actions?: ReactNode;
-  /** A quiet dot before the count: something in the shelf is unread. */
-  unread?: boolean;
 }) {
-  const accessory = (
-    <span className="flex items-center gap-1.5 font-normal tabular-nums">
-      {props.unread ? (
-        <span
-          data-testid={`sidebar-${props.marker}-unread`}
-          className="size-1.5 rounded-full bg-primary"
-        />
-      ) : null}
-      {props.count}
-    </span>
-  );
   const shelf =
     props.marker === "working-header"
       ? "working"
       : props.marker === "snoozed-header"
         ? "snoozed"
-        : props.marker === "cosmos-header"
-          ? "cosmos"
-          : "settled";
+        : "settled";
   return (
     <SortableSidebarMarker
       marker={props.marker}
       data-testid={`sidebar-${props.marker}`}
       className={cn("relative mx-0.5 h-8", props.className)}
     >
-      {props.actions === undefined ? (
-        <CollapsibleSectionHeader
-          data-sidebar-row={props.count > 0 ? `shelf:${shelf}` : undefined}
-          onClick={props.count > 0 ? props.toggle.onToggle : undefined}
-          expanded={props.count > 0 ? props.toggle.expanded : undefined}
-          tone={props.isDropTarget ? "accent" : props.dragging ? "emphasized" : "muted"}
-          data-testid={props.count > 0 ? `sidebar-${shelf}-shelf-toggle` : undefined}
-          accessory={accessory}
-        >
-          {props.label}
-        </CollapsibleSectionHeader>
-      ) : (
-        <div className="flex items-center gap-0.5">
-          <div className="min-w-0 flex-1">
-            <CollapsibleSectionHeader
-              data-sidebar-row={props.count > 0 ? `shelf:${shelf}` : undefined}
-              onClick={props.count > 0 ? props.toggle.onToggle : undefined}
-              expanded={props.count > 0 ? props.toggle.expanded : undefined}
-              tone={props.isDropTarget ? "accent" : props.dragging ? "emphasized" : "muted"}
-              data-testid={props.count > 0 ? `sidebar-${shelf}-shelf-toggle` : undefined}
-              accessory={accessory}
-            >
-              {props.label}
-            </CollapsibleSectionHeader>
-          </div>
-          {props.actions}
-        </div>
-      )}
-    </SortableSidebarMarker>
-  );
-}
-
-/** Fork: an Organization or Project heading in the CosmOS category, collapsible. */
-export function SidebarCosmosGroupHeading(props: {
-  id: string;
-  level: 1 | 2;
-  label: string;
-  count: number;
-  collapsed: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <SortableSidebarMarker
-      marker="cosmos-group"
-      id={props.id}
-      data-testid={`sidebar-${props.id}`}
-      className={cn("relative mx-0.5 h-7", props.level === 2 ? "ps-4" : "ps-1")}
-    >
       <CollapsibleSectionHeader
-        data-sidebar-row={props.id}
-        onClick={props.onToggle}
-        expanded={!props.collapsed}
-        tone="muted"
+        data-sidebar-row={props.count > 0 ? `shelf:${shelf}` : undefined}
+        onClick={props.count > 0 ? props.toggle.onToggle : undefined}
+        expanded={props.count > 0 ? props.toggle.expanded : undefined}
+        tone={props.isDropTarget ? "accent" : props.dragging ? "emphasized" : "muted"}
+        data-testid={props.count > 0 ? `sidebar-${shelf}-shelf-toggle` : undefined}
         accessory={<span className="font-normal tabular-nums">{props.count}</span>}
       >
         {props.label}
       </CollapsibleSectionHeader>
-    </SortableSidebarMarker>
-  );
-}
-
-/** Fork: the expanded CosmOS shelf's content, one item of the sidebar list (COSM-670). */
-export function SidebarCosmosShelfMarker(props: { children: ReactNode }) {
-  return (
-    <SortableSidebarMarker
-      marker="cosmos-panel"
-      data-testid="sidebar-cosmos-panel"
-      className="mx-0.5"
-    >
-      {props.children}
     </SortableSidebarMarker>
   );
 }

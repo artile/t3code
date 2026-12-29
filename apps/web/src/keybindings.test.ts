@@ -784,7 +784,7 @@ describe("isTerminalFindShortcut", () => {
   });
 });
 
-describe("fork CosmOS shortcuts", () => {
+describe("fork view shortcuts", () => {
   const bindings = withForkKeybindings(DEFAULT_RESOLVED_KEYBINDINGS);
   const press = (overrides: Partial<ShortcutEventLike>, context = {}) =>
     resolveShortcutCommand(event({ metaKey: true, ...overrides }), bindings, {
@@ -793,10 +793,9 @@ describe("fork CosmOS shortcuts", () => {
     });
 
   it.each([
-    ["Mod+0", { key: "0", code: "Digit0" }],
     ["Mod+` on a US layout", { key: "`", code: "Backquote" }],
     ["Mod+` on a Ukrainian layout", { key: "'", code: "Backquote" }],
-  ])("toggles the category with %s", (_name, key) => {
+  ])("writes to Optimus with %s", (_name, key) => {
     assert.equal(press(key), "view.toggleCosmos");
     assert.notEqual(press(key, { terminalFocus: true }), "view.toggleCosmos");
     assert.notEqual(press(key, { previewFocus: true }), "view.toggleCosmos");

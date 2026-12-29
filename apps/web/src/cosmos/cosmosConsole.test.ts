@@ -2,11 +2,7 @@ import type { CosmosConsoleConfig } from "@t3tools/contracts/cosmosConsole";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  resolveCosmosProjectKeys,
-  resolveEnvironmentCosmosConsoles,
-  sameCosmosConsole,
-} from "./cosmosConsole";
+import { resolveEnvironmentCosmosConsoles, sameCosmosConsole } from "./cosmosConsole";
 
 const target = (view?: { readonly grouping: "none" | "organization-project" }) => ({
   environmentId: "env" as EnvironmentId,
@@ -73,35 +69,6 @@ describe("resolveEnvironmentCosmosConsoles", () => {
     ]);
     expect(consoles.get(remo)?.config.operator).toBeUndefined();
     expect(consoles.has(vps)).toBe(false);
-  });
-
-  it("puts the Cooperator projects of a borrowed host in the CosmOS keys, by its own Box paths", () => {
-    const keys = resolveCosmosProjectKeys(
-      [
-        { environmentId: remo, id: "r1", workspaceRoot: "/home/tao/cosmos-runs/vhr" },
-        { environmentId: remo, id: "r3", workspaceRoot: "/home/tao/orgs/myremotely" },
-        { environmentId: remo, id: "r2", workspaceRoot: "/Users/admin/cosmos-runs/cosmos" },
-        { environmentId: vps, id: "v1", workspaceRoot: "/home/tao/cosmos-runs/vhr" },
-        { environmentId: primary, id: "m1", workspaceRoot: "/Users/admin/cosmos-runs/cosmos" },
-      ],
-      resolveEnvironmentCosmosConsoles(configs, primary),
-    );
-    expect([...keys].toSorted()).toEqual(["env-remo:r1", "macmax:m1"]);
-  });
-
-  it("leaves out a Project that shares its Organization's own folder", () => {
-    const shared: CosmosConsoleConfig = {
-      ...console,
-      bindings: [
-        { organization: "cosmos", project: "cosmos", box: "macmax", t3Project: "/root/cosmos" },
-        { organization: "cosmos", box: "macmax", t3Project: "/root/cosmos" },
-      ],
-    };
-    const keys = resolveCosmosProjectKeys(
-      [{ environmentId: primary, id: "m1", workspaceRoot: "/root/cosmos" }],
-      new Map([[primary, { config: shared }]]),
-    );
-    expect(keys.size).toBe(0);
   });
 
   it("lends nothing when no host has a console", () => {
