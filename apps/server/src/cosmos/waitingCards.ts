@@ -1,6 +1,6 @@
 import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
-import { ANSWER_SIGNATURE, answeredPageNames } from "@t3tools/shared/cardSignature";
+import { answeredPageNames, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
 
 import type { ParsedOuiInbox } from "./OuiInboxParser.ts";
 import { isGateCard } from "./questionCard.ts";
@@ -14,18 +14,28 @@ export interface ShownPage {
 }
 
 /**
- * Whether the reader wrote a message: in T3, or on a page that cannot reach T3 and answers through
- * cosmohub, which has no thread. ProjectionStore spells the same test in SQL.
+ * The pages that the reader answered with this message: from a client of T3, or from a page or
+ * Telegram through a caller that has no thread. Providers and the server write messages of the user
+ * too, with words that an agent can choose. ProjectionStore and readerAnswers spell the same in SQL.
  */
-export const isReadersMessage = (message: OrchestrationV2ConversationMessage) =>
+export const signedPageNames = (message: OrchestrationV2ConversationMessage) =>
   message.scheduledTaskId === undefined &&
-  (message.createdBy === "user" ||
-    (message.creationSource === "mcp" &&
+  !message.id.startsWith(QUESTION_ANSWER_MESSAGE) &&
+  (message.createdBy === "user"
+    ? message.creationSource === "web" || message.creationSource === "mobile"
+    : message.creationSource === "mcp" &&
       message.senderThreadId === undefined &&
-      message.linkedSender === undefined &&
-      message.text.includes(ANSWER_SIGNATURE)));
+      message.linkedSender === undefined)
+    ? answeredPageNames(message.text)
+    : [];
+
+/** Whether the reader wrote a message, in T3 or as an answer to a page. */
+export const isReadersMessage = (message: OrchestrationV2ConversationMessage) =>
+  (message.scheduledTaskId === undefined && message.createdBy === "user") ||
+  signedPageNames(message).length > 0;
 
 export interface ReaderMessage {
+  /** Empty for a message that cannot sign for a page. */
   readonly text: string;
   readonly sentAt: string;
 }

@@ -24,6 +24,7 @@ import {
   isQuestion,
   type RingingCard,
 } from "@t3tools/shared/cardAlerts";
+import { answeredPageNames, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
@@ -534,7 +535,11 @@ export function selectThreadCard(rows: ReadonlyArray<ThreadStructureVisibleTurnI
     const { item } = rows[index]!;
     if (item.type === "user_message") {
       // A page that cannot reach T3 answers through cosmohub: no user, and no thread that sent it.
-      const relayed = item.senderThreadId === undefined && /^\s*— зі сторінки \S/m.test(item.text);
+      const relayed =
+        item.senderThreadId === undefined &&
+        item.linkedSender === undefined &&
+        !item.messageId.startsWith(QUESTION_ANSWER_MESSAGE) &&
+        answeredPageNames(item.text).length > 0;
       if (item.createdBy === "user" || relayed) answered = true;
     }
     if (item.type !== "dynamic_tool" || item.status !== "completed") continue;

@@ -131,7 +131,7 @@ import {
 } from "../cosmos/OuiInboxParser.ts";
 import { type ClosingMessage, openPromise, readPromise } from "../cosmos/openPromise.ts";
 import { isQuestion } from "@t3tools/shared/cardAlerts";
-import { ANSWER_SIGNATURE } from "@t3tools/shared/cardSignature";
+import { ANSWER_SIGNATURE, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
 import {
   lastAnswers,
   type ReaderMessage,
@@ -14809,8 +14809,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               readonly text: string | null;
               readonly created_at: string;
             }>`
-              SELECT message.thread_id, json_extract(message.payload_json, '$.text') AS text,
-                message.created_at
+              SELECT message.thread_id, message.created_at,
+                -- Only a message that can sign for a page brings its text (signedPageNames).
+                CASE WHEN message.message_id NOT LIKE ${`${QUESTION_ANSWER_MESSAGE}%`}
+                  AND (
+                    json_extract(message.payload_json, '$.createdBy') IS NOT 'user'
+                    OR json_extract(message.payload_json, '$.creationSource') IN ('web', 'mobile')
+                  )
+                  THEN json_extract(message.payload_json, '$.text')
+                END AS text
               FROM json_each(${encodeThreadsAfter(
                 [...readSince].map(([id, after]) => ({ id, after })),
               )}) AS wanted
@@ -14824,6 +14831,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   -- A page that cannot reach T3 answers through cosmohub, which has no thread.
                   OR (
                     json_extract(message.payload_json, '$.creationSource') = 'mcp'
+                    AND message.message_id NOT LIKE ${`${QUESTION_ANSWER_MESSAGE}%`}
                     AND json_extract(message.payload_json, '$.senderThreadId') IS NULL
                     AND json_extract(message.payload_json, '$.linkedSender') IS NULL
                     AND json_extract(message.payload_json, '$.text') LIKE ${`%${ANSWER_SIGNATURE}%`}

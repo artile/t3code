@@ -213,6 +213,14 @@ it.layer(layerTest)("a thread with several cards", (it) => {
       });
       assert.strictEqual((yield* waiting)?.length, 3);
 
+      // Nor does a message that the server or a provider wrote as the user's.
+      const signature = "✓ Yes\n\n— зі сторінки door";
+      yield* say("async-answer:one", 5, signature, { creationSource: "web" });
+      yield* say("async-answer:two", 5, signature, agent);
+      yield* say("several:server", 5, signature, { creationSource: "server" });
+      yield* say("several:provider", 5, signature, { creationSource: "provider" });
+      assert.strictEqual((yield* waiting)?.length, 3);
+
       yield* say("several:answer", 6, "✓ Yes\n\n— зі сторінки door", agent);
       assert.deepStrictEqual(yield* waiting, [
         ["overview", "result"],

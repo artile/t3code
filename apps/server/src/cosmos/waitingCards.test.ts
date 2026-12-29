@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ParsedOuiInbox } from "./OuiInboxParser.ts";
-import { type ShownPage, waitingCards } from "./waitingCards.ts";
+import { type ShownPage, signedPageNames, waitingCards } from "./waitingCards.ts";
 
 const at = (minute: number) => `2026-12-29T10:${String(minute).padStart(2, "0")}:00.000Z`;
 const page = (
@@ -101,5 +101,33 @@ describe("waitingCards", () => {
     const gate = page("gate--a1", 1, { ask: true });
 
     expect(titles([gate, page("done", 7, { closes: ["gate--a1"] })])).toEqual(["gate--a1", "done"]);
+  });
+});
+
+describe("signedPageNames", () => {
+  const message = (overrides: object) =>
+    signedPageNames({
+      id: "message",
+      text: "✓ Yes\n\n— зі сторінки door",
+      createdBy: "user",
+      creationSource: "web",
+      ...overrides,
+    } as unknown as Parameters<typeof signedPageNames>[0]);
+
+  it("reads the signature only of what the reader sent", () => {
+    const relayed = { createdBy: "agent", creationSource: "mcp" };
+    for (const own of [{}, { creationSource: "mobile" }, relayed])
+      expect(message(own)).toEqual(["door"]);
+    for (const other of [
+      { id: "async-answer:request" },
+      { ...relayed, id: "async-answer:request" },
+      { creationSource: "server" },
+      { creationSource: "provider" },
+      { scheduledTaskId: "task" },
+      { ...relayed, senderThreadId: "thread" },
+      { ...relayed, linkedSender: { environmentId: "e", threadId: "t", title: "T" } },
+      { createdBy: "agent", creationSource: "server" },
+    ])
+      expect(message(other), JSON.stringify(other)).toEqual([]);
   });
 });

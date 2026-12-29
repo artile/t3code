@@ -461,13 +461,15 @@ it.effect.each([
                   runningSubagentCount: subagents,
                 }),
               getThreadRecords: (id, fields, filter) =>
-                real
-                  .getThreadRecords(id, fields, filter)
-                  .pipe(
-                    Effect.map(
-                      (records) => ({ ...records, messages: [{ createdBy, text: "" }] }) as never,
-                    ),
+                real.getThreadRecords(id, fields, filter).pipe(
+                  Effect.map(
+                    (records) =>
+                      ({
+                        ...records,
+                        messages: [{ id: "message", createdBy, text: "" }],
+                      }) as never,
                   ),
+                ),
             }),
             seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: runId })],
           }),

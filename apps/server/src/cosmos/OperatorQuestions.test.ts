@@ -380,6 +380,27 @@ it.effect("a closed card leaves the list and is no answer", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("takes no signature from the answer to an agent's question", () =>
+  Effect.gen(function* () {
+    const { sender, sent, say, ask } = yield* setup;
+    yield* turnOn;
+    yield* ask("price");
+    yield* TestClock.adjust("1 second");
+    // The agent wrote the words, and the reader clicked.
+    yield* say("async-answer:request", "Send?\n✓ Yes\n\n— зі сторінки price");
+    yield* sender.look();
+    expect(idsOf(sent.at(-1))).toEqual(["price"]);
+    expect(sent.at(-1)?.body.answered.map(({ id }) => id)).toEqual(["req:request"]);
+    expect(sent.at(-1)?.body.readerActiveAt).toBe("1970-01-01T00:00:01.000Z");
+    // The agent answered itself.
+    yield* TestClock.adjust("1 minute");
+    yield* say("async-answer:other", "Send?\n✓ Yes\n\n— зі сторінки price", "agent");
+    yield* sender.look();
+    expect(idsOf(sent.at(-1))).toEqual(["price"]);
+    expect(sent.at(-1)?.body.readerActiveAt).toBe("1970-01-01T00:00:01.000Z");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("tries again with a growing wait and the newest list, but not a refused one", () =>
   Effect.gen(function* () {
     const { sender, sent, aplink, ask } = yield* setup;

@@ -1,4 +1,8 @@
-import { ANSWER_SIGNATURE, answeredPageNames } from "@t3tools/shared/cardSignature";
+import {
+  ANSWER_SIGNATURE,
+  answeredPageNames,
+  QUESTION_ANSWER_MESSAGE,
+} from "@t3tools/shared/cardSignature";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
@@ -59,6 +63,7 @@ export const readReaderAnswers = Effect.fn("readerAnswers.read")(function* (
         -- A page that cannot reach T3 answers through cosmohub, which has no thread.
         OR (
           ${field("$.creationSource")} = 'mcp' AND ${field("$.senderThreadId")} IS NULL
+          AND message.message_id NOT LIKE ${`${QUESTION_ANSWER_MESSAGE}%`}
           AND ${field("$.linkedSender")} IS NULL
           AND ${field("$.text")} LIKE ${`%${ANSWER_SIGNATURE}%`}
           AND ${field("$.text")} NOT LIKE ${`${TELEGRAM_ANSWER}%`}
@@ -88,9 +93,13 @@ export const readReaderAnswers = Effect.fn("readerAnswers.read")(function* (
   };
   const signed: Array<{ threadId: string; name: string; at: string }> = [];
   for (const { thread_id: threadId, message_id: messageId, text, created_at: at } of messages) {
-    const names = answeredPageNames(text ?? "");
-    note(threadId, at, /^async-answer:(.+)$/.exec(messageId)?.[1]?.replace(/^/, "req:"));
-    for (const name of names) signed.push({ threadId, name, at });
+    // The agent wrote the question that such a message repeats, so nothing in it is a signature.
+    if (messageId.startsWith(QUESTION_ANSWER_MESSAGE)) {
+      note(threadId, at, `req:${messageId.slice(QUESTION_ANSWER_MESSAGE.length)}`);
+      continue;
+    }
+    note(threadId, at);
+    for (const name of answeredPageNames(text ?? "")) signed.push({ threadId, name, at });
   }
   for (const row of decisions)
     note(row.thread_id, row.resolved_at, `req:${row.runtime_request_id}`);

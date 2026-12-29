@@ -141,6 +141,7 @@ import {
 import { outputRequestProblem, wasCutOwingOutput } from "./runOutput.ts";
 import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { waitingQuestionCards } from "../cosmos/highlightQuestions.ts";
+import { signedPageNames } from "../cosmos/waitingCards.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -6103,6 +6104,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .filter(
             (message) =>
               message.role === "user" &&
+              // Fork: the reader's answer from Telegram comes over MCP.
+              signedPageNames(message).length === 0 &&
               (message.createdBy !== "user" ||
                 message.scheduledTaskId !== undefined ||
                 message.notification !== undefined ||
@@ -14582,6 +14585,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const emitEvent = emit(events, command);
       const requestNode = context.node;
+      // An agent's answer names the agent, so that its words never count as the user's.
+      const author: Pick<
+        OrchestrationV2ConversationMessage,
+        "createdBy" | "creationSource" | "senderThreadId" | "linkedSender"
+      > | null =
+        command.createdBy === undefined
+          ? null
+          : {
+              createdBy: command.createdBy,
+              creationSource: command.creationSource ?? "server",
+              ...(command.createdBy !== "agent" || command.answeredBy === undefined
+                ? {}
+                : command.answeredBy.environmentId === undefined
+                  ? { senderThreadId: command.answeredBy.threadId }
+                  : {
+                      linkedSender: {
+                        environmentId: command.answeredBy.environmentId,
+                        threadId: command.answeredBy.threadId,
+                        title: command.answeredBy.title ?? "",
+                      },
+                    }),
+            };
       // A live answer already reached the agent; clients fold its record into the question card.
       // Without a stamped responder the answer stays only on the question, not as anyone's message.
       const userReply =
@@ -14589,17 +14614,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {
               messageId: MessageId.make(`approval-feedback:${command.requestId}`),
               text: command.feedback,
-              createdBy: "user" as const,
-              creationSource: "server" as const,
+              author: { createdBy: "user" as const, creationSource: "server" as const },
             }
           : runtimeRequest.responseCapability.type === "live" &&
               replies.length > 0 &&
-              command.createdBy !== undefined
+              author !== null
             ? {
                 messageId: MessageId.make(`async-answer:${command.requestId}`),
                 text: replies.join("\n\n"),
-                createdBy: command.createdBy,
-                creationSource: command.creationSource ?? "server",
+                author,
               }
             : undefined;
       if (userReply !== undefined) {
@@ -14620,8 +14643,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             text: userReply.text,
             attachments: [],
             streaming: false,
-            createdBy: userReply.createdBy,
-            creationSource: userReply.creationSource,
+            ...userReply.author,
             createdAt: now,
             updatedAt: now,
           },
@@ -14659,8 +14681,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             inputIntent: "steer",
             text: userReply.text,
             attachments: [],
-            createdBy: userReply.createdBy,
-            creationSource: userReply.creationSource,
+            ...userReply.author,
           },
         });
       }
@@ -14778,10 +14799,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId: MessageId.make(`async-answer:${command.requestId}`),
           text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
-          createdBy: "user" as const,
           // A person's answer keeps their client so it counts like a typed reply.
-          creationSource:
-            command.createdBy === "user" ? (command.creationSource ?? "server") : "server",
+          ...(author ?? { createdBy: "user" as const, creationSource: "server" as const }),
           ...(answerModel === undefined ? {} : { modelSelection: answerModel }),
           dispatchMode,
         };

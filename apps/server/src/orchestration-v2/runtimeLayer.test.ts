@@ -109,6 +109,7 @@ import {
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { signedPageNames } from "../cosmos/waitingCards.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -2652,6 +2653,51 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.equal(answered.messages.length, 1);
       assert.equal(answered.messages[0]?.text, "Which color?\n\nWhich sizes?\nSmall");
       assert.deepEqual(answered.messages[0]?.attachments, [screenshot]);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("an agent's answer to a message question is the agent's, not the user's", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-async-question-agent");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}:create`),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: ProjectId.make(`${threadId}:project`),
+        title: "Async question answered by an agent",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+      const text = "Blue\n\n— зі сторінки gate--1";
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make(`${threadId}:answer`),
+        createdBy: "agent",
+        creationSource: "mcp",
+        answeredBy: { threadId },
+        threadId,
+        requestId,
+        answers: { color: text, sizes: [], note: "" },
+      });
+      const { messages, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+      const author = {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: threadId,
+      } as const;
+      assert.deepInclude(messages[0], author);
+      assert.deepInclude(
+        turnItems.find((item) => item.type === "user_message"),
+        author,
+      );
+      assert.deepEqual(signedPageNames(messages[0]!), []);
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 

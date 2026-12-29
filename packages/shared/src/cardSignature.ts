@@ -7,6 +7,12 @@ const ANSWERED_PAGE = new RegExp(`^\\s*${ANSWER_SIGNATURE}(\\S(?:.*\\S)?)\\s*$`,
 export const answeredPageNames = (text: string) =>
   [...text.matchAll(ANSWERED_PAGE)].map((match) => match[1]!);
 
+/**
+ * The message that carries the answers to an agent's question. The agent wrote the question, and
+ * maybe the answer, so nothing in its text is the reader's signature.
+ */
+export const QUESTION_ANSWER_MESSAGE = "async-answer:";
+
 /** Names that only Aplink gives. A page of an agent under one would replace the real question. */
 export const isReservedCardName = (name: string) => /^(?:gate--|ask-[0-9a-f]{32}$)/i.test(name);
 

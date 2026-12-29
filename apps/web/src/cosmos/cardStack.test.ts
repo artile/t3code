@@ -381,7 +381,7 @@ describe("selectThreadCard", () => {
     output: JSON.stringify({ htmlRender: { attachmentId: "p-html", title: "Card", height: 200 } }),
   });
   const message = (createdBy: "user" | "agent", text = "") =>
-    row({ type: "user_message", createdBy, text });
+    row({ type: "user_message", messageId: "message", createdBy, text });
   const reply = row({ type: "assistant_message" });
 
   it("keeps a card unanswered when only another agent wrote after it", () => {

@@ -886,6 +886,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.equal(reply?.text, "Which colour?\nGreen");
       assert.equal(reply?.createdBy, "agent");
       assert.equal(reply?.creationSource, "mcp");
+      assert.deepEqual(reply?.linkedSender, sender);
     }),
   );
 });
