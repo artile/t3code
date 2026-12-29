@@ -1,5 +1,6 @@
-import { CARD_STATUS_METHOD } from "./protocol.ts";
+import { CARD_STATUS_METHOD, LEGACY_CARD_STATUS_METHOD } from "./protocol.ts";
 
+const LEGACY_STYLE_ID = "t3-card-status-style";
 const STYLE_ID = "t3-card-status-style-v3";
 const STATUS_VERSION = 3;
 const STAMP_ATTR = "data-t3-answered-stamp";
@@ -181,6 +182,8 @@ const GRAIN_SPECKS = [
 ];
 
 function ensureStyle() {
+  const legacy = document.getElementById(LEGACY_STYLE_ID);
+  if (legacy) legacy.remove();
   const existing = document.getElementById(STYLE_ID);
   if (existing) {
     if (existing.getAttribute("data-t3-version") !== String(STATUS_VERSION)) {
@@ -637,7 +640,7 @@ export function installCardStatus(initialAnswered) {
     const data = event.data;
     if (
       data?.jsonrpc === "2.0" &&
-      data.method === CARD_STATUS_METHOD &&
+      (data.method === CARD_STATUS_METHOD || data.method === LEGACY_CARD_STATUS_METHOD) &&
       typeof data.params?.answered === "boolean"
     ) {
       apply(data.params.answered, data.params.animate === true, data.params.answer);

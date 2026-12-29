@@ -8,6 +8,7 @@ import {
   HIGHLIGHT_CARD_FRAGMENT_KEY,
   HOST_CONTEXT_CHANGED_METHOD,
   INERT_LINKS_FRAGMENT_KEY,
+  LEGACY_ANSWERED_CARD_FRAGMENT_KEY,
   OPEN_LINK_METHOD,
   SIZE_CHANGED_METHOD,
   THEME_FRAGMENT_KEY,
@@ -141,7 +142,9 @@ if (sheet) {
   const containScroll = new RegExp(`[#&]${CONTAIN_SCROLL_FRAGMENT_KEY}(?:&|$)`).test(location.hash);
   const inertLinks = new RegExp(`[#&]${INERT_LINKS_FRAGMENT_KEY}(?:&|$)`).test(location.hash);
   const highlightCard = new RegExp(`[#&]${HIGHLIGHT_CARD_FRAGMENT_KEY}(?:&|$)`).test(location.hash);
-  const answeredCard = new RegExp(`[#&]${ANSWERED_CARD_FRAGMENT_KEY}(?:&|$)`).test(location.hash);
+  const answeredCard = new RegExp(
+    `[#&](?:${ANSWERED_CARD_FRAGMENT_KEY}|${LEGACY_ANSWERED_CARD_FRAGMENT_KEY})(?:&|$)`,
+  ).test(location.hash);
   installTheme(sheet, highlightCard);
   installCardStatus(answeredCard);
   listenForLinks(inertLinks);
