@@ -2,7 +2,10 @@
 // One T3 server: a session that comes back by itself, its thread shells, and requests to it.
 import * as NodeFSP from "node:fs/promises";
 
-import { resolveDirectBearerWebSocketConnection } from "../../../../packages/client-runtime/src/authorization/remote.ts";
+import {
+  fetchRemoteSessionState,
+  resolveDirectBearerWebSocketConnection,
+} from "../../../../packages/client-runtime/src/authorization/remote.ts";
 import {
   appendOrchestrationProtocol,
   orchestrationProtocolCompatibilityError,
@@ -10,6 +13,7 @@ import {
 import {
   AVAILABLE_CONNECTION_STATE,
   BearerConnectionTarget,
+  ConnectionBlockedError,
   type PreparedConnection,
 } from "../../../../packages/client-runtime/src/connection/model.ts";
 import * as EnvironmentSupervisor from "../../../../packages/client-runtime/src/connection/supervisor.ts";
@@ -45,7 +49,7 @@ const SETUP_TIMEOUT = "75 seconds";
 const SYNC_TIMEOUT = "30 seconds";
 const PROBE_TIMEOUT = "5 seconds";
 const RETRY_MIN_MS = 500;
-const RETRY_MAX_MS = 15_000;
+const RETRY_MAX_MS = 5_000;
 const SLEEP_CHECK_MS = 5_000;
 
 export type MachineProblem = "connecting" | "unreachable" | "refused" | "version";
@@ -187,6 +191,13 @@ export const makeMachine = Effect.fn("bridge.makeMachine")(function* (
     const descriptor = yield* fetchRemoteEnvironmentDescriptor({ httpBaseUrl });
     const incompatible = orchestrationProtocolCompatibilityError(descriptor);
     if (incompatible !== null) return yield* incompatible;
+    // A refused handshake says no more than a dead one, so ask first whether the token still counts.
+    const { authenticated } = yield* fetchRemoteSessionState({ httpBaseUrl, bearerToken });
+    if (!authenticated)
+      return yield* new ConnectionBlockedError({
+        reason: "authentication",
+        detail: "Token refused.",
+      });
     // The token goes in the handshake's header, so there is no ticket that could expire.
     const socket = yield* resolveDirectBearerWebSocketConnection({ wsBaseUrl, bearerToken });
     return {

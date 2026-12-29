@@ -1,3 +1,6 @@
+// T3's client writes its errors through gt-i18n, which throws until it knows a language.
+import "../../../../packages/shared/src/testing/i18n.ts";
+
 import { layerRemoteHttpClient } from "../../../../packages/client-runtime/src/rpc/http.ts";
 import * as RpcSession from "../../../../packages/client-runtime/src/rpc/session.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";

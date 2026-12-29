@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/any-unknown-in-error-context -- where T3's Effect client meets the desk's Promises
+// oxlint-disable effecttsgo/any-unknown-in-error-context, effecttsgo/global-timers -- where T3's Effect client meets the desk's Promises
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
@@ -14,6 +14,8 @@ import type { ActionResult } from "../shared/protocol.ts";
 import { inMachine, type Machine, type MachineProblem } from "./machine.ts";
 import type { BridgeRuntime } from "./runtime.ts";
 import { readHistory } from "./thread.ts";
+
+const LOST_CHECK_MS = 200;
 
 /** A machine as the desk holds it: its last shells stay when it goes offline. */
 export interface Host {
@@ -77,17 +79,23 @@ export function makeReach(runtime: BridgeRuntime) {
     readThread: (host: Host, threadId: ThreadId) => run(host, readThread(host.machine, threadId)),
     readOlder: (host: Host, threadId: ThreadId, cursor: string) =>
       run(host, readOlder(host.machine, threadId, cursor)),
-    /** A command to T3, and what became of it in words for Tao. */
+    /** A command to T3, and what became of it in words for Tao. It ends when the machine is lost. */
     operate: async (
       host: Host,
       command: Effect.Effect<unknown, unknown, any>,
-    ): Promise<ActionResult> =>
-      resultOf(
-        await runtime.runPromiseExit(
+    ): Promise<ActionResult> => {
+      const lost = new AbortController();
+      const watch = setInterval(() => {
+        if (host.problem !== null) lost.abort();
+      }, LOST_CHECK_MS);
+      const exit = await runtime
+        .runPromiseExit(
           inMachine(host.machine, command) as Effect.Effect<unknown, unknown, Provided>,
-        ),
-        host.machine.label,
-      ),
+          { signal: lost.signal },
+        )
+        .finally(() => clearInterval(watch));
+      return resultOf(exit, host.machine.label);
+    },
   };
 }
 export type Reach = ReturnType<typeof makeReach>;

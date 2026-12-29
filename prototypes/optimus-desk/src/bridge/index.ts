@@ -55,7 +55,10 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
       }
       return titles.get(threadId);
     },
-    cardKeyOf: (pageId) => readStack().waiting.find(({ cardId }) => cardId === pageId)?.key ?? null,
+    cardKeyOf: (pageId) =>
+      readStack().waiting.find(
+        ({ cardId, threadId }) => cardId === pageId && threadId === optimusId,
+      )?.key ?? null,
   };
   const readTitles = async (host: Host, threadIds: readonly ThreadId[]) => {
     const found = await reach.run(

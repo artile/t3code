@@ -145,7 +145,7 @@ const inputQuestions = ({ questions }: ThreadPendingUserInput): PlainQuestion[] 
     options: question.options.map((option) => ({
       id: option.value ?? option.label,
       label: option.label.replace(RECOMMENDED, " ").trim() || option.label,
-      hint: option.description,
+      ...(option.description === option.label ? {} : { hint: option.description }),
       ...(RECOMMENDED.test(option.label) ? { recommended: true } : {}),
     })),
     multiple: question.multiSelect,
