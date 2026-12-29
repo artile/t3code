@@ -1326,7 +1326,7 @@ export function CardStackOverlay() {
       role="dialog"
       // Keeps the composer from taking the typed keys (composerFocusRedirect.ts).
       aria-modal="true"
-      aria-label="Highlight mode"
+      aria-label="Optimus Desk"
       data-card-stack
       className="fixed inset-0 z-50 flex flex-col bg-background text-foreground"
       onPaste={(event) => takeImages(event, event.clipboardData)}

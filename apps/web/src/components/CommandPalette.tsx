@@ -2059,6 +2059,9 @@ function OpenCommandPaletteDialog(props: {
     kind: "action",
     value: "action:decisions",
     searchTerms: [
+      "optimus",
+      "desk",
+      "optimus desk",
       "highlight",
       "cards",
       "decisions",
@@ -2069,7 +2072,7 @@ function OpenCommandPaletteDialog(props: {
       "acknowledge",
       "cosmos",
     ],
-    title: gt`Highlight mode`,
+    title: gt`Optimus Desk`,
     icon: <GitForkIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "decisions.toggle",
     run: async () => {

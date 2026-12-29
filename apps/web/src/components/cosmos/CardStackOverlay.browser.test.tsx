@@ -204,7 +204,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     await expect.element(closedTab).toBeVisible();
     await userEvent.click(closedTab);
 
-    const dialog = page.getByRole("dialog", { name: "Highlight mode" });
+    const dialog = page.getByRole("dialog", { name: "Optimus Desk" });
     await expect.element(nav.getByRole("button", { name: /First report card/ })).toBeVisible();
     await expect.element(dialog.getByRole("status").getByText("Закрито")).toBeVisible();
     await userEvent.click(dialog.getByRole("button", { name: /Повернути в чергу/ }));
@@ -479,7 +479,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     const nav = page.getByRole("navigation", { name: "Черга карток" });
     await expect.element(nav.getByText("Card Two")).toBeVisible();
 
-    const dialog = page.getByRole("dialog", { name: "Highlight mode" }).element();
+    const dialog = page.getByRole("dialog", { name: "Optimus Desk" }).element();
     const ta = document.createElement("textarea");
     dialog.append(ta);
     using _ta = { [Symbol.dispose]: () => ta.remove() };

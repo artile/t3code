@@ -905,7 +905,7 @@ export function GeneralSettingsPanel() {
           {...setting("notify-for-cards-only")}
           description={
             <T>
-              Sounds, notifications and phone alerts mean that a new card waits in Highlight mode.
+              Sounds, notifications and phone alerts mean that a new card waits in Optimus Desk.
               Turns that end without a card stay quiet. Off: every finished turn alerts.
             </T>
           }

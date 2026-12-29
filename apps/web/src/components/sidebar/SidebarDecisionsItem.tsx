@@ -24,7 +24,7 @@ export function SidebarDecisionsItem(props: { readonly onOpen?: () => void }) {
     : "Ctrl+G";
 
   const label =
-    totalCount === 0 ? `Highlight · ${shortcut}` : `Highlight (${totalCount}) · ${shortcut}`;
+    totalCount === 0 ? `Optimus Desk · ${shortcut}` : `Optimus Desk (${totalCount}) · ${shortcut}`;
 
   const handleClick = () => {
     props.onOpen?.();

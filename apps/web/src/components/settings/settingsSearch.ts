@@ -920,7 +920,9 @@ const SETTINGS_ROWS = [
     id: "notify-for-cards-only",
     title: msg("Only for a new card"),
     to: "/settings/general",
-    searchTerms: [msg("notification sound quiet card highlight phone push finished turn")],
+    searchTerms: [
+      msg("notification sound quiet card optimus desk highlight phone push finished turn"),
+    ],
   },
   {
     id: "notifications-only-when-needed",

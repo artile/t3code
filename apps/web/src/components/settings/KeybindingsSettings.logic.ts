@@ -663,7 +663,7 @@ const LATE_COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "view.focusMode": msg("View: Focus Mode"),
   "view.toggleCosmos": msg("Cards: Write to Optimus"),
   "view.toggleLimits": msg("View: Open or Close Limits"),
-  "decisions.toggle": msg("View: Open or Close Highlight Mode"),
+  "decisions.toggle": msg("View: Open or Close Optimus Desk"),
   "thread.scrollToEnd": msg("Thread: Scroll to End"),
   "thread.switchRecent": msg("Thread: Switch to Recent"),
   "thread.previousReply": msg("Thread: Previous Reply"),
