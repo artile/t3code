@@ -2,18 +2,19 @@ const MARKER = "data-desk-card-style";
 
 /**
  * Unifies the sandboxed OUI page into Optimus Desk's single outer card (no double border or blue
- * keyboard ring), compacts the mobile composer row, and bridges horizontal touch swipes.
- * Uses screenX/screenY so translating the parent card container never feeds back into clientX.
+ * keyboard ring), keeps consistent padding whether or not `#oui-shell` is present, compacts the
+ * mobile composer row, and bridges horizontal touch swipes using screenX/screenY.
  */
 const CARD_HEAD =
   `<style ${MARKER}>` +
   "html{padding:0!important}" +
+  "body{margin:0!important;padding:14px 14px 4px!important;box-sizing:border-box!important}" +
+  "@media (min-width:768px){body{padding:16px 18px 6px!important}}" +
   "#oui-shell,body.oui-kbd-armed #oui-shell,body.oui-kbd-active #oui-shell{" +
-  "border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;" +
-  "padding:14px 14px 4px!important" +
+  "border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;padding:0!important" +
   "}" +
   ".openui-callout{background:transparent!important;border-radius:0!important;border-left-width:2.5px!important;padding:2px 0 2px 12px!important}" +
-  "@media (min-width:768px){#oui-shell{padding:16px 18px 6px!important}}" +
+  "body p,body li,body code{overflow-wrap:anywhere}" +
   "@media (max-width:520px){" +
   "#oui-bar{margin-top:6px;padding-bottom:2px;gap:4px}" +
   "#oui-send-row{gap:6px}" +
@@ -71,7 +72,7 @@ const CARD_HEAD =
 
 export function withDeskCardStyle(html: string): string {
   if (html.includes(MARKER)) return html;
-  return html.includes("</head>")
-    ? html.replace("</head>", `${CARD_HEAD}</head>`)
-    : `${CARD_HEAD}${html}`;
+  if (html.includes("</body>")) return html.replace("</body>", `${CARD_HEAD}</body>`);
+  if (html.includes("</head>")) return html.replace("</head>", `${CARD_HEAD}</head>`);
+  return `${html}${CARD_HEAD}`;
 }
