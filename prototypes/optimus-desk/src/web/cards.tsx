@@ -8,8 +8,11 @@ import {
   CircleCheckIcon,
   CircleHelpIcon,
   ClockIcon,
+  LaptopIcon,
   ListIcon,
+  MonitorIcon,
   ScaleIcon,
+  ServerIcon,
   SirenIcon,
   TriangleAlertIcon,
   type LucideIcon,
@@ -137,6 +140,29 @@ export const Badge = ({
   </span>
 );
 
+const environmentIcon = (label: string): LucideIcon => {
+  const name = label.toLowerCase();
+  if (name.includes("mac")) return LaptopIcon;
+  if (name.includes("cosmobox") || name.includes("server") || name.includes("linux")) {
+    return ServerIcon;
+  }
+  return MonitorIcon;
+};
+
+export const EnvIcon = ({ label, className }: { label: string; className?: string }) => {
+  const Icon = environmentIcon(label);
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className={cn("inline-flex shrink-0 items-center", className)}
+    >
+      <Icon className="size-full" aria-hidden="true" />
+    </span>
+  );
+};
+
 function StackRow(props: {
   readonly card: DeskCard;
   readonly shown: boolean;
@@ -173,7 +199,8 @@ function StackRow(props: {
       </span>
       <span className="flex w-full items-center gap-1.5 text-2xs text-muted-foreground">
         <Badge {...(props.failed ? NOT_SENT : KIND[card.kind])} />
-        <span className="min-w-0 flex-1 truncate">{card.environmentLabel}</span>
+        <EnvIcon label={card.environmentLabel} className="size-3.5" />
+        <span className="flex-1" />
         {props.place !== undefined && props.place <= 9 ? (
           <span className="font-mono text-muted-foreground/70 max-md:hidden">⌘{props.place}</span>
         ) : null}
@@ -225,7 +252,7 @@ function WorkRow({ work, now }: { readonly work: DeskWork; readonly now: number 
         <span className="shrink-0 font-mono text-2xs tabular-nums">{ageOf(work.since, now)}</span>
       </span>
       {work.text === null ? null : <span className="line-clamp-2 pl-3">{work.text}</span>}
-      <span className="pl-3 text-2xs opacity-80">{work.environmentLabel}</span>
+      <EnvIcon label={work.environmentLabel} className="ml-3 size-3.5 opacity-80" />
     </div>
   );
 }
@@ -632,56 +659,57 @@ export function Cards(props: { readonly visible: boolean }) {
           ) : (
             <>
               <header className="mx-auto mb-3 flex w-full max-w-240 items-center gap-2 px-1.5">
-                <div className="min-w-0 flex-1">
-                  <h2 className="flex items-start gap-2 text-sm">
-                    <Badge {...(failed ? NOT_SENT : KIND[shown.kind])} />
-                    {t3Href ? (
-                      <a
-                        href={t3Href}
-                        target="_top"
-                        rel="noreferrer"
-                        title="Відкрити в T3"
-                        className="line-clamp-2 min-w-0 cursor-pointer font-semibold underline-offset-2 hover:underline"
-                      >
-                        {shown.threadTitle}
-                      </a>
-                    ) : (
-                      <span className="line-clamp-2 min-w-0 font-semibold">
-                        {shown.threadTitle}
+                <h2 className="flex min-w-0 flex-1 items-center justify-center gap-2 text-sm">
+                  <Badge {...(failed ? NOT_SENT : KIND[shown.kind])} />
+                  {t3Href ? (
+                    <a
+                      href={t3Href}
+                      target="_top"
+                      rel="noreferrer"
+                      title="Відкрити в T3"
+                      className="min-w-0 cursor-pointer truncate font-semibold underline-offset-2 hover:underline"
+                    >
+                      {shown.threadTitle}
+                    </a>
+                  ) : (
+                    <span className="min-w-0 truncate font-semibold">{shown.threadTitle}</span>
+                  )}
+                </h2>
+                <div className="flex shrink-0 flex-col items-end gap-0.5">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label={`${place}. Відкрити чергу`}
+                      onClick={() => setListOpen(true)}
+                      className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-sm tabular-nums active:bg-accent md:hidden"
+                    >
+                      {place} <ListIcon className="size-4 text-muted-foreground" />
+                    </button>
+                    <span className="mr-2 text-muted-foreground text-sm tabular-nums max-md:hidden">
+                      {place}
+                    </span>
+                    {closed ? null : (
+                      <span className="flex items-center max-md:hidden">
+                        <Button variant="ghost" size="xs" onClick={finish}>
+                          <CheckIcon className="size-3.5" /> Виконано <Kbd>⇧⌘S</Kbd>
+                        </Button>
+                        <Button variant="ghost" size="xs" onClick={toggleAside}>
+                          {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
+                        </Button>
                       </span>
                     )}
-                  </h2>
-                  <p className="mt-1 truncate text-muted-foreground text-xs">
-                    {[
-                      shown.label === shown.threadTitle ? "" : shown.label,
-                      shown.environmentLabel,
-                      ageOf(shown.createdAt, now),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
+                  </div>
+                  <p className="flex max-w-full items-center gap-1 pr-1 text-2xs text-muted-foreground md:pr-2">
+                    {shown.label === shown.threadTitle ? null : (
+                      <>
+                        <span className="truncate">{shown.label}</span>
+                        <span>·</span>
+                      </>
+                    )}
+                    <EnvIcon label={shown.environmentLabel} className="size-3" />
+                    <span className="shrink-0">{ageOf(shown.createdAt, now)}</span>
                   </p>
                 </div>
-                <button
-                  type="button"
-                  aria-label={`${place}. Відкрити чергу`}
-                  onClick={() => setListOpen(true)}
-                  className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-sm tabular-nums active:bg-accent md:hidden"
-                >
-                  {place} <ListIcon className="size-4 text-muted-foreground" />
-                </button>
-                <span className="mr-2 text-muted-foreground text-sm tabular-nums max-md:hidden">
-                  {place}
-                </span>
-                {closed ? null : (
-                  <span className="flex items-center max-md:hidden">
-                    <Button variant="ghost" size="xs" onClick={finish}>
-                      <CheckIcon className="size-3.5" /> Виконано <Kbd>⇧⌘S</Kbd>
-                    </Button>
-                    <Button variant="ghost" size="xs" onClick={toggleAside}>
-                      {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
-                    </Button>
-                  </span>
-                )}
               </header>
               {closed ? (
                 <div
