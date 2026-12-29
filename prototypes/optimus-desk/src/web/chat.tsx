@@ -48,8 +48,7 @@ function InlinePage(props: {
   const { page, visible } = props;
   const state = useStore(deskStateStore);
   const parcels = useStore(parcelsStore);
-  const reach = useStore(reachStore);
-  const open = reach === "all" || reach === page.pageId;
+  const open = useStore(reachStore) === page.pageId;
   const stopped = useStore(thievesStore).includes(page.pageId);
   const boxRef = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
@@ -267,8 +266,7 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
     setTimeout(() => {
       const taker = document.activeElement;
       const id = taker instanceof HTMLIFrameElement ? taker.dataset.pageId! : null;
-      const reach = reachStore.get();
-      if (!canForbidFocus && id !== null && reach !== "all" && reach !== id) {
+      if (!canForbidFocus && id !== null && reachStore.get() !== id) {
         thievesStore.set((ids) => [...ids, id]);
         fieldRef.current?.focus({ preventScroll: true });
       }

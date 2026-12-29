@@ -28,6 +28,7 @@ export const spoilProof = () => (coldAt = -Infinity);
 const reloads = new Map<HTMLIFrameElement, () => void>();
 export function keepReload(frame: HTMLIFrameElement, reload: () => void) {
   reloads.set(frame, reload);
+  if (reachStore.get() === null) queueMicrotask(offer);
   return () => void reloads.delete(frame);
 }
 export function leavePages(isLeft: (frame: HTMLIFrameElement) => boolean) {
@@ -37,10 +38,11 @@ export function leavePages(isLeft: (frame: HTMLIFrameElement) => boolean) {
 }
 
 /**
- * The page of the talk that he can reach. With a mouse it is the one under the pointer. On a touch
- * screen it is every page, for a tap there tells the desk nothing, and none while he writes.
+ * The one page of the talk that he can reach: with a mouse the page under the pointer, on a touch
+ * screen the one that fills most of the view, and none while he writes. A tap from one frame into
+ * another tells the desk nothing, so two are never open at once.
  */
-export const reachStore = createStore<string | "all" | null>(null);
+export const reachStore = createStore<string | null>(null);
 const TALK = "[data-chat-scroller] iframe";
 const FIELD = "textarea, input, [contenteditable]";
 const inTalk = (frame: HTMLIFrameElement) => frame.matches(TALK);
@@ -54,42 +56,34 @@ function shut() {
   const reach = reachStore.get();
   if (reach === null) return;
   const focused = focusedPage();
-  leavePages(
-    (frame) =>
-      inTalk(frame) && (reach === "all" || frame.dataset.pageId === reach || frame === focused),
-  );
+  leavePages((frame) => inTalk(frame) && (frame.dataset.pageId === reach || frame === focused));
   reachStore.set(null);
 }
 const isWriting = () => document.activeElement?.matches(FIELD) === true;
-const openAll = () => {
-  if (talking && !deskStore.get() && !isWriting()) reachStore.set("all");
+const seenHeight = (frame: HTMLIFrameElement) => {
+  const { top, bottom } = frame.getBoundingClientRect();
+  return Math.min(bottom, innerHeight) - Math.max(top, 0);
 };
-/**
- * On a touch screen he can go from one page straight to another, and the desk hears neither tap. It
- * sees only where the caret is, a moment late, and then the pages without it load anew.
- */
-const WATCH_MS = 50;
-let watching: ReturnType<typeof setInterval> | undefined;
-let holder: HTMLIFrameElement | null = null;
-function watchCaret() {
-  const now = focusedPage();
-  if (now !== null && now !== holder) {
-    spoilProof();
-    leavePages((frame) => inTalk(frame) && frame !== now);
+/** The page he chose with a tap stays open while he sees it. */
+let chosen: string | null = null;
+function offer() {
+  if (!talking || deskStore.get() || isWriting() || focusedPage() !== null) return;
+  let best: HTMLIFrameElement | null = null;
+  for (const frame of reloads.keys()) {
+    if (!inTalk(frame) || seenHeight(frame) <= 0) continue;
+    if (frame.dataset.pageId === chosen && chosen === reachStore.get()) return;
+    if (best === null || seenHeight(frame) > seenHeight(best)) best = frame;
   }
-  holder = now;
-  if (now !== null) return;
-  clearInterval(watching);
-  watching = undefined;
+  const id = best?.dataset.pageId ?? null;
+  if (id === reachStore.get()) return;
+  shut();
+  reachStore.set(id);
 }
-window.addEventListener("blur", () => {
-  if (reachStore.get() === "all") watching ??= setInterval(watchCaret, WATCH_MS);
-});
 
 /** The talk came into view or left it. */
 export function setTalking(on: boolean) {
   talking = on;
-  if (on) openAll();
+  if (on) offer();
   else shut();
 }
 
@@ -98,7 +92,6 @@ export function reachPage(pageId: string, pressed: boolean) {
   if (!deskStore.get()) {
     if (!pressed) return;
     if (isWriting()) (document.activeElement as HTMLElement).blur();
-    return openAll();
   }
   const focused = focusedPage();
   if (focused !== null) {
@@ -107,6 +100,7 @@ export function reachPage(pageId: string, pressed: boolean) {
   }
   shut();
   reachStore.set(pageId);
+  chosen = pageId;
 }
 
 document.addEventListener(
@@ -127,7 +121,8 @@ document.addEventListener("pointerdown", (event) => event.pointerType === "mouse
 document.addEventListener("focusin", ({ target }) => {
   if (target instanceof Element && target.matches(FIELD)) shut();
 });
-document.addEventListener("focusout", () => queueMicrotask(openAll));
+document.addEventListener("focusout", () => setTimeout(offer));
+document.addEventListener("scrollend", offer, true);
 // A page can take a press and leave the caret where it was.
 document.addEventListener(
   "keydown",

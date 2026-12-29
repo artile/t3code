@@ -22,7 +22,10 @@ const TAIL = 280;
 /** In one run of text and without unseen signs, so that nothing can push the rest out of sight. */
 function wordsOf(text: string) {
   const plain = text
-    .replace(/[\p{Cf}\p{Co}\p{Cn}\u115F\u1160\u3164\uFFA0\u2800]/gu, "")
+    .replace(
+      /[\p{Cf}\p{Co}\p{Cn}\u115F\u1160\u3164\uFFA0\u2800\u034F\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu,
+      "",
+    )
     .replace(/[\s\p{Cc}\p{Z}]+/gu, " ")
     .trim();
   const left = plain.length - HEAD - TAIL;
@@ -54,7 +57,7 @@ function SentNotice() {
       role="status"
       className="pointer-events-none fixed inset-x-3 top-[calc(env(safe-area-inset-top)+3.75rem)] z-61 mx-auto max-w-md rounded-xl border border-border bg-popover px-3.5 py-2.5 text-sm shadow-lg md:top-14 md:right-4 md:left-auto md:w-md"
     >
-      <p className="font-medium leading-snug">{sent.text}</p>
+      <p className="line-clamp-2 font-medium leading-snug">{sent.text}</p>
       <p className="mt-1 whitespace-pre-wrap text-muted-foreground text-xs wrap-anywhere">
         {sent.detail}
       </p>
