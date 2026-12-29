@@ -122,7 +122,14 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  type FrontThread,
+  isSelfFrontThread,
+  readFrontThreadFromDir,
+} from "../cosmos/frontThread.ts";
 import {
   buildDecisionFromApprovalRequest,
   buildDecisionFromProposedPlan,
@@ -3124,6 +3131,7 @@ function shellFromState(input: {
   readonly ouiInbox?: ParsedOuiInbox | null | undefined;
   readonly waitingCards?: OrchestrationV2ThreadShell["waitingCards"];
   readonly promise?: OrchestrationV2ThreadShell["promise"];
+  readonly errorRoutedToFront?: true;
 }): OrchestrationV2ThreadShell {
   return {
     createdBy: input.state.thread.createdBy,
@@ -3240,6 +3248,7 @@ function shellFromState(input: {
     ...(input.state.thread.openWork === undefined
       ? {}
       : { openWorkItems: input.state.thread.openWork.items }),
+    ...(input.errorRoutedToFront === true ? { errorRoutedToFront: true as const } : {}),
   };
 }
 
@@ -3345,6 +3354,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     );
     const optionalServerConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
     const optionalFileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const optionalPath = yield* Effect.serviceOption(Path.Path);
+    const optionalServerEnvironment = yield* Effect.serviceOption(
+      ServerEnvironment.ServerEnvironment,
+    );
+
+    const readConfiguredFrontThread = (): Effect.Effect<FrontThread | null> => {
+      if (Option.isNone(optionalServerConfig) || Option.isNone(optionalFileSystem)) {
+        return Effect.succeed(null);
+      }
+      const fs = optionalFileSystem.value;
+      const pathService = Option.getOrUndefined(optionalPath);
+      const { stateDir } = optionalServerConfig.value;
+      return Option.isSome(optionalServerEnvironment)
+        ? optionalServerEnvironment.value.getEnvironmentId.pipe(
+            Effect.flatMap((hereId) =>
+              readFrontThreadFromDir({ fs, path: pathService, stateDir, hereId }),
+            ),
+            Effect.orElseSucceed(() => null),
+          )
+        : readFrontThreadFromDir({ fs, path: pathService, stateDir });
+    };
     const parsedOuiInboxCache = new Map<string, ParsedOuiInbox | null>();
     const MAX_PARSED_OUI_CACHE = 400;
 
@@ -15166,6 +15196,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const nowEpochMs = yield* Clock.currentTimeMillis;
       const STALE_FALLBACK_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
       const background = yield* pendingBackgroundDataByThreadId(rows);
+      let resolvedFront:
+        | { readonly checked: false }
+        | { readonly checked: true; readonly front: FrontThread | null } = { checked: false };
+      const resolveActiveFront = Effect.fnUntraced(function* () {
+        if (resolvedFront.checked) return resolvedFront.front;
+        const front = yield* readConfiguredFrontThread();
+        if (front === null) {
+          resolvedFront = { checked: true, front: null };
+          return null;
+        }
+        if (front.environmentId === undefined) {
+          const live = yield* sql<{ readonly found: number }>`
+            SELECT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_threads
+              WHERE thread_id = ${front.threadId} AND deleted_at IS NULL AND archived_at IS NULL
+            ) AS found
+          `;
+          if (live[0]?.found !== 1) {
+            resolvedFront = { checked: true, front: null };
+            return null;
+          }
+        }
+        resolvedFront = { checked: true, front };
+        return front;
+      });
       const shells: Array<OrchestrationV2ThreadShell> = [];
       for (const row of rows.threadRows) {
         const state = yield* shellThreadStateFromRow({
@@ -15334,11 +15389,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             });
         }
         const readerMessages = readerMessagesByThread.get(row.thread_id) ?? [];
+        const activeFront = state.latestRunStatus === "failed" ? yield* resolveActiveFront() : null;
+        const errorRoutedToFront =
+          activeFront !== null && !isSelfFrontThread(activeFront, state.thread.id);
         shells.push(
           shellFromState({
             state,
             visibleItemCount,
             ouiInbox,
+            ...(errorRoutedToFront ? { errorRoutedToFront: true as const } : {}),
             ...(rows.hasPageFiles
               ? {
                   waitingCards: waitingCards(

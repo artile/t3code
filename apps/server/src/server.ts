@@ -41,6 +41,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
+import * as FrontThreadErrors from "./cosmos/FrontThreadErrors.ts";
 import * as OpenWork from "./cosmos/OpenWork.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as HostTimeZone from "./scheduling/HostTimeZone.ts";
@@ -1103,6 +1104,7 @@ const layerMakeRoutes = Layer.mergeAll(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
   OpenWork.layer,
+  FrontThreadErrors.layer,
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),

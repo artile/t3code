@@ -134,6 +134,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   waitingCards: "keep",
   promise: "keep",
   openWorkItems: "keep",
+  errorRoutedToFront: "keep",
 } as const satisfies ShellWirePolicy<ThreadShellEncoded, ThreadShellDerivedKey>;
 
 export const PROJECT_SHELL_WIRE_POLICY = {

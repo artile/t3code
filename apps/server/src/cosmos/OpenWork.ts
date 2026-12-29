@@ -33,7 +33,7 @@ import {
   isPullRequestWatchTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import { formatThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -58,6 +58,7 @@ import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { forkParked } from "../serverActivation.ts";
+import { FRONT_THREAD_FILE, readFrontThreadFromDir } from "./frontThread.ts";
 import { readPromise } from "./openPromise.ts";
 
 /** Time alone makes work late, and a linked environment sends no events here. */
@@ -81,11 +82,7 @@ const TOUCH_WINDOW = 400;
 const REPORTS_FOR_MS = 24 * 60 * 60_000;
 const CHAIN_LIMIT = 8;
 
-/**
- * In the state folder: the thread that looks after stalled work, as its id or its `t3-thread:` link,
- * which can lead to a linked environment. Read each time, so a new front thread needs no restart.
- */
-export const FRONT_THREAD_FILE = "front-thread";
+export { FRONT_THREAD_FILE };
 const FRONT_TIMEOUT = Duration.seconds(20);
 /** A start does not bring up promises that were broken longer ago. */
 const PROMISES_FROM_MS = 3 * 24 * 60 * 60_000;
@@ -266,20 +263,7 @@ export const makeFollower = Effect.gen(function* () {
   );
 
   /** The thread that looks after stalled work, where one is named. */
-  const readFront = fs.readFileString(path.join(stateDir, FRONT_THREAD_FILE)).pipe(
-    Effect.map((text) => {
-      const written = text.trim();
-      if (written === "") return null;
-      const link = parseThreadLinkHref(written);
-      if (link === null && written.includes("://")) return null;
-      const environmentId = link?.environmentId ?? hereId;
-      return {
-        threadId: link?.threadId ?? ThreadId.make(written),
-        ...(environmentId === hereId ? {} : { environmentId }),
-      };
-    }),
-    Effect.orElseSucceed(() => null),
-  );
+  const readFront = readFrontThreadFromDir({ fs, path, stateDir, hereId });
 
   /** Threads whose list got shorter. A promise only counts, and shows, once the list is empty. */
   const freed = new Set<ThreadId>();

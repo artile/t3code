@@ -804,7 +804,10 @@ describe("AgentAwarenessRelay", () => {
       createdAt: AT(1),
       ...over,
     });
-    type Cards = Pick<OrchestrationV2ThreadShell, "waitingCards" | "promise" | "limitRecovery">;
+    type Cards = Pick<
+      OrchestrationV2ThreadShell,
+      "waitingCards" | "promise" | "limitRecovery" | "errorRoutedToFront"
+    >;
     const setup = Effect.fnUntraced(function* (
       domainEvents: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty,
     ) {
@@ -955,6 +958,10 @@ describe("AgentAwarenessRelay", () => {
           return { status: "failed" as const, updatedAt: at, latestRunCompletedAt: at };
         });
         yield* turn({ limitRecovery: { autoResume: true } as never }, yield* failedAt(1));
+        yield* wait;
+        assert.deepEqual(rings(), []);
+
+        yield* turn({ errorRoutedToFront: true }, yield* failedAt(3));
         yield* wait;
         assert.deepEqual(rings(), []);
 

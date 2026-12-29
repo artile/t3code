@@ -2966,6 +2966,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   promise: Schema.optional(Schema.NullOr(CosmosPromise)),
   /** Fork: work sent to other threads with no answer yet, oldest first. */
   openWorkItems: Schema.optional(Schema.Array(CosmosOpenWorkItem)),
+  /** Fork: failed run is routed to the configured front-thread instead of showing a synthetic error card to the reader. */
+  errorRoutedToFront: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
 
@@ -3066,6 +3068,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   waitingCards: Schema.optionalKey(OrchestrationV2ThreadShell.fields.waitingCards),
   promise: Schema.optionalKey(OrchestrationV2ThreadShell.fields.promise),
   openWorkItems: Schema.optionalKey(OrchestrationV2ThreadShell.fields.openWorkItems),
+  errorRoutedToFront: OrchestrationV2ThreadShell.fields.errorRoutedToFront,
 } satisfies Record<Exclude<keyof typeof OrchestrationV2ThreadShell.fields, "id">, unknown>);
 export type OrchestrationV2ThreadShellPatch = typeof OrchestrationV2ThreadShellPatch.Type;
 

@@ -601,15 +601,30 @@ describe("a thread that waits for the reader without a page", () => {
   const titles = (thread: EnvironmentThreadShell, answered = NONE) =>
     buildCardStack([thread], NONE, answered, NOW).waiting.map((item) => item.summary);
 
-  it("gets a card when its run failed, until the reader closes it", () => {
+  it("gets a card when its run failed, unless routed to front-thread or closed by the reader", () => {
     const failed = listed(
       "f",
       { status: "failed" },
       { latestRun: failedRun, runtime: { status: "failed", lastError: "Socket closed" } },
     );
+    const routed = listed(
+      "r",
+      { status: "failed", errorRoutedToFront: true },
+      { latestRun: failedRun, runtime: { status: "failed", lastError: "Session missing" } },
+    );
+    const routedLimit = listed(
+      "rl",
+      { status: "failed", errorRoutedToFront: true },
+      {
+        latestRun: failedRun,
+        runtime: { status: "failed", lastError: "Limit", lastErrorClass: "usage_limit" },
+      },
+    );
 
     expect(titles(failed)).toEqual(["Робота зупинилася через помилку"]);
     expect(titles(failed, new Set(["local:f:failed:run"]))).toEqual([]);
+    expect(titles(routed)).toEqual([]);
+    expect(titles(routedLimit)).toEqual([]);
   });
 
   it("gets a card at a usage limit, unless T3 goes on by itself", () => {

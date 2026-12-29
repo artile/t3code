@@ -471,7 +471,10 @@ export interface AgentAwarenessSource {
   /** Fork: a thread's cards while phones ring only for cards; null when they ring for turns. */
   readonly readCards?: (
     threadId: ThreadId,
-  ) => Effect.Effect<Pick<OrchestrationV2ThreadShell, "waitingCards" | "limitRecovery"> | null>;
+  ) => Effect.Effect<Pick<
+    OrchestrationV2ThreadShell,
+    "waitingCards" | "limitRecovery" | "errorRoutedToFront"
+  > | null>;
 }
 
 interface PhoneCard {
@@ -689,7 +692,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     const cards = readCards === undefined ? null : yield* readCards(thread.id);
     if (cards === null) return snapshot;
     if (turnState?.phase === "failed") {
-      if (cards.limitRecovery?.autoResume === true) return { ...snapshot, state: null };
+      if (cards.limitRecovery?.autoResume === true || cards.errorRoutedToFront === true)
+        return { ...snapshot, state: null };
       const now = yield* Clock.currentTimeMillis;
       const finalAt = Date.parse(turnState.updatedAt) + FAILURE_GRACE_MS;
       if (finalAt <= now) return snapshot;

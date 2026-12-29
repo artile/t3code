@@ -279,8 +279,13 @@ function blockedAlert(thread: EnvironmentThreadShell): StackItem | null {
   const status = resolveThreadListStatus(thread);
   const failed =
     status === "failed" || status === "limited" || (status === "ready" && run?.status === "failed");
-  // T3 goes on by itself when the usage limit resets.
-  if (!failed || thread.source?.limitRecovery?.autoResume === true) return null;
+  // T3 goes on by itself when the usage limit resets, or routes the failure to front-thread.
+  if (
+    !failed ||
+    thread.source?.limitRecovery?.autoResume === true ||
+    thread.source?.errorRoutedToFront === true
+  )
+    return null;
   const title = status === "limited" ? "Ліміт вичерпано" : "Робота зупинилася через помилку";
   const reason = thread.runtime?.lastError?.trim();
   return plainAlert(thread, {
