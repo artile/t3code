@@ -6,6 +6,7 @@ import {
   ChevronRightIcon,
   CircleHelpIcon,
   ClockIcon,
+  ExternalLinkIcon,
   ListIcon,
 } from "lucide-react";
 import {
@@ -30,6 +31,7 @@ import type {
   DeskWork,
 } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
+import { t3ThreadHref } from "./deeplink.ts";
 import {
   ageOf,
   asideStore,
@@ -583,6 +585,7 @@ export function Cards(props: { readonly visible: boolean }) {
     : closed
       ? "Закрита"
       : `${shownIndex + 1} з ${waiting.length}`;
+  const t3Href = shown ? t3ThreadHref(shown.environmentId, shown.threadId) : null;
 
   return (
     <div className="flex min-h-0 flex-1">
@@ -622,6 +625,20 @@ export function Cards(props: { readonly visible: boolean }) {
                       .join(" · ")}
                   </p>
                 </div>
+                {t3Href ? (
+                  <a
+                    href={t3Href}
+                    target="_top"
+                    rel="noreferrer"
+                    title="Відкрити в T3"
+                    aria-label="Відкрити в T3"
+                    className="flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-muted-foreground text-xs transition-colors hover:bg-accent hover:text-foreground active:bg-accent md:h-7 md:px-2"
+                  >
+                    <ExternalLinkIcon className="size-4 md:size-3.5" />
+                    <span className="md:hidden">T3</span>
+                    <span className="max-md:hidden">Відкрити в T3</span>
+                  </a>
+                ) : null}
                 <button
                   type="button"
                   aria-label={`${place}. Відкрити чергу`}

@@ -1,11 +1,18 @@
 // oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- a plain page, with no Effect runtime
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronRightIcon } from "lucide-react";
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  ExternalLinkIcon,
+} from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 
 import type { ChatEntry, ChatPage } from "../shared/protocol.ts";
 import { Badge, KIND } from "./cards.tsx";
 import { cn } from "./cn.ts";
+import { t3ThreadHref } from "./deeplink.ts";
 import { chatStore, deskStateStore, loadOlder, olderProblemStore, onlineStore } from "./desk.ts";
 import { appendDictatedText, cancelDictation, dictationStore } from "./dictation.ts";
 import { canForbidFocus, reachPage, reachStore, setTalking } from "./guard.ts";
@@ -131,6 +138,24 @@ function InlinePage(props: {
         <span className="min-w-0 flex-1 truncate text-muted-foreground">
           {card && !sent ? card.threadTitle : page.title}
         </span>
+        {card
+          ? (() => {
+              const href = t3ThreadHref(card.environmentId, card.threadId);
+              return href ? (
+                <a
+                  href={href}
+                  target="_top"
+                  rel="noreferrer"
+                  title="Відкрити в T3"
+                  aria-label="Відкрити в T3"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <ExternalLinkIcon className="size-3.5" />
+                  <span>У T3</span>
+                </a>
+              ) : null;
+            })()
+          : null}
         {confirmed ? (
           <span className="inline-flex shrink-0 items-center gap-1 font-medium text-success-foreground">
             <CheckIcon className="size-3.5" strokeWidth={2.5} /> Надіслано
