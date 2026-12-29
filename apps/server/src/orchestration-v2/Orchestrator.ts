@@ -142,6 +142,7 @@ import { outputRequestProblem, wasCutOwingOutput } from "./runOutput.ts";
 import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { waitingQuestionCards } from "../cosmos/highlightQuestions.ts";
 import { signedPageNames } from "../cosmos/waitingCards.ts";
+import { signed, withoutSignature } from "@t3tools/shared/cardSignature";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -14617,6 +14618,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       },
                     }),
             };
+      // Fork: the reader's answer repeats the agent's question, so it says that not all is typed.
+      const questionReply =
+        command.createdBy === "agent"
+          ? replies.join("\n\n")
+          : signed(withoutSignature(replies.join("\n\n")), "t3-question");
       // A live answer already reached the agent; clients fold its record into the question card.
       // Without a stamped responder the answer stays only on the question, not as anyone's message.
       const userReply =
@@ -14631,7 +14637,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               author !== null
             ? {
                 messageId: MessageId.make(`async-answer:${command.requestId}`),
-                text: replies.join("\n\n"),
+                text: questionReply,
                 author,
               }
             : undefined;
@@ -14807,7 +14813,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           threadId: command.threadId,
           messageId: MessageId.make(`async-answer:${command.requestId}`),
-          text: replies.join("\n\n"),
+          text: questionReply,
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
           // A person's answer keeps their client so it counts like a typed reply.
           ...(author ?? { createdBy: "user" as const, creationSource: "server" as const }),

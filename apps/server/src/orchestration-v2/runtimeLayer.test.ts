@@ -2497,7 +2497,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         });
       }
       assert.equal(answered.messages.length, 1);
-      assert.equal(answered.messages[0]?.text, "Which color?\nBlue\n\nWhich sizes?\nNone selected");
+      assert.equal(
+        answered.messages[0]?.text,
+        "Which color?\nBlue\n\nWhich sizes?\nNone selected\n\n— зі сторінки t3-question",
+      );
       assert.equal(answered.messages[0]?.role, "user");
       assert.equal(answered.runs.length, 1);
       assert.deepEqual(
@@ -2547,7 +2550,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const answered = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(
         answered.messages[0]?.text,
-        "Which color?\nDefault\n\nWhich sizes?\nNone selected",
+        "Which color?\nDefault\n\nWhich sizes?\nNone selected\n\n— зі сторінки t3-question",
       );
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
@@ -2698,6 +2701,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         author,
       );
       assert.deepEqual(signedPageNames(messages[0]!), []);
+      assert.notInclude(messages[0]!.text, "t3-question");
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
@@ -2771,6 +2775,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         (message) => message.id === `async-answer:${requestId}`,
       );
       assert.isDefined(answer);
+      assert.match(answer.text, /\nBlue\n[^]*\n\n— зі сторінки t3-question$/);
       assert.isTrue(canSuggestPrompt({ appThread: answered.thread, message: answer }));
       const answerRun = answered.runs.find((run) => run.userMessageId === answer.id);
       assert.equal(answerRun?.status, "queued");
