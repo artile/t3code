@@ -31,7 +31,7 @@ export function Toaster() {
     <div
       role={toast.tone === "error" ? "alert" : "status"}
       className={cn(
-        "fixed inset-x-3 top-[calc(env(safe-area-inset-top)+3.75rem)] z-60 mx-auto flex max-w-md items-start gap-2 rounded-xl border bg-popover py-2 pr-1 pl-3.5 text-sm shadow-lg",
+        "fixed inset-x-3 top-[calc(env(safe-area-inset-top)+3.75rem)] z-60 mx-auto flex max-w-md items-start md:top-auto md:right-4 md:bottom-14 md:left-auto md:w-md gap-2 rounded-xl border bg-popover py-2 pr-1 pl-3.5 text-sm shadow-lg",
         toast.tone === "error" ? "border-destructive/50" : "border-border",
       )}
     >

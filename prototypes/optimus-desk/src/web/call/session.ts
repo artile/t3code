@@ -400,6 +400,11 @@ function onEvent(data: string) {
 /** The voice's events are open while somebody needs them: the view, or a call that goes on without it. */
 const needed = new Set<"view" | "call">();
 let stream: ReturnType<typeof listen> | null = null;
+const loadVoices = () =>
+  request<NonNullable<ReturnType<typeof voicesStore.get>>>("/api/voice/config").then(
+    (config) => voicesStore.set(config),
+    () => {},
+  );
 export const voiceOnlineStore = createStore(false);
 export function follow(who: "view" | "call", on: boolean) {
   if (on) needed.add(who);
@@ -408,12 +413,11 @@ export function follow(who: "view" | "call", on: boolean) {
     first = true;
     const mine = listen("/api/voice/events", onEvent);
     stream = mine;
-    mine.online.subscribe(() => stream === mine && voiceOnlineStore.set(mine.online.get()));
-    if (voicesStore.get() === null)
-      request<NonNullable<ReturnType<typeof voicesStore.get>>>("/api/voice/config").then(
-        (config) => voicesStore.set(config),
-        () => {},
-      );
+    mine.online.subscribe(() => {
+      if (stream !== mine) return;
+      voiceOnlineStore.set(mine.online.get());
+      if (mine.online.get() && voicesStore.get() === null) void loadVoices();
+    });
   } else if (needed.size === 0 && stream !== null) {
     stream.stop();
     stream = null;

@@ -17,7 +17,7 @@ import {
 import { Help } from "./help.tsx";
 import { Lightbox } from "./lightbox.tsx";
 import { leftKeys, parcelsStore, slowStore } from "./outbox.ts";
-import { useLate, useStore } from "./store.ts";
+import { useLate, useStore, wideStore } from "./store.ts";
 import { Toaster } from "./toast.tsx";
 
 const CallView = lazy(() => import("./call/view.tsx"));
@@ -81,6 +81,7 @@ export function App() {
   const count = useCount();
   const running = useStore(chatStore)?.running === true;
   const news = useNews();
+  const wide = useStore(wideStore);
   useEffect(() => {
     document.title = count > 0 ? `(${count}) Optimus` : "Optimus";
     const badge = count > 0 ? navigator.setAppBadge?.(count) : navigator.clearAppBadge?.();
@@ -98,7 +99,7 @@ export function App() {
 
   return (
     <div className="flex h-dvh flex-col bg-background pt-safe pr-safe pl-safe text-foreground">
-      <header className="relative flex h-13 shrink-0 items-center gap-2 border-border border-b px-1.5 md:h-12 md:px-3">
+      <header className="flex h-13 shrink-0 items-center gap-2 border-border border-b px-1.5 md:h-12 md:px-3">
         <nav role="tablist" aria-label="Вигляди" className="flex min-w-0 flex-1 gap-1 md:flex-none">
           {TABS.map(([name, label, Icon]) => (
             <button
@@ -131,15 +132,23 @@ export function App() {
             </button>
           ))}
         </nav>
-        {news ? (
+        {news && wide ? (
           <p
             role="status"
-            className="text-xs max-md:absolute max-md:inset-x-3 max-md:top-full max-md:z-20 max-md:mx-auto max-md:mt-1.5 max-md:w-fit max-md:rounded-full max-md:border max-md:border-border max-md:bg-popover max-md:px-3 max-md:py-1.5 max-md:shadow-md md:min-w-0 md:flex-1 md:truncate md:text-right md:text-muted-foreground"
+            className="min-w-0 flex-1 truncate text-right text-muted-foreground text-xs"
           >
             {news}
           </p>
         ) : null}
       </header>
+      {news && !wide ? (
+        <p
+          role="status"
+          className="shrink-0 border-border border-b bg-card px-3 py-1.5 text-center text-muted-foreground text-xs"
+        >
+          {news}
+        </p>
+      ) : null}
       {view === "call" ? null : <CallBar />}
       <main className="relative min-h-0 flex-1">
         <Panel view="cards" now={view}>

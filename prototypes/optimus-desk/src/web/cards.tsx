@@ -530,7 +530,7 @@ export function Cards(props: { readonly visible: boolean }) {
                   {failed.failed}
                   {failed.text ? (
                     <span className="mt-1 line-clamp-3 whitespace-pre-wrap text-muted-foreground">
-                      {failed.text}
+                      {failed.text.replace(/\n+— зі сторінки \S+\s*$/, "")}
                     </span>
                   ) : null}
                 </div>

@@ -46,8 +46,10 @@ function InlinePage(props: {
   const boxRef = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [height, setHeight] = useState<number>();
+  const [answered, setAnswered] = useState(false);
   const card = state?.cards.find((it) => it.key === page.cardKey);
   const sent = page.cardKey !== null && leftKeys(parcels).has(page.cardKey);
+  const away = sent || (answered && card === undefined);
   // The same card is live in the other view: only one of the two may hold his picks.
   const live = near && (visible || card === undefined);
   useEffect(() => {
@@ -70,7 +72,7 @@ function InlinePage(props: {
         <span className="min-w-0 flex-1 truncate text-muted-foreground">
           {card && !sent ? card.threadTitle : page.title}
         </span>
-        {sent ? <span className="text-success-foreground">Відповідь пішла</span> : null}
+        {away ? <span className="text-success-foreground">Відповідь пішла</span> : null}
       </header>
       <div ref={boxRef} className="md:p-1" style={live ? undefined : { minHeight: height ?? 420 }}>
         {live ? (
@@ -82,7 +84,11 @@ function InlinePage(props: {
             keys
             onAnswer={
               card && !sent
-                ? (text) => (answerCard(card, text) ? undefined : "Відповідь уже пішла.")
+                ? (text) => {
+                    if (!answerCard(card, text)) return "Відповідь уже пішла.";
+                    setAnswered(true);
+                    return undefined;
+                  }
                 : undefined
             }
           />

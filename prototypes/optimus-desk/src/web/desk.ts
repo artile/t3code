@@ -1,5 +1,5 @@
 import type { ChatEntry, ChatState, DeskCard, DeskEvent, DeskState } from "../shared/protocol.ts";
-import { call, listen, toLogin } from "./net.ts";
+import { call, listen } from "./net.ts";
 import { createKeptStore, createStore } from "./store.ts";
 
 export type View = "cards" | "chat" | "call";
@@ -106,7 +106,7 @@ const stream = listen("/api/events", (data) => {
   const event = JSON.parse(data) as DeskEvent;
   if (event.type === "state") deskStateStore.set(event.state);
   else if (event.type === "chat") chatStore.set((before) => mergeChat(before, event.chat));
-  else toLogin();
+  // `signed-out` also comes when the server stops. The next try tells: only a 401 leads to /login.
 });
 export const onlineStore = stream.online;
 

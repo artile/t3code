@@ -24,8 +24,9 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "re
 
 import { cardPagePath } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
+import { onlineStore } from "./desk.ts";
 import { getDraft, pageScope, setDraft } from "./drafts.ts";
-import { type NavKey, onPageNav, PAGE_SHORTCUTS, submittedAt } from "./keys.ts";
+import { type NavKey, onPageNav, onPageSize, PAGE_SHORTCUTS, submittedAt } from "./keys.ts";
 import { showImages } from "./lightbox.tsx";
 import { createKeptStore, darkStore, useStore } from "./store.ts";
 import { say } from "./toast.tsx";
@@ -100,6 +101,18 @@ export function PageFrame(props: {
   const [height, setHeight] = useState<number | null>(null);
   const [known, setKnown] = useState<number | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "stuck">("loading");
+  const online = useStore(onlineStore);
+  // Each try is a new frame: one that opened without a connection holds the browser's error page.
+  const [tries, setTries] = useState(0);
+  const again = () => {
+    setTries((count) => count + 1);
+    setState("loading");
+  };
+  const [lastOnline, setLastOnline] = useState(online);
+  if (online !== lastOnline) {
+    setLastOnline(online);
+    if (online && height === null) again();
+  }
   const [followHeight] = useState(htmlRenderHeightFollower);
   const frontSince = useRef(0);
   const lastMessageAt = useRef(-Infinity);
@@ -123,8 +136,8 @@ export function PageFrame(props: {
   }, [state]);
 
   const refusal = (frame: HTMLIFrameElement) => {
-    const { noThread, noReaderAction, tooFrequent } = HTML_RENDER_THREAD_MESSAGE_ERRORS;
-    if (!props.onAnswer) return noThread;
+    const { noReaderAction, tooFrequent } = HTML_RENDER_THREAD_MESSAGE_ERRORS;
+    if (!props.onAnswer) return "Ця картка вже не чекає. Напиши Optimus повідомлення.";
     const now = performance.now();
     const chosen = now - submittedAt(frame) <= SUBMIT_WINDOW_MS;
     const his =
@@ -145,6 +158,7 @@ export function PageFrame(props: {
       // The page measured itself before its frame had a size.
       if ((data as { params: { width?: unknown } }).params.width === 0) return;
       setState("ready");
+      if (props.keys) onPageSize(frame);
       followHeight(size.height, frame.clientWidth, (next) => {
         if (!frame.isConnected) return;
         setHeight(next);
@@ -219,9 +233,12 @@ export function PageFrame(props: {
     return () => window.removeEventListener("message", listener);
   }, []);
 
+  // Silent twice: an old page may never tell its height, so he sees it as it is.
+  const shown = state === "ready" || (state === "stuck" && online && tries > 0);
   return (
     <div ref={boxRef} className="relative" style={{ height: height ?? known ?? FIRST_HEIGHT }}>
       <iframe
+        key={tries}
         ref={frameRef}
         src={src}
         title={props.title}
@@ -236,20 +253,28 @@ export function PageFrame(props: {
         }}
         className={cn(
           "block size-full rounded-xl border-0",
-          state === "loading" ? "opacity-0" : "transition-opacity delay-50 duration-0",
+          shown ? "transition-opacity delay-50 duration-0" : "opacity-0",
         )}
         style={{ colorScheme: theme.appearance }}
       />
-      {state === "loading" ? (
-        <p className="absolute inset-x-0 top-16 text-center text-muted-foreground text-sm">
-          Відкриваю картку…
-        </p>
-      ) : null}
-      {state === "stuck" && height === null ? (
-        <p className="absolute inset-x-0 bottom-2 text-center text-muted-foreground text-xs">
-          Сторінка картки мовчить. Онови цю сторінку, якщо вона порожня.
-        </p>
-      ) : null}
+      {shown ? null : (
+        <div className="absolute inset-x-0 top-16 flex flex-col items-center gap-3 px-4 text-center text-muted-foreground text-sm">
+          {state === "loading" && online
+            ? "Відкриваю картку…"
+            : online
+              ? "Сторінка картки мовчить."
+              : "Картка відкриється, щойно повернеться зв'язок."}
+          {state === "stuck" && online ? (
+            <button
+              type="button"
+              onClick={again}
+              className="h-9 cursor-pointer rounded-lg border border-input bg-popover px-3 text-foreground hover:bg-accent pointer-coarse:h-11"
+            >
+              Відкрити ще раз
+            </button>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }

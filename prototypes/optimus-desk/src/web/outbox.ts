@@ -185,7 +185,7 @@ function sendAway(
   const parcel: Parcel = {
     requestId: newId(),
     key: card.key,
-    label: card.label || card.threadTitle,
+    label: card.threadTitle || card.label,
     at: Date.now(),
     ...rest,
   };

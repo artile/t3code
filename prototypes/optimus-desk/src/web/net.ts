@@ -34,6 +34,7 @@ export async function call<T>(path: string, body?: object): Promise<T> {
 /** Longer than the server's quiet: it writes a comment line at least this often. */
 const SILENT_MS = 45_000;
 const MAX_WAIT_MS = 10_000;
+const MAX_RETRY_MS = 4_000;
 
 /**
  * Server-sent events over fetch: unlike EventSource it tells a 401 from a lost connection, and it
@@ -51,7 +52,7 @@ export function listen(path: string, onEvent: (data: string) => void) {
     if (stopped) return;
     online.set(false);
     clearTimeout(wait);
-    wait = setTimeout(() => void open(), Math.min(MAX_WAIT_MS, 500 * 2 ** tries++));
+    wait = setTimeout(() => void open(), Math.min(MAX_RETRY_MS, 500 * 2 ** tries++));
   };
   const open = async () => {
     clearTimeout(wait);

@@ -48,9 +48,10 @@ let front: HTMLIFrameElement | null = null;
 let active = false;
 let options: number | null = null;
 let takesText = false;
-let ready = false;
 let advancedAt = -Infinity;
 const picked = new WeakSet<HTMLIFrameElement>();
+/** Pages that have reported in: before that they hear no key. */
+const ready = new WeakSet<HTMLIFrameElement>();
 const submits = new WeakMap<HTMLIFrameElement, number>();
 export const submittedAt = (frame: HTMLIFrameElement) => submits.get(frame) ?? -Infinity;
 /** After an answer the next card must not take the same Enter. */
@@ -72,7 +73,7 @@ export function setFront(frame: HTMLIFrameElement | null) {
   if (frame === front) return;
   send("exit");
   front = frame;
-  active = takesText = ready = false;
+  active = takesText = false;
   options = null;
   send("ping");
   if (document.activeElement === document.body || document.activeElement?.tagName === "IFRAME")
@@ -91,7 +92,7 @@ function comment() {
 /** Typed or dictated words go on to the card's comment. */
 function passText() {
   const input = frontInput();
-  if (!input?.value || !ready || !takesText) return;
+  if (!input?.value || !takesText) return;
   const text = input.value;
   input.value = "";
   active = false;
@@ -137,7 +138,7 @@ function actOnStack(deck: Deck, key: BareKey, repeat: boolean) {
 }
 
 function actOnPage({ key, code, shiftKey }: BareKey, repeat: boolean) {
-  if (front === null) return false;
+  if (front === null || !ready.has(front)) return false;
   if (/^(?:Digit|Numpad)[12]$/.test(code) && !shiftKey) send(`drawer-${code.at(-1)}`);
   else if (code === "KeyC" && !shiftKey) comment();
   else if (key === "Escape") {
@@ -181,7 +182,11 @@ function onKeyDown(event: KeyboardEvent) {
   if (metaKey && !altKey && code === (shiftKey ? "KeyS" : "KeyW")) return once(deck.done);
   if (key === "Enter" && performance.now() - advancedAt < ENTER_REST_MS) return consume();
   if (typing) return;
-  if (!metaKey && !ctrlKey && scrollCard(event, front !== null && options === 0 && !shiftKey))
+  if (
+    !metaKey &&
+    !ctrlKey &&
+    scrollCard(event, front !== null && (!ready.has(front) || options === 0) && !shiftKey)
+  )
     return consume();
   const place = /^Digit([1-9])$/.exec(code)?.[1];
   if (metaKey && !shiftKey && !altKey && place) return once(() => deck!.jump(Number(place) - 1));
@@ -215,21 +220,31 @@ export function driveCards(next: Deck) {
   };
 }
 
+/** A page that loads before it has a size counts no options, so ask again once it has one. */
+export function onPageSize(frame: HTMLIFrameElement) {
+  if (frame === front && options === 0) send("ping");
+}
+
 /** What the page in front reports. A focused page sends its bare keys here. */
 export function onPageNav(frame: HTMLIFrameElement, method: string, params: Partial<NavKey>) {
   if (method === "oui/nav-picked") {
     if (params.picked === true) picked.add(frame);
     else picked.delete(frame);
   }
+  if (method === "oui/nav-ready") ready.add(frame);
   const focused = document.activeElement === frame;
   // In the talk any card may take the keys, once he has clicked into it.
   if (deck === null && focused && method === "oui/nav-key") front = frame;
+  // The frame in front was opened again.
+  if (front?.isConnected === false && frame.closest("[inert]") === null) {
+    front = frame;
+    active = false;
+  }
   if (frame !== front) return;
   if (method === "oui/nav-ready") {
-    ready = true;
     takesText = params.commentText === true;
     options = typeof params.count === "number" ? params.count : null;
-    if (!active) send("arm");
+    send(active ? "enter" : "arm");
     passText();
   } else if (method === "oui/nav-exit") {
     active = false;
