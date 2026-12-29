@@ -89,6 +89,9 @@ export function PageFrame(props: {
   readonly imageIds?: readonly string[] | undefined;
   readonly onAddImages?: ((files: readonly File[]) => void) | undefined;
   readonly onRemoveImage?: ((index: number) => void) | undefined;
+  readonly onSwipe?: ((direction: "left" | "right") => void) | undefined;
+  readonly onSwipeMove?: ((dx: number) => void) | undefined;
+  readonly onSwipeEnd?: (() => void) | undefined;
 }) {
   const { environmentId, pageId, front } = props;
   const scope = pageScope(environmentId, pageId);
@@ -233,6 +236,22 @@ export function PageFrame(props: {
         toldImagesRef.current = toldImagesRef.current.filter((_, i) => i !== idx);
         props.onRemoveImage(idx);
       }
+      return;
+    }
+    if (method === "oui/nav-swipe") {
+      if (front && (fields.direction === "left" || fields.direction === "right")) {
+        props.onSwipe?.(fields.direction);
+      }
+      return;
+    }
+    if (method === "oui/nav-swipe-move") {
+      if (front && typeof fields.dx === "number" && Number.isFinite(fields.dx)) {
+        props.onSwipeMove?.(fields.dx);
+      }
+      return;
+    }
+    if (method === "oui/nav-swipe-end") {
+      if (front) props.onSwipeEnd?.();
       return;
     }
     if (method.startsWith("oui/nav-")) {

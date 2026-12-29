@@ -4,6 +4,7 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { withDeskCardStyle } from "../shared/cardHtml.ts";
 import type { ActionResult, AnswerInput, Bridge, SendInput } from "../shared/protocol.ts";
 import { openEvents, type Events } from "../server/events.ts";
 import { startFakeBridge } from "../server/fakeBridge.ts";
@@ -203,9 +204,27 @@ function proxyToLive(
         outHeaders[key] = value;
       }
       const isSse = String(answer.headers["content-type"] ?? "").includes("text/event-stream");
+      const isCardHtml =
+        (req.url ?? "").startsWith("/card/") &&
+        String(answer.headers["content-type"] ?? "").includes("text/html");
       if (isSse) {
         outHeaders["x-accel-buffering"] = "no";
         res.socket?.setNoDelay(true);
+      }
+      if (isCardHtml) {
+        const chunks: Buffer[] = [];
+        answer.on("data", (chunk: Buffer) => chunks.push(chunk));
+        answer.on("end", () => {
+          const html = withDeskCardStyle(Buffer.concat(chunks).toString("utf8"));
+          delete outHeaders["content-length"];
+          res.writeHead(answer.statusCode ?? 502, outHeaders);
+          res.end(html);
+        });
+        answer.on("error", () => {
+          if (!res.headersSent) refuse(res, 502);
+          else if (!res.destroyed) res.destroy();
+        });
+        return;
       }
       res.writeHead(answer.statusCode ?? 502, outHeaders);
       if (isSse) res.flushHeaders();
@@ -351,7 +370,7 @@ export function createDeskProtoController(options: DeskProtoOptions) {
         );
         if (html === null) return refuse(res, 404);
         res.writeHead(200, CARD_HEADERS);
-        res.end(html);
+        res.end(withDeskCardStyle(html));
         return;
       }
       return refuse(res, 404);

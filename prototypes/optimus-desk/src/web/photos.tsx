@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/crypto-random-uuid, effecttsgo/global-console -- a plain page, with no Effect runtime
-import { ImagePlusIcon, LoaderCircleIcon, XIcon } from "lucide-react";
+import { ImagePlusIcon, LoaderCircleIcon, PaperclipIcon, XIcon } from "lucide-react";
 import { useRef } from "react";
 
 import type { DeskImageAttachment, DeskImageMimeType } from "../shared/protocol.ts";
@@ -309,6 +309,7 @@ export function PhotoPickButton(props: {
   readonly disabled?: boolean;
   readonly className?: string;
   readonly label?: string;
+  readonly icon?: "photo" | "attach";
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const { photos, preparing } = useScopePhotos(props.scope);
@@ -343,7 +344,9 @@ export function PhotoPickButton(props: {
         )}
       >
         {preparing ? (
-          <LoaderCircleIcon className="size-4.5 animate-spin" />
+          <LoaderCircleIcon className="size-4 animate-spin" />
+        ) : props.icon === "attach" ? (
+          <PaperclipIcon className="size-4" />
         ) : (
           <ImagePlusIcon className="size-4.5" />
         )}

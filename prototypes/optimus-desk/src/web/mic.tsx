@@ -129,13 +129,14 @@ export function MicButton(props: {
 }
 
 /**
- * Voice-comment strip directly underneath an OUI card iframe, right below its comment input.
+ * Compact attach + voice-comment icon strip directly underneath an OUI card iframe.
  * Delivers transcribed text into the card's `#oui-free-input` via `oui/nav` (`action: "comment"`).
  */
 export function CardVoiceBar(props: {
   readonly owner: string;
   readonly active: boolean;
   readonly leading?: ReactNode;
+  readonly trailing?: ReactNode;
   readonly onBeforeStart?: () => void;
   readonly onText: (text: string) => void;
 }) {
@@ -146,36 +147,43 @@ export function CardVoiceBar(props: {
   useEffect(() => () => cancelDictation(props.owner), [props.owner]);
 
   const voiceAvailable = canDictate();
-  if (!voiceAvailable && !props.leading) return null;
+  if (!voiceAvailable && !props.leading && !props.trailing) return null;
   const isMine = state.owner === props.owner && state.phase !== "idle";
   const busyOther = state.phase !== "idle" && state.owner !== props.owner;
 
   return (
     <div
       data-card-voice-bar={props.owner}
-      className="flex items-center gap-2 border-border/60 border-t px-2.5 py-2 md:px-3"
+      className="flex min-h-10 items-center gap-1.5 border-border/50 border-t px-2.5 py-1 md:px-3"
     >
       {isMine ? (
         <DictationBar owner={props.owner} />
       ) : (
         <>
-          {props.leading}
-          {voiceAvailable ? (
-            <button
-              type="button"
-              data-mic-button={props.owner}
-              aria-label="Надиктувати коментар голосом"
-              disabled={busyOther}
-              onPointerDown={(event) => event.preventDefault()}
-              onClick={() => {
-                props.onBeforeStart?.();
-                void startDictation(props.owner, props.onText);
-              }}
-              className="flex min-h-10 min-w-0 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border/80 bg-muted/40 px-3 text-muted-foreground text-sm transition-colors hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-40 pointer-coarse:min-h-11"
-            >
-              <MicIcon className="size-4 shrink-0" />
-              <span className="truncate">Голосом у коментар</span>
-            </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {props.leading}
+            {voiceAvailable ? (
+              <button
+                type="button"
+                data-mic-button={props.owner}
+                aria-label="Надиктувати коментар голосом"
+                title="Голосом у коментар"
+                disabled={busyOther}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  props.onBeforeStart?.();
+                  void startDictation(props.owner, props.onText);
+                }}
+                className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:bg-muted disabled:cursor-default disabled:opacity-40 pointer-coarse:size-9"
+              >
+                <MicIcon className="size-4" />
+              </button>
+            ) : null}
+          </div>
+          {props.trailing ? (
+            <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 overflow-hidden">
+              {props.trailing}
+            </div>
           ) : null}
         </>
       )}

@@ -320,11 +320,92 @@ const PAGE_KEYS = [
 const BAR_BUTTON =
   "flex h-14 min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 text-2xs text-muted-foreground active:bg-accent disabled:opacity-40 [&_svg]:size-5 [&_svg]:text-foreground";
 
+function CardMeta(props: {
+  readonly card: DeskCard;
+  readonly failed: boolean;
+  readonly now: number;
+  readonly className?: string;
+}) {
+  const { card } = props;
+  const href = t3ThreadHref(card.environmentId, card.threadId);
+  const badge = props.failed ? NOT_SENT : KIND[card.kind];
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground",
+        props.className,
+      )}
+    >
+      <Badge {...badge} className={cn(badge.className, "size-4.5 rounded")} />
+      {href ? (
+        <a
+          href={href}
+          target="_top"
+          rel="noreferrer"
+          title="Відкрити в T3"
+          className="min-w-0 flex-1 truncate underline-offset-2 hover:text-foreground hover:underline"
+        >
+          {card.threadTitle}
+        </a>
+      ) : (
+        <span className="min-w-0 flex-1 truncate">{card.threadTitle}</span>
+      )}
+      <span className="flex shrink-0 items-center gap-1 opacity-80">
+        <EnvIcon label={card.environmentLabel} className="size-3" />
+        <span className="tabular-nums">{ageOf(card.createdAt, props.now)}</span>
+      </span>
+    </div>
+  );
+}
+
+function SwipeHint({ dx, aside }: { readonly dx: number; readonly aside: boolean }) {
+  if (Math.abs(dx) < 18) return null;
+  const right = dx > 0;
+  const armed = Math.abs(dx) >= 80;
+  return (
+    <div
+      aria-hidden="true"
+      className={cn(
+        "pointer-events-none absolute inset-0 flex items-center rounded-2xl px-5 transition-opacity md:hidden",
+        right ? "justify-start bg-success/12" : "justify-end bg-warning/12",
+      )}
+    >
+      <span
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-medium text-xs transition-transform",
+          right
+            ? "border-success/40 bg-success/20 text-success-foreground"
+            : "border-warning/40 bg-warning/20 text-warning-foreground",
+          armed ? "scale-105 opacity-100" : "scale-95 opacity-75",
+        )}
+      >
+        {right ? (
+          <>
+            <CheckIcon className="size-3.5" /> Виконано
+          </>
+        ) : aside ? (
+          <>
+            <ArchiveRestoreIcon className="size-3.5" /> Повернути
+          </>
+        ) : (
+          <>
+            <ClockIcon className="size-3.5" /> Відкласти
+          </>
+        )}
+      </span>
+    </div>
+  );
+}
+
 function CardPageBox(props: {
   readonly card: DeskCard;
   readonly isShown: boolean;
   readonly visible: boolean;
   readonly closed: boolean;
+  readonly failed: boolean;
+  readonly now: number;
+  readonly shownIsAside: boolean;
+  readonly swipeDx: number;
   readonly cardRef: React.RefObject<HTMLDivElement | null>;
   readonly scrollerRef: React.RefObject<HTMLDivElement | null>;
   readonly onAnswer: (
@@ -332,6 +413,9 @@ function CardPageBox(props: {
     attachments?: readonly DeskImageAttachment[],
   ) => string | undefined;
   readonly onPicked: (picked: boolean) => void;
+  readonly onSwipe: (direction: "left" | "right") => void;
+  readonly onSwipeMove: (dx: number) => void;
+  readonly onSwipeEnd: () => void;
 }) {
   const { card, isShown, visible, closed } = props;
   const commentRef = useRef<((text: string) => void) | null>(null);
@@ -342,6 +426,8 @@ function CardPageBox(props: {
     void addPhotosToScope(card.key, files);
   };
   const removePhoto = (index: number) => removeScopePhotoAt(card.key, index);
+  const dx = isShown ? props.swipeDx : 0;
+  const clampedDx = Math.max(-130, Math.min(130, dx));
 
   return (
     <div
@@ -354,7 +440,18 @@ function CardPageBox(props: {
           : "invisible absolute inset-x-2 top-0 h-0 overflow-hidden md:inset-x-6",
       )}
     >
-      <div className="rounded-2xl border border-border bg-background shadow-lg md:p-2">
+      {isShown && !closed ? <SwipeHint dx={clampedDx} aside={props.shownIsAside} /> : null}
+      <div
+        className="rounded-2xl border border-border bg-background shadow-lg md:p-2"
+        style={
+          clampedDx !== 0
+            ? {
+                transform: `translate3d(${clampedDx}px, 0, 0) rotate(${clampedDx * 0.015}deg)`,
+                transition: "none",
+              }
+            : { transition: "transform 180ms cubic-bezier(0.2, 0, 0, 1)" }
+        }
+      >
         <PageFrame
           environmentId={card.environmentId}
           pageId={card.pageId!}
@@ -364,6 +461,9 @@ function CardPageBox(props: {
           imageIds={photos.map((photo) => photo.id)}
           onAddImages={closed ? undefined : addFiles}
           onRemoveImage={closed ? undefined : removePhoto}
+          onSwipe={closed ? undefined : props.onSwipe}
+          onSwipeMove={closed ? undefined : props.onSwipeMove}
+          onSwipeEnd={props.onSwipeEnd}
           onAnswer={(text) => {
             if (isScopePreparingPhotos(card.key)) return "Зачекай, фото ще готуються.";
             const attached = readScopePhotos(card.key);
@@ -390,7 +490,16 @@ function CardPageBox(props: {
             leading={
               <PhotoPickButton
                 scope={card.key}
-                className="rounded-xl border border-border/80 bg-muted/40 hover:bg-muted"
+                icon="attach"
+                className="size-8 rounded-lg hover:bg-muted pointer-coarse:size-9"
+              />
+            }
+            trailing={
+              <CardMeta
+                card={card}
+                failed={props.failed}
+                now={props.now}
+                className="justify-end md:hidden"
               />
             }
             onText={(spoken) => {
@@ -399,6 +508,10 @@ function CardPageBox(props: {
               if (scroller) scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
             }}
           />
+        ) : isShown ? (
+          <div className="border-border/50 border-t px-3 py-2 md:hidden">
+            <CardMeta card={card} failed={props.failed} now={props.now} />
+          </div>
         ) : null}
       </div>
     </div>
@@ -419,6 +532,8 @@ export function Cards(props: { readonly visible: boolean }) {
   const onDesk = useStore(deskStore);
   const inSight = useStore(visibleStore) && visible;
   const [listOpen, setListOpen] = useState(false);
+  const [swipeDx, setSwipeDx] = useState(0);
+  const swipeTouchRef = useRef<{ x: number; y: number; locked: boolean } | null>(null);
   const pickedKeys = useStore(pickedStore);
   const cardRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -466,6 +581,8 @@ export function Cards(props: { readonly visible: boolean }) {
 
   const frontKey = shown?.key ?? null;
   useLayoutEffect(() => {
+    setSwipeDx(0);
+    swipeTouchRef.current = null;
     if (!visible || frontKey === null) return;
     if (cardRef.current) playArrival(cardRef.current);
     scrollerRef.current?.scrollTo({ top: 0 });
@@ -519,6 +636,49 @@ export function Cards(props: { readonly visible: boolean }) {
     const next = successorOf(waiting, waiting, shown);
     markDone(shown);
     move(next);
+  };
+  const handleSwipe = (direction: "left" | "right") => {
+    setSwipeDx(0);
+    swipeTouchRef.current = null;
+    if (closed) return;
+    if (direction === "right") finish();
+    else toggleAside();
+  };
+  const onCardTouchStart = (event: React.TouchEvent) => {
+    if (closed || event.touches.length !== 1) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("input, textarea, select, pre")) return;
+    const touch = event.touches[0]!;
+    swipeTouchRef.current = { x: touch.clientX, y: touch.clientY, locked: false };
+  };
+  const onCardTouchMove = (event: React.TouchEvent) => {
+    const start = swipeTouchRef.current;
+    if (!start || event.touches.length !== 1) return;
+    const touch = event.touches[0]!;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (!start.locked) {
+      if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
+        swipeTouchRef.current = null;
+        return;
+      }
+      if (Math.abs(dx) < 16 || Math.abs(dx) < Math.abs(dy) * 1.35) return;
+      start.locked = true;
+    }
+    setSwipeDx(dx);
+  };
+  const onCardTouchEnd = (event: React.TouchEvent) => {
+    const start = swipeTouchRef.current;
+    swipeTouchRef.current = null;
+    if (!start?.locked) return;
+    const touch = event.changedTouches[0];
+    const dx = touch ? touch.clientX - start.x : 0;
+    const dy = touch ? touch.clientY - start.y : 0;
+    if (Math.abs(dx) >= 80 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      handleSwipe(dx > 0 ? "right" : "left");
+    } else {
+      setSwipeDx(0);
+    }
   };
   const leaveClosed = () => {
     if (last === null) return;
@@ -658,8 +818,8 @@ export function Cards(props: { readonly visible: boolean }) {
             <Empty state={state} aside={aside} now={now} visible={visible} />
           ) : (
             <>
-              <header className="mx-auto mb-3 flex w-full max-w-240 items-center gap-2 px-1.5">
-                <h2 className="flex min-w-0 flex-1 items-center justify-center gap-2 text-sm">
+              <header className="mx-auto mb-3 hidden w-full max-w-240 items-center gap-2 px-1.5 md:flex">
+                <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm">
                   <Badge {...(failed ? NOT_SENT : KIND[shown.kind])} />
                   {t3Href ? (
                     <a
@@ -674,41 +834,24 @@ export function Cards(props: { readonly visible: boolean }) {
                   ) : (
                     <span className="min-w-0 truncate font-semibold">{shown.threadTitle}</span>
                   )}
-                </h2>
-                <div className="flex shrink-0 flex-col items-end gap-0.5">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      aria-label={`${place}. Відкрити чергу`}
-                      onClick={() => setListOpen(true)}
-                      className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-sm tabular-nums active:bg-accent md:hidden"
-                    >
-                      {place} <ListIcon className="size-4 text-muted-foreground" />
-                    </button>
-                    <span className="mr-2 text-muted-foreground text-sm tabular-nums max-md:hidden">
-                      {place}
-                    </span>
-                    {closed ? null : (
-                      <span className="flex items-center max-md:hidden">
-                        <Button variant="ghost" size="xs" onClick={finish}>
-                          <CheckIcon className="size-3.5" /> Виконано <Kbd>⇧⌘S</Kbd>
-                        </Button>
-                        <Button variant="ghost" size="xs" onClick={toggleAside}>
-                          {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
-                        </Button>
-                      </span>
-                    )}
-                  </div>
-                  <p className="flex max-w-full items-center gap-1 pr-1 text-2xs text-muted-foreground md:pr-2">
-                    {shown.label === shown.threadTitle ? null : (
-                      <>
-                        <span className="truncate">{shown.label}</span>
-                        <span>·</span>
-                      </>
-                    )}
+                  <span className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
+                    <span>·</span>
                     <EnvIcon label={shown.environmentLabel} className="size-3" />
-                    <span className="shrink-0">{ageOf(shown.createdAt, now)}</span>
-                  </p>
+                    <span>{ageOf(shown.createdAt, now)}</span>
+                  </span>
+                </h2>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="mr-1 text-muted-foreground text-sm tabular-nums">{place}</span>
+                  {closed ? null : (
+                    <span className="flex items-center">
+                      <Button variant="ghost" size="xs" onClick={finish}>
+                        <CheckIcon className="size-3.5" /> Виконано <Kbd>⇧⌘S</Kbd>
+                      </Button>
+                      <Button variant="ghost" size="xs" onClick={toggleAside}>
+                        {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
+                      </Button>
+                    </span>
+                  )}
                 </div>
               </header>
               {closed ? (
@@ -765,19 +908,46 @@ export function Cards(props: { readonly visible: boolean }) {
               isShown={card.key === shown?.key}
               visible={visible}
               closed={closed}
+              failed={failedOf(parcels, card.key) !== undefined}
+              now={now}
+              shownIsAside={shownIsAside}
+              swipeDx={swipeDx}
               cardRef={cardRef}
               scrollerRef={scrollerRef}
               onAnswer={(text, attachments) => answer(card, text, undefined, attachments)}
               onPicked={(picked) => setPicked(card.key, picked)}
+              onSwipe={handleSwipe}
+              onSwipeMove={setSwipeDx}
+              onSwipeEnd={() => setSwipeDx(0)}
             />
           ))}
           {shown && shown.pageId === null ? (
             <div
               key={shown.key}
               ref={cardRef}
+              onTouchStart={onCardTouchStart}
+              onTouchMove={onCardTouchMove}
+              onTouchEnd={onCardTouchEnd}
+              onTouchCancel={() => {
+                swipeTouchRef.current = null;
+                setSwipeDx(0);
+              }}
               className="relative isolate mx-auto w-full max-w-240"
             >
-              <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
+              {closed ? null : (
+                <SwipeHint dx={Math.max(-130, Math.min(130, swipeDx))} aside={shownIsAside} />
+              )}
+              <div
+                className="rounded-2xl border border-border bg-background p-2 shadow-lg"
+                style={
+                  swipeDx !== 0
+                    ? {
+                        transform: `translate3d(${Math.max(-130, Math.min(130, swipeDx))}px, 0, 0) rotate(${Math.max(-130, Math.min(130, swipeDx)) * 0.015}deg)`,
+                        transition: "none",
+                      }
+                    : { transition: "transform 180ms cubic-bezier(0.2, 0, 0, 1)" }
+                }
+              >
                 <PlainCard
                   card={shown}
                   front={visible}
@@ -785,6 +955,9 @@ export function Cards(props: { readonly visible: boolean }) {
                   onSend={(text, picks) => answer(shown, text, picks)}
                   onDone={finish}
                 />
+                <div className="mt-2 border-border/50 border-t px-1 pt-2 md:hidden">
+                  <CardMeta card={shown} failed={failed !== undefined} now={now} />
+                </div>
               </div>
             </div>
           ) : null}
@@ -815,6 +988,14 @@ export function Cards(props: { readonly visible: boolean }) {
                 onClick={() => step(1)}
               >
                 <ChevronRightIcon /> Наступна
+              </button>
+              <button
+                type="button"
+                className={BAR_BUTTON}
+                aria-label={`${place}. Відкрити список`}
+                onClick={() => setListOpen(true)}
+              >
+                <ListIcon /> Список
               </button>
             </footer>
             <footer className="hidden h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs md:flex">

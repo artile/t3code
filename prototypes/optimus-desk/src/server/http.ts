@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import type * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 
+import { withDeskCardStyle } from "../shared/cardHtml.ts";
 import type { ActionResult, AnswerInput, Bridge, SendInput } from "../shared/protocol.ts";
 import { FAKE, OPEN, type DeskConfig } from "./config.ts";
 import type { Events } from "./events.ts";
@@ -379,7 +380,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       const html = await bridge.cardPage(environment!, page!);
       if (html === null) return refuse(res, 404);
       res.writeHead(200, CARD_HEADERS);
-      return res.end(html);
+      return res.end(withDeskCardStyle(html));
     }
 
     if (path !== "/") return asset(res, path);

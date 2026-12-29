@@ -225,7 +225,8 @@ function InlinePage(props: {
           leading={
             <PhotoPickButton
               scope={photoScope}
-              className="rounded-xl border border-border/80 bg-muted/40 hover:bg-muted"
+              icon="attach"
+              className="size-8 rounded-lg hover:bg-muted pointer-coarse:size-9"
             />
           }
           onBeforeStart={() => {
