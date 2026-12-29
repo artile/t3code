@@ -51,14 +51,19 @@ const scriptJson = (value: unknown) =>
 /** A label or a name that spans lines could put a second signature into the answer. */
 const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, " ").trim();
 /**
- * Characters that show nothing or turn the direction of the text can hide what a letter says, so
- * the reader sees each one by its code. Only line breaks and tabs stay as they are.
+ * Characters that show nothing or turn the direction of the text. Not a line break, a tab, or the
+ * joiner that makes one emoji out of several.
  */
+const HIDDEN =
+  /(?![\n\t])(?!(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])\u200d(?=\p{Extended_Pictographic}))[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+export const hidesNothing = (text: string) => text.search(HIDDEN) === -1;
+
+/** Such a character can hide what a letter says, so the reader sees each one by its code. */
 const showHidden = (text: string) =>
   text
     .replace(/\r\n?/g, "\n")
     .replace(
-      /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+      HIDDEN,
       (char) => `⟨U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`,
     );
 

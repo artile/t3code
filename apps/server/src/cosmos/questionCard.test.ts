@@ -80,6 +80,20 @@ describe("renderQuestionCard", () => {
     expect(html).not.toMatch(/(?![\n\t])[\p{Cc}\p{Cf}]/u);
   });
 
+  it("leaves an emoji whole, and shows a joiner anywhere else", () => {
+    const emoji = "👨‍👩‍👧 👩🏽‍💻 ❤️‍🔥 🏳️‍🌈";
+    const { text } = renderQuestionCard({
+      name: "ask-1",
+      title: "T",
+      question: "Q?",
+      context: `${emoji} a\u200db 👨\u200d \u200d👩 👨\u200d\u200d👩`,
+      options: [],
+      urgent: false,
+    });
+    const joiner = "⟨U+200D⟩";
+    expect(text).toContain(`${emoji} a${joiner}b 👨${joiner} ${joiner}👩 👨${joiner}${joiner}👩`);
+  });
+
   it("asks for words when it has no options", () => {
     const { html } = renderQuestionCard({
       name: "ask-2",

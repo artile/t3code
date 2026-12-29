@@ -8,6 +8,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import { hidesNothing } from "../../../cosmos/questionCard.ts";
 import * as QuestionCards from "../../../cosmos/QuestionCards.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -19,9 +20,12 @@ const text = (limit: number) =>
     Schema.isMaxLength(limit),
   );
 
-/** No line break, and no character that shows nothing or turns the direction of the text. */
-const NOTHING_HIDDEN =
-  /^[^\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]*$/;
+const oneOpenLine = Schema.makeFilter(
+  (label: string) => !/[\n\t]/.test(label) && hidesNothing(label),
+  {
+    expected: "one line without characters that show nothing or turn the direction of the text",
+  },
+);
 
 const CardShowTool = Tool.make("card_show", {
   description:
@@ -39,7 +43,7 @@ const CardShowTool = Tool.make("card_show", {
     options: Schema.Array(
       Schema.Struct({
         // The answer repeats it, so a second line in it could sign for another card.
-        label: text(200).check(Schema.isPattern(NOTHING_HIDDEN)),
+        label: text(200).check(oneOpenLine),
         why: Schema.optional(Schema.String.check(Schema.isMaxLength(1000))),
       }),
     ).check(Schema.isMaxLength(8)),
