@@ -1,5 +1,5 @@
 diff -ru a/AGENTS.md b/AGENTS.md
---- a/AGENTS.md	2026-12-29 01:45:31
+--- a/AGENTS.md	2026-12-29 02:35:29
 +++ b/AGENTS.md	2026-12-29 01:45:45
 @@ -66,10 +66,8 @@
  
@@ -43,8 +43,8 @@ diff -ru a/AGENTS.md b/AGENTS.md
  ## Limits
  
 diff -ru a/fm b/fm
---- a/fm	2026-12-29 01:45:31
-+++ b/fm	2026-12-29 01:45:32
+--- a/fm	2026-12-29 02:35:29
++++ b/fm	2026-12-29 02:35:29
 @@ -1,12 +1,10 @@
  #!/usr/bin/env python3
 -"""Optimus helper. It reads T3 live and keeps no copy of the work, only the promises, which T3 does not know.
@@ -67,7 +67,7 @@ diff -ru a/fm b/fm
  
  
  def now():
-@@ -138,21 +135,6 @@
+@@ -138,23 +135,6 @@
      print(f"{len(rows)} found")
  
  
@@ -80,7 +80,9 @@ diff -ru a/fm b/fm
 -        d = json.loads(raw)
 -        if not d.get("toolName", "").endswith(("t3_thread_launch", "t3_thread_send")):
 -            continue
--        res, inp = (d.get("output") or {}).get("structuredContent") or {}, d.get("input") or {}
+-        raw_out = d.get("output")
+-        res = (raw_out.get("structuredContent") if isinstance(raw_out, dict) else None) or {}
+-        inp = d.get("input") if isinstance(d.get("input"), dict) else {}
 -        if res.get("threadId"):
 -            out[res["threadId"]] = {"at": d["startedAt"], "env": inp.get("environmentId"), "link": res.get("link") or res["threadId"]}
 -    return out
@@ -89,7 +91,7 @@ diff -ru a/fm b/fm
  def pages(c, me):
      """The pages Optimus showed, oldest first, as (page, time, html)."""
      for (raw,) in c.execute(f"SELECT payload_json FROM {P}turn_items WHERE thread_id = ? AND type = 'dynamic_tool' "
-@@ -196,120 +178,25 @@
+@@ -201,120 +181,25 @@
                  yield f"— зі сторінки {name}", d["completedAt"]
  
  
@@ -223,7 +225,7 @@ diff -ru a/fm b/fm
  
  
  def t3(*args):
-@@ -381,9 +268,7 @@
+@@ -386,9 +271,7 @@
      cmd("projects", projects)
      cmd("threads", threads, (("project",), {}), (("-n",), {"type": int, "default": 12}))
      cmd("find", find, (("words",), {"nargs": "+"}))
@@ -235,7 +237,7 @@ diff -ru a/fm b/fm
      cmd("on", switch("unsettle", "Optimus is on the list. T3 dropped its pin: pin it again."))
      cmd("off", switch("settle", "Optimus is off. Every other thread runs on."))
 diff -ru a/tests/test_fm.py b/tests/test_fm.py
---- a/tests/test_fm.py	2026-12-29 01:45:31
+--- a/tests/test_fm.py	2026-12-29 02:35:29
 +++ b/tests/test_fm.py	2026-12-29 01:45:45
 @@ -36,17 +36,9 @@
          self.c.execute(f"INSERT INTO {P}threads VALUES (?, ?, ?, '2026-01-01T00:00:00Z', NULL, NULL, ?)",
