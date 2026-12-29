@@ -42,13 +42,14 @@ import {
   talkPagesStore,
 } from "./desk.ts";
 import { helpStore } from "./help.tsx";
-import { driveCards, noteAdvance, setFront } from "./keys.ts";
+import { driveCards, isResting, noteAdvance, noteSwap, setFront } from "./keys.ts";
 import { call } from "./net.ts";
 import { answerCard, failedOf, leftKeys, markDone, parcelsStore } from "./outbox.ts";
 import { PageFrame } from "./page.tsx";
 import { hasPlainPicks, PlainCard } from "./plain.tsx";
 import { Sheet } from "./sheet.tsx";
 import { deskStore, minuteStore, useStore, visibleStore } from "./store.ts";
+import { showSent } from "./toast.tsx";
 
 const reported = new Set<string>();
 /** A failure is no news for him: the next change of the list tries again. */
@@ -307,8 +308,9 @@ export function Cards(props: { readonly visible: boolean }) {
     setLast({ card: found, order: waiting });
 
   useLayoutEffect(() => {
-    if (shown !== null && shown.key !== front.key)
-      showCard(shown.key, front.key === null ? "open" : "advance");
+    if (shown === null || shown.key === front.key) return;
+    if (front.key !== null) noteSwap();
+    showCard(shown.key, front.key === null ? "open" : "advance");
   }, [shown, front.key]);
 
   const frontKey = shown?.key ?? null;
@@ -362,7 +364,7 @@ export function Cards(props: { readonly visible: boolean }) {
     setAside(shown.key, !shownIsAside);
   };
   const finish = () => {
-    if (shown === null || closed) return;
+    if (shown === null || closed || isResting()) return;
     const next = successorOf(waiting, waiting, shown);
     markDone(shown);
     move(next);
@@ -374,8 +376,10 @@ export function Cards(props: { readonly visible: boolean }) {
   };
   const answer = (card: DeskCard, text: string, picks?: Parameters<typeof answerCard>[2]) => {
     if (closed) return "Картку вже закрито.";
+    if (isResting()) return "Ця картка щойно вийшла наперед. Натисни ще раз.";
     const next = successorOf(waiting, waiting, card);
     if (!answerCard(card, text, picks)) return "Відповідь уже пішла.";
+    if (card.pageId !== null) showSent(card, text);
     setPicked(card.key, false);
     if (card.key === shown?.key) move(next);
     return undefined;

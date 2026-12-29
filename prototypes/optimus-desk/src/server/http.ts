@@ -167,9 +167,11 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       if (mine.size === 0 && held.get(session) === mine) held.delete(session);
     });
   };
+  /** Asked again after a body has come in: he may have signed that device out meanwhile. */
+  const isLive = (session: string) => OPEN || signIn.isLive(session);
   const closeDead = () => {
     for (const [session, closers] of held) {
-      if (OPEN || signIn.isLive(session)) continue;
+      if (isLive(session)) continue;
       held.delete(session);
       closers.forEach((close) => close());
     }
@@ -245,10 +247,10 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       res.writeHead(200, { ...API_HEADERS, "Content-Type": "text/plain" });
       return res.end("ok");
     }
-    if (!peers.has(peerOf(req))) return refuse(res, 403);
     const hosts = req.rawHeaders.filter((name, at) => at % 2 === 0 && /^host$/i.test(name));
     const origin = hosts.length === 1 ? originOf.get(req.headers.host ?? "") : undefined;
     if (origin === undefined) return refuse(res, 421);
+    if (!peers.has(peerOf(req))) return refuse(res, 403);
     if (!path.startsWith("/")) return refuse(res, 400);
     if (!get && req.method !== "POST") return refuse(res, 405);
 
@@ -284,6 +286,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
     if (!get) {
       if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
       const body = await readBody(req, BODY_LIMIT);
+      if (!isLive(session.id)) return refuse(res, 401);
       if (path === "/api/cards/answer") return act(res, () => bridge.answer(answerOf(body)));
       if (path === "/api/cards/done") return act(res, () => bridge.done(text(body.key, 500)));
       if (path === "/api/cards/seen") return act(res, () => bridge.seen(text(body.key, 500)));
@@ -362,6 +365,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
     if (!/^(\/[\w-][\w.-]*)+$/.test(own)) return refuse(res, 404);
     hold(session, res, () => res.destroy());
     const body = req.method === "POST" ? await readBytes(req, BODY_LIMIT) : null;
+    if (!isLive(session)) return refuse(res, 401);
     toVoice(res, query === "" ? own : `${own}?${query}`, body);
   };
 

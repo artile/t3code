@@ -134,6 +134,9 @@ function install(args: string[]) {
   if (dry) return console.log(`Служба не чіпана. Її файл був би ${PLIST}:\n\n${plist()}`);
 
   NodeFS.writeFileSync(PLIST, plist(), { mode: 0o644 });
+  const log = NodePath.join(STATE, "desk.log");
+  NodeFS.closeSync(NodeFS.openSync(log, "a", 0o600));
+  NodeFS.chmodSync(log, 0o600);
   launchctl("bootout", service);
   let started = launchctl("bootstrap", `gui/${process.getuid!()}`, PLIST);
   // launchd needs a moment to let the old copy go.

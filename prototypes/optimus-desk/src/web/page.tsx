@@ -65,7 +65,6 @@ const FRONT_REST_MS = 400;
 const FOCUS_POLICY = "focus-without-user-activation";
 const policy = (document as { featurePolicy?: { features: () => string[] } }).featurePolicy;
 const ALLOW = [
-  "fullscreen",
   "clipboard-write",
   ...(policy?.features().includes(FOCUS_POLICY) ? [`${FOCUS_POLICY} 'none'`] : []),
 ].join("; ");

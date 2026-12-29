@@ -28,6 +28,8 @@ export interface Deck {
 export const FRONT_INPUT = "[data-front-input]";
 export const CARD_SCROLLER = "[data-card-scroller]";
 const ENTER_REST_MS = 400;
+/** Nobody expects a card that the server brought, so a press on its way to the last one must die. */
+const SWAP_REST_MS = 1_200;
 
 const MOD = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: true };
 const BARE = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
@@ -48,14 +50,16 @@ let front: HTMLIFrameElement | null = null;
 let active = false;
 let options: number | null = null;
 let takesText = false;
-let advancedAt = -Infinity;
+let restUntil = -Infinity;
 const picked = new WeakSet<HTMLIFrameElement>();
 /** Pages that have reported in: before that they hear no key. */
 const ready = new WeakSet<HTMLIFrameElement>();
 const submits = new WeakMap<HTMLIFrameElement, number>();
 export const submittedAt = (frame: HTMLIFrameElement) => submits.get(frame) ?? -Infinity;
 /** After an answer the next card must not take the same Enter. */
-export const noteAdvance = () => (advancedAt = performance.now());
+export const noteAdvance = () => (restUntil = performance.now() + ENTER_REST_MS);
+export const noteSwap = () => (restUntil = performance.now() + SWAP_REST_MS);
+export const isResting = () => performance.now() < restUntil;
 
 function send(action: string, text?: string) {
   if (front === null) return;
@@ -180,7 +184,7 @@ function onKeyDown(event: KeyboardEvent) {
   if (metaKey && !ctrlKey && !altKey && (code === "Backquote" || code === "IntlBackslash"))
     return once(deck.compose);
   if (metaKey && !altKey && code === (shiftKey ? "KeyS" : "KeyW")) return once(deck.done);
-  if (key === "Enter" && performance.now() - advancedAt < ENTER_REST_MS) return consume();
+  if (key === "Enter" && isResting()) return consume();
   if (typing) return;
   if (
     !metaKey &&

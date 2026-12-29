@@ -382,6 +382,12 @@ VAGUE = ("скажи скажіть передай передати треба �
          "tell thread worker agent please need want just").split()
 
 
+#: Words that order a change. «Розкажи» and «прочитай» ask to hear, so they are not here.
+ORDERS = re.compile(r"\b(з?робіть|з?роби(мо)?|давай|переда(й|йте|ти)|скаж(и|іть)|запус(ти|кай|тіть)\w*|нехай|хай|наді(шли|слати)|надсилай|відправ\w*|напиши|створ(и|іть)|дода(й|йте)|прибери|видали|онови|перевір|"
+                    r"постав|зупини|закрий|відкрий|злий|попроси|доручи|почни|почина(й|ймо)|продовж(уй)?|поверни|виправ|підготуй|знайди|досліди|збери|порівняй|перенеси|перезапусти|познач|віддай|"
+                    r"tell|run|start|make|do|create|send|ask|fix|check|stop|update|write|add|remove|let|prepare|launch|build|deploy|continue|move)\b", re.I)
+
+
 ASKS = re.compile(r"\?\s*$|^\W*(ага|ну|а|і|optimus|оптимусе|\W)*(що|чи|як|яка|який|які|коли|де|хто|чому|скільки|what|how|why|when|where|who|is|are|does|should)\b", re.I)
 
 
@@ -476,7 +482,7 @@ def propose(b):
         # `heardTao`: his voice came after the last text from a thread. His words must name the matter too,
         # so an order written inside a thread waits as a draft even when the model believes it.
         at_once = b.get("mode") == "now" and b.get("certainty") == "command" and b.get("heardTao") is True \
-            and not ASKS.search(str(b.get("last") or "?")) and not NO.search(str(b.get("utterance") or "")) and bool(stems(str(b.get("utterance") or "")) & stems(text))
+            and bool(ORDERS.search(str(b.get("utterance") or ""))) and not ASKS.search(str(b.get("last") or "?")) and not NO.search(str(b.get("utterance") or "")) and bool(stems(str(b.get("utterance") or "")) & stems(text))
         if at_once and dispatch(action, target):
             used.add((b.get("callId"), b.get("phrase")))  # one phrase may order two things, but it is no yes to an old draft
             return f"Дію {action['id']} надіслано. Результат прийде пізніше, розмова триває."

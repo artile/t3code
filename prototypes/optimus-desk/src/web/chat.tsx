@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/global-date -- a plain page, with no Effect runtime
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- a plain page, with no Effect runtime
 import { ArrowDownIcon, ArrowUpIcon, ChevronRightIcon } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
@@ -19,7 +19,8 @@ import {
   unshownMessages,
 } from "./outbox.ts";
 import { PageFrame } from "./page.tsx";
-import { createKeptStore, deskStore, useStore } from "./store.ts";
+import { createKeptStore, createStore, deskStore, useStore } from "./store.ts";
+import { showSent } from "./toast.tsx";
 
 const clock = new Intl.DateTimeFormat("uk", { hour: "2-digit", minute: "2-digit" });
 const day = new Intl.DateTimeFormat("uk", { day: "numeric", month: "long" });
@@ -30,6 +31,14 @@ function dayName(iso: string) {
   now.setDate(now.getDate() - 1);
   return dayOf(iso) === now.toDateString() ? "Учора" : day.format(new Date(iso));
 }
+
+/**
+ * While his caret is in the message field, no page of the talk can take it: a page he touched a
+ * moment ago could pull the focus over and read what he types. The one under his pointer opens.
+ */
+const writingStore = createStore(false);
+const reachedStore = createStore<string | null>(null);
+const thievesStore = createStore<readonly string[]>([]);
 
 /** Far pages give their frame back, so a long talk does not fill the phone's memory. */
 const NEAR = "1500px 0px";
@@ -43,6 +52,10 @@ function InlinePage(props: {
   const { page, visible } = props;
   const state = useStore(deskStateStore);
   const parcels = useStore(parcelsStore);
+  const writing = useStore(writingStore);
+  const reached = useStore(reachedStore);
+  const stopped = useStore(thievesStore).includes(page.pageId);
+  const reach = () => reached !== page.pageId && reachedStore.set(page.pageId);
   const boxRef = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [height, setHeight] = useState<number>();
@@ -66,7 +79,11 @@ function InlinePage(props: {
     return () => watch.disconnect();
   }, []);
   return (
-    <section className="mt-3 rounded-2xl border border-border bg-background shadow-sm">
+    <section
+      onPointerMove={reach}
+      onPointerDown={reach}
+      className="mt-3 rounded-2xl border border-border bg-background shadow-sm"
+    >
       <header className="flex items-center gap-2 border-border border-b px-3.5 py-2 text-xs">
         {card && !sent ? <Badge {...KIND[card.kind]} /> : null}
         <span className="min-w-0 flex-1 truncate text-muted-foreground">
@@ -74,8 +91,17 @@ function InlinePage(props: {
         </span>
         {away ? <span className="text-success-foreground">Відповідь пішла</span> : null}
       </header>
-      <div ref={boxRef} className="md:p-1" style={live ? undefined : { minHeight: height ?? 420 }}>
-        {live ? (
+      <div
+        ref={boxRef}
+        inert={writing && reached !== page.pageId}
+        className="md:p-1"
+        style={live ? undefined : { minHeight: height ?? 420 }}
+      >
+        {stopped ? (
+          <p role="alert" className="p-4 text-sm text-warning-foreground">
+            Ця сторінка забирала клавіші, поки ти писав. Я її закрив.
+          </p>
+        ) : live ? (
           <PageFrame
             environmentId={card?.environmentId ?? props.environmentId}
             pageId={page.pageId}
@@ -87,6 +113,7 @@ function InlinePage(props: {
                 ? (text) => {
                     if (!answerCard(card, text)) return "Відповідь уже пішла.";
                     setAnswered(true);
+                    showSent(card, text);
                     return undefined;
                   }
                 : undefined
@@ -232,6 +259,16 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
   useEffect(() => {
     if (visible && onDesk) fieldRef.current?.focus({ preventScroll: true });
   }, [visible, onDesk]);
+  // `inert` does not stop a page that he touched seconds ago. No honest page takes the caret, so
+  // the first that does is closed.
+  const leaveField = () =>
+    setTimeout(() => {
+      const taker = document.activeElement;
+      if (taker instanceof HTMLIFrameElement && taker.matches("[inert] iframe")) {
+        thievesStore.set((ids) => [...ids, taker.dataset.pageId!]);
+        fieldRef.current?.focus({ preventScroll: true });
+      } else writingStore.set(taker === fieldRef.current);
+    });
   const submit = () => {
     if (!canSend) return;
     sendMessage(text.trim());
@@ -248,7 +285,15 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
         rows={1}
         enterKeyHint={onDesk ? "send" : "enter"}
         value={text}
-        onChange={(event) => textStore.set(event.target.value)}
+        onFocus={() => {
+          reachedStore.set(null);
+          writingStore.set(true);
+        }}
+        onBlur={leaveField}
+        onChange={(event) => {
+          reachedStore.set(null);
+          textStore.set(event.target.value);
+        }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || !onDesk) return;
           if (event.key !== "Enter" || event.shiftKey || event.altKey) return;

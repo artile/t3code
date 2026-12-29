@@ -34,6 +34,7 @@ const listen = (host: string, port: number) =>
       res.writeHead(503, { "Retry-After": "2" }).end();
     });
     server.headersTimeout = 10_000;
+    server.maxConnections = 200;
     server.requestTimeout = 120_000;
     server.keepAliveTimeout = 75_000;
     server.on("error", (error: NodeJS.ErrnoException) => {
