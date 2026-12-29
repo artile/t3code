@@ -1,8 +1,11 @@
 import { signsForOtherCard } from "@t3tools/shared/cardSignature";
 import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
 
-/** As long as a browser counts a click as the reader's act. */
-const READER_TOUCH_MS = 5_000;
+/**
+ * Long enough to type or dictate a comment and send it with Return, which touches only the keyboard.
+ * The host takes one message per touch.
+ */
+const READER_TOUCH_MS = 2 * 60_000;
 
 /**
  * Why a phone does not take a message from a page, if it does not. A page can post at any time and
