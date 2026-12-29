@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <style>
+    .bg {
+      fill: none;
+    }
+    .logo {
+      fill: #ffffff;
+    }
+    @media (prefers-color-scheme: light) {
+      .bg {
+        fill: #09090b;
+      }
+      .logo {
+        transform-origin: 50px 50px;
+        transform: scale(0.74);
+      }
+    }
+  </style>
+  <rect class="bg" width="100" height="100" rx="22" />
+  <g class="logo">
+    <path
+      fill-rule="evenodd"
+      d="M20 10.5Q50 0.5 80 10.5L76.5 19.5L50 30.5L23.5 19.5ZM39 14.5Q50 11 61 14.5L50 21.5Z"
+    />
+    <path
+      fill-rule="evenodd"
+      d="M6 8L17 8L20.5 21.5L38.5 29L41.5 46.5L22.5 46.5L11.5 37ZM14.5 22L33.5 30L34.3 33.5L15.3 25.5ZM16.3 29.5L35.2 37.5L35.8 41L17.2 33Z"
+    />
+    <path
+      fill-rule="evenodd"
+      d="M94 8L83 8L79.5 21.5L61.5 29L58.5 46.5L77.5 46.5L88.5 37ZM85.5 22L66.5 30L65.7 33.5L84.7 25.5ZM83.7 29.5L64.8 37.5L64.2 41L82.8 33Z"
+    />
+    <path d="M42 30.5L50 34.5L58 30.5L55.2 46.5L54.6 73L45.4 73L44.8 46.5Z" />
+    <path d="M12 41.5L19 47L20.5 54.5L31 61L31 89.5L14.5 82.5Z" />
+    <path d="M88 41.5L81 47L79.5 54.5L69 61L69 89.5L85.5 82.5Z" />
+    <path
+      d="M33.5 60.5L42.5 54L42.5 75.5L57.5 75.5L57.5 54L66.5 60.5L66.5 90.5L60.5 93.2L58 80L42 80L39.5 93.2L33.5 90.5Z"
+    />
+    <path d="M43.8 83L56.2 83L58.2 95L41.8 95Z" />
+  </g>
+</svg>

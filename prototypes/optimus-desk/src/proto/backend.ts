@@ -574,12 +574,15 @@ export function createDeskProtoController(options: DeskProtoOptions) {
       isLoopbackCli || (localOpenFake && isDirectLoopback) || signIn.find(tokenOf(req)) !== null;
 
     if (!authenticated) {
-      // Allow live :4470 to serve ONLY its login page static assets (/theme.js, /icon-192.png, /assets/*)
+      // Allow live :4470 to serve ONLY its login page static assets (/theme.js, /favicon.svg, /icon-192.png, /assets/*)
       // while :4470 itself refuses every non-login asset with 401/302!
       if (
         live &&
         isGet &&
-        (path === "/theme.js" || path === "/icon-192.png" || path.startsWith("/assets/"))
+        (path === "/theme.js" ||
+          path === "/favicon.svg" ||
+          path === "/icon-192.png" ||
+          path.startsWith("/assets/"))
       ) {
         return proxyToLive(req, res, live, peer);
       }
