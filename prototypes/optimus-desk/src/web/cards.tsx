@@ -22,7 +22,13 @@ import {
 import { Button } from "~/components/ui/button";
 import { Kbd } from "~/components/ui/kbd";
 
-import type { ActionResult, DeskCard, DeskState, DeskWork } from "../shared/protocol.ts";
+import type {
+  ActionResult,
+  DeskCard,
+  DeskImageAttachment,
+  DeskState,
+  DeskWork,
+} from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
 import {
   ageOf,
@@ -47,6 +53,7 @@ import { call } from "./net.ts";
 import { answerCard, failedOf, leftKeys, markDone, parcelsStore } from "./outbox.ts";
 import { CardVoiceBar } from "./mic.tsx";
 import { PageFrame } from "./page.tsx";
+import { type PhotoDraft, PhotoPickButton, PhotoStrip, preparePhotos } from "./photos.tsx";
 import { hasPlainPicks, PlainCard } from "./plain.tsx";
 import { Sheet } from "./sheet.tsx";
 import { deskStore, minuteStore, useStore, visibleStore } from "./store.ts";
@@ -264,12 +271,23 @@ function CardPageBox(props: {
   readonly shownIsAside: boolean;
   readonly cardRef: React.RefObject<HTMLDivElement | null>;
   readonly scrollerRef: React.RefObject<HTMLDivElement | null>;
-  readonly onAnswer: (text: string) => string | undefined;
+  readonly onAnswer: (
+    text: string,
+    attachments?: readonly DeskImageAttachment[],
+  ) => string | undefined;
   readonly onPicked: (picked: boolean) => void;
 }) {
   const { card, isShown, visible, closed } = props;
   const commentRef = useRef<((text: string) => void) | null>(null);
   const [canComment, setCanComment] = useState(false);
+  const [photos, setPhotos] = useState<readonly PhotoDraft[]>([]);
+
+  const addFiles = (files: readonly File[]) => {
+    void preparePhotos(files, photos.length).then((next) => {
+      if (next.length > 0) setPhotos((prev) => [...prev, ...next]);
+    });
+  };
+  const removePhoto = (index: number) => setPhotos((prev) => prev.filter((_, i) => i !== index));
 
   return (
     <div
@@ -290,15 +308,37 @@ function CardPageBox(props: {
           title={card.title}
           front={isShown && visible}
           keys
-          onAnswer={props.onAnswer}
+          imageIds={photos.map((photo) => photo.id)}
+          onAddImages={closed ? undefined : addFiles}
+          onRemoveImage={closed ? undefined : removePhoto}
+          onAnswer={(text) => {
+            const err = props.onAnswer(text, photos);
+            if (err === undefined) setPhotos([]);
+            return err;
+          }}
           onPicked={props.onPicked}
           onCanComment={setCanComment}
           commentRef={commentRef}
         />
+        {isShown && !closed && photos.length > 0 ? (
+          <PhotoStrip
+            photos={photos}
+            numbered
+            onRemove={(_id, index) => removePhoto(index)}
+            className="border-border/60 border-t px-2.5 pt-2.5 pb-1 md:px-3"
+          />
+        ) : null}
         {isShown && !closed && canComment ? (
           <CardVoiceBar
             owner={`card:${card.key}`}
             active={isShown && visible && !closed}
+            leading={
+              <PhotoPickButton
+                existingCount={photos.length}
+                onPick={(next) => setPhotos((prev) => [...prev, ...next])}
+                className="rounded-xl border border-border/80 bg-muted/40 hover:bg-muted"
+              />
+            }
             onText={(spoken) => {
               commentRef.current?.(spoken);
               const scroller = props.scrollerRef.current;
@@ -431,12 +471,17 @@ export function Cards(props: { readonly visible: boolean }) {
     setPicked(last.card.key, false);
     move(successorOf(waiting, last.order, last.card));
   };
-  const answer = (card: DeskCard, text: string, picks?: Parameters<typeof answerCard>[2]) => {
+  const answer = (
+    card: DeskCard,
+    text: string,
+    picks?: Parameters<typeof answerCard>[2],
+    attachments?: readonly DeskImageAttachment[],
+  ) => {
     if (closed) return "Картку вже закрито.";
     if (isResting()) return "Ця картка щойно вийшла наперед. Натисни ще раз.";
     const next = successorOf(waiting, waiting, card);
-    if (!answerCard(card, text, picks)) return "Відповідь уже пішла.";
-    if (card.pageId !== null) showSent(card, text);
+    if (!answerCard(card, text, picks, attachments)) return "Відповідь уже пішла.";
+    showSent();
     setPicked(card.key, false);
     if (card.key === shown?.key) move(next);
     return undefined;
@@ -651,7 +696,7 @@ export function Cards(props: { readonly visible: boolean }) {
               shownIsAside={shownIsAside}
               cardRef={cardRef}
               scrollerRef={scrollerRef}
-              onAnswer={(text) => answer(card, text)}
+              onAnswer={(text, attachments) => answer(card, text, undefined, attachments)}
               onPicked={(picked) => setPicked(card.key, picked)}
             />
           ))}

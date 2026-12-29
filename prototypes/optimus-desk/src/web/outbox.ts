@@ -4,6 +4,7 @@ import type {
   AnswerInput,
   ChatEntry,
   DeskCard,
+  DeskImageAttachment,
   SendInput,
 } from "../shared/protocol.ts";
 import { chatStore, deskStateStore, goTo, setAside, showCard } from "./desk.ts";
@@ -26,6 +27,7 @@ export interface Parcel {
   readonly label: string;
   readonly text: string;
   readonly picks?: Picks;
+  readonly attachmentCount?: number;
   readonly drafts: Drafts;
   readonly at: number;
   /** For a message: the last entry of the talk when he sent it. */
@@ -56,6 +58,11 @@ function readParcels(): Parcel[] {
   return found.toSorted((a, b) => a.at - b.at);
 }
 
+/** In-memory image payloads for outgoing parcels so multi-MB photos never blow localStorage quota. */
+const parcelAttachments = new Map<string, readonly DeskImageAttachment[]>();
+export const attachmentsOf = (requestId: string): readonly DeskImageAttachment[] =>
+  parcelAttachments.get(requestId) ?? [];
+
 export const parcelsStore = createStore<readonly Parcel[]>(readParcels());
 /** On the way for longer than a busy server needs, so he learns of it. */
 export const slowStore = createStore<readonly string[]>([]);
@@ -68,6 +75,7 @@ function write(parcel: Parcel) {
   parcelsStore.set((all) => [...all.filter((it) => it.requestId !== parcel.requestId), parcel]);
 }
 export function forget(requestId: string) {
+  parcelAttachments.delete(requestId);
   try {
     localStorage.removeItem(PREFIX + requestId);
   } catch {}
@@ -93,11 +101,23 @@ function deliver(parcel: Parcel) {
 
 async function post(parcel: Parcel): Promise<ActionResult> {
   const { requestId, kind, key, text, picks } = parcel;
+  const attachments = parcelAttachments.get(requestId);
+  if ((parcel.attachmentCount ?? 0) > 0 && (!attachments || attachments.length === 0)) {
+    return {
+      ok: false,
+      reason: "refused",
+      message: "Фото не збереглися після перезавантаження. Додай їх ще раз.",
+    };
+  }
   for (let tries = 0; ; tries += 1) {
     try {
       const result =
         kind === "chat"
-          ? await call<ActionResult>("/api/chat/send", { requestId, text } satisfies SendInput)
+          ? await call<ActionResult>("/api/chat/send", {
+              requestId,
+              text,
+              ...(attachments && attachments.length > 0 ? { attachments } : {}),
+            } satisfies SendInput)
           : kind === "done"
             ? await call<ActionResult>("/api/cards/done", { key })
             : await call<ActionResult>("/api/cards/answer", {
@@ -105,6 +125,7 @@ async function post(parcel: Parcel): Promise<ActionResult> {
                 key,
                 text,
                 ...(picks === undefined ? {} : { picks }),
+                ...(attachments && attachments.length > 0 ? { attachments } : {}),
               } satisfies AnswerInput);
       if (result.ok || result.reason !== "offline") return result;
     } catch (error) {
@@ -177,27 +198,45 @@ export const failedOf = (parcels: readonly Parcel[], key: string) =>
 
 function sendAway(
   card: DeskCard,
-  rest: Pick<Parcel, "kind" | "text" | "drafts"> & { picks?: Picks },
+  rest: Pick<Parcel, "kind" | "text" | "drafts"> & {
+    picks?: Picks;
+    attachments?: readonly DeskImageAttachment[];
+  },
 ) {
   const before = failedOf(parcelsStore.get(), card.key);
   if (before) forget(before.requestId);
   setAside(card.key, false);
+  const { attachments, ...restFields } = rest;
+  const requestId = newId();
+  if (attachments && attachments.length > 0) parcelAttachments.set(requestId, attachments);
   const parcel: Parcel = {
-    requestId: newId(),
+    requestId,
     key: card.key,
     label: card.threadTitle || card.label,
     at: Date.now(),
-    ...rest,
+    ...restFields,
+    ...(attachments && attachments.length > 0 ? { attachmentCount: attachments.length } : {}),
   };
   write(parcel);
   deliver(parcel);
 }
 const isLeft = (key: string) => leftKeys(parcelsStore.get()).has(key);
-export function answerCard(card: DeskCard, text: string, picks?: Picks) {
+export function answerCard(
+  card: DeskCard,
+  text: string,
+  picks?: Picks,
+  attachments?: readonly DeskImageAttachment[],
+) {
   if (isLeft(card.key)) return false;
   const scope =
     card.pageId === null ? plainScope(card.key) : pageScope(card.environmentId, card.pageId);
-  sendAway(card, { kind: "answer", text, drafts: takeDrafts(scope), ...(picks ? { picks } : {}) });
+  sendAway(card, {
+    kind: "answer",
+    text,
+    drafts: takeDrafts(scope),
+    ...(picks ? { picks } : {}),
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
+  });
   return true;
 }
 export const plainScope = (key: string) => `plain:${key}`;
@@ -205,6 +244,17 @@ export function markDone(card: DeskCard) {
   if (isLeft(card.key)) return;
   sendAway(card, { kind: "done", text: "", drafts: {} });
 }
+
+const parcelMatchesEntry = (parcel: Parcel, entry: ChatEntry) => {
+  const count = parcel.attachmentCount ?? 0;
+  const expected = [
+    parcel.text.trim() || (count > 0 ? "Дивись зображення." : ""),
+    ...(count > 0 ? [`_Вкладень: ${count}_`] : []),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return entry.text.trim() === expected || entry.text.trim() === parcel.text.trim();
+};
 
 /** The messages that the talk does not show yet. */
 export function unshownMessages(parcels: readonly Parcel[], entries: readonly ChatEntry[]) {
@@ -216,7 +266,7 @@ export function unshownMessages(parcels: readonly Parcel[], entries: readonly Ch
       .slice(from)
       .find(
         (entry) =>
-          entry.from === "tao" && !taken.has(entry.id) && entry.text.trim() === parcel.text,
+          entry.from === "tao" && !taken.has(entry.id) && parcelMatchesEntry(parcel, entry),
       );
     if (shown) taken.add(shown.id);
     return shown === undefined;
@@ -233,14 +283,17 @@ chatStore.subscribe(() => {
   }
 });
 
-export function sendMessage(text: string) {
+export function sendMessage(text: string, attachments?: readonly DeskImageAttachment[]) {
   const after = chatStore.get()?.entries.at(-1)?.id;
+  const requestId = newId();
+  if (attachments && attachments.length > 0) parcelAttachments.set(requestId, attachments);
   const parcel: Parcel = {
-    requestId: newId(),
+    requestId,
     kind: "chat",
     key: "",
     label: "Optimus",
     text,
+    ...(attachments && attachments.length > 0 ? { attachmentCount: attachments.length } : {}),
     drafts: {},
     at: Date.now(),
     ...(after === undefined ? {} : { after }),
@@ -249,8 +302,9 @@ export function sendMessage(text: string) {
   deliver(parcel);
 }
 export function resendMessage(parcel: Parcel) {
+  const kept = parcelAttachments.get(parcel.requestId);
   forget(parcel.requestId);
-  sendMessage(parcel.text);
+  sendMessage(parcel.text, kept);
 }
 
 for (const parcel of parcelsStore.get())

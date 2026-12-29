@@ -92,6 +92,15 @@ export type DeskEvent =
   /** Sent before the server closes the stream of a signed-out session. */
   | { readonly type: "signed-out" };
 
+export type DeskImageMimeType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+
+export interface DeskImageAttachment {
+  readonly name: string;
+  readonly mimeType: DeskImageMimeType;
+  readonly sizeBytes: number;
+  readonly dataUrl: string;
+}
+
 /** `requestId` is a UUID made once per answer, so a repeated POST reaches the thread once. */
 export interface AnswerInput {
   readonly requestId: string;
@@ -102,10 +111,12 @@ export interface AnswerInput {
   readonly picks?: Readonly<
     Record<string, { readonly options: readonly string[]; readonly text: string }>
   >;
+  readonly attachments?: readonly DeskImageAttachment[];
 }
 export interface SendInput {
   readonly requestId: string;
   readonly text: string;
+  readonly attachments?: readonly DeskImageAttachment[];
 }
 /** `gone`: answered or closed elsewhere meanwhile. `refused`: `message` says why, in Ukrainian. */
 export type ActionResult =

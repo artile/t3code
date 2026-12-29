@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- a plain page, with no Effect runtime
-import { ArrowDownIcon, ArrowUpIcon, ChevronRightIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronRightIcon } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 
@@ -13,6 +13,7 @@ import { Markdown } from "./markdown.tsx";
 import { CardVoiceBar, DictationBar, MicButton } from "./mic.tsx";
 import {
   answerCard,
+  attachmentsOf,
   forget,
   leftKeys,
   type Parcel,
@@ -22,8 +23,8 @@ import {
   unshownMessages,
 } from "./outbox.ts";
 import { PageFrame } from "./page.tsx";
+import { type PhotoDraft, PhotoPickButton, PhotoStrip, preparePhotos } from "./photos.tsx";
 import { createKeptStore, createStore, deskStore, useStore } from "./store.ts";
-import { showSent } from "./toast.tsx";
 
 const clock = new Intl.DateTimeFormat("uk", { hour: "2-digit", minute: "2-digit" });
 const day = new Intl.DateTimeFormat("uk", { day: "numeric", month: "long" });
@@ -56,14 +57,28 @@ function InlinePage(props: {
   const commentRef = useRef<((text: string) => void) | null>(null);
   const pendingCommentsRef = useRef<string[]>([]);
   const [canComment, setCanComment] = useState(false);
+  const [photos, setPhotos] = useState<readonly PhotoDraft[]>([]);
   const frameReadyRef = useRef(false);
   const [near, setNear] = useState(false);
+  const addFiles = (files: readonly File[]) => {
+    void preparePhotos(files, photos.length).then((next) => {
+      if (next.length > 0) setPhotos((prev) => [...prev, ...next]);
+    });
+  };
+  const removePhoto = (index: number) => setPhotos((prev) => prev.filter((_, i) => i !== index));
+  const flushPendingComments = () => {
+    if (
+      !frameReadyRef.current ||
+      reachStore.get() !== page.pageId ||
+      pendingCommentsRef.current.length === 0
+    )
+      return;
+    for (const spoken of pendingCommentsRef.current.splice(0)) commentRef.current?.(spoken);
+  };
   const handleCanComment = (can: boolean) => {
     frameReadyRef.current = can;
     if (can) setCanComment(true);
-    if (can && reachStore.get() === page.pageId && pendingCommentsRef.current.length > 0) {
-      for (const spoken of pendingCommentsRef.current.splice(0)) commentRef.current?.(spoken);
-    }
+    flushPendingComments();
   };
   const [height, setHeight] = useState<number>();
   const [answered, setAnswered] = useState(false);
@@ -72,6 +87,12 @@ function InlinePage(props: {
   const away = sent || (answered && card === undefined);
   // The same card is live in the other view: only one of the two may hold his picks.
   const live = near && (visible || card === undefined);
+  useEffect(() => {
+    if (!live) frameReadyRef.current = false;
+  }, [live]);
+  useEffect(() => {
+    if (open && live) flushPendingComments();
+  }, [open, live]);
   useEffect(() => {
     const box = boxRef.current!;
     const watch = new IntersectionObserver(
@@ -94,7 +115,11 @@ function InlinePage(props: {
         <span className="min-w-0 flex-1 truncate text-muted-foreground">
           {card && !sent ? card.threadTitle : page.title}
         </span>
-        {away ? <span className="text-success-foreground">Відповідь пішла</span> : null}
+        {away ? (
+          <span className="inline-flex shrink-0 items-center gap-1 font-medium text-success-foreground">
+            <CheckIcon className="size-3.5" strokeWidth={2.5} /> Надіслано
+          </span>
+        ) : null}
       </header>
       <div
         ref={boxRef}
@@ -113,12 +138,15 @@ function InlinePage(props: {
               title={page.title}
               front={visible}
               keys
+              imageIds={photos.map((photo) => photo.id)}
+              onAddImages={card && !sent ? addFiles : undefined}
+              onRemoveImage={card && !sent ? removePhoto : undefined}
               onAnswer={
                 card && !sent
                   ? (text) => {
-                      if (!answerCard(card, text)) return "Відповідь уже пішла.";
+                      if (!answerCard(card, text, undefined, photos)) return "Відповідь уже пішла.";
+                      setPhotos([]);
                       setAnswered(true);
-                      showSent(card, text);
                       return undefined;
                     }
                   : undefined
@@ -146,22 +174,33 @@ function InlinePage(props: {
           />
         ) : null}
       </div>
+      {live && !stopped && card && !sent && photos.length > 0 ? (
+        <PhotoStrip
+          photos={photos}
+          numbered
+          onRemove={(_id, index) => removePhoto(index)}
+          className="border-border/60 border-t px-2.5 pt-2.5 pb-1 md:px-3"
+        />
+      ) : null}
       {live && !stopped && card && !sent && canComment ? (
         <CardVoiceBar
           owner={`inline:${page.pageId}`}
           active={visible && live && !stopped && !sent}
+          leading={
+            <PhotoPickButton
+              existingCount={photos.length}
+              onPick={(next) => setPhotos((prev) => [...prev, ...next])}
+              className="rounded-xl border border-border/80 bg-muted/40 hover:bg-muted"
+            />
+          }
           onBeforeStart={() => {
             if (reachStore.get() !== page.pageId) reachPage(page.pageId, true);
           }}
           onText={(spoken) => {
+            pendingCommentsRef.current.push(spoken);
             if (reachStore.get() !== page.pageId) reachPage(page.pageId, true);
             if (frameReadyRef.current) {
-              requestAnimationFrame(() => {
-                if (frameReadyRef.current) commentRef.current?.(spoken);
-                else pendingCommentsRef.current.push(spoken);
-              });
-            } else {
-              pendingCommentsRef.current.push(spoken);
+              requestAnimationFrame(() => flushPendingComments());
             }
           }}
         />
@@ -247,6 +286,8 @@ const Entry = memo(function Entry(props: {
 
 function Outgoing({ parcel, online }: { readonly parcel: Parcel; readonly online: boolean }) {
   const failed = parcel.failed !== undefined;
+  const photos = attachmentsOf(parcel.requestId);
+  const photoCount = parcel.attachmentCount ?? photos.length;
   return (
     <li className="flex flex-col items-end gap-1">
       <div
@@ -255,6 +296,20 @@ function Outgoing({ parcel, online }: { readonly parcel: Parcel; readonly online
           failed ? "border border-destructive/50" : "opacity-75",
         )}
       >
+        {photos.length > 0 ? (
+          <div className={cn("flex flex-wrap gap-1.5", parcel.text && "mb-2")}>
+            {photos.map((photo, index) => (
+              <img
+                key={index}
+                src={photo.dataUrl}
+                alt={photo.name}
+                className="size-16 rounded-lg object-cover"
+              />
+            ))}
+          </div>
+        ) : photoCount > 0 ? (
+          <p className={cn("text-xs opacity-80", parcel.text && "mb-1")}>Фото: {photoCount}</p>
+        ) : null}
         {parcel.text}
       </div>
       {failed ? (
@@ -280,13 +335,13 @@ function Outgoing({ parcel, online }: { readonly parcel: Parcel; readonly online
             Виправити
           </Button>
         </div>
+      ) : parcel.arrivedAt !== undefined ? (
+        <p className="inline-flex items-center gap-1 px-1 text-2xs text-success-foreground">
+          <CheckIcon className="size-3" strokeWidth={2.5} /> Надіслано
+        </p>
       ) : (
         <p className="px-1 text-2xs text-muted-foreground">
-          {parcel.arrivedAt !== undefined
-            ? "Надіслано"
-            : online
-              ? "Надсилаю…"
-              : "Чекає на зв'язок, дійде саме"}
+          {online ? "Надсилаю…" : "Чекає на зв'язок, дійде саме"}
         </p>
       )}
     </li>
@@ -302,7 +357,8 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
   const onDesk = useStore(deskStore);
   const dictation = useStore(dictationStore);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
-  const canSend = text.trim() !== "";
+  const [photos, setPhotos] = useState<readonly PhotoDraft[]>([]);
+  const canSend = text.trim() !== "" || photos.length > 0;
   const dictating = dictation.owner === CHAT_MIC_OWNER && dictation.phase !== "idle";
   useEffect(() => {
     if (!visible) cancelDictation(CHAT_MIC_OWNER);
@@ -325,61 +381,87 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
     });
   const submit = () => {
     if (!canSend) return;
-    sendMessage(text.trim());
+    sendMessage(text.trim(), photos);
     textStore.set("");
+    setPhotos([]);
     onSend();
-    fieldRef.current?.focus({ preventScroll: true });
+    if (onDesk) fieldRef.current?.focus({ preventScroll: true });
   };
   return (
-    <div className="flex items-end gap-1.5 rounded-3xl border border-foreground/8 bg-card py-1 pr-1.5 pl-3 shadow-composer transition-[border-color] focus-within:border-foreground/16">
-      {dictating ? (
-        <DictationBar owner={CHAT_MIC_OWNER} className="min-h-10 py-0.5 pointer-coarse:min-h-11" />
-      ) : (
-        <>
-          <textarea
-            ref={fieldRef}
-            aria-label="Повідомлення для Optimus"
-            placeholder="Напиши Optimus"
-            rows={1}
-            enterKeyHint={onDesk ? "send" : "enter"}
-            value={text}
-            onBlur={leaveField}
-            onChange={(event) => {
-              textStore.set(event.target.value);
-            }}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || !onDesk) return;
-              if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
-              event.preventDefault();
-              submit();
-            }}
-            className="field-sizing-content block max-h-[min(15rem,40dvh)] min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-2.5 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
-          />
-          <MicButton
+    <div className="flex flex-col rounded-3xl border border-foreground/8 bg-card shadow-composer transition-[border-color] focus-within:border-foreground/16">
+      <PhotoStrip
+        photos={photos}
+        onRemove={(id) => setPhotos((prev) => prev.filter((item) => item.id !== id))}
+        className="px-3 pt-2.5 pb-1"
+      />
+      <div className="flex items-end gap-1 py-1 pr-1.5 pl-1.5">
+        {dictating ? (
+          <DictationBar
             owner={CHAT_MIC_OWNER}
-            label="Голосове повідомлення"
-            className="mb-0.5"
-            onText={(spoken) => {
-              textStore.set((prev) => appendDictatedText(prev, spoken));
-              if (deskStore.get()) fieldRef.current?.focus({ preventScroll: true });
-            }}
+            className="min-h-10 py-0.5 pl-1.5 pointer-coarse:min-h-11"
           />
-          <button
-            type="button"
-            aria-label="Надіслати"
-            disabled={!canSend}
-            // The keyboard stays up.
-            onPointerDown={(event) => event.preventDefault()}
-            onClick={submit}
-            className={cn(
-              "mb-0.5 flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 disabled:cursor-default pointer-coarse:size-11",
-              canSend ? "bg-foreground text-background" : "bg-foreground/8 text-muted-foreground",
-            )}
-          >
-            <ArrowUpIcon className="size-4.5" strokeWidth={2.25} />
-          </button>
-        </>
-      )}
+        ) : (
+          <>
+            <PhotoPickButton
+              existingCount={photos.length}
+              onPick={(next) => setPhotos((prev) => [...prev, ...next])}
+              className="mb-0.5"
+            />
+            <textarea
+              ref={fieldRef}
+              aria-label="Повідомлення для Optimus"
+              placeholder="Напиши Optimus"
+              rows={1}
+              enterKeyHint={onDesk ? "send" : "enter"}
+              value={text}
+              onBlur={leaveField}
+              onPaste={(event) => {
+                const files = Array.from(event.clipboardData.files).filter((file) =>
+                  file.type.startsWith("image/"),
+                );
+                if (files.length === 0) return;
+                event.preventDefault();
+                void preparePhotos(files, photos.length).then((next) => {
+                  if (next.length > 0) setPhotos((prev) => [...prev, ...next]);
+                });
+              }}
+              onChange={(event) => {
+                textStore.set(event.target.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || !onDesk) return;
+                if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                submit();
+              }}
+              className="field-sizing-content block max-h-[min(15rem,40dvh)] min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-2.5 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
+            />
+            <MicButton
+              owner={CHAT_MIC_OWNER}
+              label="Голосове повідомлення"
+              className="mb-0.5"
+              onText={(spoken) => {
+                textStore.set((prev) => appendDictatedText(prev, spoken));
+                if (deskStore.get()) fieldRef.current?.focus({ preventScroll: true });
+              }}
+            />
+            <button
+              type="button"
+              aria-label="Надіслати"
+              disabled={!canSend}
+              // The keyboard stays up.
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={submit}
+              className={cn(
+                "mb-0.5 flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 disabled:cursor-default pointer-coarse:size-11",
+                canSend ? "bg-foreground text-background" : "bg-foreground/8 text-muted-foreground",
+              )}
+            >
+              <ArrowUpIcon className="size-4.5" strokeWidth={2.25} />
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
 }

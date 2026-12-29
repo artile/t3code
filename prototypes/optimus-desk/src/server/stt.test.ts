@@ -188,12 +188,18 @@ describe("optimus-desk /api/transcribe", () => {
     assert.deepEqual(parseAudioContentType("audio/webm;codecs=opus"), {
       subtype: "webm",
       ext: "webm",
+      demuxer: "matroska",
     });
     assert.deepEqual(parseAudioContentType('audio/mp4; codecs="mp4a.40.2"'), {
       subtype: "mp4",
       ext: "m4a",
+      demuxer: "mov",
     });
-    assert.deepEqual(parseAudioContentType("audio/ogg"), { subtype: "ogg", ext: "ogg" });
+    assert.deepEqual(parseAudioContentType("audio/ogg"), {
+      subtype: "ogg",
+      ext: "ogg",
+      demuxer: "ogg",
+    });
     assert.equal(parseAudioContentType("application/json"), null);
     assert.equal(parseAudioContentType("audio/webm; codecs=opus; foo=bar"), null);
     assert.equal(parseAudioContentType("video/webm"), null);
@@ -414,6 +420,38 @@ describe("optimus-desk /api/transcribe", () => {
       assert.equal(lastSttFilename, "dictation.wav");
       assert.ok(lastSttWavLen > 30_000);
     }
+  });
+
+  it("rejects mismatched container format (e.g. FLAC labeled audio/webm) with 400", async () => {
+    const flacPath = NodePath.join(stateDir, "clip.flac");
+    await execFile(FFMPEG, [
+      "-nostdin",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:duration=0.3",
+      "-c:a",
+      "flac",
+      flacPath,
+    ]);
+    const flacBytes = await NodeFSP.readFile(flacPath);
+    const res = await rawRequest({
+      port,
+      method: "POST",
+      path: "/api/transcribe",
+      headers: {
+        Host: hostHeader,
+        Origin: origin,
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "audio/webm",
+        Cookie: cookie,
+      },
+      body: flacBytes,
+    });
+    assert.equal(res.status, 400);
   });
 
   it("refuses non-loopback OPTIMUS_DESK_STT_URL", async () => {

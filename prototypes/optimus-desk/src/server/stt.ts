@@ -22,20 +22,23 @@ const SOURCE_NAME = "t3-optimus-desk";
 const AUDIO_CONTENT_TYPE =
   /^audio\/(webm|mp4|ogg|wav|x-wav|mpeg|aac|m4a)(?:\s*;\s*codecs="?[a-z0-9._,-]+"?)?$/i;
 
-const EXT_BY_SUBTYPE: Readonly<Record<string, string>> = {
-  webm: "webm",
-  mp4: "m4a",
-  m4a: "m4a",
-  ogg: "ogg",
-  wav: "wav",
-  "x-wav": "wav",
-  mpeg: "mp3",
-  aac: "aac",
+const FORMAT_BY_SUBTYPE: Readonly<
+  Record<string, { readonly ext: string; readonly demuxer: string }>
+> = {
+  webm: { ext: "webm", demuxer: "matroska" },
+  mp4: { ext: "m4a", demuxer: "mov" },
+  m4a: { ext: "m4a", demuxer: "mov" },
+  ogg: { ext: "ogg", demuxer: "ogg" },
+  wav: { ext: "wav", demuxer: "wav" },
+  "x-wav": { ext: "wav", demuxer: "wav" },
+  mpeg: { ext: "mp3", demuxer: "mp3" },
+  aac: { ext: "aac", demuxer: "aac" },
 };
 
 export interface AudioFormat {
   readonly subtype: string;
   readonly ext: string;
+  readonly demuxer: string;
 }
 
 export interface TranscribeResult {
@@ -59,8 +62,8 @@ export function parseAudioContentType(header: string | undefined): AudioFormat |
   const match = AUDIO_CONTENT_TYPE.exec(header.trim());
   if (!match) return null;
   const subtype = match[1]!.toLowerCase();
-  const ext = EXT_BY_SUBTYPE[subtype];
-  return ext ? { subtype, ext } : null;
+  const entry = FORMAT_BY_SUBTYPE[subtype];
+  return entry ? { subtype, ext: entry.ext, demuxer: entry.demuxer } : null;
 }
 
 function resolveSttUrl(): URL {
@@ -146,11 +149,11 @@ function isTimeoutError(error: unknown): boolean {
 
 async function decodeToWav(
   bytes: Buffer,
-  ext: string,
+  format: AudioFormat,
   signal: AbortSignal,
 ): Promise<{ wav: Buffer; durationSec: number }> {
   const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "optimus-stt-"));
-  const inPath = NodePath.join(dir, `input.${ext}`);
+  const inPath = NodePath.join(dir, `input.${format.ext}`);
   const outPath = NodePath.join(dir, "output.wav");
   try {
     await NodeFSP.writeFile(inPath, bytes, { mode: 0o600 });
@@ -164,6 +167,10 @@ async function decodeToWav(
           "-loglevel",
           "error",
           "-y",
+          "-protocol_whitelist",
+          "file",
+          "-f",
+          format.demuxer,
           "-i",
           inPath,
           "-t",
@@ -259,7 +266,7 @@ export async function transcribeAudio(
 
   try {
     const sttUrl = resolveSttUrl();
-    const { wav, durationSec } = await decodeToWav(bytes, format.ext, signal);
+    const { wav, durationSec } = await decodeToWav(bytes, format, signal);
     if (signal.aborted) throw new SttError(499, "Запис скасовано.");
 
     const form = new FormData();

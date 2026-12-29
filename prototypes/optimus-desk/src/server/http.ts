@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import type { ActionResult, AnswerInput, Bridge, SendInput } from "../shared/protocol.ts";
 import { FAKE, OPEN, type DeskConfig } from "./config.ts";
 import type { Events } from "./events.ts";
+import { ImageValidationError, MAX_ATTACH_BODY_BYTES, parseAttachments } from "./images.ts";
 import { WEB } from "./paths.ts";
 import {
   API_HEADERS,
@@ -148,15 +149,26 @@ function picksOf(value: unknown): AnswerInput["picks"] {
 }
 function answerOf(body: Record<string, unknown>): AnswerInput {
   const picks = picksOf(body.picks);
-  // A plain card may carry its whole answer in the picks.
-  const own = picks && body.text === "" ? "" : text(body.text, TEXT_LIMIT);
+  const attachments = parseAttachments(body.attachments);
+  // A plain card may carry its whole answer in the picks, and a page card may send only photos.
+  const own =
+    (picks || attachments !== undefined) && body.text === "" ? "" : text(body.text, TEXT_LIMIT);
   const input = { requestId: requestId(body.requestId), key: text(body.key, 500), text: own };
-  return picks ? { ...input, picks } : input;
+  return {
+    ...input,
+    ...(picks ? { picks } : {}),
+    ...(attachments ? { attachments } : {}),
+  };
 }
-const sendOf = (body: Record<string, unknown>): SendInput => ({
-  requestId: requestId(body.requestId),
-  text: text(body.text, TEXT_LIMIT),
-});
+function sendOf(body: Record<string, unknown>): SendInput {
+  const attachments = parseAttachments(body.attachments);
+  const own = attachments !== undefined && body.text === "" ? "" : text(body.text, TEXT_LIMIT);
+  return {
+    requestId: requestId(body.requestId),
+    text: own,
+    ...(attachments ? { attachments } : {}),
+  };
+}
 
 export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, events: Events) {
   const originOf = new Map(config.origins.map((origin) => [new URL(origin).host, origin]));
@@ -238,7 +250,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
     try {
       json(res, 200, await run());
     } catch (error) {
-      if (error instanceof Refusal) throw error;
+      if (error instanceof Refusal || error instanceof ImageValidationError) throw error;
       console.error("the bridge failed:", brief(error));
       json(res, 500, {
         ok: false,
@@ -298,7 +310,16 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
     if (!get) {
       if (path === "/api/transcribe") return await transcribe(req, res, session.id);
       if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
-      const body = await readBody(req, BODY_LIMIT);
+      const bodyLimit =
+        path === "/api/chat/send" || path === "/api/cards/answer"
+          ? MAX_ATTACH_BODY_BYTES
+          : BODY_LIMIT;
+      const rawLength = req.headers["content-length"];
+      if (rawLength !== undefined) {
+        if (!/^\d+$/.test(rawLength.trim())) return refuse(res, 400);
+        if (Number(rawLength) > bodyLimit) return refuse(res, 413);
+      }
+      const body = await readBody(req, bodyLimit);
       if (!isLive(session.id)) return refuse(res, 401);
       if (path === "/api/cards/answer") return act(res, () => bridge.answer(answerOf(body)));
       if (path === "/api/cards/done") return act(res, () => bridge.done(text(body.key, 500)));
@@ -451,9 +472,15 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
   return {
     handle(req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) {
       handle(req, res).catch((error: unknown) => {
-        if (!(error instanceof Refusal) && !req.destroyed)
+        if (
+          !(error instanceof Refusal) &&
+          !(error instanceof ImageValidationError) &&
+          !req.destroyed
+        )
           console.error("a request failed:", brief(error));
         if (res.headersSent) return void res.destroy();
+        if (error instanceof ImageValidationError)
+          return json(res, error.status, { error: error.publicMessage });
         refuse(res, error instanceof Refusal ? error.status : 500);
       });
     },

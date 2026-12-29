@@ -86,6 +86,9 @@ export function PageFrame(props: {
   readonly onPicked?: (picked: boolean) => void;
   readonly onCanComment?: (can: boolean) => void;
   readonly commentRef?: RefObject<((text: string) => void) | null>;
+  readonly imageIds?: readonly string[] | undefined;
+  readonly onAddImages?: ((files: readonly File[]) => void) | undefined;
+  readonly onRemoveImage?: ((index: number) => void) | undefined;
 }) {
   const { environmentId, pageId, front } = props;
   const scope = pageScope(environmentId, pageId);
@@ -129,6 +132,24 @@ export function PageFrame(props: {
   const lastMessageAt = useRef(-Infinity);
 
   const post = (message: unknown) => frameRef.current?.contentWindow?.postMessage(message, "*");
+  const toldImagesRef = useRef<readonly string[]>([]);
+  const tellImages = useEffectEvent((ids: readonly string[]) => {
+    for (let i = toldImagesRef.current.length - 1; i >= 0; i -= 1) {
+      if (!ids.includes(toldImagesRef.current[i]!)) {
+        post({
+          jsonrpc: "2.0",
+          method: "oui/nav",
+          params: { action: "image-removed", number: i + 1 },
+        });
+      }
+    }
+    toldImagesRef.current = ids;
+    post({ jsonrpc: "2.0", method: "oui/nav", params: { action: "images", count: ids.length } });
+  });
+  const imageIdsKey = (props.imageIds ?? []).join("\n");
+  useEffect(() => {
+    if (props.imageIds !== undefined) tellImages(imageIdsKey === "" ? [] : imageIdsKey.split("\n"));
+  }, [imageIdsKey, props.imageIds !== undefined]);
   useEffect(() => {
     const ref = props.commentRef;
     if (!ref) return;
@@ -196,12 +217,30 @@ export function PageFrame(props: {
       unknown
     >;
     if (method === "oui/nav-images") {
-      if (front) say("Зображення звідси не надіслати. Додай його до картки в T3.");
+      if (front && document.activeElement === frame && props.onAddImages) {
+        const files = Array.isArray(fields.files)
+          ? fields.files.filter((file): file is File => file instanceof File)
+          : [];
+        if (files.length > 0) props.onAddImages(files);
+      } else if (front && !props.onAddImages) {
+        say("Зображення звідси не надіслати. Додай його до картки в T3.");
+      }
+      return;
+    }
+    if (method === "oui/nav-image-removed") {
+      const idx = Number(fields.number) - 1;
+      if (idx >= 0 && props.onRemoveImage) {
+        toldImagesRef.current = toldImagesRef.current.filter((_, i) => i !== idx);
+        props.onRemoveImage(idx);
+      }
       return;
     }
     if (method.startsWith("oui/nav-")) {
       if (method === "oui/nav-picked") props.onPicked?.(fields.picked === true);
-      if (method === "oui/nav-ready") props.onCanComment?.(fields.commentText === true);
+      if (method === "oui/nav-ready") {
+        props.onCanComment?.(fields.commentText === true);
+        if (toldImagesRef.current.length > 0) tellImages(toldImagesRef.current);
+      }
       if (props.keys) onPageNav(frame, method, fields as Partial<NavKey>);
       return;
     }

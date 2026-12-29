@@ -19,7 +19,13 @@ import {
   type StartThreadTurnInput,
   visitThread,
 } from "../../../../packages/client-runtime/src/operations/commands.ts";
-import type { ActionResult, AnswerInput, BridgeConfig, SendInput } from "../shared/protocol.ts";
+import type {
+  ActionResult,
+  AnswerInput,
+  BridgeConfig,
+  DeskImageAttachment,
+  SendInput,
+} from "../shared/protocol.ts";
 import {
   type CardRequest,
   hasRequest,
@@ -56,19 +62,33 @@ function idsOf(requestId: string) {
 }
 type Ids = ReturnType<typeof idsOf>;
 
+const IMAGES_ONLY = "Дивись зображення.";
+
 /** The turn that CardStackOverlay.tsx starts for an answer and for a message to Optimus. */
 const turnOf = (
   source: Pick<StackItem["thread"], "modelSelection" | "runtimeMode" | "interactionMode">,
   threadId: ThreadId,
   text: string,
   { commandId, messageId }: Ids,
+  attachments: readonly DeskImageAttachment[] = [],
 ): StartThreadTurnInput => ({
   modelSelection: source.modelSelection,
   runtimeMode: source.runtimeMode,
   interactionMode: source.interactionMode,
   commandId,
   threadId,
-  message: { messageId, role: "user", text, attachments: [] },
+  message: {
+    messageId,
+    role: "user",
+    text,
+    attachments: attachments.map((image) => ({
+      type: "image" as const,
+      name: image.name,
+      mimeType: image.mimeType,
+      sizeBytes: image.sizeBytes,
+      dataUrl: image.dataUrl,
+    })),
+  },
   waitForSession: true,
 });
 
@@ -76,10 +96,11 @@ function plainCommand(
   item: StackItem,
   answer: Exclude<PlainAnswer, { readonly type: "incomplete" }>,
   ids: Ids,
+  attachments?: readonly DeskImageAttachment[],
 ) {
   const target = { commandId: ids.commandId, threadId: item.threadId };
   if (answer.type === "message")
-    return startThreadTurn(turnOf(item.thread, item.threadId, answer.text, ids));
+    return startThreadTurn(turnOf(item.thread, item.threadId, answer.text, ids, attachments));
   if (answer.type === "input")
     return respondToThreadUserInput({
       ...target,
@@ -150,7 +171,7 @@ export function makeActions(input: {
     return go();
   }
 
-  async function prepareAnswer({ requestId, key, text, picks }: AnswerInput) {
+  async function prepareAnswer({ requestId, key, text, picks, attachments }: AnswerInput) {
     const host = hostOf(key);
     if (host === undefined) return GONE;
     if (host.problem !== null) return offline(host.machine.label);
@@ -159,10 +180,12 @@ export function makeActions(input: {
     const item = [...waiting, ...aside].find((candidate) => candidate.key === key);
     if (item === undefined) return GONE;
     const ids = idsOf(requestId);
+    const hasImages = (attachments?.length ?? 0) > 0;
     let command: ReturnType<typeof plainCommand>;
     if (item.cardId !== null) {
-      if (text.trim() === "") return refused("Відповідь порожня.");
-      command = startThreadTurn(turnOf(item.thread, item.threadId, text, ids));
+      if (text.trim() === "" && !hasImages) return refused("Відповідь порожня.");
+      const body = text.trim() || IMAGES_ONLY;
+      command = startThreadTurn(turnOf(item.thread, item.threadId, body, ids, attachments));
     } else {
       // Read again: another device may have answered it a moment ago.
       const request = hasRequest(item)
@@ -175,7 +198,7 @@ export function makeActions(input: {
         ...(picks === undefined ? {} : { picks }),
       });
       if (answer.type === "incomplete") return refused(answer.message);
-      command = plainCommand(item, answer, ids);
+      command = plainCommand(item, answer, ids, attachments);
     }
     return async () => {
       markDecisionDispatched(key);
@@ -237,15 +260,17 @@ export function makeActions(input: {
     );
   }
 
-  async function prepareMessage({ requestId, text }: SendInput) {
+  async function prepareMessage({ requestId, text, attachments }: SendInput) {
     const host = hosts.get(input.optimus.environmentId);
     if (host === undefined) return refused("Машини Optimus немає в налаштуваннях.");
     if (host.problem !== null) return offline(host.machine.label);
-    if (text.trim() === "") return refused("Повідомлення порожнє.");
+    const hasImages = (attachments?.length ?? 0) > 0;
+    if (text.trim() === "" && !hasImages) return refused("Повідомлення порожнє.");
     const source = input.optimusThread();
     if (source === undefined) return refused("Тред Optimus не знайдено.");
     const threadId = ThreadId.make(input.optimus.threadId);
-    const turn = turnOf(source, threadId, text.trim(), idsOf(requestId));
+    const body = text.trim() || IMAGES_ONLY;
+    const turn = turnOf(source, threadId, body, idsOf(requestId), attachments);
     return () => reach.operate(host, startThreadTurn(turn));
   }
 

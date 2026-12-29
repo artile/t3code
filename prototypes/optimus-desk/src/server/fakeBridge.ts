@@ -427,13 +427,20 @@ export async function startFakeBridge(): Promise<Bridge> {
     seen: (key) => Promise.resolve(close(key)),
     send: (input) =>
       once(input.requestId, () => {
+        const files = input.attachments?.length ?? 0;
+        const text = [
+          input.text.trim() || (files > 0 ? "Дивись зображення." : ""),
+          ...(files > 0 ? [`_Вкладень: ${files}_`] : []),
+        ]
+          .filter(Boolean)
+          .join("\n\n");
         talk = [
           ...talk,
           {
             id: input.requestId,
             at: new Date().toISOString(),
             from: "tao",
-            text: input.text,
+            text,
             pages: [],
             streaming: false,
           },
