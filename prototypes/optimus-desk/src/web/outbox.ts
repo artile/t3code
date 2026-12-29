@@ -11,7 +11,6 @@ import type {
 import {
   chatStore,
   type ClosedCard,
-  closedCardsStore,
   deskStateStore,
   goTo,
   recordClosedCard,

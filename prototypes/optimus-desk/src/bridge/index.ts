@@ -282,11 +282,17 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     cardPage: async (environmentId, pageId) => {
       const host = hosts.get(environmentId);
       const { waiting, aside } = readStack();
+      const matchesHostThread =
+        host !== undefined &&
+        pageId.endsWith("-html") &&
+        (host.shells?.threads.some((t) => pageId.startsWith(`${t.id.replace(/:/g, "-")}-`)) ??
+          false);
       const allowed =
         [...waiting, ...aside].some(
           (item) => item.cardId === pageId && item.environmentId === environmentId,
         ) ||
         recentPages.has(`${environmentId}:${pageId}`) ||
+        matchesHostThread ||
         (environmentId === config.optimus.environmentId && chat.hasPage(pageId));
       return host === undefined || !allowed ? null : loadPage(host, pageId);
     },
