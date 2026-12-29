@@ -96,28 +96,28 @@ const EmptyHead = lazy(() => import("./head.tsx"));
 export const KIND = {
   urgent: {
     label: "Терміново",
-    className: "bg-destructive/15 text-destructive-foreground",
+    className: "text-destructive-foreground",
     Icon: SirenIcon,
   },
   decision: {
     label: "Рішення",
-    className: "bg-info/15 text-info-foreground",
+    className: "text-info-foreground",
     Icon: ScaleIcon,
   },
   alert: {
     label: "Увага",
-    className: "bg-warning/15 text-warning-foreground",
+    className: "text-warning-foreground",
     Icon: TriangleAlertIcon,
   },
   result: {
     label: "Результат",
-    className: "bg-success/15 text-success-foreground",
+    className: "text-success-foreground",
     Icon: CircleCheckIcon,
   },
 } as const;
 const NOT_SENT = {
   label: "Не надіслано",
-  className: "bg-destructive/15 text-destructive-foreground",
+  className: "text-destructive-foreground",
   Icon: CircleAlertIcon,
 };
 
@@ -134,7 +134,7 @@ export const Badge = ({
     role="img"
     aria-label={label}
     title={label}
-    className={cn("inline-flex size-5 shrink-0 items-center justify-center rounded-md", className)}
+    className={cn("inline-flex shrink-0 items-center justify-center", className)}
   >
     <Icon className="size-3.5" strokeWidth={2.25} aria-hidden="true" />
   </span>
@@ -336,7 +336,7 @@ function CardMeta(props: {
         props.className,
       )}
     >
-      <Badge {...badge} className={cn(badge.className, "size-4.5 rounded")} />
+      <Badge {...badge} />
       {href ? (
         <a
           href={href}
