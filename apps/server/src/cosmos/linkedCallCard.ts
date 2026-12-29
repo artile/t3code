@@ -82,22 +82,21 @@ const cut = (text: string, limit: number) => {
 const asLine = (value: unknown) =>
   cut(oneLine(typeof value === "string" ? value : (JSON.stringify(value) ?? "")), FIELD_LIMIT);
 
-type Args = LinkedCall["args"];
 const WORKSPACES: Readonly<Record<string, string>> = {
   root: "сама тека проєкту",
   worktree: "нова робоча копія",
   existing_worktree: "робоча копія, яка вже є (шлях у параметрах)",
 };
-const workspaceText = ({ bundle, scratch, worktreePath, workspaceStrategy: strategy }: Args) =>
-  bundle !== undefined
-    ? "нова робоча копія"
-    : scratch !== undefined
-      ? "нова тека без проєкту"
-      : worktreePath !== undefined
-        ? WORKSPACES.existing_worktree
-        : typeof strategy === "object" && strategy !== null && "type" in strategy
-          ? (WORKSPACES[String(strategy.type)] ?? "дивись параметри")
-          : "як у налаштуваннях проєкту";
+const workspaceText = ({ tool, args }: LinkedCall) => {
+  const { bundle, scratch, worktreePath, workspaceStrategy: strategy } = args;
+  if (bundle !== undefined) return WORKSPACES.worktree;
+  if (scratch !== undefined) return "нова тека без проєкту";
+  if (worktreePath !== undefined) return WORKSPACES.existing_worktree;
+  if (tool === "t3_thread_import") return WORKSPACES.root;
+  return typeof strategy === "object" && strategy !== null && "type" in strategy
+    ? (WORKSPACES[String(strategy.type)] ?? "дивись параметри")
+    : "як у налаштуваннях проєкту";
+};
 
 const whatFor = ({ tool, args }: LinkedCall) => {
   if (tool === "schedule_task" && args.scheduledTaskId !== undefined)
@@ -142,7 +141,7 @@ export function renderLinkedCall(
     ...(call.project === undefined
       ? []
       : [`Проєкт: ${oneLine(call.project.title)}, ${oneLine(call.project.folder)}`]),
-    ...(starts ? [`Де працює: ${workspaceText(call.args)}`] : []),
+    ...(starts ? [`Де працює: ${workspaceText(call)}`] : []),
     ...(call.args.bundle === undefined && call.args.scratch === undefined
       ? []
       : ["⚠ Разом ідуть файли. Тут їх не видно."]),

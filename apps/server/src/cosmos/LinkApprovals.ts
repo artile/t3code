@@ -63,7 +63,8 @@ import * as QuestionCards from "./QuestionCards.ts";
 const REQUESTS_SECRET = "link-approval-requests";
 /** An answer this quick reaches the call itself. MCP clients give up on calls that take longer. */
 export const CallWait = Context.Reference("t3/cosmos/LinkApprovals/CallWait", {
-  defaultValue: () => Duration.seconds(40),
+  // The server of a moved thread waits itself, and names the move anew each time.
+  defaultValue: () => ({ call: Duration.seconds(40), move: Duration.minutes(4) }),
 });
 const ANSWER_WAIT_MS = Duration.toMillis(Duration.hours(12));
 /** The caller repeats its call to use a yes. */
@@ -75,8 +76,6 @@ const noticeRetry = Schedule.exponential(Duration.seconds(2)).pipe(
   Schedule.upTo({ duration: Duration.minutes(10) }),
 );
 
-/** The server of a moved thread waits itself, and names the move anew each time. */
-const MOVE_WAIT = Duration.minutes(4);
 /** What names one attempt and not the work: a caller that tries again makes these anew. */
 const PER_ATTEMPT = ["clientRequestId", "notifyOnCompletion"];
 const MAX_REFUSED_PER_HOUR = 3;
@@ -306,16 +305,25 @@ const make = Effect.gen(function* () {
       : undefined;
   });
 
-  /** A move that landed is asked about once more when its reply got lost. It starts nothing new. */
+  /**
+   * A move that landed is asked about once more when its reply got lost. The repeat may still send
+   * the prompt that goes on with the work, as a message could, but not pick another model for it.
+   */
   const hasLanded = Effect.fn("LinkApprovals.hasLanded")(function* (
     sessionId: string,
-    { source }: Readonly<Record<string, unknown>>,
+    { source, modelSelection }: Readonly<Record<string, unknown>>,
   ) {
     if (!isMoveSource(source)) return false;
     const shell = yield* threads.getThreadShell(
       yield* ThreadImport.importedThreadId(digest, source),
     );
-    return shell?.linkOrigin?.sessionId === sessionId;
+    return (
+      shell !== null &&
+      shell.deletedAt === null &&
+      shell.linkOrigin?.sessionId === sessionId &&
+      shell.linkOrigin.adopted !== true &&
+      stableStringify(shell.modelSelection) === stableStringify(modelSelection)
+    );
   });
 
   /** The question that a call answers in the user's place. */
@@ -511,7 +519,7 @@ const make = Effect.gen(function* () {
         }),
         (line) =>
           Deferred.await(line.answered).pipe(
-            Effect.timeoutOption(tool === "t3_thread_import" ? MOVE_WAIT : callWait),
+            Effect.timeoutOption(tool === "t3_thread_import" ? callWait.move : callWait.call),
           ),
         (line) =>
           Effect.sync(() => {

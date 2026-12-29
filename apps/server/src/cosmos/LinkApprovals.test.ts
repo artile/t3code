@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import { CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -20,6 +21,7 @@ import { LinkApproval } from "../mcp/LinkApproval.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadImport from "../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -87,7 +89,9 @@ const setup = Effect.gen(function* () {
     ),
   );
   const layer = LinkApprovals.layer.pipe(
-    Layer.provide(Layer.succeed(LinkApprovals.CallWait, Duration.zero)),
+    Layer.provide(
+      Layer.succeed(LinkApprovals.CallWait, { call: Duration.zero, move: Duration.zero }),
+    ),
     Layer.provide(QuestionCards.layer),
     Layer.provide(HtmlRender.layer.pipe(Layer.provide(layerPageHost))),
     Layer.provide(layerPeers),
@@ -242,6 +246,49 @@ it.effect("a no, a closed card and a wait without an answer each end the call", 
       yield* answer(yield* card, NO);
       yield* answer(yield* card, NO);
       assert.include(yield* Queue.take(heard), "environment:box: The user said NO");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a move that landed is confirmed without a card, but not with another model", () =>
+  Effect.gen(function* () {
+    const { layer } = yield* setup;
+    yield* Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { require } = yield* LinkApproval;
+      yield* cardsHere;
+      const source = {
+        environmentId: boxId,
+        threadId: ThreadId.make("thread:moved"),
+        handoffId: "move-1",
+      };
+      const repeat = (changed: string) =>
+        require(scope(), "t3_thread_import", {
+          source,
+          title: "Moved",
+          modelSelection: { instanceId, model: changed },
+        }).pipe(
+          Effect.as("passed"),
+          Effect.catch((error) => Effect.succeed(error.message)),
+        );
+      yield* threads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:moved"),
+        threadId: yield* ThreadImport.importedThreadId(yield* Digest.Digest, source),
+        projectId: ProjectId.make("project:cards"),
+        title: "Moved",
+        modelSelection: { instanceId, model },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        linkOrigin: { sessionId: "box", label: "T3 Code · box", access: "full-access" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      assert.equal(yield* repeat(model), "passed");
+      assert.lengthOf(yield* waiting, 0);
+      assert.include(yield* repeat("another-model"), WAITS);
     }).pipe(Effect.provide(layer));
   }),
 );
