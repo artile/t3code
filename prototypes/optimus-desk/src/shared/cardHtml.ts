@@ -71,6 +71,13 @@ const CARD_HEAD =
   "finish(t.screenX-sx,t.screenY-sy);" +
   "},{passive:true});" +
   "document.addEventListener('touchcancel',function(){if(active)finish(0,0);},{passive:true});" +
+  "document.addEventListener('click',function(e){" +
+  "if(!e.isTrusted)return;" +
+  "var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;" +
+  "if(!a)return;" +
+  "var h=a.getAttribute('href')||'';" +
+  "if(/^(?:t3-thread|t3code(?:-dev|-preview)?):\\/\\//i.test(h)){e.preventDefault();emit('oui/nav-thread',{url:h});}" +
+  "},true);" +
   "})();" +
   "</script>";
 

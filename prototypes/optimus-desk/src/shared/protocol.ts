@@ -34,6 +34,8 @@ export interface DeskCard {
 }
 export interface DeskWork {
   readonly key: string;
+  readonly environmentId: string;
+  readonly threadId: string;
   readonly environmentLabel: string;
   readonly label: string;
   readonly text: string | null;

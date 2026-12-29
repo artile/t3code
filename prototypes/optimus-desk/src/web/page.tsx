@@ -31,6 +31,7 @@ import {
 
 import { cardPagePath } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
+import { parseT3ThreadHref } from "./deeplink.ts";
 import { onlineStore } from "./desk.ts";
 import { getDraft, pageScope, setDraft } from "./drafts.ts";
 import { ALLOW, keepReload, spoilProof } from "./guard.ts";
@@ -250,6 +251,13 @@ export function PageFrame(props: {
       }
       return;
     }
+    if (method === "oui/nav-thread") {
+      if (front && navigator.userActivation?.isActive) {
+        const href = parseT3ThreadHref(fields.url);
+        if (href) window.location.assign(href);
+      }
+      return;
+    }
     if (method === "oui/nav-swipe-end") {
       if (front) props.onSwipeEnd?.();
       return;
@@ -294,7 +302,9 @@ export function PageFrame(props: {
         window.dispatchEvent(new KeyboardEvent("keydown", { ...key, cancelable: true }));
     } else if (!navigator.userActivation?.isActive) return;
     else if (link !== undefined) {
-      window.open(link.url, "_blank", "noopener,noreferrer");
+      const t3Href = parseT3ThreadHref(link.url);
+      if (t3Href) window.location.assign(t3Href);
+      else window.open(link.url, "_blank", "noopener,noreferrer");
       post(htmlRenderResult(link.id));
     } else if (images !== undefined) {
       const { src } = images.images[images.index]!;

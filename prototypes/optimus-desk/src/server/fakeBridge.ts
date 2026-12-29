@@ -330,7 +330,9 @@ export async function startFakeBridge(): Promise<Bridge> {
     cards,
     work: [
       {
-        key: `${MAC}:mcp:fake-w1`,
+        key: `${MAC}:mcp:fake-w1:work`,
+        environmentId: MAC,
+        threadId: "mcp:fake-w1",
         environmentLabel: "Mac",
         label: "MyRemotely",
         text: "3 перевірки екрана входу в роботі, повернуся з одним висновком.",
@@ -338,7 +340,9 @@ export async function startFakeBridge(): Promise<Bridge> {
         state: "running",
       },
       {
-        key: `${BOX}:mcp:fake-w2`,
+        key: `${BOX}:mcp:fake-w2:work`,
+        environmentId: BOX,
+        threadId: "mcp:fake-w2",
         environmentLabel: "cosmobox",
         label: "CosmOS",
         text: "Чекаю на збірку для айпада.",
@@ -346,7 +350,9 @@ export async function startFakeBridge(): Promise<Bridge> {
         state: "waiting",
       },
       {
-        key: `${BOX}:mcp:fake-w3`,
+        key: `${BOX}:mcp:fake-w3:work`,
+        environmentId: BOX,
+        threadId: "mcp:fake-w3",
         environmentLabel: "cosmobox",
         label: "Нагляд",
         text: null,

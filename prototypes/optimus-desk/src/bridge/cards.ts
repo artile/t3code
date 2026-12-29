@@ -257,6 +257,8 @@ export const deskWork = (
   environmentLabel: string,
 ): DeskWork => ({
   key: thread.key,
+  environmentId: thread.environmentId,
+  threadId: thread.threadId,
   environmentLabel,
   label: thread.label,
   text: thread.text,

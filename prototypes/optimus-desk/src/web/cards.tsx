@@ -39,7 +39,7 @@ import type {
   DeskWork,
 } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
-import { t3ThreadHref } from "./deeplink.ts";
+import { t3ThreadHref, workThreadHref } from "./deeplink.ts";
 import {
   ageOf,
   asideStore,
@@ -252,8 +252,7 @@ export function Fold(props: {
 /** Threads that need nothing from him: the agent runs (a solid dot) or waits (a ring). */
 export function WorkRow({ work, now }: { readonly work: DeskWork; readonly now: number }) {
   const running = work.state === "running";
-  const sep = work.key.indexOf(":");
-  const href = sep > 0 ? t3ThreadHref(work.key.slice(0, sep), work.key.slice(sep + 1)) : null;
+  const href = workThreadHref(work);
   const body = (
     <>
       <span className="flex w-full items-center gap-1.5">

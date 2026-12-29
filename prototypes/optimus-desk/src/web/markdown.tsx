@@ -12,6 +12,7 @@ import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 
 import { cn } from "./cn.ts";
+import { parseT3ThreadHref } from "./deeplink.ts";
 
 interface TreeNode {
   type: string;
@@ -55,16 +56,38 @@ function Code({ children }: ComponentProps<"pre">) {
     </div>
   );
 }
+const markdownSchema = {
+  ...defaultSchema,
+  protocols: {
+    ...defaultSchema.protocols,
+    href: [...(defaultSchema.protocols?.href ?? []), "t3-thread", "t3code"],
+  },
+};
+
 const isWeb = (url: unknown): url is string => typeof url === "string" && /^https?:\/\//i.test(url);
 const components = {
-  a: ({ href, children }: ComponentProps<"a">) =>
-    isWeb(href) ? (
+  a: ({ href, children }: ComponentProps<"a">) => {
+    const t3Href = parseT3ThreadHref(href);
+    if (t3Href !== null) {
+      return (
+        <a
+          href={t3Href}
+          target="_top"
+          rel="noreferrer"
+          className="font-medium underline decoration-foreground/35 underline-offset-2 hover:decoration-foreground"
+        >
+          {children}
+        </a>
+      );
+    }
+    return isWeb(href) ? (
       <a href={href} target="_blank" rel="noopener noreferrer">
         {children}
       </a>
     ) : (
       <span className="font-medium">{children}</span>
-    ),
+    );
+  },
   // An address in a message must not fetch by itself.
   img: ({ src, alt }: ComponentProps<"img">) =>
     isWeb(src) ? (
@@ -87,7 +110,7 @@ export const Markdown = memo(function Markdown(props: {
   readonly className?: string;
   readonly streaming?: boolean;
 }) {
-  const tree = sanitize(parser.runSync(parser.parse(props.text)) as Root, defaultSchema) as Root;
+  const tree = sanitize(parser.runSync(parser.parse(props.text)) as Root, markdownSchema) as Root;
   return (
     <div
       data-streaming={props.streaming || undefined}
