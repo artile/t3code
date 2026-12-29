@@ -5,8 +5,10 @@ import { Kbd } from "~/components/ui/kbd";
 
 import type { DeskCard, PlainOption, PlainQuestion } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
+import { appendDictatedText, cancelDictation, dictationStore } from "./dictation.ts";
 import { getDraft, setDraft } from "./drafts.ts";
 import { Markdown } from "./markdown.tsx";
+import { DictationBar, MicButton } from "./mic.tsx";
 import { type Picks, plainScope } from "./outbox.ts";
 import { deskStore, useStore } from "./store.ts";
 
@@ -90,6 +92,50 @@ function OptionRow(props: {
   );
 }
 
+function PlainFreeText(props: {
+  readonly cardKey: string;
+  readonly question: PlainQuestion;
+  readonly text: string;
+  readonly closed: boolean;
+  readonly active: boolean;
+  readonly onChange: (text: string) => void;
+  readonly onDictated: (spoken: string) => void;
+}) {
+  const { question, text, closed, active } = props;
+  const owner = `plain:${props.cardKey}:${question.id}`;
+  const dictation = useStore(dictationStore);
+  const recordingHere = dictation.owner === owner && dictation.phase !== "idle";
+
+  useEffect(() => {
+    if (closed || !active) cancelDictation(owner);
+  }, [closed, active, owner]);
+  useEffect(() => () => cancelDictation(owner), [owner]);
+
+  return (
+    <div className="mt-3 flex flex-col gap-2">
+      <div className="flex items-end gap-1.5">
+        <textarea
+          aria-label={question.options.length > 0 ? "Коментар" : question.text}
+          placeholder={question.options.length > 0 ? "Своє або коментар" : "Відповідь"}
+          rows={1}
+          value={text}
+          readOnly={closed}
+          onChange={(event) => props.onChange(event.target.value)}
+          className="field-sizing-content block max-h-60 min-h-9 min-w-0 flex-1 resize-none rounded-md border border-input bg-transparent px-2.5 py-1.5 text-base focus:border-primary/70 focus:outline-none md:text-sm pointer-coarse:min-h-11 pointer-coarse:py-2.5"
+        />
+        {closed || recordingHere ? null : (
+          <MicButton owner={owner} label="Надиктувати коментар" onText={props.onDictated} />
+        )}
+      </div>
+      {recordingHere ? (
+        <div className="flex items-center rounded-xl border border-border bg-muted/40 px-1.5 py-1">
+          <DictationBar owner={owner} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** A question, a permission, a plan or a failure: a waiting card that has no page of its own. */
 export function PlainCard(props: {
   readonly card: DeskCard;
@@ -105,10 +151,17 @@ export function PlainCard(props: {
   const onDesk = useStore(deskStore);
   const boxRef = useRef<HTMLDivElement>(null);
 
-  const change = (question: PlainQuestion, next: Partial<Picks[string]>) => {
-    const after = { ...picks, [question.id]: { ...EMPTY, ...picks[question.id], ...next } };
-    setPicks(after);
-    setDraft(plainScope(card.key), DRAFT, isEmpty(after) ? null : JSON.stringify(after));
+  const change = (
+    question: PlainQuestion,
+    update: Partial<Picks[string]> | ((current: Picks[string]) => Partial<Picks[string]>),
+  ) => {
+    setPicks((prev) => {
+      const current = prev[question.id] ?? EMPTY;
+      const patch = typeof update === "function" ? update(current) : update;
+      const after = { ...prev, [question.id]: { ...current, ...patch } };
+      setDraft(plainScope(card.key), DRAFT, isEmpty(after) ? null : JSON.stringify(after));
+      return after;
+    });
   };
   const toggle = (question: PlainQuestion, id: string) => {
     const { options } = picks[question.id] ?? EMPTY;
@@ -219,14 +272,18 @@ export function PlainCard(props: {
               ))}
             </div>
             {question.freeText ? (
-              <textarea
-                aria-label={question.options.length > 0 ? "Коментар" : question.text}
-                placeholder={question.options.length > 0 ? "Своє або коментар" : "Відповідь"}
-                rows={1}
-                value={text}
-                readOnly={closed}
-                onChange={(event) => change(question, { text: event.target.value })}
-                className="field-sizing-content mt-3 block max-h-60 min-h-9 w-full resize-none rounded-md border border-input bg-transparent px-2.5 py-1.5 text-base focus:border-primary/70 focus:outline-none md:text-sm pointer-coarse:min-h-11 pointer-coarse:py-2.5"
+              <PlainFreeText
+                cardKey={card.key}
+                question={question}
+                text={text}
+                closed={closed}
+                active={front}
+                onChange={(nextText) => change(question, { text: nextText })}
+                onDictated={(spoken) =>
+                  change(question, (current) => ({
+                    text: appendDictatedText(current.text, spoken),
+                  }))
+                }
               />
             ) : null}
           </section>

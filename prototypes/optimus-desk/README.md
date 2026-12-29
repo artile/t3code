@@ -12,7 +12,7 @@ Every other host on the tailnet is a stranger here. Two locks, and both must ope
 
 ## Routes
 
-All but /healthz, /login, /api/login and the static files of the sign-in page need the session cookie. Every POST needs the page's own Origin and `Content-Type: application/json`.
+All but /healthz, /login, /api/login and the static files of the sign-in page need the session cookie. Every POST needs the page's own Origin and `Content-Type: application/json` (except `POST /api/transcribe`, which takes an allowlisted `audio/*` body).
 
 ```
 GET  /healthz                 200 "ok", any Host, says nothing else
@@ -26,5 +26,6 @@ POST /api/cards/answer        AnswerInput → ActionResult
 POST /api/cards/done          { key } → ActionResult, T3's "mark done"
 POST /api/cards/seen          { key } → ActionResult, a result he saw and left
 POST /api/chat/send           SendInput → ActionResult
+POST /api/transcribe          audio/* → { text, language, duration } via MacBook fv-stt
 *    /api/voice/*             to voice/server.py over its unix socket, path minus /api/voice
 ```

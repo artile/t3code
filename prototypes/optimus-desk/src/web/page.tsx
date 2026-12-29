@@ -20,7 +20,14 @@ import {
   T3_CODE_DARK_THEME_COLORS,
   T3_CODE_LIGHT_THEME_COLORS,
 } from "@t3tools/shared/themePalettes";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { cardPagePath } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
@@ -77,6 +84,8 @@ export function PageFrame(props: {
   readonly keys?: boolean;
   readonly onAnswer?: ((text: string) => string | undefined) | undefined;
   readonly onPicked?: (picked: boolean) => void;
+  readonly onCanComment?: (can: boolean) => void;
+  readonly commentRef?: RefObject<((text: string) => void) | null>;
 }) {
   const { environmentId, pageId, front } = props;
   const scope = pageScope(environmentId, pageId);
@@ -119,6 +128,17 @@ export function PageFrame(props: {
   const lastMessageAt = useRef(-Infinity);
 
   const post = (message: unknown) => frameRef.current?.contentWindow?.postMessage(message, "*");
+  useEffect(() => {
+    const ref = props.commentRef;
+    if (!ref) return;
+    ref.current = (text: string) => {
+      frameRef.current?.focus();
+      post({ jsonrpc: "2.0", method: "oui/nav", params: { action: "comment", text } });
+    };
+    return () => {
+      ref.current = null;
+    };
+  }, [props.commentRef]);
   useEffect(() => {
     frameRef.current?.contentWindow?.postMessage(htmlRenderThemeMessage(theme), "*");
   }, [theme]);
@@ -180,6 +200,7 @@ export function PageFrame(props: {
     }
     if (method.startsWith("oui/nav-")) {
       if (method === "oui/nav-picked") props.onPicked?.(fields.picked === true);
+      if (method === "oui/nav-ready") props.onCanComment?.(fields.commentText === true);
       if (props.keys) onPageNav(frame, method, fields as Partial<NavKey>);
       return;
     }

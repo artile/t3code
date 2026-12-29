@@ -45,6 +45,7 @@ import { helpStore } from "./help.tsx";
 import { driveCards, isResting, noteAdvance, noteSwap, setFront } from "./keys.ts";
 import { call } from "./net.ts";
 import { answerCard, failedOf, leftKeys, markDone, parcelsStore } from "./outbox.ts";
+import { CardVoiceBar } from "./mic.tsx";
 import { PageFrame } from "./page.tsx";
 import { hasPlainPicks, PlainCard } from "./plain.tsx";
 import { Sheet } from "./sheet.tsx";
@@ -253,6 +254,62 @@ const PAGE_KEYS = [
 
 const BAR_BUTTON =
   "flex h-14 min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 text-2xs text-muted-foreground active:bg-accent disabled:opacity-40 [&_svg]:size-5 [&_svg]:text-foreground";
+
+function CardPageBox(props: {
+  readonly card: DeskCard;
+  readonly isShown: boolean;
+  readonly visible: boolean;
+  readonly closed: boolean;
+  readonly waitingCount: number;
+  readonly shownIsAside: boolean;
+  readonly cardRef: React.RefObject<HTMLDivElement | null>;
+  readonly scrollerRef: React.RefObject<HTMLDivElement | null>;
+  readonly onAnswer: (text: string) => string | undefined;
+  readonly onPicked: (picked: boolean) => void;
+}) {
+  const { card, isShown, visible, closed } = props;
+  const commentRef = useRef<((text: string) => void) | null>(null);
+  const [canComment, setCanComment] = useState(false);
+
+  return (
+    <div
+      ref={isShown ? props.cardRef : undefined}
+      inert={!isShown}
+      className={cn(
+        "mx-auto w-full max-w-240",
+        isShown
+          ? "relative isolate"
+          : "invisible absolute inset-x-2 top-0 h-0 overflow-hidden md:inset-x-6",
+      )}
+    >
+      {isShown && !props.shownIsAside ? <StackPeeks count={props.waitingCount} /> : null}
+      <div className="rounded-2xl border border-border bg-background shadow-lg md:p-2">
+        <PageFrame
+          environmentId={card.environmentId}
+          pageId={card.pageId!}
+          title={card.title}
+          front={isShown && visible}
+          keys
+          onAnswer={props.onAnswer}
+          onPicked={props.onPicked}
+          onCanComment={setCanComment}
+          commentRef={commentRef}
+        />
+        {isShown && !closed && canComment ? (
+          <CardVoiceBar
+            owner={`card:${card.key}`}
+            active={isShown && visible && !closed}
+            onText={(spoken) => {
+              commentRef.current?.(spoken);
+              const scroller = props.scrollerRef.current;
+              if (scroller) scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
+            }}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 /** One card at a time in the server's order, as in T3's Highlight mode. */
 export function Cards(props: { readonly visible: boolean }) {
@@ -583,35 +640,21 @@ export function Cards(props: { readonly visible: boolean }) {
               className="pointer-events-none fixed size-px resize-none opacity-0"
             />
           ) : null}
-          {pages.map((card) => {
-            const isShown = card.key === shown?.key;
-            return (
-              <div
-                key={card.key}
-                ref={isShown ? cardRef : undefined}
-                inert={!isShown}
-                className={cn(
-                  "mx-auto w-full max-w-240",
-                  isShown
-                    ? "relative isolate"
-                    : "invisible absolute inset-x-2 top-0 h-0 overflow-hidden md:inset-x-6",
-                )}
-              >
-                {isShown && !shownIsAside ? <StackPeeks count={waiting.length} /> : null}
-                <div className="rounded-2xl border border-border bg-background shadow-lg md:p-2">
-                  <PageFrame
-                    environmentId={card.environmentId}
-                    pageId={card.pageId!}
-                    title={card.title}
-                    front={isShown && visible}
-                    keys
-                    onAnswer={(text) => answer(card, text)}
-                    onPicked={(picked) => setPicked(card.key, picked)}
-                  />
-                </div>
-              </div>
-            );
-          })}
+          {pages.map((card) => (
+            <CardPageBox
+              key={card.key}
+              card={card}
+              isShown={card.key === shown?.key}
+              visible={visible}
+              closed={closed}
+              waitingCount={waiting.length}
+              shownIsAside={shownIsAside}
+              cardRef={cardRef}
+              scrollerRef={scrollerRef}
+              onAnswer={(text) => answer(card, text)}
+              onPicked={(picked) => setPicked(card.key, picked)}
+            />
+          ))}
           {shown && shown.pageId === null ? (
             <div
               key={shown.key}

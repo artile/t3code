@@ -7,8 +7,10 @@ import type { ChatEntry, ChatPage } from "../shared/protocol.ts";
 import { Badge, KIND } from "./cards.tsx";
 import { cn } from "./cn.ts";
 import { chatStore, deskStateStore, loadOlder, olderProblemStore, onlineStore } from "./desk.ts";
+import { appendDictatedText, cancelDictation, dictationStore } from "./dictation.ts";
 import { canForbidFocus, reachPage, reachStore, setTalking } from "./guard.ts";
 import { Markdown } from "./markdown.tsx";
+import { CardVoiceBar, DictationBar, MicButton } from "./mic.tsx";
 import {
   answerCard,
   forget,
@@ -51,6 +53,8 @@ function InlinePage(props: {
   const open = useStore(reachStore) === page.pageId;
   const stopped = useStore(thievesStore).includes(page.pageId);
   const boxRef = useRef<HTMLDivElement>(null);
+  const commentRef = useRef<((text: string) => void) | null>(null);
+  const [canComment, setCanComment] = useState(false);
   const [near, setNear] = useState(false);
   const [height, setHeight] = useState<number>();
   const [answered, setAnswered] = useState(false);
@@ -110,6 +114,8 @@ function InlinePage(props: {
                     }
                   : undefined
               }
+              onCanComment={setCanComment}
+              commentRef={commentRef}
             />
           </div>
         ) : null}
@@ -131,6 +137,17 @@ function InlinePage(props: {
           />
         ) : null}
       </div>
+      {live && !stopped && card && !sent && canComment ? (
+        <CardVoiceBar
+          owner={`inline:${page.pageId}`}
+          active={visible && live && !stopped && !sent}
+          onBeforeStart={() => reachPage(page.pageId, true)}
+          onText={(spoken) => {
+            reachPage(page.pageId, true);
+            commentRef.current?.(spoken);
+          }}
+        />
+      ) : null}
     </section>
   );
 }
@@ -260,11 +277,19 @@ function Outgoing({ parcel, online }: { readonly parcel: Parcel; readonly online
 
 const textStore = createKeptStore("desk:message", "");
 
+const CHAT_MIC_OWNER = "chat:composer";
+
 function Composer({ visible, onSend }: { readonly visible: boolean; readonly onSend: () => void }) {
   const text = useStore(textStore);
   const onDesk = useStore(deskStore);
+  const dictation = useStore(dictationStore);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const canSend = text.trim() !== "";
+  const dictating = dictation.owner === CHAT_MIC_OWNER && dictation.phase !== "idle";
+  useEffect(() => {
+    if (!visible) cancelDictation(CHAT_MIC_OWNER);
+  }, [visible]);
+  useEffect(() => () => cancelDictation(CHAT_MIC_OWNER), []);
   // On a phone focus would raise the keyboard over the talk he came to read.
   useEffect(() => {
     if (visible && onDesk) fieldRef.current?.focus({ preventScroll: true });
@@ -288,40 +313,55 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
     fieldRef.current?.focus({ preventScroll: true });
   };
   return (
-    <div className="flex items-end gap-2 rounded-3xl border border-foreground/8 bg-card py-1 pr-1.5 pl-3 shadow-composer transition-[border-color] focus-within:border-foreground/16">
-      <textarea
-        ref={fieldRef}
-        aria-label="Повідомлення для Optimus"
-        placeholder="Напиши Optimus"
-        rows={1}
-        enterKeyHint={onDesk ? "send" : "enter"}
-        value={text}
-        onBlur={leaveField}
-        onChange={(event) => {
-          textStore.set(event.target.value);
-        }}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || !onDesk) return;
-          if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
-          event.preventDefault();
-          submit();
-        }}
-        className="field-sizing-content block max-h-[min(15rem,40dvh)] min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-2.5 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
-      />
-      <button
-        type="button"
-        aria-label="Надіслати"
-        disabled={!canSend}
-        // The keyboard stays up.
-        onPointerDown={(event) => event.preventDefault()}
-        onClick={submit}
-        className={cn(
-          "mb-0.5 flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 disabled:cursor-default pointer-coarse:size-11",
-          canSend ? "bg-foreground text-background" : "bg-foreground/8 text-muted-foreground",
-        )}
-      >
-        <ArrowUpIcon className="size-4.5" strokeWidth={2.25} />
-      </button>
+    <div className="flex items-end gap-1.5 rounded-3xl border border-foreground/8 bg-card py-1 pr-1.5 pl-3 shadow-composer transition-[border-color] focus-within:border-foreground/16">
+      {dictating ? (
+        <DictationBar owner={CHAT_MIC_OWNER} className="min-h-10 py-0.5 pointer-coarse:min-h-11" />
+      ) : (
+        <>
+          <textarea
+            ref={fieldRef}
+            aria-label="Повідомлення для Optimus"
+            placeholder="Напиши Optimus"
+            rows={1}
+            enterKeyHint={onDesk ? "send" : "enter"}
+            value={text}
+            onBlur={leaveField}
+            onChange={(event) => {
+              textStore.set(event.target.value);
+            }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || !onDesk) return;
+              if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              submit();
+            }}
+            className="field-sizing-content block max-h-[min(15rem,40dvh)] min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-2.5 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
+          />
+          <MicButton
+            owner={CHAT_MIC_OWNER}
+            label="Голосове повідомлення"
+            className="mb-0.5"
+            onText={(spoken) => {
+              textStore.set((prev) => appendDictatedText(prev, spoken));
+              if (deskStore.get()) fieldRef.current?.focus({ preventScroll: true });
+            }}
+          />
+          <button
+            type="button"
+            aria-label="Надіслати"
+            disabled={!canSend}
+            // The keyboard stays up.
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={submit}
+            className={cn(
+              "mb-0.5 flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 disabled:cursor-default pointer-coarse:size-11",
+              canSend ? "bg-foreground text-background" : "bg-foreground/8 text-muted-foreground",
+            )}
+          >
+            <ArrowUpIcon className="size-4.5" strokeWidth={2.25} />
+          </button>
+        </>
+      )}
     </div>
   );
 }

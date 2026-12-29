@@ -1,0 +1,177 @@
+import { LoaderCircleIcon, MicIcon, SquareIcon, XIcon } from "lucide-react";
+import { useEffect } from "react";
+
+import { cn } from "./cn.ts";
+import {
+  cancelDictation,
+  canDictate,
+  dictationStore,
+  startDictation,
+  stopDictation,
+} from "./dictation.ts";
+import { useStore } from "./store.ts";
+
+const BAR_WEIGHTS = [0.45, 0.8, 1, 0.7, 0.5] as const;
+
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function LevelBars({ level }: { readonly level: number }) {
+  return (
+    <span aria-hidden="true" className="flex h-5 items-center gap-0.5">
+      {BAR_WEIGHTS.map((weight, index) => {
+        const pct = Math.max(18, Math.min(100, Math.round((0.18 + level * weight * 0.82) * 100)));
+        return (
+          <span
+            key={index}
+            style={{ height: `${pct}%` }}
+            className="w-0.75 rounded-full bg-destructive/80 transition-[height] duration-75"
+          />
+        );
+      })}
+    </span>
+  );
+}
+
+/** Active recording or transcribing strip. Shown in place of the field or mic trigger. */
+export function DictationBar(props: { readonly owner: string; readonly className?: string }) {
+  const state = useStore(dictationStore);
+  if (state.owner !== props.owner || state.phase === "idle") return null;
+
+  if (state.phase === "transcribing") {
+    return (
+      <div
+        role="status"
+        data-dictation-state="transcribing"
+        className={cn("flex min-w-0 flex-1 items-center gap-2", props.className)}
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2 pl-1.5 text-muted-foreground text-sm">
+          <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-foreground" />
+          <span className="truncate">Розпізнаю…</span>
+        </span>
+        <button
+          type="button"
+          aria-label="Скасувати розпізнавання"
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => cancelDictation(props.owner)}
+          className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:size-11"
+        >
+          <XIcon className="size-4" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      role="status"
+      data-dictation-state="recording"
+      className={cn("flex min-w-0 flex-1 items-center gap-2", props.className)}
+    >
+      <button
+        type="button"
+        aria-label="Скасувати запис"
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={() => cancelDictation(props.owner)}
+        className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:size-11"
+      >
+        <XIcon className="size-4" />
+      </button>
+      <span className="flex min-w-0 flex-1 items-center justify-center gap-2.5">
+        <span className="size-2 shrink-0 rounded-full bg-destructive" />
+        <span className="font-mono text-sm tabular-nums">{formatElapsed(state.elapsedMs)}</span>
+        <LevelBars level={state.level} />
+      </span>
+      <button
+        type="button"
+        aria-label="Зупинити й розпізнати"
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={stopDictation}
+        className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive text-white transition-opacity hover:opacity-90 pointer-coarse:size-11"
+      >
+        <SquareIcon className="size-3.5 fill-current" />
+      </button>
+    </div>
+  );
+}
+
+/** Compact circular mic button for the chat composer and plain-card comment fields. */
+export function MicButton(props: {
+  readonly owner: string;
+  readonly label: string;
+  readonly disabled?: boolean;
+  readonly onText: (text: string) => void;
+  readonly className?: string;
+}) {
+  const state = useStore(dictationStore);
+  if (!canDictate()) return null;
+  const busyOther = state.phase !== "idle" && state.owner !== props.owner;
+  return (
+    <button
+      type="button"
+      data-mic-button={props.owner}
+      aria-label={props.label}
+      disabled={props.disabled || busyOther}
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={() => void startDictation(props.owner, props.onText)}
+      className={cn(
+        "flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground disabled:cursor-default disabled:opacity-40 pointer-coarse:size-11",
+        props.className,
+      )}
+    >
+      <MicIcon className="size-4.5" />
+    </button>
+  );
+}
+
+/**
+ * Voice-comment strip directly underneath an OUI card iframe, right below its comment input.
+ * Delivers transcribed text into the card's `#oui-free-input` via `oui/nav` (`action: "comment"`).
+ */
+export function CardVoiceBar(props: {
+  readonly owner: string;
+  readonly active: boolean;
+  readonly onBeforeStart?: () => void;
+  readonly onText: (text: string) => void;
+}) {
+  const state = useStore(dictationStore);
+  useEffect(() => {
+    if (!props.active) cancelDictation(props.owner);
+  }, [props.active, props.owner]);
+  useEffect(() => () => cancelDictation(props.owner), [props.owner]);
+
+  if (!canDictate()) return null;
+  const isMine = state.owner === props.owner && state.phase !== "idle";
+  const busyOther = state.phase !== "idle" && state.owner !== props.owner;
+
+  return (
+    <div
+      data-card-voice-bar={props.owner}
+      className="flex items-center gap-2 border-border/60 border-t px-2.5 py-2 md:px-3"
+    >
+      {isMine ? (
+        <DictationBar owner={props.owner} />
+      ) : (
+        <button
+          type="button"
+          data-mic-button={props.owner}
+          aria-label="Надиктувати коментар голосом"
+          disabled={busyOther}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => {
+            props.onBeforeStart?.();
+            void startDictation(props.owner, props.onText);
+          }}
+          className="flex min-h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-border/80 bg-muted/40 px-3 text-muted-foreground text-sm transition-colors hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-40 pointer-coarse:min-h-11"
+        >
+          <MicIcon className="size-4 shrink-0" />
+          <span>Голосом у коментар</span>
+        </button>
+      )}
+    </div>
+  );
+}

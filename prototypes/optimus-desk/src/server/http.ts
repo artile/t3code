@@ -17,6 +17,7 @@ import {
   refuse,
 } from "./replies.ts";
 import { SESSION_LIFE, type SignIn } from "./signIn.ts";
+import { MAX_AUDIO_BYTES, parseAudioContentType, SttError, transcribeAudio } from "./stt.ts";
 import { toVoice } from "./voice.ts";
 
 const COOKIE = "__Host-optimus_desk";
@@ -258,8 +259,12 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
     if (!get) {
       if (req.headers.origin !== origin) return refuse(res, 403);
       if (site !== undefined && site !== "same-origin") return refuse(res, 403);
-      if (!/^application\/json(; ?charset=utf-8)?$/i.test(req.headers["content-type"] ?? ""))
-        return refuse(res, 415);
+      const ctype = req.headers["content-type"] ?? "";
+      const allowedType =
+        path === "/api/transcribe"
+          ? parseAudioContentType(ctype) !== null
+          : /^application\/json(; ?charset=utf-8)?$/i.test(ctype);
+      if (!allowedType) return refuse(res, 415);
       if (path === "/api/login") return await postLogin(req, res, origin);
     }
     if (FAKE) {
@@ -284,6 +289,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
     if (!OPEN) signIn.renew(session.id);
 
     if (!get) {
+      if (path === "/api/transcribe") return await transcribe(req, res, session.id);
       if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
       const body = await readBody(req, BODY_LIMIT);
       if (!isLive(session.id)) return refuse(res, 401);
@@ -352,6 +358,41 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       // Refused below.
     }
     throw new Refusal(404);
+  };
+
+  const transcribe = async (
+    req: NodeHttp.IncomingMessage,
+    res: NodeHttp.ServerResponse,
+    session: string,
+  ) => {
+    const rawLength = req.headers["content-length"];
+    if (rawLength !== undefined) {
+      if (!/^\d+$/.test(rawLength.trim())) return refuse(res, 400);
+      const declared = Number(rawLength);
+      if (declared === 0) return refuse(res, 400, "Запис порожній. Спробуй записати ще раз.");
+      if (declared > MAX_AUDIO_BYTES) return refuse(res, 413, "Аудіофайл завеликий.");
+    }
+    const bytes = await readBytes(req, MAX_AUDIO_BYTES);
+    if (!isLive(session)) return refuse(res, 401);
+    const controller = new AbortController();
+    hold(session, res, () => controller.abort());
+    res.on("close", () => {
+      if (!res.writableFinished) controller.abort();
+    });
+    try {
+      const result = await transcribeAudio(bytes, req.headers["content-type"], controller.signal);
+      if (!isLive(session)) return refuse(res, 401);
+      if (!res.writableEnded && !res.destroyed) json(res, 200, result);
+    } catch (error) {
+      if (res.writableEnded || res.destroyed) return;
+      if (error instanceof SttError) {
+        if (error.status === 499) return;
+        if (error.status >= 500) console.error("transcription failed:", brief(error));
+        return json(res, error.status, { error: error.publicMessage });
+      }
+      console.error("transcription failed:", brief(error));
+      return json(res, 502, { error: "Сервіс розпізнавання на MacBook зараз недоступний." });
+    }
   };
 
   const voice = async (

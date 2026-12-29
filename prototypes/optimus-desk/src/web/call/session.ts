@@ -2,6 +2,7 @@
 import type { Conversation } from "@elevenlabs/client";
 import type { BlobHost } from "~/components/cosmos/optimusBlobs/stage";
 
+import { cancelDictation, setCallActive } from "../dictation.ts";
 import { call as request, listen } from "../net.ts";
 import { createKeptStore, createStore } from "../store.ts";
 
@@ -137,6 +138,7 @@ function show(next: Phase, words = PHASES[next]) {
   clearTimeout(stuck);
   if (next === "thinking") stuck = setTimeout(() => show("listening"), 12_000);
   patch({ phase: next, words: muted && next === "listening" ? "Мікрофон вимкнено" : words });
+  setCallActive(next !== "idle");
   moodHead();
 }
 const glad = () => {
@@ -223,6 +225,7 @@ const clientTools = {
 
 export async function startCall() {
   if (callStore.get().phase !== "idle") return;
+  cancelDictation();
   const mine = ++attempt;
   patch({ tao: "", optimus: "" });
   show("calling");
