@@ -202,6 +202,9 @@ describe("open work", () => {
       type: "close",
       by: "front",
     });
+    // The machine stays away, and the sender found another way.
+    const away = { worker: { type: "unreachable" }, sender: { movedOn: turn } } as const;
+    expect(step(silentAt, away)).toBe("close");
     // It runs again, so it is stalled no more, and its next stop does not start a new count.
     const runs = { type: "working", activeAt: silentAt + 1 } as const;
     expect(step(silentAt + 2, { worker: runs })).toBe("extend");

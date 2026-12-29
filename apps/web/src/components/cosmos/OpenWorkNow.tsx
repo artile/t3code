@@ -3,12 +3,11 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CosmosOpenWorkItem } from "@t3tools/contracts/cosmosConsole";
-import { isQuestion } from "@t3tools/shared/cardAlerts";
 import { isStalledWork, openWorkKey } from "@t3tools/shared/openWork";
 import { SendIcon } from "lucide-react";
 
 import { isThreadActivelyRunning } from "../../cosmos/cosmosDecisions";
-import { openWorkTiming, timingText } from "../../cosmos/workWaits";
+import { asksReader, openWorkTiming, timingText } from "../../cosmos/workWaits";
 import { cn } from "../../lib/utils";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useQuietThreadShell } from "../../state/entities";
@@ -22,12 +21,7 @@ type OpenThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 function stateOf(item: CosmosOpenWorkItem, thread: EnvironmentThreadShell | null) {
   if (thread === null) return null;
   if (isThreadActivelyRunning(thread)) return "працює";
-  if (
-    thread.hasPendingUserInput ||
-    thread.hasPendingApprovals ||
-    (thread.source.waitingCards ?? []).some(isQuestion)
-  )
-    return "чекає на тебе";
+  if (asksReader(thread)) return "чекає на тебе";
   if ((thread.source.openWorkItems ?? []).length > 0 || thread.pendingBackgroundTasks.length > 0)
     return "чекає на свою роботу";
   return "зупинився";
@@ -46,9 +40,10 @@ function OpenWorkRow(props: {
   const title = thread?.title ?? item.title;
   const nowMs = Date.parse(`${useNowMinute()}Z`);
   const isStalled = isStalledWork(item);
+  const timing = openWorkTiming(item, thread);
   const notes = [
-    isStalled ? null : stateOf(item, thread),
-    timingText(openWorkTiming(item, thread), nowMs),
+    isStalled || timing.type === "reader" ? null : stateOf(item, thread),
+    timingText(timing, nowMs),
     item.wokenAt === undefined || isStalled ? null : "T3 нагадав агенту",
     (item.frontWakes ?? 0) === 0 ? null : "T3 розбудив Optimus",
   ].filter((note) => note !== null);

@@ -56,7 +56,9 @@ const setUp = Effect.fn(function* (
         command.type === "message.dispatch"
           ? Effect.sync(() => {
               if (command.threadId === boss) wakes.push(command);
-              if (command.threadId === front) frontWakes.push(command);
+              // The follower also looks after what the other tests left.
+              if (command.threadId === front && command.text.includes(worker))
+                frontWakes.push(command);
               return { sequence: 0, storedEvents: [] };
             })
           : threads.dispatch(command),
@@ -114,7 +116,32 @@ const setUp = Effect.fn(function* (
     yield* fs.writeFileString(file, `${front}\n`);
     yield* Effect.addFinalizer(() => fs.remove(file).pipe(Effect.ignore));
   });
+  /** A turn of the front thread that makes one call. */
+  const frontTurn = Effect.fnUntraced(function* (place: number, tool: string, input: object) {
+    const now = yield* DateTime.now;
+    const id = `${name}:front:${place}`;
+    const runId = RunId.make(id);
+    yield* write({
+      events: [
+        turnItemUpdatedEvent(
+          `${id}:item`,
+          makeDynamicToolItem(front, TurnItemId.make(id), now, {
+            runId,
+            ordinal: place,
+            toolName: `mcp__t3-code__${tool}`,
+            input,
+          }),
+        ),
+        runEvent(
+          `${id}:run`,
+          "run.created",
+          makeRun(front, runId, now, { ordinal: place, completedAt: now }),
+        ),
+      ],
+    });
+  });
   return {
+    frontTurn,
     write,
     start,
     boss,
@@ -228,7 +255,7 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
   it.effect("takes stalled work to the front thread, which then has it on its own list", () =>
     Effect.gen(function* () {
       const test = yield* setUp("front");
-      const { start, boss, worker, front, send, openWork, openWorkOf, frontWakes, write } = test;
+      const { start, boss, worker, front, send, openWork, openWorkOf, frontWakes } = test;
       yield* test.nameFront;
       const follower = yield* start;
       yield* follower.hear(yield* send(boss, worker, "ask"));
@@ -250,26 +277,7 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
 
       // It writes to the worker, which also wrote to it before.
       yield* send(worker, front, "earlier");
-      const now = yield* DateTime.now;
-      const runId = RunId.make("front:run:takes");
-      yield* write({
-        events: [
-          turnItemUpdatedEvent(
-            "front:takes:item",
-            makeDynamicToolItem(front, TurnItemId.make("front:takes"), now, {
-              runId,
-              ordinal: 50,
-              toolName: "mcp__t3-code__t3_thread_send",
-              input: { threadId: worker, message: "Go on" },
-            }),
-          ),
-          runEvent(
-            "front:takes:run",
-            "run.created",
-            makeRun(front, runId, now, { ordinal: 50, completedAt: now }),
-          ),
-        ],
-      });
+      yield* test.frontTurn(50, "t3_thread_send", { threadId: worker, message: "Go on" });
       yield* follower.look(null);
       assert.deepEqual((yield* openWork)?.items, []);
       assert.deepEqual(
@@ -301,7 +309,7 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
 
   it.effect("brings a broken promise to the front thread, and drops it once it is kept", () =>
     Effect.gen(function* () {
-      const { start, boss, worker, nameFront, send, openWorkOf, frontWakes, write } =
+      const { start, boss, worker, nameFront, send, openWorkOf, frontWakes, write, frontTurn } =
         yield* setUp("promise");
       yield* nameFront;
       const { messageId } = yield* send(boss, worker, "ask", 3);
@@ -333,22 +341,30 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
       assert.lengthOf(frontWakes, 1);
       assert.include(frontWakes[0]!.text, "did not");
 
-      yield* TestClock.adjust("1 minute");
-      const later = yield* DateTime.now;
-      yield* write({
-        events: [
-          messageUpdatedEvent(
-            "promise:reader",
-            makeMessage(worker, MessageId.make("promise:reader"), later, {
-              role: "user",
-              createdBy: "user",
-              text: "Уже не треба",
-            }),
-          ),
-        ],
+      const readerWrites = Effect.fnUntraced(function* (id: string, text: string) {
+        yield* TestClock.adjust("1 minute");
+        const message = makeMessage(worker, MessageId.make(id), yield* DateTime.now, {
+          role: "user",
+          createdBy: "user",
+          text,
+        });
+        yield* write({ events: [messageUpdatedEvent(id, message)] });
+        yield* follower.look(null);
       });
-      yield* follower.look(null);
-      assert.deepEqual((yield* openWorkOf(worker))?.items, []);
+      // To read about it, or to answer another card, keeps no promise.
+      yield* TestClock.adjust("1 minute");
+      yield* frontTurn(60, "t3_thread_read", { threadId: worker });
+      yield* readerWrites("promise:card", "✓ Так\n\n— зі сторінки door");
+      assert.lengthOf((yield* openWorkOf(worker))?.items ?? [], 1);
+
+      yield* readerWrites("promise:reader", "Уже не треба");
+      const kept = yield* openWorkOf(worker);
+      assert.deepEqual(kept?.items, []);
+      // A promise that it gave since is a new one.
+      assert.isBelow(
+        Date.parse(kept?.clearedAt ?? ""),
+        DateTime.toEpochMillis(yield* DateTime.now),
+      );
       yield* follower.lookAtPromises(new Set([worker]));
       assert.deepEqual((yield* openWorkOf(worker))?.items, []);
     }),

@@ -35,7 +35,7 @@ describe("the time of a thread at work", () => {
     const tasks = [task("t", 20), task("t", 10), task("t", 1, false), task("other", 2)];
     const read = (timing: WorkTiming) => withSchedule({ threadId: "t", timing }, tasks);
     expect(read({ type: "back", at: at(30) })).toEqual({ type: "schedule", at: at(10) });
-    expect(read({ type: "waiting", since: at(-5) })).toEqual({ type: "schedule", at: at(10) });
+    expect(read({ type: "waiting", since: at(-5) }).type).toBe("waiting");
     expect(read({ type: "check", at: at(5) })).toEqual({ type: "check", at: at(5) });
     expect(read({ type: "stalled", retryAt: at(60) }).type).toBe("stalled");
   });

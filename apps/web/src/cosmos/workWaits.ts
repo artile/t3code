@@ -7,6 +7,7 @@ import {
   nextOpenWorkCheckAt,
   stalledRetryAt,
 } from "@t3tools/shared/openWork";
+import { isQuestion } from "@t3tools/shared/cardAlerts";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import { isThreadActivelyRunning } from "./cosmosDecisions";
@@ -19,6 +20,8 @@ export type WorkTiming =
   /** T3 looks at the work then, if nothing came. */
   | { readonly type: "check"; readonly at: string }
   | { readonly type: "schedule"; readonly at: string }
+  /** The work waits for an answer of the reader, and T3 for nothing else. */
+  | { readonly type: "reader" }
   /** Nobody brings it on. T3 asks the front agent again at that time, if one was asked. */
   | { readonly type: "stalled"; readonly retryAt: string | null };
 
@@ -57,6 +60,8 @@ export function timingText(timing: WorkTiming, nowMs: number): string {
       return Date.parse(timing.at) <= nowMs
         ? "T3 перевіряє"
         : `перевірка о ${clockOf(timing.at, nowMs)}`;
+    case "reader":
+      return "чекає на тебе";
     case "schedule":
       return `за розкладом о ${clockOf(timing.at, nowMs)}`;
     case "stalled":
@@ -66,12 +71,19 @@ export function timingText(timing: WorkTiming, nowMs: number): string {
   }
 }
 
+/** Whether the thread has a question or a permission open that only the reader can answer. */
+export const asksReader = (thread: EnvironmentThreadShell) =>
+  thread.hasPendingUserInput ||
+  thread.hasPendingApprovals ||
+  (thread.source.waitingCards ?? []).some(isQuestion);
+
 /** When T3 next does something about work in another thread, as far as this client sees it. */
 export function openWorkTiming(
   item: CosmosOpenWorkItem,
   worker: EnvironmentThreadShell | null | undefined,
 ): WorkTiming {
   if (isStalledWork(item)) return { type: "stalled", retryAt: stalledRetryAt(item) };
+  if (worker != null && item.dueAt === undefined && asksReader(worker)) return { type: "reader" };
   const at = nextOpenWorkCheckAt(
     item,
     worker == null
@@ -108,8 +120,14 @@ const taskText = (task: Task) => {
   return about && !isCommandLine(about) ? `${kind}: ${about}` : kind;
 };
 
-const soonest = (timings: ReadonlyArray<WorkTiming & { readonly type: "check" }>) =>
-  timings.reduce((first, other) => (Date.parse(other.at) < Date.parse(first.at) ? other : first));
+const soonest = (timings: ReadonlyArray<WorkTiming>): WorkTiming => {
+  const checks = timings.filter((timing) => timing.type === "check");
+  return checks.length === 0
+    ? { type: "reader" }
+    : checks.reduce((first, other) =>
+        Date.parse(other.at) < Date.parse(first.at) ? other : first,
+      );
+};
 
 /**
  * What an idle thread waits for, from what T3 follows, and when that ends or is looked at. The
@@ -144,11 +162,7 @@ export function describeWait(
     stalled[0] !== undefined
       ? openWorkTiming(stalled[0], null)
       : goesOn.length > 0
-        ? soonest(
-            goesOn
-              .map((item) => openWorkTiming(item, workerOf(item)))
-              .filter((t) => t.type === "check"),
-          )
+        ? soonest(goesOn.map((item) => openWorkTiming(item, workerOf(item))))
         : promise !== null
           ? { type: "back", at: promise.dueAt }
           : { type: "waiting", since };
@@ -163,8 +177,8 @@ export function withSchedule(
   >,
 ): WorkTiming {
   const { timing } = thread;
-  if (timing.type === "running" || timing.type === "answered" || timing.type === "stalled")
-    return timing;
+  // Only a time to come can be moved up by a schedule.
+  if (timing.type !== "back" && timing.type !== "check") return timing;
   const runs = tasks.flatMap((task) =>
     task.threadId === thread.threadId &&
     task.enabled &&
@@ -175,7 +189,5 @@ export function withSchedule(
   );
   if (runs.length === 0) return timing;
   const at = runs.reduce((first, other) => (Date.parse(other) < Date.parse(first) ? other : first));
-  return "since" in timing || Date.parse(at) < Date.parse(timing.at)
-    ? { type: "schedule", at }
-    : timing;
+  return Date.parse(at) < Date.parse(timing.at) ? { type: "schedule", at } : timing;
 }

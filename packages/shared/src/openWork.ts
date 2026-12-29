@@ -140,6 +140,10 @@ export type WorkerState =
       readonly since: number;
       /** Its last turn ended by itself, so its last message can be the result. */
       readonly completed: boolean;
+      /** It is archived or deleted, so nobody can bring it on. */
+      readonly away?: boolean;
+      /** Somebody put the thread away as done. */
+      readonly settled?: boolean;
     }
   | { readonly type: "unreachable" }
   /** Not read yet. */
@@ -290,6 +294,9 @@ function stepAfterWake(
       return { type: "close", by: "sender", runId: read.runId, read: true };
   }
   if (item.silentAt !== undefined) {
+    // Its machine stays away, and the sender went on without it.
+    if (worker.type === "unreachable" && movedOn !== null)
+      return { type: "close", by: "sender", runId: movedOn.runId, read: false };
     if (worker.type === "working" && worker.activeAt > Date.parse(item.silentAt))
       return { type: "extend" };
     return worker.type === "asks" || !isFrontDue(item, front, nowMs)
