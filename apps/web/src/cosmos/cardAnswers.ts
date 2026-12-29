@@ -72,6 +72,8 @@ export interface CardAnswer {
   readonly plainDraft?: DecisionDraft | undefined;
   /** The server said no, or the images did not last through a restart. The card waits again. */
   readonly failed?: "refused" | "images-lost";
+  /** Sent as a revised decision on an already closed card, so failure leaves it closed. */
+  readonly revision?: true;
 }
 
 const PREFIX = "t3:card-answer:";
@@ -286,7 +288,7 @@ async function bringBack(back: CardAnswer, images: readonly CardImage[]) {
   putCardImages(back.imagesKey, images);
   setFailed(back.key, back);
   setUnconfirmed(back.key, false);
-  unmarkDecisionDispatched(back.key);
+  if (back.revision !== true) unmarkDecisionDispatched(back.key);
   toastManager.add({
     type: "error",
     title: `Відповідь у «${back.label}» не дійшла`,
@@ -428,4 +430,43 @@ export function resumeAnswers() {
   interrupted = [];
   for (const answer of left)
     deliver(answer, answer.imageCount > 0 ? loadImages(answer.messageId) : []);
+}
+
+/**
+ * Sends a revised decision for an already closed card into the same source thread as a new user
+ * message from the web client (`creationSource: "web"`).
+ */
+export function reviseCardAnswer(
+  item: Pick<StackItem, "key" | "environmentId" | "threadId" | "label" | "cardId">,
+  text: string,
+  turn: CardAnswer["turn"],
+  send?: SendAttempt,
+) {
+  const imagesKey = item.cardId ?? item.key;
+  const images = readCardImages(imagesKey);
+  const answer: CardAnswer = {
+    key: item.key,
+    environmentId: item.environmentId,
+    threadId: item.threadId,
+    label: item.label,
+    imagesKey,
+    imageCount: images.length,
+    text,
+    turn,
+    commandId: CommandId.make(randomUUID()),
+    messageId: newMessageId(),
+    answeredAt: Date.now(),
+    pageDrafts: item.cardId === null ? {} : readOuiDrafts(item, text),
+    plainDraft: appAtomRegistry.get(decisionDraftsAtom).get(item.key),
+    revision: true,
+  };
+  keep(answer);
+  if (images.length > 0)
+    withImages("readwrite", (store) => store.put(images, answer.messageId)).catch(() => {});
+  if (item.cardId !== null) clearOuiDrafts(item, text);
+  const before = appAtomRegistry.get(failedAnswersAtom).get(item.key);
+  if (before) forget(before);
+  setUnconfirmed(item.key, true);
+  setFailed(item.key, null);
+  deliver(answer, images, send);
 }

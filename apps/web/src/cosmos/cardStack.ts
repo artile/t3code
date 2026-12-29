@@ -20,9 +20,9 @@ import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/sta
 import { FAILURE_GRACE_MS, isQuestion, type RingingCard } from "@t3tools/shared/cardAlerts";
 import { answeredPageNames, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
-import { isMacPlatform } from "@t3tools/shared/keybindings";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
+import { isMacPlatform } from "@t3tools/shared/keybindings";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import type { CardAnswer } from "./cardAnswers";
@@ -42,8 +42,9 @@ import {
   isThreadSnoozed,
   type LiveDecisionItem,
   type LiveHighSignalNote,
-  roleBadgeFor,
   unmarkCardDone,
+  unmarkDecisionDispatched,
+  roleBadgeFor,
 } from "./cosmosDecisions";
 import { isStalledWork, openWorkKey } from "@t3tools/shared/openWork";
 import { describeWait, type WorkTiming } from "./workWaits";
@@ -616,12 +617,153 @@ export function successorOf(
   return nearestOf(siblings) ?? rest.find((item) => !seen.has(item.key)) ?? nearestOf(rest) ?? null;
 }
 
+const SIGNATURE_LINE = /^[ \t]*— зі сторінки (\S+)[ \t]*$/m;
+const SIGNATURE_LINES_GLOBAL = /^[ \t]*— зі сторінки \S+[ \t]*$/gm;
+
+/** Extracts the exact `— зі сторінки <name>` / `— зі сторінки <name>--<code>` footer line. */
+export function extractCardSignature(text: string): {
+  readonly signature: string | undefined;
+  readonly name: string | undefined;
+  readonly body: string;
+} {
+  const match = SIGNATURE_LINE.exec(text);
+  const name = match?.[1];
+  const signature = name === undefined ? undefined : `— зі сторінки ${name}`;
+  const body = text.replace(SIGNATURE_LINES_GLOBAL, "").trim();
+  return { signature, name, body };
+}
+
+/**
+ * Formats a superseding message when the reader changes a decision on a closed card. Preserves the
+ * exact `— зі сторінки <name>` / `<name>--<code>` footer line unaltered for PolicyGate.
+ */
+export function formatRevisedDecisionMessage(input: {
+  readonly cardTitle: string;
+  readonly cardName?: string | undefined;
+  readonly previousReason: ClosedCardReason;
+  readonly previousAnswer?: string | undefined;
+  readonly previousSignature?: string | undefined;
+  readonly newAnswerText: string;
+}): string {
+  const next = extractCardSignature(input.newAnswerText);
+  const prev = input.previousAnswer ? extractCardSignature(input.previousAnswer) : null;
+  const footer =
+    next.signature ??
+    input.previousSignature ??
+    prev?.signature ??
+    (input.cardName ? `— зі сторінки ${input.cardName}` : undefined);
+  const nameLabel = next.name ?? prev?.name ?? input.cardName;
+  const header = nameLabel
+    ? `Зміна рішення щодо закритої картки «${input.cardTitle}» (${nameLabel}). Це повідомлення замінює попереднє рішення.`
+    : `Зміна рішення щодо закритої картки «${input.cardTitle}». Це повідомлення замінює попереднє рішення.`;
+  const oldLine =
+    prev && prev.body.length > 0
+      ? `Попереднє рішення:\n${prev.body}`
+      : input.previousReason === "dismissed"
+        ? "Попередній стан: картку було закрито без відповіді."
+        : "Попереднє рішення: (не зафіксовано)";
+  const newLine = `Нове рішення:\n${next.body || input.newAnswerText.trim()}`;
+  const honestyNote =
+    "Перевір, що вже виконано, а що ще можна скасувати або змінити, і чесно напиши, що змінено, а що вже неможливо відкотити.";
+  const parts = [header, newLine, oldLine, honestyNote];
+  if (footer !== undefined) parts.push(footer);
+  return parts.join("\n\n");
+}
+
+/**
+ * Closed (answered or explicitly dismissed) cards found in a loaded thread's visible timeline,
+ * newest first. Used to surface prior decisions across local and linked environments.
+ */
+export function selectClosedThreadCards(
+  rows: ReadonlyArray<ThreadStructureVisibleTurnItem>,
+  thread: EnvironmentThreadShell,
+  closedCardIds: ReadonlyArray<string> | undefined,
+): ClosedCardRecord[] {
+  const closedSet = new Set(closedCardIds ?? []);
+  const readerMessages: Array<{
+    readonly index: number;
+    readonly text: string;
+    readonly sentAt: string;
+    readonly signedName: string | undefined;
+  }> = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const { item } = rows[index]!;
+    if (item.type !== "user_message") continue;
+    const relayed = item.senderThreadId === undefined && /^\s*— зі сторінки \S/m.test(item.text);
+    if (item.createdBy !== "user" && !relayed) continue;
+    const { name } = extractCardSignature(item.text);
+    readerMessages.push({
+      index,
+      text: item.text,
+      sentAt: DateTime.formatIso(item.updatedAt),
+      signedName: name,
+    });
+  }
+  const seenKeys = new Set<string>();
+  const records: ClosedCardRecord[] = [];
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const { item } = rows[index]!;
+    if (item.type !== "dynamic_tool" || item.status !== "completed") continue;
+    const card = htmlRenderFromToolItem(item);
+    if (card === undefined) continue;
+    const key = cardKey(thread.environmentId, thread.id, card.attachmentId);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    const cardName = card.card?.name;
+    const matchingAnswer = readerMessages.findLast(
+      (message) =>
+        message.index > index && (cardName !== undefined ? message.signedName === cardName : true),
+    );
+    const createdAt = DateTime.formatIso(item.updatedAt);
+    const kind =
+      card.card?.asks === "urgent"
+        ? "urgent"
+        : card.card?.asks === "decision"
+          ? "decision"
+          : "result";
+    if (matchingAnswer !== undefined) {
+      const { signature, body } = extractCardSignature(matchingAnswer.text);
+      records.push({
+        key,
+        cardId: card.attachmentId,
+        environmentId: thread.environmentId,
+        threadId: thread.id,
+        label: roleBadgeFor(thread),
+        summary: card.title,
+        kind,
+        ...(cardName === undefined ? {} : { name: cardName }),
+        createdAt,
+        closedAt: matchingAnswer.sentAt,
+        reason: "answered",
+        answerText: body || matchingAnswer.text.trim(),
+        ...(signature === undefined ? {} : { signature }),
+      });
+    } else if (closedSet.has(card.attachmentId)) {
+      records.push({
+        key,
+        cardId: card.attachmentId,
+        environmentId: thread.environmentId,
+        threadId: thread.id,
+        label: roleBadgeFor(thread),
+        summary: card.title,
+        kind,
+        ...(cardName === undefined ? {} : { name: cardName }),
+        createdAt,
+        closedAt: createdAt,
+        reason: "dismissed",
+      });
+    }
+  }
+  return records;
+}
+
 const CARD_MODE_KEY = "t3:oui-card-mode";
 const SEEN_KEY = "t3:oui-cards-seen";
-const DISMISSED_KEY = "t3:oui-cards-dismissed";
+const CLOSED_KEY = "t3:oui-cards-closed";
+const LEGACY_DISMISSED_KEY = "t3:oui-cards-dismissed";
 const REOPENED_KEY = "t3:oui-cards-reopened";
 const SEEN_LIMIT = 300;
-const DISMISSED_LIMIT = 40;
+const CLOSED_LIMIT = 80;
 function readStored(key: string): string | null {
   try {
     return window.localStorage.getItem(key);
@@ -635,8 +777,10 @@ function store(key: string, value: string) {
   } catch {}
 }
 
-/** A page card dismissed from Highlight, kept so the reader can inspect or bring it back. */
-export interface DismissedCardRecord {
+export type ClosedCardReason = "answered" | "dismissed";
+
+/** A page card closed from Highlight or chat, kept so the reader can inspect, revise, or reopen it. */
+export interface ClosedCardRecord {
   readonly key: string;
   readonly cardId: string;
   readonly environmentId: EnvironmentId;
@@ -646,42 +790,101 @@ export interface DismissedCardRecord {
   readonly kind: "urgent" | "decision" | "alert" | "result" | "current";
   readonly name?: string | undefined;
   readonly createdAt: string;
-  readonly dismissedAt: string;
+  readonly closedAt: string;
+  readonly reason: ClosedCardReason;
+  readonly answerText?: string | undefined;
+  readonly signature?: string | undefined;
+}
+
+/** A resolved closed card shown in Highlight's «Закриті» tab. */
+export interface ClosedStackItem {
+  readonly item: StackItem;
+  readonly closedAt: string;
+  readonly reason: ClosedCardReason;
+  readonly answerText?: string | undefined;
+  readonly signature?: string | undefined;
 }
 
 const VALID_KINDS = new Set(["urgent", "decision", "alert", "result", "current"]);
 
-function readCardRecords(storageKey: string): readonly DismissedCardRecord[] {
-  const raw = readStored(storageKey);
+function parseCardRecords(raw: string | null): ClosedCardRecord[] {
   if (!raw) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (entry): entry is DismissedCardRecord =>
-        typeof entry === "object" &&
-        entry !== null &&
-        typeof (entry as Record<string, unknown>).key === "string" &&
-        typeof (entry as Record<string, unknown>).cardId === "string" &&
-        typeof (entry as Record<string, unknown>).environmentId === "string" &&
-        typeof (entry as Record<string, unknown>).threadId === "string" &&
-        typeof (entry as Record<string, unknown>).label === "string" &&
-        typeof (entry as Record<string, unknown>).summary === "string" &&
-        VALID_KINDS.has(String((entry as Record<string, unknown>).kind)) &&
-        typeof (entry as Record<string, unknown>).createdAt === "string" &&
-        typeof (entry as Record<string, unknown>).dismissedAt === "string",
-    );
+    const out: ClosedCardRecord[] = [];
+    for (const entry of parsed) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const rec = entry as Record<string, unknown>;
+      const closedAt =
+        typeof rec.closedAt === "string"
+          ? rec.closedAt
+          : typeof rec.dismissedAt === "string"
+            ? rec.dismissedAt
+            : null;
+      if (
+        typeof rec.key !== "string" ||
+        typeof rec.cardId !== "string" ||
+        typeof rec.environmentId !== "string" ||
+        typeof rec.threadId !== "string" ||
+        typeof rec.label !== "string" ||
+        typeof rec.summary !== "string" ||
+        !VALID_KINDS.has(String(rec.kind)) ||
+        typeof rec.createdAt !== "string" ||
+        closedAt === null
+      )
+        continue;
+      const reason: ClosedCardReason = rec.reason === "answered" ? "answered" : "dismissed";
+      out.push({
+        key: rec.key,
+        cardId: rec.cardId,
+        environmentId: rec.environmentId as EnvironmentId,
+        threadId: rec.threadId as ThreadId,
+        label: rec.label,
+        summary: rec.summary,
+        kind: rec.kind as ClosedCardRecord["kind"],
+        ...(typeof rec.name === "string" ? { name: rec.name } : {}),
+        createdAt: rec.createdAt,
+        closedAt,
+        reason,
+        ...(typeof rec.answerText === "string" ? { answerText: rec.answerText } : {}),
+        ...(typeof rec.signature === "string" ? { signature: rec.signature } : {}),
+      });
+    }
+    return out;
   } catch {
     return [];
   }
 }
 
-function storeCardRecords(storageKey: string, records: readonly DismissedCardRecord[]) {
-  store(storageKey, JSON.stringify(records.slice(0, DISMISSED_LIMIT)));
+function readInitialClosedRecords(): readonly ClosedCardRecord[] {
+  const current = parseCardRecords(readStored(CLOSED_KEY));
+  const legacy = parseCardRecords(readStored(LEGACY_DISMISSED_KEY));
+  if (legacy.length === 0) return current;
+  const seenKeys = new Set(current.map((entry) => entry.key));
+  return [...current, ...legacy.filter((entry) => !seenKeys.has(entry.key))].slice(0, CLOSED_LIMIT);
 }
 
-function recordFromItem(item: StackItem, dismissedAt: string): DismissedCardRecord | null {
+function storeCardRecords(storageKey: string, records: readonly ClosedCardRecord[]) {
+  store(storageKey, JSON.stringify(records.slice(0, CLOSED_LIMIT)));
+}
+
+function recordFromItem(
+  item: StackItem,
+  info: {
+    readonly reason: ClosedCardReason;
+    readonly closedAt: string;
+    readonly answerText?: string | undefined;
+    readonly signature?: string | undefined;
+  },
+): ClosedCardRecord | null {
   if (item.cardId === null) return null;
+  const extracted =
+    info.answerText !== undefined ? extractCardSignature(info.answerText) : undefined;
+  const name = item.name ?? extracted?.name;
+  const signature =
+    info.signature ?? extracted?.signature ?? (name ? `— зі сторінки ${name}` : undefined);
+  const answerText = extracted ? extracted.body || info.answerText?.trim() : info.answerText;
   return {
     key: item.key,
     cardId: item.cardId,
@@ -690,14 +893,17 @@ function recordFromItem(item: StackItem, dismissedAt: string): DismissedCardReco
     label: item.label,
     summary: item.summary,
     kind: item.kind,
-    ...(item.name === undefined ? {} : { name: item.name }),
+    ...(name === undefined ? {} : { name }),
     createdAt: item.createdAt,
-    dismissedAt,
+    closedAt: info.closedAt,
+    reason: info.reason,
+    ...(answerText === undefined || answerText === "" ? {} : { answerText }),
+    ...(signature === undefined ? {} : { signature }),
   };
 }
 
 function itemFromRecord(
-  record: DismissedCardRecord,
+  record: ClosedCardRecord,
   threads: ReadonlyArray<EnvironmentThreadShell>,
 ): StackItem | null {
   const thread = threads.find(
@@ -721,57 +927,64 @@ function itemFromRecord(
   };
 }
 
-/** Recently dismissed page cards (newest first), persisted across reloads. */
-export const recentDismissedRecordsAtom = Atom.make<readonly DismissedCardRecord[]>(
-  readCardRecords(DISMISSED_KEY),
-).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-recent-dismissed"));
+/** Recently answered and dismissed page cards (newest first), persisted across reloads. */
+export const recentClosedRecordsAtom = Atom.make<readonly ClosedCardRecord[]>(
+  readInitialClosedRecords(),
+).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-recent-closed"));
 
-/** Recently dismissed non-page cards (permissions, plans, plain alerts) for this session. */
-export const sessionDismissedPlainAtom = Atom.make<readonly StackItem[]>([]).pipe(
+/** Recently closed non-page cards (permissions, plans, plain alerts) for this session. */
+export const sessionClosedPlainAtom = Atom.make<readonly ClosedStackItem[]>([]).pipe(
   Atom.keepAlive,
-  Atom.withLabel("web-card-stack-recent-dismissed-plain"),
+  Atom.withLabel("web-card-stack-recent-closed-plain"),
 );
 
-/** Dismissed cards the reader reopened, kept locally until the server lists them again. */
-export const reopenedCardRecordsAtom = Atom.make<readonly DismissedCardRecord[]>(
-  readCardRecords(REOPENED_KEY),
+/** Closed cards the reader reopened, kept locally until the server lists them again. */
+export const reopenedCardRecordsAtom = Atom.make<readonly ClosedCardRecord[]>(
+  parseCardRecords(readStored(REOPENED_KEY)),
 ).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-reopened"));
 
-/** Resolves recently dismissed records to live items, skipping cards that are already open again. */
-export function buildDismissedStackItems(
-  records: readonly DismissedCardRecord[],
-  plainItems: readonly StackItem[],
+/** Resolves recently closed records (across local and linked environments) to live items. */
+export function buildClosedStackItems(
+  records: readonly ClosedCardRecord[],
+  plainItems: readonly ClosedStackItem[],
   threads: ReadonlyArray<EnvironmentThreadShell>,
   activeKeys: ReadonlySet<string>,
-): StackItem[] {
-  const seenKeys = new Set<string>();
-  const resolved: StackItem[] = [];
+): ClosedStackItem[] {
+  const byKey = new Map<string, ClosedStackItem>();
   for (const record of records) {
-    if (activeKeys.has(record.key) || seenKeys.has(record.key)) continue;
+    if (activeKeys.has(record.key)) continue;
+    const existing = byKey.get(record.key);
+    if (existing !== undefined && existing.closedAt >= record.closedAt) continue;
     const item = itemFromRecord(record, threads);
     if (item === null) continue;
-    seenKeys.add(item.key);
-    resolved.push(item);
+    byKey.set(record.key, {
+      item,
+      closedAt: record.closedAt,
+      reason: record.reason,
+      ...(record.answerText === undefined ? {} : { answerText: record.answerText }),
+      ...(record.signature === undefined ? {} : { signature: record.signature }),
+    });
   }
   for (const plain of plainItems) {
-    if (activeKeys.has(plain.key) || seenKeys.has(plain.key)) continue;
+    if (activeKeys.has(plain.item.key)) continue;
+    const existing = byKey.get(plain.item.key);
+    if (existing !== undefined && existing.closedAt >= plain.closedAt) continue;
     const thread = threads.find(
       (candidate) =>
-        candidate.id === plain.threadId &&
-        candidate.environmentId === plain.environmentId &&
+        candidate.id === plain.item.threadId &&
+        candidate.environmentId === plain.item.environmentId &&
         candidate.deletedAt == null,
     );
     if (thread === undefined) continue;
-    seenKeys.add(plain.key);
-    resolved.push({ ...plain, thread });
+    byKey.set(plain.item.key, { ...plain, item: { ...plain.item, thread } });
   }
-  return resolved;
+  return [...byKey.values()].toSorted((a, b) => b.closedAt.localeCompare(a.closedAt));
 }
 
 /** Merges locally reopened cards back into the stack until the server includes them again. */
 export function withReopenedCards(
   stack: CardStack,
-  records: readonly DismissedCardRecord[],
+  records: readonly ClosedCardRecord[],
   threads: ReadonlyArray<EnvironmentThreadShell>,
   asideKeys: ReadonlySet<string>,
   answeredKeys: ReadonlySet<string>,
@@ -796,23 +1009,90 @@ export function withReopenedCards(
   };
 }
 
-export function recordDismissedCard(item: StackItem, dismissedAt = new Date().toISOString()) {
+export function recordClosedCard(
+  item: StackItem,
+  info: {
+    readonly reason: ClosedCardReason;
+    readonly closedAt?: string | undefined;
+    readonly answerText?: string | undefined;
+    readonly signature?: string | undefined;
+  },
+) {
+  const closedAt = info.closedAt ?? new Date().toISOString();
   forgetReopenedCard(item.key);
-  const record = recordFromItem(item, dismissedAt);
+  const record = recordFromItem(item, {
+    reason: info.reason,
+    closedAt,
+    answerText: info.answerText,
+    signature: info.signature,
+  });
   if (record !== null) {
-    appAtomRegistry.update(recentDismissedRecordsAtom, (current) => {
+    appAtomRegistry.update(recentClosedRecordsAtom, (current) => {
       const next = [record, ...current.filter((entry) => entry.key !== record.key)].slice(
         0,
-        DISMISSED_LIMIT,
+        CLOSED_LIMIT,
       );
-      storeCardRecords(DISMISSED_KEY, next);
+      storeCardRecords(CLOSED_KEY, next);
       return next;
     });
     return;
   }
-  appAtomRegistry.update(sessionDismissedPlainAtom, (current) =>
-    [item, ...current.filter((entry) => entry.key !== item.key)].slice(0, DISMISSED_LIMIT),
+  const extracted =
+    info.answerText !== undefined ? extractCardSignature(info.answerText) : undefined;
+  const plainEntry: ClosedStackItem = {
+    item,
+    closedAt,
+    reason: info.reason,
+    ...(extracted
+      ? {
+          ...(extracted.body ? { answerText: extracted.body } : {}),
+          ...(extracted.signature ? { signature: extracted.signature } : {}),
+        }
+      : info.answerText
+        ? { answerText: info.answerText }
+        : {}),
+  };
+  appAtomRegistry.update(sessionClosedPlainAtom, (current) =>
+    [plainEntry, ...current.filter((entry) => entry.item.key !== item.key)].slice(0, CLOSED_LIMIT),
   );
+}
+
+/** Records a card answered directly from the chat timeline so it appears in Highlight's «Закриті». */
+export function recordInlineAnsweredCard(
+  input: Pick<
+    ClosedCardRecord,
+    "key" | "cardId" | "environmentId" | "threadId" | "label" | "summary"
+  > & {
+    readonly answerText: string;
+    readonly closedAt?: string | undefined;
+  },
+) {
+  const closedAt = input.closedAt ?? new Date().toISOString();
+  const { signature, name, body } = extractCardSignature(input.answerText);
+  const record: ClosedCardRecord = {
+    key: input.key,
+    cardId: input.cardId,
+    environmentId: input.environmentId,
+    threadId: input.threadId,
+    label: input.label,
+    summary: input.summary,
+    kind: "decision",
+    ...(name === undefined ? {} : { name }),
+    createdAt: closedAt,
+    closedAt,
+    reason: "answered",
+    ...(body ? { answerText: body } : {}),
+    ...(signature === undefined ? {} : { signature }),
+  };
+  forgetReopenedCard(input.key);
+  appAtomRegistry.update(recentClosedRecordsAtom, (current) => {
+    const next = [record, ...current.filter((entry) => entry.key !== record.key)].slice(
+      0,
+      CLOSED_LIMIT,
+    );
+    storeCardRecords(CLOSED_KEY, next);
+    return next;
+  });
 }
 
 export function forgetReopenedCard(key: string) {
@@ -824,23 +1104,27 @@ export function forgetReopenedCard(key: string) {
   });
 }
 
-export function reopenDismissedCard(item: StackItem) {
+export function reopenClosedCard(item: StackItem) {
   unmarkCardDone(item.key);
-  appAtomRegistry.update(recentDismissedRecordsAtom, (current) => {
+  unmarkDecisionDispatched(item.key);
+  appAtomRegistry.update(recentClosedRecordsAtom, (current) => {
     if (!current.some((entry) => entry.key === item.key)) return current;
     const next = current.filter((entry) => entry.key !== item.key);
-    storeCardRecords(DISMISSED_KEY, next);
+    storeCardRecords(CLOSED_KEY, next);
     return next;
   });
-  appAtomRegistry.update(sessionDismissedPlainAtom, (current) =>
-    current.filter((entry) => entry.key !== item.key),
+  appAtomRegistry.update(sessionClosedPlainAtom, (current) =>
+    current.filter((entry) => entry.item.key !== item.key),
   );
-  const record = recordFromItem(item, new Date().toISOString());
+  const record = recordFromItem(item, {
+    reason: "dismissed",
+    closedAt: new Date().toISOString(),
+  });
   if (record !== null) {
     appAtomRegistry.update(reopenedCardRecordsAtom, (current) => {
       const next = [record, ...current.filter((entry) => entry.key !== record.key)].slice(
         0,
-        DISMISSED_LIMIT,
+        CLOSED_LIMIT,
       );
       storeCardRecords(REOPENED_KEY, next);
       return next;
@@ -898,16 +1182,16 @@ export const cardStackAtom = Atom.make((get): CardStack => {
   return withReopenedCards(listed, get(reopenedCardRecordsAtom), threads, asideKeys, answeredKeys);
 }).pipe(Atom.withLabel("web-card-stack"));
 
-export const recentDismissedCardsAtom = Atom.make((get): readonly StackItem[] => {
+export const recentClosedCardsAtom = Atom.make((get): readonly ClosedStackItem[] => {
   const stack = get(cardStackAtom);
   const activeKeys = new Set([...stack.waiting, ...stack.aside].map((item) => item.key));
-  return buildDismissedStackItems(
-    get(recentDismissedRecordsAtom),
-    get(sessionDismissedPlainAtom),
+  return buildClosedStackItems(
+    get(recentClosedRecordsAtom),
+    get(sessionClosedPlainAtom),
     get(environmentThreadShells.threadShellsAtom),
     activeKeys,
   );
-}).pipe(Atom.withLabel("web-card-stack-dismissed-items"));
+}).pipe(Atom.withLabel("web-card-stack-closed-items"));
 
 export const unreportedCardsAtom = Atom.make((get) =>
   findUnreportedCards(

@@ -7,12 +7,15 @@ import * as DateTime from "effect/DateTime";
 
 import {
   buildCardStack,
-  buildDismissedStackItems,
+  buildClosedStackItems,
   cardJumpIndex,
   currentCardItem,
+  extractCardSignature,
   findOptimusThread,
   findUnreportedCards,
+  formatRevisedDecisionMessage,
   newerVersionOf,
+  selectClosedThreadCards,
   selectThreadCard,
   type StackItem,
   settlesThread,
@@ -674,7 +677,7 @@ describe("a result card only closes when explicitly marked done", () => {
     ]);
   });
 
-  it("can be listed in recently dismissed and reopened back into waiting", () => {
+  it("can be listed in closed cards (including linked environments) and reopened back into waiting", () => {
     const record = {
       key: key("a"),
       cardId: "a-html",
@@ -684,17 +687,124 @@ describe("a result card only closes when explicitly marked done", () => {
       summary: "a",
       kind: "result" as const,
       createdAt: "2026-12-28T10:01:00.000Z",
-      dismissedAt: "2026-12-28T11:00:00.000Z",
+      closedAt: "2026-12-28T11:00:00.000Z",
+      reason: "dismissed" as const,
+    };
+    const remoteThread = shell("remote-t", { waitingCards: [] }, { environmentId: "cosmobox" });
+    const remoteRecord = {
+      key: "cosmobox:remote-t:gate-html",
+      cardId: "gate-html",
+      environmentId: remoteThread.environmentId,
+      threadId: remoteThread.id,
+      label: remoteThread.title,
+      summary: "Deploy to prod?",
+      kind: "decision" as const,
+      name: "link-approval--a1b2c3",
+      createdAt: "2026-12-28T10:30:00.000Z",
+      closedAt: "2026-12-28T11:05:00.000Z",
+      reason: "answered" as const,
+      answerText: "✓ Так\nКоментар: після CI",
+      signature: "— зі сторінки link-approval--a1b2c3",
     };
     const closedThread = shell("t", { waitingCards: [card("ccc", "decision")] });
-    const stack = buildCardStack([closedThread], NONE, NONE, NOW);
+    const stack = buildCardStack([closedThread, remoteThread], NONE, NONE, NOW);
     const activeKeys = new Set(stack.waiting.map((item) => item.key));
 
-    const dismissed = buildDismissedStackItems([record], [], [closedThread], activeKeys);
-    expect(dismissed.map((item) => item.summary)).toEqual(["a"]);
+    const closed = buildClosedStackItems(
+      [record, remoteRecord],
+      [],
+      [closedThread, remoteThread],
+      activeKeys,
+    );
+    expect(
+      closed.map((entry) => [entry.item.environmentId, entry.item.summary, entry.reason]),
+    ).toEqual([
+      ["cosmobox", "Deploy to prod?", "answered"],
+      ["local", "a", "dismissed"],
+    ]);
 
     const reopened = withReopenedCards(stack, [record], [closedThread], NONE, NONE);
     expect(reopened.waiting.map((item) => item.summary)).toEqual(["ccc", "a"]);
+  });
+});
+
+describe("closed card decision revision (PolicyGate contract)", () => {
+  it("extracts exact signature including --<code> and formats superseding message with single verbatim footer", () => {
+    const sig = extractCardSignature("✓ Так\nКоментар: ок\n\n— зі сторінки link-approval--ab12cd");
+    expect(sig).toEqual({
+      signature: "— зі сторінки link-approval--ab12cd",
+      name: "link-approval--ab12cd",
+      body: "✓ Так\nКоментар: ок",
+    });
+
+    const msg = formatRevisedDecisionMessage({
+      cardTitle: "Дозвіл на запуск",
+      cardName: "link-approval--ab12cd",
+      previousReason: "answered",
+      previousAnswer: "✓ Так\nКоментар: ок\n\n— зі сторінки link-approval--ab12cd",
+      newAnswerText: "✓ Ні\nКоментар: скасуй\n\n— зі сторінки link-approval--ab12cd",
+    });
+
+    expect(msg).toContain(
+      "Зміна рішення щодо закритої картки «Дозвіл на запуск» (link-approval--ab12cd)",
+    );
+    expect(msg).toContain("Нове рішення:\n✓ Ні\nКоментар: скасуй");
+    expect(msg).toContain("Попереднє рішення:\n✓ Так\nКоментар: ок");
+    expect(msg).toContain("що вже виконано");
+    expect(msg.endsWith("\n\n— зі сторінки link-approval--ab12cd")).toBe(true);
+    // Exactly one footer signature line so PolicyGate/answeredPageNames matches cleanly.
+    expect(msg.match(/^[ \t]*— зі сторінки \S+[ \t]*$/gm)).toEqual([
+      "— зі сторінки link-approval--ab12cd",
+    ]);
+  });
+
+  it("extracts answered and dismissed cards from a loaded thread timeline", () => {
+    const row = (item: object) => ({ item }) as unknown as ThreadStructureVisibleTurnItem;
+    const t = shell("t", {}, { environmentId: "cosmobox" });
+    const rows = [
+      row({
+        type: "dynamic_tool",
+        status: "completed",
+        toolName: "mcp__t3-code__html_render",
+        updatedAt: DateTime.makeUnsafe("2026-12-28T10:00:00.000Z"),
+        output: JSON.stringify({
+          htmlRender: {
+            attachmentId: "q-html",
+            title: "Approve?",
+            height: 200,
+            card: { name: "gate--1122", asks: "decision" },
+          },
+        }),
+      }),
+      row({
+        type: "user_message",
+        createdBy: "user",
+        updatedAt: DateTime.makeUnsafe("2026-12-28T10:05:00.000Z"),
+        text: "✓ Так\n\n— зі сторінки gate--1122",
+      }),
+      row({
+        type: "dynamic_tool",
+        status: "completed",
+        toolName: "mcp__t3-code__html_render",
+        updatedAt: DateTime.makeUnsafe("2026-12-28T10:10:00.000Z"),
+        output: JSON.stringify({
+          htmlRender: { attachmentId: "r-html", title: "Done report", height: 200 },
+        }),
+      }),
+    ];
+
+    const records = selectClosedThreadCards(rows, t, ["r-html"]);
+    expect(records).toMatchObject([
+      { cardId: "r-html", environmentId: "cosmobox", reason: "dismissed", summary: "Done report" },
+      {
+        cardId: "q-html",
+        environmentId: "cosmobox",
+        reason: "answered",
+        name: "gate--1122",
+        answerText: "✓ Так",
+        signature: "— зі сторінки gate--1122",
+      },
+    ]);
   });
 });
 

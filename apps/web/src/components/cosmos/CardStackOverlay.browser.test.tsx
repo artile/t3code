@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/components/ChatView";
+import { HTML_RENDER_THREAD_MESSAGE_EVENT } from "~/components/files/BrowserDocumentFrame";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   cardKey,
@@ -10,10 +11,10 @@ import {
   markStackKeySeen,
   openCardStack,
   openOptimus,
-  recentDismissedRecordsAtom,
+  recentClosedRecordsAtom,
   reopenedCardRecordsAtom,
   seenStackKeysAtom,
-  sessionDismissedPlainAtom,
+  sessionClosedPlainAtom,
 } from "~/cosmos/cardStack";
 import {
   ackedNoteIdsAtom,
@@ -63,13 +64,13 @@ function resetCardState() {
   appAtomRegistry.set(dismissedDecisionKeysAtom, new Set());
   appAtomRegistry.set(dispatchedDecisionKeysAtom, new Set());
   appAtomRegistry.set(doneCardKeysAtom, new Set());
-  appAtomRegistry.set(recentDismissedRecordsAtom, []);
-  appAtomRegistry.set(sessionDismissedPlainAtom, []);
+  appAtomRegistry.set(recentClosedRecordsAtom, []);
+  appAtomRegistry.set(sessionClosedPlainAtom, []);
   appAtomRegistry.set(reopenedCardRecordsAtom, []);
 }
 
-describe("CardStackOverlay Cmd+1..9, card retention, and reopen", () => {
-  it("keeps seen report and question cards on Cmd+1..3, dismisses only on Cmd+W, and can reopen dismissed cards", async () => {
+describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision revision", () => {
+  it("keeps seen report and question cards on Cmd+1..3, dismisses only on Cmd+W, and can reopen dismissed cards from Закриті", async () => {
     resetCardState();
     const reportA: FakeThread = {
       ...threadWithHistory("thread-report-a", 1),
@@ -140,7 +141,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, and reopen", () => {
     await expect.element(nav.getByText("First report card")).toBeVisible();
     await expect.element(nav.getByText("Second report card")).toBeVisible();
 
-    // Jump to Report A (⌘2), mark it seen, then jump to Report B (⌘3) and back to Question C (⌘1)
+    // Jump to Report A (⌘2), mark it seen, then jump to Report B (⌘3)
     await userEvent.keyboard("{Meta>}2{/Meta}");
     await vi.waitFor(() =>
       expect(
@@ -184,7 +185,6 @@ describe("CardStackOverlay Cmd+1..9, card retention, and reopen", () => {
     );
     await userEvent.keyboard("{Meta>}w{/Meta}");
 
-    // Report A leaves waiting, reports closeCards to server, and appears under "Нещодавно закриті"
     await vi.waitFor(() =>
       expect(
         dispatchedCommands().some(
@@ -192,18 +192,16 @@ describe("CardStackOverlay Cmd+1..9, card retention, and reopen", () => {
         ),
       ).toBe(true),
     );
-    const dismissedToggle = nav.getByRole("button", { name: /Нещодавно закриті 1/ });
-    await expect.element(dismissedToggle).toBeVisible();
 
-    // Expand recently dismissed, inspect Report A, and click "Повернути" to reopen it
-    await userEvent.click(dismissedToggle);
-    const dismissedRow = nav.getByRole("button", { name: /First report card/ });
-    await expect.element(dismissedRow).toBeVisible();
-    await userEvent.click(dismissedRow);
+    // Switch to "Закриті" tab, inspect Report A, and click "Повернути в чергу"
+    const closedTab = nav.getByRole("tab", { name: /Закриті 1/ });
+    await expect.element(closedTab).toBeVisible();
+    await userEvent.click(closedTab);
 
     const dialog = page.getByRole("dialog", { name: "Highlight mode" });
+    await expect.element(nav.getByRole("button", { name: /First report card/ })).toBeVisible();
     await expect.element(dialog.getByRole("status").getByText("Закрито")).toBeVisible();
-    await userEvent.click(dialog.getByRole("button", { name: /Повернути/ }));
+    await userEvent.click(dialog.getByRole("button", { name: /Повернути в чергу/ }));
 
     // Report A is back in waiting, selected, and reopenCards was sent to server
     await vi.waitFor(() =>
@@ -221,9 +219,115 @@ describe("CardStackOverlay Cmd+1..9, card retention, and reopen", () => {
           .getAttribute("aria-current"),
       ).toBe("true"),
     );
-    await expect
-      .element(nav.getByRole("button", { name: /Нещодавно закриті/ }))
-      .not.toBeInTheDocument();
+    await expect.element(nav.getByRole("tab", { name: /Закриті 0/ })).toBeVisible();
+  });
+
+  it("lists answered cards in Закриті with recorded answer and sends a superseding PolicyGate-valid revision to the same thread", async () => {
+    resetCardState();
+    const approvalThread: FakeThread = {
+      ...threadWithHistory("thread-approval", 1),
+      title: "Linked approval",
+      waitingCards: [
+        {
+          id: "approval-html",
+          name: "link-approval--a1b2c3",
+          kind: "decision",
+          title: "Дозволити запуск на Mac?",
+          createdAt: "2026-12-29T01:00:00.000Z",
+        },
+      ],
+    };
+
+    using _env = installFakeEnvironment([approvalThread], {
+      acceptCommands: true,
+      applyCommand: (command, current) => {
+        if (command.type !== "message.dispatch") return undefined;
+        return {
+          threads: current.map((thread) =>
+            thread.id === command.threadId ? { ...thread, waitingCards: [] } : thread,
+          ),
+        };
+      },
+    });
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${approvalThread.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    await expect.element(nav.getByText("Дозволити запуск на Mac?")).toBeVisible();
+
+    // Simulate the OUI card frame sending Tao's initial answer
+    const focusArea = document.querySelector("[data-oui-focus]")!;
+    const fakeFrame = document.createElement("iframe");
+    focusArea.append(fakeFrame);
+    using _frame = { [Symbol.dispose]: () => fakeFrame.remove() };
+
+    const firstReply = vi.fn();
+    window.dispatchEvent(
+      new CustomEvent(HTML_RENDER_THREAD_MESSAGE_EVENT, {
+        cancelable: true,
+        detail: {
+          frame: fakeFrame,
+          threadRef: { environmentId: ENVIRONMENT_ID, threadId: approvalThread.id },
+          kind: "send",
+          text: "✓ Так\nКоментар: запускай\n\n— зі сторінки link-approval--a1b2c3",
+          reply: firstReply,
+        },
+      }),
+    );
+    expect(firstReply).toHaveBeenCalledOnce();
+
+    // Open the Закриті tab: thread title, recorded answer, and previous decision banner appear
+    const closedTab = nav.getByRole("tab", { name: /Закриті 1/ });
+    await expect.element(closedTab).toBeVisible();
+    await userEvent.click(closedTab);
+
+    await expect.element(nav.getByText("Linked approval")).toBeVisible();
+    await expect.element(nav.getByText(/✓ Так/)).toBeVisible();
+
+    const banner = page.getByRole("region", { name: "Попереднє рішення" });
+    await expect.element(banner).toBeVisible();
+    await expect.element(banner.getByText(/Коментар: запускай/)).toBeVisible();
+
+    // Submit a changed decision from the same closed card page
+    const secondReply = vi.fn();
+    window.dispatchEvent(
+      new CustomEvent(HTML_RENDER_THREAD_MESSAGE_EVENT, {
+        cancelable: true,
+        detail: {
+          frame: fakeFrame,
+          threadRef: { environmentId: ENVIRONMENT_ID, threadId: approvalThread.id },
+          kind: "send",
+          text: "✓ Ні\nКоментар: передумав, зупини\n\n— зі сторінки link-approval--a1b2c3",
+          reply: secondReply,
+        },
+      }),
+    );
+    expect(secondReply).toHaveBeenCalledOnce();
+
+    // Verify a brand-new user message from web client goes to the same source thread with exact footer
+    await vi.waitFor(() => {
+      const starts = dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch");
+      expect(starts).toHaveLength(2);
+    });
+    const starts = dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch");
+    const revisedCmd = starts[1]!;
+    expect(revisedCmd.threadId).toBe(approvalThread.id);
+    expect(revisedCmd.creationSource).toBe("web");
+    expect(revisedCmd.createdBy).toBe("user");
+    const sentText = revisedCmd.text;
+    expect(sentText).toContain("link-approval--a1b2c3");
+    expect(sentText).toContain("Нове рішення:\n✓ Ні\nКоментар: передумав, зупини");
+    expect(sentText).toContain("Попереднє рішення:\n✓ Так\nКоментар: запускай");
+    expect(sentText).toContain("що вже виконано");
+    expect(sentText.endsWith("\n\n— зі сторінки link-approval--a1b2c3")).toBe(true);
+    expect(sentText.match(/^[ \t]*— зі сторінки \S+[ \t]*$/gm)).toEqual([
+      "— зі сторінки link-approval--a1b2c3",
+    ]);
+
+    // Banner updates immediately to reflect the revised decision
+    await expect.element(banner.getByText(/передумав, зупини/)).toBeVisible();
   });
 
   it("Cmd+2 from Optimus composer inside Highlight selects card #2 instead of jumping sidebar thread #2", async () => {

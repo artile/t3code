@@ -290,7 +290,7 @@ import {
 } from "./files/BrowserDocumentFrame";
 import { claimHtmlRenderThreadMessage } from "./chat/htmlRenderThreadMessage";
 import { answerCard } from "../cosmos/cardAnswers";
-import { cardKey } from "../cosmos/cardStack";
+import { cardKey, recordInlineAnsweredCard } from "../cosmos/cardStack";
 import { decisionOverlayOpenAtom } from "../cosmos/cosmosDecisions";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -2398,9 +2398,19 @@ export default function ChatView(props: ChatViewProps) {
         }
         const { environmentId, threadId } = cardThreadRef;
         const modelSelection = composer?.getSendContext().selectedModelSelection;
+        const key = cardKey(environmentId, threadId, card);
+        recordInlineAnsweredCard({
+          key,
+          cardId: card,
+          environmentId,
+          threadId,
+          label: activeThread.title,
+          summary: frame.title || activeThread.title,
+          answerText: text,
+        });
         answerCard(
           {
-            key: cardKey(environmentId, threadId, card),
+            key,
             environmentId,
             threadId,
             label: activeThread.title,

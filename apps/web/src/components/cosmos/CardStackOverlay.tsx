@@ -2,7 +2,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
-import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
+import type {
+  ThreadStructure,
+  ThreadStructureVisibleTurnItem,
+} from "@t3tools/client-runtime/state/shell";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
 import {
@@ -20,34 +23,41 @@ import {
   answerCard,
   isCardAnswered,
   resumeAnswers,
+  reviseCardAnswer,
   sendToOptimus,
   waitingAnswersAtom,
   writeOptimusText,
 } from "../../cosmos/cardAnswers";
 import {
+  buildClosedStackItems,
   CARD_SHOWN_EVENT,
   CARD_STACK_EVENT,
   currentCardItem,
+  selectClosedThreadCards,
   selectThreadCard,
   cardModeAtom,
   cardStackAtom,
   type CardStackRequest,
   closeCardStack,
+  type ClosedStackItem,
   composingAtom,
+  extractCardSignature,
   failedAnswersAtom,
   failedMessagesAtom,
   findOptimusThread,
   forgetReopenedCard,
+  formatRevisedDecisionMessage,
   markStackKeySeen,
   newerVersionOf,
   OPTIMUS_KEY,
   optimusTextAtom,
   openCardStack,
   readStackMove,
-  recentDismissedCardsAtom,
-  recordDismissedCard,
-  reopenDismissedCard,
+  recentClosedRecordsAtom,
+  recordClosedCard,
+  reopenClosedCard,
   sameThread,
+  sessionClosedPlainAtom,
   settlesThread,
   snoozesThread,
   seenStackKeysAtom,
@@ -100,6 +110,7 @@ import { environmentThreadShells, threadEnvironment } from "../../state/threads"
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
 import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
+import { useEnvironmentLookups } from "../CommandPaletteLookups";
 import {
   HTML_RENDER_THREAD_MESSAGE_EVENT,
   type HtmlRenderThreadMessageDetail,
@@ -144,7 +155,14 @@ const refOfThread = ({ environmentId, id }: StackItem["thread"]) =>
 const refOf = (item: Pick<StackItem, "environmentId" | "threadId">) =>
   scopeThreadRef(item.environmentId, item.threadId);
 const readClosedCards = (structure: ThreadStructure | null) => structure?.thread.closedCards;
+const readVisibleRows = (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) => rows;
 let openedAtStart = false;
+
+function formatClockTime(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return "";
+  return new Date(parsed).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
 
 function StackRow(props: {
   readonly item: StackItem;
@@ -169,7 +187,10 @@ function StackRow(props: {
       ref={(row) => {
         if (props.shown) row?.scrollIntoView({ block: "nearest" });
       }}
-      onClick={() => showStackKey(item.key, "open")}
+      onClick={() => {
+        appAtomRegistry.set(composingAtom, false);
+        showStackKey(item.key, "open");
+      }}
       className={cn(
         "flex w-full flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
         props.shown ? "border-primary/60 bg-card shadow-xs" : "border-transparent hover:bg-muted",
@@ -322,6 +343,78 @@ function WorkRows(props: {
   );
 }
 
+/** A row in Highlight's «Закриті» tab: thread, environment, time, status, and recorded answer. */
+function ClosedStackRow(props: {
+  readonly entry: ClosedStackItem;
+  readonly shown: boolean;
+  readonly now: string | number;
+  readonly environmentLabel: string | null;
+}) {
+  const { entry } = props;
+  const { item } = entry;
+  const answerPreview = entry.answerText
+    ? extractCardSignature(entry.answerText).body || entry.answerText.trim()
+    : null;
+  const clock = formatClockTime(entry.closedAt);
+  const age = formatWaitingAge(entry.closedAt, props.now);
+  return (
+    <button
+      type="button"
+      aria-current={props.shown}
+      ref={(row) => {
+        if (props.shown) row?.scrollIntoView({ block: "nearest" });
+      }}
+      onClick={() => {
+        appAtomRegistry.set(composingAtom, false);
+        showStackKey(item.key, "open");
+      }}
+      className={cn(
+        "flex w-full flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
+        props.shown ? "border-primary/60 bg-card shadow-xs" : "border-transparent hover:bg-muted",
+      )}
+    >
+      <span className="flex w-full items-center gap-1.5 text-xs">
+        <span className="min-w-0 truncate font-semibold">{item.label}</span>
+        {props.environmentLabel ? (
+          <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-2xs text-muted-foreground">
+            {props.environmentLabel}
+          </span>
+        ) : null}
+        <span className="flex-1" />
+        <span
+          title={entry.closedAt}
+          className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
+        >
+          {clock ? `${clock} · ${age}` : age}
+        </span>
+      </span>
+      <span className="line-clamp-2 text-sm leading-snug text-foreground/90">{item.summary}</span>
+      {answerPreview ? (
+        <span className="line-clamp-2 rounded bg-muted/60 px-1.5 py-1 text-xs leading-snug text-muted-foreground">
+          {answerPreview}
+        </span>
+      ) : null}
+      <span className="flex w-full items-center gap-1.5">
+        <span
+          className={cn(
+            "rounded px-1.5 py-0.5 text-2xs font-medium",
+            entry.reason === "answered"
+              ? "bg-success/15 text-success"
+              : "bg-muted text-muted-foreground",
+          )}
+        >
+          {entry.reason === "answered" ? "Вирішено" : "Закрито"}
+        </span>
+        <span
+          className={cn("rounded px-1.5 py-0.5 text-2xs font-medium", KIND[item.kind].className)}
+        >
+          {KIND[item.kind].label}
+        </span>
+      </span>
+    </button>
+  );
+}
+
 /** The edges of the cards behind the shown one. */
 function StackPeeks({ count }: { readonly count: number }) {
   return (
@@ -368,17 +461,20 @@ export function CardStackOverlay() {
   const shownKey = useAtomValue(shownStackKeyAtom);
   const composing = useAtomValue(composingAtom);
   const seen = useAtomValue(seenStackKeysAtom);
-  const dismissed = useAtomValue(recentDismissedCardsAtom);
+  const storedClosedRecords = useAtomValue(recentClosedRecordsAtom);
+  const sessionClosedPlain = useAtomValue(sessionClosedPlainAtom);
   const now = useNowMinute();
   const navigate = useNavigate();
   const { settleThread, snoozeThread, unsettleThread, unsnoozeThread } = useThreadActions();
+  const { environmentLabelById } = useEnvironmentLookups();
   const failedAnswers = useAtomValue(failedAnswersAtom);
   const waitingAnswers = useAtomValue(waitingAnswersAtom);
+  const [stackTab, setStackTab] = useState<"waiting" | "closed">("waiting");
   const [asideOpen, setAsideOpen] = useState(false);
-  const [dismissedOpen, setDismissedOpen] = useState(false);
   const [answersOpen, setAnswersOpen] = useState(false);
   const [workingOpen, setWorkingOpen] = useState(false);
   const [laterOpen, setLaterOpen] = useState(false);
+  const [revisionCounts, setRevisionCounts] = useState<Readonly<Record<string, number>>>({});
   const optimusText = useAtomValue(optimusTextAtom);
   const failedMessages = useAtomValue(failedMessagesAtom);
   const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
@@ -393,7 +489,11 @@ export function CardStackOverlay() {
   const routeHasDraft = useThreadHasUnsentDraft(routeRef);
   const routeThread = useThreadShell(routeRef);
   const closedCards = useThreadStructureValue(routeRef, readClosedCards);
-  const routeCard = useQuietThreadVisibleTurnItemsValue(routeRef, selectThreadCard);
+  const routeRows = useQuietThreadVisibleTurnItemsValue(routeRef, readVisibleRows);
+  const routeCard = selectThreadCard(routeRows);
+  const routeClosedRecords = routeThread
+    ? selectClosedThreadCards(routeRows, routeThread, closedCards)
+    : [];
 
   // The server lists only a waiting card; the open thread's rows tell more, and sooner.
   const current = routeThread && routeCard ? currentCardItem(routeThread, routeCard) : null;
@@ -439,7 +539,17 @@ export function CardStackOverlay() {
 
   // The stack as it was while the shown card was in it, for what comes after that card.
   const [order, setOrder] = useState<readonly string[]>([]);
-  const found = [...waiting, ...aside, ...dismissed].find((item) => item.key === shownKey) ?? null;
+  const activeKeys = new Set([...waiting, ...aside].map((item) => item.key));
+  const closedItems = buildClosedStackItems(
+    [...storedClosedRecords, ...routeClosedRecords],
+    sessionClosedPlain,
+    threads,
+    activeKeys,
+  );
+  const closedByKey = new Map(closedItems.map((entry) => [entry.item.key, entry] as const));
+  const found =
+    [...waiting, ...aside].find((item) => item.key === shownKey) ??
+    (shownKey !== null ? (closedByKey.get(shownKey)?.item ?? null) : null);
   const shown = composing
     ? null
     : (found ??
@@ -451,15 +561,19 @@ export function CardStackOverlay() {
     shown !== null && shown.key === heldKey ? newerVersionOf(shown, inStack.waiting) : null;
   const shownIndex = waiting.findIndex((item) => item.key === shown?.key);
   const shownIsAside = shown !== null && aside.some((item) => item.key === shown.key);
-  const shownIsDismissed = shown !== null && dismissed.some((item) => item.key === shown.key);
+  const shownClosed = shown !== null ? (closedByKey.get(shown.key) ?? null) : null;
+  const shownIsClosed = shownClosed !== null;
   const waitingKeys = waiting.map((item) => item.key);
   if (
     found !== null &&
     !shownIsAside &&
-    !shownIsDismissed &&
+    !shownIsClosed &&
     order.join("\n") !== waitingKeys.join("\n")
   )
     setOrder(waitingKeys);
+  const showEnvBadge = environmentLabelById.size > 1;
+  const envLabelFor = (environmentId: StackItem["environmentId"]) =>
+    showEnvBadge ? (environmentLabelById.get(environmentId) ?? null) : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the global keybinding dispatcher
   useEffect(
@@ -573,13 +687,41 @@ export function CardStackOverlay() {
       const images = readCardImages(item.cardId ?? item.key);
       dropCardImages(item.cardId ?? item.key, images);
       putCardImages(newer.item.cardId ?? newer.item.key, images);
+      recordClosedCard(newer.item, { reason: "answered", answerText: text });
       answerCard(newer.item, text, turn);
       comeUpAfter(item, newer.item);
       return;
     }
     if (item.key === heldKey) setHeldAnswered([...heldAnswered, item]);
+    recordClosedCard(item, { reason: "answered", answerText: text });
     answerCard(item, text, turn, undefined, newer === null ? undefined : item.summary);
     comeUpAfter(item);
+  };
+
+  const reviseClosed = (entry: ClosedStackItem, text: string) => {
+    const { item } = entry;
+    const { modelSelection, runtimeMode, interactionMode } = item.thread;
+    const turn = { modelSelection, runtimeMode, interactionMode };
+    const revisedText = formatRevisedDecisionMessage({
+      cardTitle: item.summary,
+      cardName: item.name,
+      previousReason: entry.reason,
+      previousAnswer: entry.answerText,
+      previousSignature: entry.signature,
+      newAnswerText: text,
+    });
+    const { signature, body } = extractCardSignature(text);
+    recordClosedCard(item, {
+      reason: "answered",
+      answerText: body || text.trim(),
+      signature: signature ?? entry.signature,
+    });
+    reviseCardAnswer(item, revisedText, turn);
+    setRevisionCounts((current) => ({ ...current, [item.key]: (current[item.key] ?? 0) + 1 }));
+    toastManager.add({
+      type: "success",
+      title: `Нове рішення надіслано у «${item.label}»`,
+    });
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends what the app had on the way when it closed
   useEffect(resumeAnswers, []);
@@ -619,6 +761,13 @@ export function CardStackOverlay() {
     goToThread(threadRef);
   };
   const step = (by: -1 | 1) => {
+    if (shownIsClosed && closedItems.length > 0) {
+      const at = closedItems.findIndex((entry) => entry.item.key === shown?.key);
+      const from = at === -1 ? (by === 1 ? -1 : 0) : at;
+      const next = closedItems[(from + by + closedItems.length) % closedItems.length]!;
+      showStackKey(next.item.key, by === 1 ? "next" : "previous");
+      return;
+    }
     if (waiting.length === 0) return;
     const from = shownIndex === -1 ? (by === 1 ? -1 : 0) : shownIndex;
     const next = waiting[(from + by + waiting.length) % waiting.length]!;
@@ -627,6 +776,7 @@ export function CardStackOverlay() {
   const jump = (index: number) => {
     const item = waiting[index];
     if (!item) return;
+    if (stackTab !== "waiting") setStackTab("waiting");
     if (composing) appAtomRegistry.set(composingAtom, false);
     if (item.key !== shown?.key) showStackKey(item.key, index > shownIndex ? "next" : "previous");
   };
@@ -656,7 +806,7 @@ export function CardStackOverlay() {
     if (isSettled && item.key !== heldKey) return;
     const settles = !isSettled && settlesThread(item, { waiting, aside });
     comeUpAfter(item);
-    recordDismissedCard(item);
+    recordClosedCard(item, { reason: "dismissed" });
     markCardDone(item.key);
     if (!settles) return;
     const result = await settleThread(refOf(item));
@@ -664,9 +814,10 @@ export function CardStackOverlay() {
       toastManager.add({ type: "error", title: `Не вдалося закрити тред «${item.label}»` });
   };
 
-  const reopenDismissed = async (item: StackItem) => {
-    reopenDismissedCard(item);
+  const reopenClosed = async (item: StackItem) => {
+    reopenClosedCard(item);
     if (item.cardId !== null) reportedRef.current.delete(item.cardId);
+    setStackTab("waiting");
     showStackKey(item.key, "open");
     if (item.cardId !== null) {
       void visitThread({
@@ -696,7 +847,8 @@ export function CardStackOverlay() {
       .detail;
     if (shown === null || kind !== "send" || !frame.closest("[data-oui-focus]")) return;
     event.preventDefault();
-    answer(shown, text);
+    if (shownClosed !== null) reviseClosed(shownClosed, text);
+    else answer(shown, text);
     // The answer is safe on the device. Without a reply the page would send it another way.
     reply();
   });
@@ -707,10 +859,10 @@ export function CardStackOverlay() {
     else if (request.type === "jump") jump(request.index);
     else if (shown !== null) {
       if (request.type === "aside") {
-        if (shownIsDismissed) void reopenDismissed(shown);
+        if (shownIsClosed) void reopenClosed(shown);
         else putAside(shown);
       } else if (request.type === "done") {
-        if (!shownIsDismissed) void markDone(shown);
+        if (!shownIsClosed) void markDone(shown);
       } else openThread(shown, request.text);
     }
   });
@@ -766,13 +918,15 @@ export function CardStackOverlay() {
   const loadedKeys = new Set([shown?.key, upcoming?.key, afterUpcoming?.key]);
   loadedKeys.delete(newer?.item.key);
   // A frame that moves in the DOM loads again, so the order here must not follow the stack.
-  const pages = [...waiting, ...aside, ...dismissed]
+  const pages = [...waiting, ...aside, ...closedItems.map((entry) => entry.item)]
     .filter((item) => item.cardId !== null && loadedKeys.has(item.key))
     .toSorted((a, b) => (a.key < b.key ? -1 : 1));
   const shownSiblings =
-    shown === null || shownIsAside || shownIsDismissed
+    shown === null || shownIsAside || shownIsClosed
       ? []
       : waiting.filter((item) => sameThread(item, shown));
+  const activeTab = shownIsClosed ? "closed" : stackTab;
+  const shownEnvLabel = shown !== null ? envLabelFor(shown.environmentId) : null;
   const failedAnswer = shown === null ? undefined : failedAnswers.get(shown.key);
   const hasFailedMessage = failedMessages.inField !== null || failedMessages.next.length > 0;
   const unseenCount = waiting.filter((item) => !seen.has(item.key)).length;
@@ -810,9 +964,17 @@ export function CardStackOverlay() {
           <span role="status" className="shrink-0 text-warning text-xs">
             {newer === null ? "Картку вже закрито" : "Агент оновив цю картку"}
           </span>
-        ) : shownIsDismissed ? (
-          <span role="status" className="shrink-0 text-muted-foreground text-xs">
-            Закрито
+        ) : shownClosed !== null ? (
+          <span
+            role="status"
+            className={cn(
+              "shrink-0 rounded-full px-2 py-0.5 text-xs font-medium",
+              shownClosed.reason === "answered"
+                ? "bg-success/15 text-success"
+                : "bg-muted text-muted-foreground",
+            )}
+          >
+            {shownClosed.reason === "answered" ? "Вирішено" : "Закрито"}
           </span>
         ) : null}
         {newer === null ? null : (
@@ -822,6 +984,11 @@ export function CardStackOverlay() {
         )}
         <span className="min-w-0 flex-1 truncate text-center text-muted-foreground">
           {shown?.label}
+          {shownEnvLabel ? (
+            <span className="ml-1.5 rounded bg-muted px-1.5 py-0.5 font-mono text-2xs">
+              {shownEnvLabel}
+            </span>
+          ) : null}
           {shownSiblings.length > 1 ? (
             <span className="tabular-nums">
               {" "}
@@ -841,9 +1008,9 @@ export function CardStackOverlay() {
         ) : null}
         {shown ? (
           <>
-            {shownIsDismissed ? (
-              <Button variant="ghost" size="xs" onClick={() => void reopenDismissed(shown)}>
-                Повернути <Kbd>⌫</Kbd>
+            {shownIsClosed ? (
+              <Button variant="ghost" size="xs" onClick={() => void reopenClosed(shown)}>
+                Повернути в чергу <Kbd>⌫</Kbd>
               </Button>
             ) : (
               <>
@@ -892,85 +1059,130 @@ export function CardStackOverlay() {
           aria-label="Черга карток"
           className="hidden w-72 shrink-0 flex-col gap-1 overflow-y-auto border-border border-r p-2 md:flex"
         >
-          <StackRows
-            items={waiting}
-            shownKey={shown?.key}
-            isUnseen={(item) => !seen.has(item.key)}
-            now={now}
-            places
-          />
-          {aside.length > 0 ? (
+          <div
+            role="tablist"
+            aria-label="Розділи карток"
+            className="mb-1 grid grid-cols-2 gap-1 rounded-lg bg-muted/60 p-1"
+          >
             <button
               type="button"
-              aria-expanded={asideOpen || shownIsAside}
-              onClick={() => setAsideOpen(!asideOpen)}
-              className="mt-2 flex items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground"
+              role="tab"
+              aria-selected={activeTab === "waiting"}
+              onClick={() => {
+                setStackTab("waiting");
+                if (shownIsClosed) showStackKey(waiting[0]?.key ?? null, "open");
+              }}
+              className={cn(
+                "flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+                activeTab === "waiting"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
             >
+              Черга{" "}
+              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                {waiting.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "closed"}
+              onClick={() => {
+                setStackTab("closed");
+                if (!shownIsClosed && closedItems.length > 0) {
+                  appAtomRegistry.set(composingAtom, false);
+                  showStackKey(closedItems[0]!.item.key, "open");
+                }
+              }}
+              className={cn(
+                "flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+                activeTab === "closed"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Закриті{" "}
+              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                {closedItems.length}
+              </span>
+            </button>
+          </div>
+          {activeTab === "closed" ? (
+            closedItems.length > 0 ? (
+              closedItems.map((entry) => (
+                <ClosedStackRow
+                  key={entry.item.key}
+                  entry={entry}
+                  shown={entry.item.key === shown?.key}
+                  now={now}
+                  environmentLabel={envLabelFor(entry.item.environmentId)}
+                />
+              ))
+            ) : (
+              <p className="px-2.5 py-4 text-center text-xs text-muted-foreground">
+                Поки немає закритих або вирішених карток.
+              </p>
+            )
+          ) : (
+            <>
+              <StackRows
+                items={waiting}
+                shownKey={shown?.key}
+                isUnseen={(item) => !seen.has(item.key)}
+                now={now}
+                places
+              />
+              {aside.length > 0 ? (
+                <button
+                  type="button"
+                  aria-expanded={asideOpen || shownIsAside}
+                  onClick={() => setAsideOpen(!asideOpen)}
+                  className="mt-2 flex items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground"
+                >
+                  {asideOpen || shownIsAside ? (
+                    <ChevronDownIcon className="size-3.5" />
+                  ) : (
+                    <ChevronRightIcon className="size-3.5" />
+                  )}
+                  Відкладені {aside.length}
+                </button>
+              ) : null}
               {asideOpen || shownIsAside ? (
-                <ChevronDownIcon className="size-3.5" />
-              ) : (
-                <ChevronRightIcon className="size-3.5" />
-              )}
-              Відкладені {aside.length}
-            </button>
-          ) : null}
-          {asideOpen || shownIsAside ? (
-            <StackRows
-              items={aside}
-              shownKey={shown?.key}
-              isUnseen={() => false}
-              now={now}
-              places={false}
-            />
-          ) : null}
-          {dismissed.length > 0 ? (
-            <button
-              type="button"
-              aria-expanded={dismissedOpen || shownIsDismissed}
-              onClick={() => setDismissedOpen(!dismissedOpen)}
-              className="mt-2 flex items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground"
-            >
-              {dismissedOpen || shownIsDismissed ? (
-                <ChevronDownIcon className="size-3.5" />
-              ) : (
-                <ChevronRightIcon className="size-3.5" />
-              )}
-              Нещодавно закриті {dismissed.length}
-            </button>
-          ) : null}
-          {dismissedOpen || shownIsDismissed ? (
-            <StackRows
-              items={dismissed}
-              shownKey={shown?.key}
-              isUnseen={() => false}
-              now={now}
-              places={false}
-            />
-          ) : null}
-          <WorkRows
-            title="Відповіді без картки"
-            threads={listed.answers}
-            now={now}
-            open={answersOpen}
-            onToggle={() => setAnswersOpen(!answersOpen)}
-            onOpen={(thread) => goToThread(refOf(thread))}
-          />
-          <WorkRows
-            title="У роботі"
-            threads={listed.working}
-            now={now}
-            open={workingOpen}
-            onToggle={() => setWorkingOpen(!workingOpen)}
-            onOpen={(thread) => goToThread(refOf(thread))}
-          />
-          <WorkRows
-            title="Повернуться пізніше"
-            threads={listed.later}
-            now={now}
-            open={laterOpen}
-            onToggle={() => setLaterOpen(!laterOpen)}
-            onOpen={(thread) => goToThread(refOf(thread))}
-          />
+                <StackRows
+                  items={aside}
+                  shownKey={shown?.key}
+                  isUnseen={() => false}
+                  now={now}
+                  places={false}
+                />
+              ) : null}
+              <WorkRows
+                title="Відповіді без картки"
+                threads={listed.answers}
+                now={now}
+                open={answersOpen}
+                onToggle={() => setAnswersOpen(!answersOpen)}
+                onOpen={(thread) => goToThread(refOf(thread))}
+              />
+              <WorkRows
+                title="У роботі"
+                threads={listed.working}
+                now={now}
+                open={workingOpen}
+                onToggle={() => setWorkingOpen(!workingOpen)}
+                onOpen={(thread) => goToThread(refOf(thread))}
+              />
+              <WorkRows
+                title="Повернуться пізніше"
+                threads={listed.later}
+                now={now}
+                open={laterOpen}
+                onToggle={() => setLaterOpen(!laterOpen)}
+                onOpen={(thread) => goToThread(refOf(thread))}
+              />
+            </>
+          )}
         </nav>
 
         <div
@@ -1002,6 +1214,45 @@ export function CardStackOverlay() {
               className="pointer-events-none fixed size-px resize-none opacity-0"
             />
           ) : null}
+          {shownClosed !== null ? (
+            <section
+              aria-label="Попереднє рішення"
+              className="mx-auto mb-4 flex w-full max-w-240 flex-col gap-1.5 rounded-xl border border-border bg-card/80 px-4 py-3 text-sm"
+            >
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span
+                  className={cn(
+                    "rounded px-1.5 py-0.5 text-2xs font-medium",
+                    shownClosed.reason === "answered"
+                      ? "bg-success/15 text-success"
+                      : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  {shownClosed.reason === "answered"
+                    ? "Попереднє рішення"
+                    : "Закрито без відповіді"}
+                </span>
+                <span className="font-mono text-2xs tabular-nums">
+                  {formatClockTime(shownClosed.closedAt)} ·{" "}
+                  {formatWaitingAge(shownClosed.closedAt, now)}
+                </span>
+                {shownEnvLabel ? (
+                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-2xs">
+                    {shownEnvLabel}
+                  </span>
+                ) : null}
+              </div>
+              {shownClosed.answerText ? (
+                <p className="whitespace-pre-wrap text-foreground/90">
+                  {extractCardSignature(shownClosed.answerText).body || shownClosed.answerText}
+                </p>
+              ) : null}
+              <p className="text-xs text-muted-foreground">
+                Обери нові варіанти або коментар нижче, щоб змінити рішення — нове повідомлення піде
+                в той самий тред.
+              </p>
+            </section>
+          ) : null}
           {failedAnswer && shown ? (
             <div
               role="alert"
@@ -1017,7 +1268,18 @@ export function CardStackOverlay() {
                 </span>
               </span>
               {failedAnswer.failed === "images-lost" ? null : (
-                <Button size="xs" onClick={() => answer(shown, failedAnswer.text)}>
+                <Button
+                  size="xs"
+                  onClick={() =>
+                    shownClosed !== null
+                      ? reviseCardAnswer(shown, failedAnswer.text, {
+                          modelSelection: shown.thread.modelSelection,
+                          runtimeMode: shown.thread.runtimeMode,
+                          interactionMode: shown.thread.interactionMode,
+                        })
+                      : answer(shown, failedAnswer.text)
+                  }
+                >
                   Надіслати ще раз
                 </Button>
               )}
@@ -1025,9 +1287,10 @@ export function CardStackOverlay() {
           ) : null}
           {pages.map((item) => {
             const isShown = item.key === shown?.key;
+            const rev = revisionCounts[item.key] ?? 0;
             return (
               <div
-                key={item.key}
+                key={rev === 0 ? item.key : `${item.key}:rev:${rev}`}
                 ref={isShown ? cardRef : undefined}
                 inert={!isShown}
                 data-oui-warm={isShown ? undefined : ""}
@@ -1038,7 +1301,7 @@ export function CardStackOverlay() {
                     : "invisible absolute inset-x-6 top-0 h-0 overflow-hidden",
                 )}
               >
-                {isShown && !shownIsAside && !shownIsDismissed ? (
+                {isShown && !shownIsAside && !shownIsClosed ? (
                   <StackPeeks count={waiting.length} />
                 ) : null}
                 <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
@@ -1059,12 +1322,14 @@ export function CardStackOverlay() {
           })}
           {shown && shown.cardId === null ? (
             <div ref={cardRef} className="relative isolate mx-auto w-full max-w-240">
-              {shownIsAside || shownIsDismissed ? null : <StackPeeks count={waiting.length} />}
+              {shownIsAside || shownIsClosed ? null : <StackPeeks count={waiting.length} />}
               <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
                 <PlainStackItem
-                  key={shown.key}
+                  key={`${shown.key}:${revisionCounts[shown.key] ?? 0}`}
                   item={shown}
-                  onSend={(text) => answer(shown, text)}
+                  onSend={(text) =>
+                    shownClosed !== null ? reviseClosed(shownClosed, text) : answer(shown, text)
+                  }
                 />
               </div>
             </div>
@@ -1073,13 +1338,15 @@ export function CardStackOverlay() {
       </div>
 
       <footer className="flex h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs">
-        {waiting.length > 1 && shown !== null ? (
+        {(shownIsClosed ? closedItems.length : waiting.length) > 1 && shown !== null ? (
           <span className="flex shrink-0 items-center gap-1">
             <Button variant="ghost" size="xs" onClick={() => step(-1)}>
               <Kbd>←</Kbd>
             </Button>
             <span className="min-w-10 text-center tabular-nums">
-              {shownIsAside || shownIsDismissed ? "–" : shownIndex + 1} / {waiting.length}
+              {shownIsClosed
+                ? `${closedItems.findIndex((entry) => entry.item.key === shown.key) + 1} / ${closedItems.length}`
+                : `${shownIsAside ? "–" : shownIndex + 1} / ${waiting.length}`}
             </span>
             <Button variant="ghost" size="xs" onClick={() => step(1)}>
               <Kbd>→</Kbd>
