@@ -347,6 +347,7 @@ it.layer(layerTest)("a question with many newer pages", (it) => {
       const { write } = yield* show("price", { asks: true, hasFile: false });
       assert.deepStrictEqual(yield* questions, []);
       yield* write;
+      yield* TestClock.adjust("31 seconds");
       assert.deepStrictEqual(yield* questions, ["price"]);
     }),
   );

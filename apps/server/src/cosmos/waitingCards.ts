@@ -1,16 +1,32 @@
-import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
+import type {
+  CosmosDecisionPrompt,
+  CosmosHighSignalNote,
+  CosmosWaitingCard,
+} from "@t3tools/contracts/cosmosConsole";
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import { answeredPageNames, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
 
-import type { ParsedOuiInbox } from "./OuiInboxParser.ts";
+import type { OuiCard, ParsedOuiInbox } from "./OuiInboxParser.ts";
 import { isGateCard } from "./questionCard.ts";
+
+/** What the list of waiting cards needs of a page. */
+export interface ShownCard {
+  readonly card?: OuiCard | undefined;
+  readonly pendingDecision?: Pick<CosmosDecisionPrompt, "question"> | undefined;
+  readonly pendingNote?: Pick<CosmosHighSignalNote, "kind" | "title"> | undefined;
+}
+export const shownCardOf = ({ card, pendingDecision, pendingNote }: ParsedOuiInbox): ShownCard => ({
+  card,
+  pendingDecision: pendingDecision && { question: pendingDecision.question },
+  pendingNote: pendingNote && { kind: pendingNote.kind, title: pendingNote.title },
+});
 
 /** A page an agent showed in a thread, with what its document says about the card it is. */
 export interface ShownPage {
   readonly attachmentId: string;
   readonly title: string;
   readonly shownAt: string;
-  readonly inbox: ParsedOuiInbox;
+  readonly inbox: ShownCard;
 }
 
 /**
@@ -40,7 +56,7 @@ export interface ReaderMessage {
   readonly sentAt: string;
 }
 
-export const cardKind = ({ card, pendingNote }: ParsedOuiInbox) =>
+export const cardKind = ({ card, pendingNote }: ShownCard) =>
   card?.urgent === true
     ? ("urgent" as const)
     : card?.asks === true
@@ -59,7 +75,7 @@ export function lastAnswers(messages: readonly ReaderMessage[]): ReadonlyMap<str
 }
 
 /** What the card asks or tells, as the lists of T3 show it. */
-export const cardTitle = ({ pendingDecision, pendingNote }: ParsedOuiInbox, pageTitle: string) =>
+export const cardTitle = ({ pendingDecision, pendingNote }: ShownCard, pageTitle: string) =>
   pendingDecision?.question ?? pendingNote?.title ?? pageTitle;
 
 /**

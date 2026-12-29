@@ -135,6 +135,8 @@ import { ANSWER_SIGNATURE, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardS
 import {
   lastAnswers,
   type ReaderMessage,
+  type ShownCard,
+  shownCardOf,
   type ShownPage,
   waitingCards,
 } from "../cosmos/waitingCards.ts";
@@ -151,7 +153,8 @@ import {
 } from "@t3tools/shared/toolOutput";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
-import { resolveAttachmentPathById, threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
+import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -2028,8 +2031,14 @@ const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema
 const WAITING_CARD_PAGE_WINDOW = 60;
 // A page before that window still counts for this long while its question is open.
 const OPEN_QUESTION_AGE = { days: 30 } as const;
+// Of a thread's questions before the window, the newest that a shell read looks at.
+const OLD_QUESTION_LIMIT = 200;
 // Recent messages of a thread that a shell read checks for a promise to come back.
 const PROMISE_MESSAGE_WINDOW = 60;
+const decodeIdList = Schema.decodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+const encodeThreadsFrom = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, from: Schema.Number }))),
+);
 const encodeThreadsAfter = Schema.encodeSync(
   Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, after: Schema.String }))),
 );
@@ -3292,11 +3301,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       if (Option.isNone(optionalServerConfig) || Option.isNone(optionalFileSystem)) {
         return Effect.succeed(null);
       }
-      const filePath = resolveAttachmentPathById({
-        attachmentsDir: optionalServerConfig.value.attachmentsDir,
-        attachmentId: input.attachmentId,
-      });
-      // Also null while the file is not there.
+      // Pages are `.html` files, and a look for each other extension would cost more than the read.
+      const filePath = /^[\w-]+-html$/.test(input.attachmentId)
+        ? resolveAttachmentRelativePath({
+            attachmentsDir: optionalServerConfig.value.attachmentsDir,
+            relativePath: `${input.attachmentId}.html`,
+          })
+        : null;
       if (filePath === null) return Effect.succeed(null);
       return optionalFileSystem.value.readFileString(filePath).pipe(
         Effect.map((html) =>
@@ -3320,6 +3331,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.orElseSucceed(() => null),
       );
     };
+
+    // What a list of waiting cards needs of a page: a few words, so that every page of a long
+    // thread fits, and its file is read once.
+    const shownCardCache = new Map<string, ShownCard | null>();
+    const MAX_SHOWN_CARDS = 50_000;
+    // A file that is gone would else be looked for at each read of its thread.
+    const unreadableUntil = new Map<string, number>();
+    const UNREADABLE_MS = 30_000;
+    const readShownCard = Effect.fnUntraced(function* (
+      input: Parameters<typeof readCachedOuiInbox>[0],
+    ) {
+      const known = shownCardCache.get(input.attachmentId);
+      if (known !== undefined) return known;
+      const now = yield* Clock.currentTimeMillis;
+      if ((unreadableUntil.get(input.attachmentId) ?? 0) > now) return null;
+      const inbox = yield* readCachedOuiInbox(input);
+      // Parts of the page's text would keep all of it in memory, so the cache gets copies.
+      const card = inbox === null ? null : structuredClone(shownCardOf(inbox));
+      if (parsedOuiInboxCache.has(input.attachmentId)) {
+        if (shownCardCache.size >= MAX_SHOWN_CARDS)
+          shownCardCache.delete(shownCardCache.keys().next().value!);
+        shownCardCache.set(input.attachmentId, card);
+        unreadableUntil.delete(input.attachmentId);
+      } else {
+        if (unreadableUntil.size >= MAX_SHOWN_CARDS) unreadableUntil.clear();
+        unreadableUntil.set(input.attachmentId, now + UNREADABLE_MS);
+      }
+      return card;
+    });
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -14717,53 +14757,80 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly thread_id: string;
         readonly payload_json: string;
         readonly updated_at: string;
-        /** 0 is the thread's newest. */
-        readonly position: number;
+        readonly ordinal: number;
       }
+      const pageItems = sql`
+        SELECT item.rowid AS item_row
+        FROM orchestration_v2_projection_turn_items item
+          INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
+        WHERE item.thread_id = t.thread_id AND item.inline_work_output >= 0
+          AND item.inline_work_output = 1
+          AND item.type = 'dynamic_tool' AND item.status = 'completed'
+      `;
+      /** Newest first. `wanted.value` is an object with the `id` of a thread. */
+      const readShownPages = (threads: string, chosen: Statement.Fragment) =>
+        sql<ShownPageRow>`
+          SELECT i.thread_id, i.payload_json, i.updated_at, i.ordinal
+          FROM json_each(${threads}) AS wanted
+          CROSS JOIN orchestration_v2_projection_threads t
+            ON t.thread_id = json_extract(wanted.value, '$.id')
+          CROSS JOIN json_each((
+            SELECT json_group_array(chosen.item_row) FROM (${chosen}) chosen
+          )) AS shown
+          CROSS JOIN orchestration_v2_projection_turn_items i ON i.rowid = shown.value
+          WHERE ${isOnReadersDesk}
+            AND i.payload_json LIKE '%htmlRender%'
+            AND (i.run_id IS NULL OR json_extract(t.payload_json, '$.quietRunId') IS NOT i.run_id)
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs run
+              WHERE run.run_id = i.run_id AND (${isBackgroundWakeShellRun("run")})
+            )
+          ORDER BY i.ordinal DESC
+        `;
+      const allThreads = encodeThreadsFrom(threadIds.map((id) => ({ id, from: 0 })));
+      const windowPageRows = !hasPageFiles
+        ? []
+        : yield* readShownPages(
+            allThreads,
+            sql`${pageItems} ORDER BY item.ordinal DESC LIMIT ${WAITING_CARD_PAGE_WINDOW}`,
+          );
       const questionsSince = DateTime.formatIso(
         DateTime.subtract(yield* DateTime.now, OPEN_QUESTION_AGE),
       );
-      const readShownPages = (ids: ReadonlyArray<string>, wanted: Statement.Fragment) =>
-        sql<ShownPageRow>`
-            SELECT i.thread_id, i.payload_json, i.updated_at, shown.key AS position
-            FROM json_each(${encodeIdList(ids)}) AS wanted
-            CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = wanted.value
-            CROSS JOIN json_each((
-              SELECT json_group_array(recent.item_row) FROM (
-                SELECT item.rowid AS item_row
-                FROM orchestration_v2_projection_turn_items item
-                  INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
-                WHERE item.thread_id = t.thread_id AND item.inline_work_output >= 0
-                  AND item.inline_work_output = 1
-                  AND item.type = 'dynamic_tool' AND item.status = 'completed'
-                ORDER BY item.ordinal DESC
-              ) recent
-            )) AS shown
-            CROSS JOIN orchestration_v2_projection_turn_items i ON i.rowid = shown.value
-            WHERE ${isOnReadersDesk} AND ${wanted}
-              AND i.payload_json LIKE '%htmlRender%'
-              AND (i.run_id IS NULL OR json_extract(t.payload_json, '$.quietRunId') IS NOT i.run_id)
-              AND NOT EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_runs run
-                WHERE run.run_id = i.run_id AND (${isBackgroundWakeShellRun("run")})
-              )
-            ORDER BY i.ordinal DESC
-          `;
-      const candidatePageRows = !hasPageFiles
+      const oldQuestionRows = !hasPageFiles
         ? []
         : yield* readShownPages(
-            threadIds,
-            sql`(
-              shown.key < ${WAITING_CARD_PAGE_WINDOW}
-              OR (
-                i.updated_at > ${questionsSince} AND i.payload_json LIKE '%asks%'
-                AND NOT EXISTS (
-                  SELECT 1 FROM json_each(t.payload_json, '$.closedCards') closed
-                  WHERE instr(i.payload_json, closed.value) > 0
-                )
-              )
-            )`,
+            allThreads,
+            sql`
+              SELECT old.item_row
+              FROM (
+                ${pageItems} ORDER BY item.ordinal DESC LIMIT -1 OFFSET ${WAITING_CARD_PAGE_WINDOW}
+              ) old
+              CROSS JOIN orchestration_v2_projection_turn_items question
+                ON question.rowid = old.item_row
+              WHERE question.updated_at > ${questionsSince}
+                AND question.payload_json LIKE '%asks%'
+              LIMIT ${OLD_QUESTION_LIMIT}
+            `,
           );
+      const oldQuestions = new Map<string, Array<ShownPageRow & { readonly name: string }>>();
+      if (oldQuestionRows.length > 0) {
+        const closedRows = yield* sql<{ readonly thread_id: string; readonly closed: string }>`
+          SELECT thread_id, json_extract(payload_json, '$.closedCards') AS closed
+          FROM orchestration_v2_projection_threads
+          WHERE thread_id IN (
+            SELECT value FROM json_each(${encodeIdList([...new Set(oldQuestionRows.map((row) => row.thread_id))])})
+          ) AND closed IS NOT NULL
+        `;
+        const closed = new Set(closedRows.flatMap((row) => decodeIdList(row.closed)));
+        for (const row of oldQuestionRows) {
+          const page = shownPageOf(row.payload_json);
+          if (page?.card === undefined || closed.has(page.attachmentId)) continue;
+          const questions = oldQuestions.get(row.thread_id) ?? [];
+          questions.push({ ...row, name: page.card.name });
+          oldQuestions.set(row.thread_id, questions);
+        }
+      }
       const recentAgentMessageRows = !hasPageFiles
         ? []
         : yield* sql<{
@@ -14794,7 +14861,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND m.role = 'assistant' AND m.streaming = 0
             ORDER BY m.created_at DESC, m.message_id DESC
           `;
-      const readSince = new Map(candidatePageRows.map((row) => [row.thread_id, row.updated_at]));
+      const readSince = new Map(windowPageRows.map((row) => [row.thread_id, row.updated_at]));
+      for (const [id, questions] of oldQuestions) readSince.set(id, questions.at(-1)!.updated_at);
       for (const row of recentAgentMessageRows) {
         if (!row.text?.trimStart().startsWith("⏳")) continue;
         const page = readSince.get(row.thread_id);
@@ -14840,38 +14908,39 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
                 AND NOT ${isIdleCompactionMessage("message")}
             `;
-      const shownPageRows = candidatePageRows.filter(
-        ({ position }) => position < WAITING_CARD_PAGE_WINDOW,
-      );
       // An old question that is still open brings back every page after it: one may have closed it.
       const openSince = new Map<string, number>();
-      if (shownPageRows.length < candidatePageRows.length) {
+      if (oldQuestions.size > 0) {
         const messages = Map.groupBy(readerMessageRows, (row) => row.thread_id);
-        for (const [threadId, pages] of Map.groupBy(candidatePageRows, (row) => row.thread_id)) {
+        const newerPages = Map.groupBy(windowPageRows, (row) => row.thread_id);
+        for (const [id, questions] of oldQuestions) {
           const answers = lastAnswers(
-            (messages.get(threadId) ?? []).map(({ text, created_at }) => ({
+            (messages.get(id) ?? []).map(({ text, created_at }) => ({
               text: text ?? "",
               sentAt: created_at,
             })),
           );
-          const names = new Set<string>();
-          for (const page of pages) {
-            const card = shownPageOf(page.payload_json)?.card;
-            if (card === undefined || names.has(card.name)) continue;
-            names.add(card.name);
-            const isAnswered = (answers.get(card.name) ?? "") > page.updated_at;
-            if (page.position >= WAITING_CARD_PAGE_WINDOW && !isAnswered)
-              openSince.set(threadId, page.position);
+          const names = new Set(
+            (newerPages.get(id) ?? []).map((row) => shownPageOf(row.payload_json)?.card?.name),
+          );
+          for (const { name, updated_at, ordinal } of questions) {
+            if (!names.has(name) && (answers.get(name) ?? "") <= updated_at)
+              openSince.set(id, ordinal);
+            names.add(name);
           }
         }
-        for (const [threadId, position] of openSince)
-          shownPageRows.push(
-            ...(yield* readShownPages(
-              [threadId],
-              sql`shown.key BETWEEN ${WAITING_CARD_PAGE_WINDOW} AND ${position}`,
-            )),
-          );
       }
+      const windowOrdinals = new Map(windowPageRows.map((row) => [row.thread_id, row.ordinal]));
+      const oldPageRows =
+        openSince.size === 0
+          ? []
+          : (yield* readShownPages(
+              encodeThreadsFrom([...openSince].map(([id, from]) => ({ id, from }))),
+              sql`
+                ${pageItems} AND item.ordinal >= json_extract(wanted.value, '$.from')
+                ORDER BY item.ordinal DESC
+              `,
+            )).filter((row) => row.ordinal < (windowOrdinals.get(row.thread_id) ?? Infinity));
       const activeProposedPlanRows =
         proposedPlanThreadIds.length === 0
           ? []
@@ -14916,7 +14985,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         latestHtmlRenderRows,
         earlierHtmlRenderRows,
         hasPageFiles,
-        shownPageRows,
+        shownPageRows: [
+          ...windowPageRows.map((row) => ({ ...row, isOld: false })),
+          ...oldPageRows.map((row) => ({ ...row, isOld: true })),
+        ],
         readerMessageRows,
         recentAgentMessageRows,
         activeProposedPlanRows,
@@ -15158,8 +15230,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         for (const page of shownPagesByThread.get(row.thread_id) ?? []) {
           const reference = shownPageOf(page.payload_json);
           if (reference === undefined) continue;
-          if (page.position < WAITING_CARD_PAGE_WINDOW) inWindow.add(reference.attachmentId);
-          const inbox = yield* readCachedOuiInbox({
+          if (!page.isOld) inWindow.add(reference.attachmentId);
+          const inbox = yield* readShownCard({
             attachmentId: reference.attachmentId,
             title: reference.title,
             createdAt: page.updated_at,
