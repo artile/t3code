@@ -20854,6 +20854,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.background-work.settle" ||
           // A stale visit changes no read state.
           command.type === "thread.visit" ||
+          command.type === "thread.open-work.record" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           // Stopping an unlinked or already-stopped watch, or repeating an active watch, changes nothing.
@@ -20907,6 +20908,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (command.steerFollowUpOfRunId !== undefined ||
               (isLaunchCompletion(command) && isPlanningReadFailure(cause)))
           ) {
+            return yield* cause;
+          }
+          // Open work is recorded under the same ID until it lands.
+          if (command.type === "thread.open-work.record" && isPlanningReadFailure(cause)) {
             return yield* cause;
           }
           const rejectedAt = yield* DateTime.now;

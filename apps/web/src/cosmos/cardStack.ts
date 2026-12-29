@@ -277,7 +277,7 @@ function readWork(
   for (const thread of sortWorkingThreadsBySend(listed)) {
     if (thread.deletedAt != null) continue;
     const promise = thread.source?.promise ?? null;
-    const openWork = thread.source?.openWork ?? [];
+    const openWork = (thread.source?.openWork ?? []).filter((item) => item.silentAt === undefined);
     const status = resolveThreadListStatus(thread);
     const label = roleBadgeFor(thread);
     const row = {

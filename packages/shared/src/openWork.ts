@@ -56,7 +56,8 @@ export function applyOpenWork(
     const { before: _before, ...earlier } = open ?? {};
     const stillDue = open?.dueAt !== undefined && open.dueAt > at ? open.dueAt : undefined;
     const due = dueAt ?? stillDue;
-    // A new message takes the matter up again, so the earlier wakes are spent.
+    // A new message takes the matter up again. The count of wakes stays: only a report ends it, so
+    // "go on" after each stop does not go round for ever.
     const item: CosmosOpenWorkItem = {
       ...target,
       askedAt: open?.askedAt ?? at,
@@ -64,6 +65,7 @@ export function applyOpenWork(
       lastAskId: askId,
       asks: (open?.asks ?? 0) + (change.ownTurn || open === undefined ? 1 : 0),
       ...(open === undefined ? {} : { before: earlier as CosmosOpenWorkItem }),
+      ...(open?.wakes === undefined ? {} : { wakes: open.wakes }),
       ...(due === undefined ? {} : { dueAt: due }),
     };
     const workers = latest(ledger.workers, key);
@@ -185,11 +187,27 @@ export function nextOpenWorkStep(
   const lastReport = Math.max(...reports, 0);
   const answered =
     turnStartedAt !== null && reports.length >= item.asks && lastReport > answersFrom;
-  // A turn that failed after its report, such as "I started", did not end the work.
-  const failedSince = worker.type === "stopped" && !worker.completed && worker.since > lastReport;
-  if (answered && !failedSince && (worker.type === "stopped" || worker.type === "asks"))
+  // After "I started" the work goes on, and its end is still to be told.
+  const wentOn =
+    worker.type === "stopped" &&
+    worker.since > lastReport + (worker.completed ? STOPPED_GRACE_MS : 0);
+  if (answered && !wentOn && (worker.type === "stopped" || worker.type === "asks"))
     return { type: "close", by: "report" };
-  if (item.wokenAt !== undefined) return stepAfterWake(item, worker, sender, nowMs);
+  if (item.wokenAt !== undefined || item.silentAt !== undefined)
+    return stepAfterWake(item, worker, sender, nowMs);
+  const step = stepBeforeWake(item, worker, launchNotice, answered, nowMs);
+  // Three wakes did not end it, so a fourth would not either.
+  return step.type === "wake" && (item.wakes ?? 0) >= WAKES_LIMIT ? { type: "tell-reader" } : step;
+}
+
+function stepBeforeWake(
+  item: CosmosOpenWorkItem,
+  worker: WorkerState,
+  launchNotice: OpenWorkFacts["launchNotice"],
+  answered: boolean,
+  nowMs: number,
+): OpenWorkStep {
+  const askedAt = Date.parse(item.lastAskedAt);
 
   // A report that came keeps the time that the sender set; a look at late work sets a new one.
   const dueAt =
@@ -246,7 +264,7 @@ function stepAfterWake(
       return { type: "close", by: "sender", runId: read.runId, read: true };
   }
   if (isSilent) return WAIT;
-  const wokenAt = Date.parse(item.wokenAt!);
+  const wokenAt = Date.parse(item.wokenAt ?? item.lastAskedAt);
   const goesOn = worker.type === "working" || worker.type === "asks";
   // It was seen to, or went on by itself: it gets more time, but not for ever.
   if (

@@ -82,6 +82,9 @@ describe("open work", () => {
     const failed = { type: "stopped", since: T0 + 9_000, completed: false } as const;
     expect(step(item(), { worker: failed })).toEqual({ type: "wake", reason: "stopped" });
     const wake = { type: "wake", reason: "stopped" };
+    // It said that it started, went on for an hour, and ended without a word.
+    const quiet = { type: "stopped", since: T0 + 3_600_000, completed: true } as const;
+    expect(step(item(), { worker: quiet })).toEqual(wake);
     // A report from before the newest message, or before its turn, says nothing about it.
     expect(step(item({ lastAskedAt: iso(T0 + 9_000) }), {})).toEqual(wake);
     expect(step(item({ asks: 2 }), { reports: [T0 + 1, T0 + 2], turnStartedAt: T0 + 3 })).toEqual(
@@ -154,6 +157,9 @@ describe("open work", () => {
     expect(step(3, working)).toBe("tell-reader");
     expect(step(3, working, true, wokenAt + 1)).toBe("wait");
     expect(step(3, { type: "unreachable" })).toBe("tell-reader");
+    // "Go on" after each stop starts no new count.
+    const ledger = applyOpenWork({ items: [item({ wakes: 3 })], workers: [] }, asked(T0 + 1, "m2"));
+    expect(nextOpenWorkStep(ledger.items[0]!, facts(), LATER).type).toBe("tell-reader");
   });
 
   it("takes T3's notice of the ended turn for the wake, and no notice of an earlier turn", () => {
@@ -168,7 +174,7 @@ describe("open work", () => {
     });
   });
 
-  it("keeps an item that a newer message opened again, and starts its wake anew", () => {
+  it("keeps an item that a newer message opened again", () => {
     let ledger = applyOpenWork(undefined, asked(T0, "m1"));
     ledger = applyOpenWork(ledger, {
       type: "woke",
@@ -180,9 +186,9 @@ describe("open work", () => {
     });
     ledger = applyOpenWork(ledger, asked(T0 + 2, "m2"));
     ledger = applyOpenWork(ledger, asked(T0 + 3, "m3", false));
-    const before = item({ lastAskedAt: iso(T0 + 2), lastAskId: "m2", asks: 2 });
+    const before = item({ lastAskedAt: iso(T0 + 2), lastAskId: "m2", asks: 2, wakes: 1 });
     expect(ledger.items).toEqual([
-      item({ lastAskedAt: iso(T0 + 3), lastAskId: "m3", asks: 2, before }),
+      item({ lastAskedAt: iso(T0 + 3), lastAskId: "m3", asks: 2, wakes: 1, before }),
     ]);
     const stale = { type: "closed", key: ":w", askId: "m2", at: iso(T0 + 4) } as const;
     expect(applyOpenWork(ledger, stale)).toBe(ledger);

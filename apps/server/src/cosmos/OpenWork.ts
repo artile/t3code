@@ -78,7 +78,7 @@ const CHAIN_LIMIT = 8;
 const SENDING_TOOLS = new Set(["t3_thread_send", "t3_thread_launch"]);
 /** Sent somewhere else, the work goes on another way. */
 const MOVING_TOOLS = new Set([...SENDING_TOOLS, "create_threads", "delegate_task"]);
-const ENDING_TOOLS = new Set(["t3_thread_organize", "t3_thread_interrupt"]);
+const PUTTING_AWAY = new Set(["settle", "archive"]);
 const encodeOutput = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const STEERED = /"delivery\\*":\s*\\*"steered/u;
 const RUNNING = new Set(["preparing", "queued", "starting", "running", "waiting"]);
@@ -339,7 +339,8 @@ export const makeFollower = Effect.gen(function* () {
         item.threadId,
         { ...target, title: shell.title },
         {
-          askId: output?.messageId ?? open?.lastAskId ?? item.id,
+          // Its message was heard before, so this only sets the time.
+          askId: open?.lastAskId ?? output?.messageId ?? item.id,
           at: open?.lastAskedAt ?? DateTime.formatIso(sentAt),
           ownTurn: true,
           ...dueAt,
@@ -587,13 +588,18 @@ export const makeFollower = Effect.gen(function* () {
     let movedOn: OpenWorkFacts["sender"]["movedOn"] = null;
     let read: OpenWorkFacts["sender"]["read"] = null;
     let droppedAt: number | null = null;
-    if (item.wokenAt !== undefined && item.wokenBy !== undefined) {
+    const toldAt = item.wokenAt ?? item.silentAt;
+    if (toldAt !== undefined) {
+      // What the sender saw before the worker stopped says nothing about how it ended.
+      const endedAt = worker.type === "stopped" ? worker.since : 0;
       const [wakeRun] = yield* sql<{
         readonly run_id: string;
         readonly completed_at: string | null;
+        readonly own: number;
         readonly wakes: number;
       }>`
-        SELECT run.run_id, run.completed_at, (
+        SELECT run.run_id, run.completed_at,
+          json_extract(run.payload_json, '$.userMessageId') = message.message_id AS own, (
           SELECT count(*) FROM orchestration_v2_projection_messages other
           WHERE other.run_id = run.run_id AND (
             other.message_id LIKE 'message:open-work:%'
@@ -602,16 +608,20 @@ export const makeFollower = Effect.gen(function* () {
         ) AS wakes
         FROM orchestration_v2_projection_messages message
         JOIN orchestration_v2_projection_runs run ON run.run_id = message.run_id
-        WHERE message.message_id = ${item.wokenBy}
+        WHERE message.message_id = ${item.wokenBy ?? ""}
       `;
       heardWake = wakeRun !== undefined && wakeRun.completed_at !== null;
       const calls = yield* sql<{
         readonly run_id: string;
+        readonly updated_at: string;
         readonly tool: string | null;
+        readonly action: string | null;
         readonly shows: number;
         readonly names: number;
       }>`
-        SELECT item.run_id, json_extract(item.payload_json, '$.toolName') AS tool,
+        SELECT item.run_id, item.updated_at,
+          json_extract(item.payload_json, '$.toolName') AS tool,
+          json_extract(item.payload_json, '$.input.action') AS action,
           instr(item.payload_json, '"htmlRender"') > 0 AS shows,
           instr(json_extract(item.payload_json, '$.input'), ${item.threadId}) > 0 AS names
         FROM (
@@ -621,17 +631,23 @@ export const makeFollower = Effect.gen(function* () {
         ) item
         JOIN orchestration_v2_projection_runs run ON run.run_id = item.run_id
         WHERE item.type IN ('dynamic_tool', 'command_execution') AND item.status = 'completed'
-          AND item.updated_at > ${item.wokenAt} AND run.status = 'completed'
+          AND item.updated_at > ${toldAt} AND run.status = 'completed'
         ORDER BY item.updated_at
       `;
       for (const call of calls) {
         const tool = resolveT3McpToolId(call.tool) ?? "";
         const names = call.names === 1;
-        // Without its name, a card or new work is about this only in the turn that heard of it alone.
-        const isAboutThis = names || (call.run_id === wakeRun?.run_id && wakeRun.wakes === 1);
-        const moves = call.shows === 1 || MOVING_TOOLS.has(tool) || ENDING_TOOLS.has(tool);
-        if (moves && isAboutThis) movedOn = { runId: call.run_id };
-        if (names) read = { runId: call.run_id };
+        const isAfterEnd = Date.parse(call.updated_at) > endedAt;
+        // Without its name, a card or new work is about this only in the turn that this wake began.
+        const isOwnTurn =
+          wakeRun?.own === 1 && wakeRun.wakes === 1 && call.run_id === wakeRun.run_id;
+        const putsAway =
+          names &&
+          (tool === "t3_thread_interrupt" ||
+            (tool === "t3_thread_organize" && PUTTING_AWAY.has(call.action ?? "")));
+        const showsOrSends = MOVING_TOOLS.has(tool) || (call.shows === 1 && isAfterEnd);
+        if (putsAway || (showsOrSends && (names || isOwnTurn))) movedOn = { runId: call.run_id };
+        if (names && isAfterEnd) read = { runId: call.run_id };
       }
     }
     if (item.silentAt !== undefined) {
@@ -753,7 +769,8 @@ export const makeFollower = Effect.gen(function* () {
                 ? { runId: step.runId, ...(step.read ? { isResult: true as const } : {}) }
                 : {}),
           },
-          `closed:${about.askId}`,
+          // It can be opened again under the same message, and then has to close again.
+          `closed:${about.askId}:${at}`,
         );
       case "wake": {
         const id = `${senderId}:${wakeId}`;

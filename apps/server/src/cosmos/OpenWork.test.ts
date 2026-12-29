@@ -138,6 +138,64 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
     }),
   );
 
+  it.effect("closes stopped work only for what its sender did about it, after it stopped", () =>
+    Effect.gen(function* () {
+      const { start, boss, worker, send, openWork, wakes, write } = yield* setUp("acts");
+      const follower = yield* start;
+      yield* follower.hear(yield* send(boss, worker, "ask"));
+      yield* TestClock.adjust("6 minutes");
+      yield* follower.look(null);
+      const wake = wakes[0]!;
+      const ordinals = { wake: 10, other: 20, read: 30 };
+      const turn = Effect.fnUntraced(function* (
+        id: keyof typeof ordinals,
+        input: object,
+        tool: string,
+      ) {
+        yield* TestClock.adjust("1 second");
+        const now = yield* DateTime.now;
+        const runId = RunId.make(`acts:run:${id}`);
+        const messageId = id === "wake" ? wake.messageId : MessageId.make(`acts:${id}`);
+        yield* write({
+          events: [
+            messageUpdatedEvent(
+              `acts:${id}:message`,
+              makeMessage(boss, messageId, now, { role: "user", createdBy: "agent", runId }),
+            ),
+            turnItemUpdatedEvent(
+              `acts:${id}:item`,
+              makeDynamicToolItem(boss, TurnItemId.make(`acts:${id}`), now, {
+                runId,
+                ordinal: ordinals[id],
+                toolName: `mcp__t3-code__${tool}`,
+                input,
+              }),
+            ),
+            runEvent(
+              `acts:${id}:run`,
+              "run.created",
+              makeRun(boss, runId, now, {
+                ordinal: ordinals[id],
+                userMessageId: messageId,
+                completedAt: now,
+              }),
+            ),
+          ],
+        });
+        yield* follower.look(null);
+      });
+      // It only put its own thread away.
+      yield* turn("wake", { action: "settle" }, "t3_thread_organize");
+      assert.isDefined((yield* openWork)?.items[0]?.silentAt);
+      // Another turn that sends other work says nothing about this one, and a look at it does.
+      yield* turn("other", { threadId: "somebody" }, "t3_thread_send");
+      assert.lengthOf((yield* openWork)?.items ?? [], 1);
+      yield* turn("read", { threadId: worker }, "t3_thread_read");
+      assert.deepEqual((yield* openWork)?.items, []);
+      assert.deepEqual((yield* openWork)?.resultRuns, ["acts:run:read"]);
+    }),
+  );
+
   it.effect("takes a worker's message for a report, and not for new work", () =>
     Effect.gen(function* () {
       const { start, boss, worker, other, send, openWork, threads } = yield* setUp("report");
