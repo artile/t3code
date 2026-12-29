@@ -57,7 +57,17 @@ export function readLiveDeskTarget(stateDir: string): LiveDeskTarget | null {
     listen?: [string, number][];
     peers?: string[];
   };
-  const origin = raw.origins?.[0];
+  const origins = raw.origins ?? [];
+  // A public origin (Cloudflare Access) may come first; the proto proxy is served on the tailnet
+  // name by `tailscale serve`, so prefer the tailnet origin when one is configured.
+  const origin =
+    origins.find((candidate) => {
+      try {
+        return new URL(candidate).hostname.endsWith(".ts.net");
+      } catch {
+        return false;
+      }
+    }) ?? origins[0];
   if (!origin) return null;
   const parsedOrigin = new URL(origin);
   const loopback = raw.listen?.find(([host]) => host === "127.0.0.1") ?? raw.listen?.[0];

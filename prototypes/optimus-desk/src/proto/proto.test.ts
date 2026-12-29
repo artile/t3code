@@ -8,7 +8,7 @@ import * as NodePath from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { openSignIn } from "../server/signIn.ts";
-import { createDeskProtoController, type LiveDeskTarget } from "./backend.ts";
+import { createDeskProtoController, type LiveDeskTarget, readLiveDeskTarget } from "./backend.ts";
 import { newlyDone, parseTodos, todoCount } from "./board.ts";
 import { parseCommentInput, threadMessage } from "./comments.ts";
 import { createDeliverer, type DeliveryResult, type Sender } from "./deliver.ts";
@@ -51,6 +51,30 @@ async function rawRequest(options: {
 }
 
 describe("optimus-desk proto board & comments", () => {
+  it("prefers the tailnet origin when a public origin comes first in config", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "desk-proto-target-"));
+    try {
+      await NodeFSP.writeFile(
+        NodePath.join(dir, "config.json"),
+        JSON.stringify({
+          origins: ["https://optimus.warmdevs.com", "https://macmax.airplane-searobin.ts.net:4471"],
+          listen: [
+            ["100.111.0.1", 4470],
+            ["127.0.0.1", 4470],
+          ],
+          peers: ["100.111.0.2"],
+        }),
+      );
+      const target = readLiveDeskTarget(dir);
+      assert.equal(target?.origin, "https://macmax.airplane-searobin.ts.net:4471");
+      assert.equal(target?.tailnetHost, "macmax.airplane-searobin.ts.net");
+      assert.equal(target?.upstreamHost, "127.0.0.1");
+      assert.equal(target?.upstreamPort, 4470);
+    } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("parses todos, counts states, and detects newlyDone", () => {
     const beforeTodos = parseTodos("+ done one\n> working\n- queued\n? waiting\n! blocked");
     assert.deepEqual(todoCount(beforeTodos), {
