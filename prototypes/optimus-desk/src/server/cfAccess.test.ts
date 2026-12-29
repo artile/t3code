@@ -975,14 +975,14 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
     });
     assert.equal(tailscaleWithJwt.status, 403);
 
-    // IPv6 loopback (::1) with valid CF JWT -> passes CF gate (reaches 401 desk session gate).
+    // IPv6 loopback (::1) with valid CF JWT -> passes CF gate directly into API (no code login).
     const ipv6Loopback = await invokeDirect(desk.handle, {
       url: "/api/chat",
       remoteAddress: "::1",
       localAddress: "::1",
       rawHeaders: ["Host", CF_HOST, "Cf-Access-Jwt-Assertion", validJwt],
     });
-    assert.equal(ipv6Loopback.status, 401);
+    assert.equal(ipv6Loopback.status, 200);
   });
 
   it("keeps tailnet :4471 working without CF Access header and rejects Cloudflare-proxied requests to it", async () => {
