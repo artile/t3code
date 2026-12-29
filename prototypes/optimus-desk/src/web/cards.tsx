@@ -4,10 +4,15 @@ import {
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  CircleAlertIcon,
+  CircleCheckIcon,
   CircleHelpIcon,
   ClockIcon,
-  ExternalLinkIcon,
   ListIcon,
+  ScaleIcon,
+  SirenIcon,
+  TriangleAlertIcon,
+  type LucideIcon,
 } from "lucide-react";
 import {
   Fragment,
@@ -86,19 +91,49 @@ function reportSeen(keys: readonly string[]) {
 const EmptyHead = lazy(() => import("./head.tsx"));
 
 export const KIND = {
-  urgent: { label: "Терміново", className: "bg-destructive/15 text-destructive-foreground" },
-  decision: { label: "Рішення", className: "bg-info/15 text-info-foreground" },
-  alert: { label: "Увага", className: "bg-warning/15 text-warning-foreground" },
-  result: { label: "Результат", className: "bg-success/15 text-success-foreground" },
+  urgent: {
+    label: "Терміново",
+    className: "bg-destructive/15 text-destructive-foreground",
+    Icon: SirenIcon,
+  },
+  decision: {
+    label: "Рішення",
+    className: "bg-info/15 text-info-foreground",
+    Icon: ScaleIcon,
+  },
+  alert: {
+    label: "Увага",
+    className: "bg-warning/15 text-warning-foreground",
+    Icon: TriangleAlertIcon,
+  },
+  result: {
+    label: "Результат",
+    className: "bg-success/15 text-success-foreground",
+    Icon: CircleCheckIcon,
+  },
 } as const;
 const NOT_SENT = {
   label: "Не надіслано",
   className: "bg-destructive/15 text-destructive-foreground",
+  Icon: CircleAlertIcon,
 };
 
-export const Badge = ({ label, className }: { label: string; className: string }) => (
-  <span className={cn("shrink-0 rounded px-1.5 py-0.5 font-medium text-2xs", className)}>
-    {label}
+export const Badge = ({
+  label,
+  className,
+  Icon,
+}: {
+  label: string;
+  className: string;
+  Icon: LucideIcon;
+}) => (
+  <span
+    role="img"
+    aria-label={label}
+    title={label}
+    className={cn("inline-flex size-5 shrink-0 items-center justify-center rounded-md", className)}
+  >
+    <Icon className="size-3.5" strokeWidth={2.25} aria-hidden="true" />
   </span>
 );
 
@@ -598,30 +633,34 @@ export function Cards(props: { readonly visible: boolean }) {
             <>
               <header className="mx-auto mb-3 flex w-full max-w-240 items-center gap-2 px-1.5">
                 <div className="min-w-0 flex-1">
-                  <h2 className="flex items-center gap-2 text-sm">
+                  <h2 className="flex items-start gap-2 text-sm">
                     <Badge {...(failed ? NOT_SENT : KIND[shown.kind])} />
-                    <span className="min-w-0 truncate font-semibold">{shown.threadTitle}</span>
+                    {t3Href ? (
+                      <a
+                        href={t3Href}
+                        target="_top"
+                        rel="noreferrer"
+                        title="Відкрити в T3"
+                        className="line-clamp-2 min-w-0 cursor-pointer font-semibold underline-offset-2 hover:underline"
+                      >
+                        {shown.threadTitle}
+                      </a>
+                    ) : (
+                      <span className="line-clamp-2 min-w-0 font-semibold">
+                        {shown.threadTitle}
+                      </span>
+                    )}
                   </h2>
                   <p className="mt-1 truncate text-muted-foreground text-xs">
-                    {[shown.label, shown.environmentLabel, ageOf(shown.createdAt, now)]
+                    {[
+                      shown.label === shown.threadTitle ? "" : shown.label,
+                      shown.environmentLabel,
+                      ageOf(shown.createdAt, now),
+                    ]
                       .filter(Boolean)
                       .join(" · ")}
                   </p>
                 </div>
-                {t3Href ? (
-                  <a
-                    href={t3Href}
-                    target="_top"
-                    rel="noreferrer"
-                    title="Відкрити в T3"
-                    aria-label="Відкрити в T3"
-                    className="flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-muted-foreground text-xs transition-colors hover:bg-accent hover:text-foreground active:bg-accent md:h-7 md:px-2"
-                  >
-                    <ExternalLinkIcon className="size-4 md:size-3.5" />
-                    <span className="md:hidden">T3</span>
-                    <span className="max-md:hidden">Відкрити в T3</span>
-                  </a>
-                ) : null}
                 <button
                   type="button"
                   aria-label={`${place}. Відкрити чергу`}

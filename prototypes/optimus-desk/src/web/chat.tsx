@@ -1,11 +1,5 @@
 // oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- a plain page, with no Effect runtime
-import {
-  ArrowDownIcon,
-  ArrowUpIcon,
-  CheckIcon,
-  ChevronRightIcon,
-  ExternalLinkIcon,
-} from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronRightIcon } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 
@@ -135,27 +129,23 @@ function InlinePage(props: {
     <section className="mt-3 rounded-2xl border border-border bg-background shadow-sm">
       <header className="flex items-center gap-2 border-border border-b px-3.5 py-2 text-xs">
         {card && !sent ? <Badge {...KIND[card.kind]} /> : null}
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">
-          {card && !sent ? card.threadTitle : page.title}
-        </span>
-        {card
-          ? (() => {
-              const href = t3ThreadHref(card.environmentId, card.threadId);
-              return href ? (
-                <a
-                  href={href}
-                  target="_top"
-                  rel="noreferrer"
-                  title="Відкрити в T3"
-                  aria-label="Відкрити в T3"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                >
-                  <ExternalLinkIcon className="size-3.5" />
-                  <span>У T3</span>
-                </a>
-              ) : null;
-            })()
-          : null}
+        {(() => {
+          const title = card && !sent ? card.threadTitle : page.title;
+          const href = card ? t3ThreadHref(card.environmentId, card.threadId) : null;
+          return href ? (
+            <a
+              href={href}
+              target="_top"
+              rel="noreferrer"
+              title="Відкрити в T3"
+              className="min-w-0 flex-1 cursor-pointer truncate text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            >
+              {title}
+            </a>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-muted-foreground">{title}</span>
+          );
+        })()}
         {confirmed ? (
           <span className="inline-flex shrink-0 items-center gap-1 font-medium text-success-foreground">
             <CheckIcon className="size-3.5" strokeWidth={2.5} /> Надіслано
