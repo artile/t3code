@@ -5517,7 +5517,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
     const openWork = applyOpenWork(thread.openWork, command.change);
-    if (openWork === thread.openWork || thread.deletedAt !== null) return;
+    // What a deleted thread sent out is still followed, but it sends nothing new.
+    if (
+      openWork === thread.openWork ||
+      (thread.deletedAt !== null && command.change.type === "asked")
+    )
+      return;
     yield* emit(
       events,
       command,

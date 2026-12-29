@@ -40,6 +40,7 @@ const setUp = Effect.fn(function* (
     Partial<OrchestratorMcpThreadReadResult>,
     OrchestratorMcpFailure
   > = () => Effect.die("No linked environment here"),
+  call: (params: unknown) => Effect.Effect<unknown> = () => Effect.die("Nobody to call"),
 ) {
   const { write } = yield* EventSink.EventSinkV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -65,6 +66,7 @@ const setUp = Effect.fn(function* (
     }),
     Effect.provideService(PeerForwarding.PeerForwarding, {
       ...forwarding,
+      call: (_scope, _tool, _environmentId, params) => call(params) as Effect.Effect<never>,
       readThread: () => Effect.map(there(), (read) => read as OrchestratorMcpThreadReadResult),
     }),
     Effect.tap((follower) => follower.load),
@@ -107,13 +109,13 @@ const setUp = Effect.fn(function* (
   const openWorkOf = (id: ThreadId) =>
     Effect.map(threads.getThreadRecords(id, []), ({ thread }) => thread.openWork);
   const openWork = openWorkOf(boss);
-  const nameFront = Effect.gen(function* () {
+  const nameFront = Effect.fnUntraced(function* (written: string = front) {
     const { stateDir } = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const file = path.join(stateDir, OpenWork.FRONT_THREAD_FILE);
     yield* fs.makeDirectory(stateDir, { recursive: true });
-    yield* fs.writeFileString(file, `${front}\n`);
+    yield* fs.writeFileString(file, `${written}\n`);
     yield* Effect.addFinalizer(() => fs.remove(file).pipe(Effect.ignore));
   });
   /** A turn of the front thread that makes one call. */
@@ -256,7 +258,7 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
     Effect.gen(function* () {
       const test = yield* setUp("front");
       const { start, boss, worker, front, send, openWork, openWorkOf, frontWakes } = test;
-      yield* test.nameFront;
+      yield* test.nameFront();
       const follower = yield* start;
       yield* follower.hear(yield* send(boss, worker, "ask"));
       const pass = Effect.fnUntraced(function* (minutes: number) {
@@ -287,11 +289,40 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
     }),
   );
 
+  it.effect("tells a front thread on another machine, which may be slow to answer", () =>
+    Effect.gen(function* () {
+      const calls: unknown[] = [];
+      const { start, boss, worker, nameFront, send, openWork, threads } = yield* setUp(
+        "far",
+        undefined,
+        (params) =>
+          Effect.sleep("5 seconds").pipe(Effect.andThen(Effect.sync(() => calls.push(params)))),
+      );
+      yield* nameFront("t3-thread://v2/env-mac/optimus");
+      const follower = yield* start;
+      yield* follower.hear(yield* send(boss, worker, "ask"));
+      yield* threads.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("far:delete"),
+        threadId: boss,
+      });
+      yield* TestClock.adjust("6 minutes");
+      yield* follower.look(null);
+      yield* follower.look(null);
+      assert.isDefined((yield* openWork)?.items[0]?.frontTriedAt);
+      yield* TestClock.adjust("2 minutes");
+      // The other tests left stalled work too.
+      const about = calls.filter((params) => JSON.stringify(params).includes(worker));
+      assert.lengthOf(about, 1);
+      assert.strictEqual((yield* openWork)?.items[0]?.frontWakes, 1);
+    }),
+  );
+
   it.effect("puts the work of a deleted thread on the front thread's list", () =>
     Effect.gen(function* () {
       const { start, boss, worker, front, nameFront, send, openWorkOf, threads } =
         yield* setUp("gone");
-      yield* nameFront;
+      yield* nameFront();
       const follower = yield* start;
       yield* follower.hear(yield* send(boss, worker, "ask"));
       yield* threads.dispatch({
@@ -300,10 +331,9 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
         threadId: boss,
       });
       yield* follower.look(null);
-      assert.deepEqual(
-        (yield* openWorkOf(front))?.items.map((item) => item.threadId),
-        [worker],
-      );
+      assert.deepEqual((yield* openWorkOf(boss))?.items, []);
+      const taken = (yield* openWorkOf(front))?.items ?? [];
+      assert.isTrue(taken.some((item) => item.threadId === worker));
     }),
   );
 
@@ -311,7 +341,7 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
     Effect.gen(function* () {
       const { start, boss, worker, nameFront, send, openWorkOf, frontWakes, write, frontTurn } =
         yield* setUp("promise");
-      yield* nameFront;
+      yield* nameFront();
       const { messageId } = yield* send(boss, worker, "ask", 3);
       const now = yield* DateTime.now;
       yield* write({
@@ -365,8 +395,30 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
         Date.parse(kept?.clearedAt ?? ""),
         DateTime.toEpochMillis(yield* DateTime.now),
       );
+
       yield* follower.lookAtPromises(new Set([worker]));
       assert.deepEqual((yield* openWorkOf(worker))?.items, []);
+
+      const promises = Effect.fnUntraced(function* (id: string) {
+        yield* TestClock.adjust("1 minute");
+        const message = makeMessage(worker, MessageId.make(id), yield* DateTime.now, {
+          runId: RunId.make(`${id}:run`),
+          text: "⏳ Рахую далі",
+        });
+        yield* write({ events: [messageUpdatedEvent(id, message)] });
+      });
+      // One promise after the other: the new one ends the old, and is watched from then on.
+      yield* promises("promise:second");
+      yield* follower.lookAtPromises(new Set([worker]));
+      yield* TestClock.adjust("16 minutes");
+      yield* follower.lookAtPromises(null);
+      assert.lengthOf((yield* openWorkOf(worker))?.items ?? [], 1);
+      yield* promises("promise:third");
+      yield* follower.look(null);
+      assert.deepEqual((yield* openWorkOf(worker))?.items, []);
+      yield* TestClock.adjust("16 minutes");
+      yield* follower.lookAtPromises(null);
+      assert.lengthOf((yield* openWorkOf(worker))?.items ?? [], 1);
     }),
   );
 

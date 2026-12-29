@@ -20,7 +20,6 @@ import {
 import { isQuestion } from "@t3tools/shared/cardAlerts";
 import { answeredPageNames } from "@t3tools/shared/cardSignature";
 import {
-  FRONT_REST_MS,
   isOpenWorkTask,
   nextOpenWorkStep,
   openWorkKey,
@@ -89,8 +88,7 @@ const CHAIN_LIMIT = 8;
 export const FRONT_THREAD_FILE = "front-thread";
 const FRONT_TIMEOUT = Duration.seconds(20);
 /** A start does not bring up promises that were broken longer ago. */
-const PROMISES_FROM_MS = 24 * 60 * 60_000;
-const DELETED_FROM_MS = 7 * 24 * 60 * 60_000;
+const PROMISES_FROM_MS = 3 * 24 * 60 * 60_000;
 
 const SENDING_TOOLS = new Set(["t3_thread_send", "t3_thread_launch"]);
 /** Sent somewhere else, the work goes on another way. */
@@ -114,8 +112,22 @@ type Job =
 const isOwnWork = (senderId: ThreadId, item: CosmosOpenWorkItem) =>
   item.threadId === senderId && item.environmentId === undefined;
 
-const isLive = (thread: OrchestrationV2ThreadShell | null): thread is OrchestrationV2ThreadShell =>
-  thread !== null && thread.deletedAt === null && thread.archivedAt === null;
+const isLive = <T extends Pick<OrchestrationV2ThreadShell, "deletedAt" | "archivedAt">>(
+  thread: T | null,
+): thread is T => thread !== null && thread.deletedAt === null && thread.archivedAt === null;
+
+/** What is still known of a thread that sent work out, also after it was deleted. */
+type Sender = Pick<
+  OrchestrationV2ThreadShell,
+  | "id"
+  | "title"
+  | "providerInstanceId"
+  | "activeRunId"
+  | "status"
+  | "settledOverride"
+  | "archivedAt"
+  | "deletedAt"
+>;
 
 /**
  * What the thread that has the work does, from its own row. `waitsElsewhere`: it waits for work of
@@ -207,6 +219,7 @@ export const makeFollower = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const sql = yield* SqlClient.SqlClient;
+  const scope = yield* Effect.scope;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { stateDir } = yield* ServerConfig.ServerConfig;
@@ -233,16 +246,12 @@ export const makeFollower = Effect.gen(function* () {
     }
   >();
 
-  const load = Effect.gen(function* () {
-    // Work that nobody took over yet when its thread was deleted.
-    const deletedSince = isoOf((yield* Clock.currentTimeMillis) - DELETED_FROM_MS);
-    return yield* sql<{ readonly thread_id: string; readonly open_work: string }>`
+  // A deleted thread keeps its list until somebody has the work.
+  const load = sql<{ readonly thread_id: string; readonly open_work: string }>`
     SELECT thread_id, json_extract(payload_json, '$.openWork') AS open_work
     FROM orchestration_v2_projection_threads
-    WHERE (deleted_at IS NULL OR deleted_at > ${deletedSince})
-      AND payload_json LIKE '%"openWork":{"items":[{%'
-  `;
-  }).pipe(
+    WHERE payload_json LIKE '%"openWork":{"items":[{%'
+  `.pipe(
     Effect.map((rows) => {
       senders.clear();
       for (const row of rows) {
@@ -272,13 +281,24 @@ export const makeFollower = Effect.gen(function* () {
     Effect.orElseSucceed(() => null),
   );
 
+  /** Threads whose list got shorter. A promise only counts, and shows, once the list is empty. */
+  const freed = new Set<ThreadId>();
+
   const record = (threadId: ThreadId, change: OpenWorkChange, id: string) =>
-    threads.dispatch({
-      type: "thread.open-work.record",
-      commandId: CommandId.make(`server:open-work:${threadId}:${id}`),
-      threadId,
-      change,
-    });
+    threads
+      .dispatch({
+        type: "thread.open-work.record",
+        commandId: CommandId.make(`server:open-work:${threadId}:${id}`),
+        threadId,
+        change,
+      })
+      .pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            if (change.type === "closed" || change.type === "unasked") freed.add(threadId);
+          }),
+        ),
+      );
 
   /** Whether `other` lately wrote to `threadId`: then it gave the work, and hears a report now. */
   const wroteLately = (threadId: ThreadId, other: string, before: string) =>
@@ -287,6 +307,19 @@ export const makeFollower = Effect.gen(function* () {
         SELECT 1 FROM orchestration_v2_projection_messages
         WHERE thread_id = ${threadId} AND role = 'user' AND created_at < ${before}
           AND created_at > ${isoOf(Date.parse(before) - REPORTS_FOR_MS)}
+          AND ${other} IN (
+            json_extract(payload_json, '$.senderThreadId'),
+            json_extract(payload_json, '$.linkedSender.threadId')
+          )
+      ) AS found
+    `.pipe(Effect.map((rows) => rows[0]?.found === 1));
+
+  /** Whether `other` wrote to `threadId` since then. */
+  const wrote = (threadId: ThreadId, other: string, since: string) =>
+    sql<{ readonly found: number }>`
+      SELECT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${threadId} AND role = 'user' AND created_at > ${since}
           AND ${other} IN (
             json_extract(payload_json, '$.senderThreadId'),
             json_extract(payload_json, '$.linkedSender.threadId')
@@ -431,7 +464,7 @@ export const makeFollower = Effect.gen(function* () {
   });
 
   /** T3 acts in a linked environment as the thread that sent the work. */
-  const scopeOf = (sender: OrchestrationV2ThreadShell, item: CosmosOpenWorkItem) => ({
+  const scopeOf = (sender: Sender, item: CosmosOpenWorkItem) => ({
     environmentId: hereId,
     requestNamespace: `open-work:${sender.id}`,
     thread: {
@@ -445,7 +478,7 @@ export const makeFollower = Effect.gen(function* () {
   });
 
   const lookThere = Effect.fn("OpenWork.lookThere")(function* (
-    sender: OrchestrationV2ThreadShell,
+    sender: Sender,
     item: CosmosOpenWorkItem & { readonly environmentId: string },
   ) {
     const askedAt = item.lastAskedAt;
@@ -725,16 +758,14 @@ export const makeFollower = Effect.gen(function* () {
       )
     )
       return true;
-    return yield* hasCalled(threadId, since, (call) => call.shows);
+    const calls = yield* callsSince(threadId, since);
+    return calls.some((call) => call.shows === 1) || (yield* hasReported(threadId, calls));
   });
 
-  const hasCalled = (
-    threadId: ThreadId,
-    since: string,
-    isIt: (call: { readonly tool: string; readonly shows: boolean }) => boolean,
-  ) =>
-    sql<{ readonly tool: string | null; readonly shows: number }>`
+  const callsSince = (threadId: ThreadId, since: string) =>
+    sql<{ readonly tool: string | null; readonly target: string | null; readonly shows: number }>`
       SELECT json_extract(payload_json, '$.toolName') AS tool,
+        json_extract(payload_json, '$.input.threadId') AS target,
         instr(payload_json, '"htmlRender"') > 0 AS shows
       FROM (
         SELECT type, status, updated_at, payload_json
@@ -742,13 +773,21 @@ export const makeFollower = Effect.gen(function* () {
         WHERE thread_id = ${threadId} ORDER BY ordinal DESC LIMIT ${TOUCH_WINDOW}
       )
       WHERE type = 'dynamic_tool' AND status = 'completed' AND updated_at > ${since}
-    `.pipe(
-      Effect.map((calls) =>
-        calls.some((call) =>
-          isIt({ tool: resolveT3McpToolId(call.tool) ?? "", shows: call.shows === 1 }),
-        ),
+    `;
+
+  /** Whether one of the calls wrote to a thread that had written here, so gave the work. */
+  const hasReported = Effect.fn("OpenWork.hasReported")(function* (
+    threadId: ThreadId,
+    calls: Effect.Success<ReturnType<typeof callsSince>>,
+  ) {
+    const targets = new Set(
+      calls.flatMap(({ tool, target }) =>
+        target !== null && resolveT3McpToolId(tool) === "t3_thread_send" ? [target] : [],
       ),
     );
+    for (const target of targets) if (yield* wrote(threadId, target, "")) return true;
+    return false;
+  });
 
   const readFrontFacts = Effect.fn("OpenWork.readFrontFacts")(function* (
     senderId: ThreadId,
@@ -764,20 +803,13 @@ export const makeFollower = Effect.gen(function* () {
     if (front.environmentId !== undefined) {
       // Its tool calls are not here, only what came of them: a message or a new turn there, or the
       // thread put away.
-      const wrote = yield* sql<{ readonly found: number }>`
-        SELECT EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_messages
-          WHERE thread_id = ${item.threadId} AND role = 'user' AND created_at > ${frontTriedAt}
-            AND json_extract(payload_json, '$.linkedSender.threadId') = ${front.threadId}
-        ) AS found
-      `;
+      const hasWritten = yield* wrote(ThreadId.make(item.threadId), front.threadId, frontTriedAt);
       const ranAgain =
         worker.type === "stopped" && worker.completed && worker.since > Date.parse(frontTriedAt);
       const settled = worker.type === "stopped" && worker.settled === true;
       return {
         hearing: false,
-        dealt:
-          wrote[0]?.found === 1 || isAway || settled || (ranAgain && !isOwnWork(senderId, item)),
+        dealt: hasWritten || isAway || settled || (ranAgain && !isOwnWork(senderId, item)),
       };
     }
     const run = yield* readWakeRun(frontWokenBy);
@@ -798,7 +830,12 @@ export const makeFollower = Effect.gen(function* () {
         !isOwnWork(senderId, item) &&
         worker.type === "stopped" &&
         worker.completed);
-    if (movedOn?.sent === true && !(yield* follows(front.threadId, item)))
+    if (
+      movedOn?.sent === true &&
+      !(yield* follows(front.threadId, item)) &&
+      // It may have the report already.
+      !(yield* wrote(front.threadId, item.threadId, movedOn.startedAt))
+    )
       // Now the front thread waits for the report, so the work is on its list before it leaves this one.
       yield* putOnList(front.threadId, item, {
         askId: `front:${frontWokenBy}`,
@@ -831,7 +868,7 @@ export const makeFollower = Effect.gen(function* () {
     );
 
   const readFacts = Effect.fn("OpenWork.readFacts")(function* (
-    sender: OrchestrationV2ThreadShell,
+    sender: Sender,
     item: CosmosOpenWorkItem,
     front: Front | null,
     nowMs: number,
@@ -904,7 +941,11 @@ export const makeFollower = Effect.gen(function* () {
         heardWake,
         movedOn,
         read,
-        settledOwn: isOwn && (!isLive(sender) || (yield* hasSettledOwn(sender.id, item.askedAt))),
+        settledOwn:
+          isOwn &&
+          (!isLive(sender) ||
+            sender.settledOverride === "settled" ||
+            (yield* hasSettledOwn(sender.id, item.askedAt))),
       },
       front: yield* readFrontFacts(sender.id, item, worker, front),
       turnStartedAt: yield* readTurnStart(sender.id, item),
@@ -987,15 +1028,28 @@ export const makeFollower = Effect.gen(function* () {
   /** One at a time, and apart from the rest: a machine that is away must hold nobody up. */
   const remoteFront = yield* Semaphore.make(1);
 
-  const tellFrontThere = (
-    caller: OrchestrationV2ThreadShell,
+  const tellFrontThere = Effect.fn("OpenWork.tellFrontThere")(function* (
+    sender: Sender,
     item: CosmosOpenWorkItem,
     environmentId: EnvironmentId,
     threadId: ThreadId,
     message: string,
     clientRequestId: string,
-  ) =>
-    forwarding
+  ) {
+    // A deleted thread can call nobody, so its worker speaks for it.
+    const caller =
+      sender.deletedAt === null
+        ? sender
+        : item.environmentId === undefined
+          ? yield* threads.getThreadShell(ThreadId.make(item.threadId))
+          : null;
+    if (caller === null || caller.deletedAt !== null) {
+      yield* Effect.logWarning("Open work: no thread is left here to tell the front thread", {
+        threadId: item.threadId,
+      });
+      return false;
+    }
+    return yield* forwarding
       .call(scopeOf(caller, item), OrchestratorToolkit.tools.t3_thread_send, environmentId, {
         threadId,
         message,
@@ -1011,10 +1065,11 @@ export const makeFollower = Effect.gen(function* () {
           }).pipe(Effect.as(false)),
         ),
       );
+  });
 
   /** Tells the front thread of stalled work, and notes that it was tried or done. */
   const wakeFront = Effect.fn("OpenWork.wakeFront")(function* (
-    sender: OrchestrationV2ThreadShell,
+    sender: Sender,
     item: CosmosOpenWorkItem,
     front: Front,
     at: string,
@@ -1054,59 +1109,48 @@ export const makeFollower = Effect.gen(function* () {
       .pipe(
         Effect.flatMap((told) => (told ? note(id, true) : Effect.void)),
         Effect.catchCause(warn(`the front thread did not hear of ${item.threadId}`)),
-        Effect.forkChild,
+        // The look at this item ends before the other machine answers.
+        Effect.forkIn(scope),
       );
   });
 
-  const handedOverAt = new Map<string, number>();
-
   /**
-   * Gives the front thread the work of a thread that is gone. False: nobody has it yet, and it has
-   * to be tried again.
+   * Puts the work of a thread that is gone on the list of the front thread here. False: nobody has
+   * it yet, and it has to be tried again.
    */
   const handOver = Effect.fn("OpenWork.handOver")(function* (
-    senderId: ThreadId,
+    sender: Sender,
     item: CosmosOpenWorkItem,
     front: Front | null,
   ) {
-    // A deleted thread owes nobody its own result, and the front thread has nobody left to report to.
+    // Nobody is left who wants the thread's own result, or a report of the front thread.
     if (
-      isOwnWork(senderId, item) ||
-      (front !== null &&
-        front.threadId === item.threadId &&
-        front.environmentId === item.environmentId)
+      isOwnWork(sender.id, item) ||
+      (front?.threadId === item.threadId && item.environmentId === undefined)
     )
       return true;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const facts = yield* readFacts(sender, item, front, nowMs);
+    if (nextOpenWorkStep(item, facts, nowMs).type === "close") return true;
+    // The report is here, so the work is over as soon as the worker stops.
+    const isReported =
+      facts.reports.length >= item.asks &&
+      Math.max(...facts.reports) > Date.parse(item.lastAskedAt);
+    if (isReported && facts.worker.type === "working") return false;
+    const shell = front === null ? null : yield* threads.getThreadShell(front.threadId);
+    if (front !== null && isLive(shell)) {
+      yield* putOnList(front.threadId, item, {
+        askId: item.lastAskId,
+        at: item.askedAt,
+        ...(item.dueAt === undefined ? {} : { dueAt: item.dueAt }),
+      });
+      return true;
+    }
+    // Nobody hears of the work yet, so at least its own thread must not stay asleep.
     const worker =
       item.environmentId === undefined
         ? yield* threads.getThreadShell(ThreadId.make(item.threadId))
         : null;
-    if (front?.environmentId === undefined) {
-      const shell = front === null ? null : yield* threads.getThreadShell(front.threadId);
-      if (front !== null && isLive(shell)) {
-        yield* putOnList(front.threadId, item, {
-          askId: item.lastAskId,
-          at: item.askedAt,
-          ...(item.dueAt === undefined ? {} : { dueAt: item.dueAt }),
-        });
-        return true;
-      }
-    } else if (isLive(worker)) {
-      // A deleted thread can call nobody, so its worker speaks for it.
-      const key = `${senderId}:${openWorkKey(item)}`;
-      const nowMs = yield* Clock.currentTimeMillis;
-      if (nowMs - (handedOverAt.get(key) ?? 0) < FRONT_REST_MS) return false;
-      handedOverAt.set(key, nowMs);
-      return yield* tellFrontThere(
-        worker,
-        item,
-        front.environmentId,
-        front.threadId,
-        frontText(item, { worker: linkTo(item), sender: "A thread that is deleted now" }),
-        `handed-over:${senderId}:${item.lastAskId}`,
-      );
-    }
-    // Nobody hears of the work yet, so at least its own thread must not stay asleep.
     if (isLive(worker) && worker.snoozedUntil != null)
       yield* threads.dispatch({
         type: "thread.unsnooze",
@@ -1119,7 +1163,7 @@ export const makeFollower = Effect.gen(function* () {
 
   const advance = Effect.fn("OpenWork.advance")(function* (
     senderId: ThreadId,
-    sender: OrchestrationV2ThreadShell,
+    sender: Sender,
     item: CosmosOpenWorkItem,
     front: Front | null,
   ) {
@@ -1210,41 +1254,30 @@ export const makeFollower = Effect.gen(function* () {
       return;
     }
     senders.set(senderId, new Set(items.map((item) => item.threadId)));
-    const sender = yield* threads.getThreadShell(senderId);
+    const sender: Sender = (yield* threads.getThreadShell(senderId)) ?? {
+      ...thread,
+      activeRunId: null,
+      status: "idle",
+      deletedAt: thread.deletedAt ?? (yield* DateTime.now),
+    };
     const front = yield* readFront;
-    const isDeleted = sender === null || sender.deletedAt !== null;
-    // An archived thread wakes for nothing, so the front thread takes its work over as well.
-    if (isDeleted || (!isLive(sender) && front !== null && front.environmentId === undefined)) {
-      let isDone = true;
-      for (const item of items) {
-        if (!isDeleted && isOwnWork(senderId, item)) continue;
-        const taken = yield* handOver(senderId, item, front).pipe(
-          Effect.catchCause((cause) =>
-            warn(`could not hand over ${item.threadId}`)(cause).pipe(Effect.as(false)),
-          ),
-        );
-        isDone &&= taken;
-        if (taken && !isDeleted)
-          yield* record(
-            senderId,
-            {
-              type: "closed",
-              key: openWorkKey(item),
-              askId: item.lastAskId,
-              at: item.lastAskedAt,
-            },
-            `handed-over:${item.lastAskId}:${item.askedAt}`,
-          );
-      }
-      if (isDeleted && isDone) senders.delete(senderId);
-      if (isDeleted) return;
-    }
+    const isDeleted = sender.deletedAt !== null;
+    // A thread that is gone wakes for nothing, so a front thread here takes its work over. One on
+    // another machine hears of the work when it is stalled.
+    const isHandedOver =
+      !isLive(sender) && (front === null ? isDeleted : front.environmentId === undefined);
+    const takeOver = Effect.fnUntraced(function* (item: CosmosOpenWorkItem) {
+      if (!(yield* handOver(sender, item, front))) return;
+      yield* record(
+        senderId,
+        { type: "closed", key: openWorkKey(item), askId: item.lastAskId, at: item.lastAskedAt },
+        `handed-over:${item.lastAskId}:${item.askedAt}`,
+      );
+    });
     yield* Effect.forEach(
-      isLive(sender) || front === null || front.environmentId !== undefined
-        ? items
-        : items.filter((item) => isOwnWork(senderId, item)),
+      items,
       (item) =>
-        advance(senderId, sender, item, front).pipe(
+        (isHandedOver ? takeOver(item) : advance(senderId, sender, item, front)).pipe(
           Effect.catchCause(warn(`could not follow ${item.threadId}`)),
         ),
       { discard: true, concurrency: 4 },
@@ -1279,11 +1312,7 @@ export const makeFollower = Effect.gen(function* () {
     const at = isoOf(nowMs);
     const key = openWorkKey({ threadId });
     // It came back to the thread that it works for, and not to the reader.
-    const reported = yield* hasCalled(
-      threadId,
-      promise.createdAt,
-      ({ tool }) => tool === "t3_thread_send",
-    );
+    const reported = yield* hasReported(threadId, yield* callsSince(threadId, promise.createdAt));
     yield* record(
       threadId,
       { type: "asked", target: { threadId, title: promise.text }, askId, at, ownTurn: true },
@@ -1336,6 +1365,9 @@ export const makeFollower = Effect.gen(function* () {
       if (changed !== null && !own && ![...changed].some((id) => workers.has(id))) continue;
       yield* lookAt(senderId).pipe(Effect.catchCause(warn(`could not read ${senderId}`)));
     }
+    const heard = [...freed];
+    freed.clear();
+    yield* lookAtPromises(new Set(heard));
   });
 
   /** False: not heard, and it has to be heard again. */
