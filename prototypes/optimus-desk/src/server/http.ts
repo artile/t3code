@@ -312,6 +312,10 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
     }
 
     if (path !== "/") return asset(res, path);
+    if (query === "again") {
+      res.writeHead(302, { ...API_HEADERS, Location: "/", "Content-Length": 0 });
+      return res.end();
+    }
     // The page load is what keeps the cookie of a used session young.
     if (token !== undefined && !OPEN)
       res.setHeader("Set-Cookie", cookieOf(token, SESSION_LIFE / 1000));

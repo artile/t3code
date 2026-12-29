@@ -8,8 +8,8 @@ import * as NodeURL from "node:url";
 const root = import.meta.dirname;
 const dist = NodePath.join(root, "dist");
 const web = NodePath.join(root, "../../apps/web/package.json");
-const { build } = await import(
-  NodeURL.pathToFileURL(NodeModule.createRequire(web).resolve("vite")).href
+const { rolldown } = await import(
+  NodeURL.pathToFileURL(NodeModule.createRequire(web).resolve("vite/rolldown")).href
 );
 const { bridgeResolveRolldown } = await import("./src/bridge/build-resolve.mjs");
 
@@ -23,30 +23,22 @@ NodeChildProcess.execFileSync(process.execPath, [NodePath.join(root, "src/web/vi
 /** A release has no way to the fake data, so also none to run without sign-in. */
 const noFakes = {
   name: "no-fakes",
-  enforce: "pre",
   load: (id) =>
     id.endsWith("/src/server/fakeBridge.ts") ? "export const startFakeBridge = null;" : null,
 };
-for (const [name, entry] of Object.entries({ server: "main.ts", cli: "cli.ts" }))
-  await build({
-    root,
-    configFile: false,
-    logLevel: "warn",
-    publicDir: false,
+for (const [name, entry] of Object.entries({ server: "main.ts", cli: "cli.ts" })) {
+  const bundle = await rolldown({
+    input: NodePath.join(root, "src/server", entry),
+    platform: "node",
     plugins: [noFakes, bridgeResolveRolldown()],
-    define: { "process.env.OPTIMUS_DESK_FAKE": '"0"' },
-    ssr: { noExternal: true, target: "node" },
-    build: {
-      ssr: NodePath.join(root, "src/server", entry),
-      outDir: dist,
-      emptyOutDir: false,
-      target: "node26",
-      minify: false,
-      rollupOptions: {
-        output: { entryFileNames: `${name}.mjs`, format: "es", codeSplitting: false },
-      },
-    },
+    transform: { target: "node26", define: { "process.env.OPTIMUS_DESK_FAKE": '"0"' } },
   });
+  await bundle.write({
+    file: NodePath.join(dist, `${name}.mjs`),
+    format: "esm",
+    codeSplitting: false,
+  });
+}
 
 NodeFS.mkdirSync(NodePath.join(dist, "voice"));
 for (const name of NodeFS.readdirSync(NodePath.join(root, "voice")))
