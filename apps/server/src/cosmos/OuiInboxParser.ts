@@ -4,6 +4,7 @@ import type {
   CosmosHighSignalNote,
   CosmosStatusLine,
 } from "@t3tools/contracts/cosmosConsole";
+import { oneLine } from "@t3tools/shared/cardSignature";
 
 export interface ParsedOuiInbox {
   readonly pendingDecision?: CosmosDecisionPrompt | undefined;
@@ -725,7 +726,7 @@ export function buildDecisionFromUserInputRequest(input: {
       (idx === 0 && !first.options.some((o) => /\(recommended\)|рекомендовано/i.test(o.label)));
     return {
       id: `req-opt-${idx + 1}`,
-      label: opt.label.replace(/^\(Recommended\)\s*/i, "").trim() || opt.label,
+      label: oneLine(opt.label).replace(/^\(Recommended\)\s*/i, "") || oneLine(opt.label),
       ...(opt.description.trim().length > 0 ? { why: opt.description.trim() } : {}),
       ...(isRecommended ? { recommended: true } : {}),
     };
@@ -780,7 +781,7 @@ export function buildDecisionFromApprovalRequest(input: {
 
   const mappedOptions: CosmosDecisionOption[] = (input.options ?? []).map((opt, idx) => ({
     id: opt.decision || `approval-${idx + 1}`,
-    label: opt.label,
+    label: oneLine(opt.label),
     ...(opt.warning ? { why: opt.warning } : {}),
     ...(idx === 0 ? { recommended: true } : {}),
   }));

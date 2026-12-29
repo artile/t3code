@@ -1,5 +1,6 @@
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
+import { withoutSignature } from "@t3tools/shared/cardSignature";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
@@ -230,6 +231,11 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
     readonly context?: import("@t3tools/contracts/composerContext").OrchestrationMessageContext;
     readonly idleCompaction?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2IdleCompaction;
   };
+  /**
+   * The text is the answer that a page sent, which its host checked, so it may sign for the page.
+   * In every other message a signature could only be the words of an agent.
+   */
+  readonly answersPage?: boolean;
   readonly modelSelection?: ModelSelection;
   readonly titleSeed?: string;
   readonly runtimeMode: RuntimeMode;
@@ -943,6 +949,8 @@ const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
 export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(function* (
   input: StartThreadTurnInput,
 ) {
+  const messageText =
+    input.answersPage === true ? input.message.text : withoutSignature(input.message.text);
   if (input.waitForSession) yield* awaitSession();
   const commandId = yield* allocateCommandId(input);
   const attachments = yield* persistAttachments(
@@ -1011,7 +1019,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
       initialMessage: {
         messageId: input.message.messageId,
-        text: input.message.text,
+        text: messageText,
         ...(context ? { context } : {}),
         attachments,
       },
@@ -1034,10 +1042,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
           : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
         text:
           input.manualContinuationOfRunId !== undefined &&
-          input.message.text.trim().length === 0 &&
+          messageText.trim().length === 0 &&
           attachments.length === 0
             ? MANUAL_CONTINUATION_FALLBACK_TEXT
-            : input.message.text,
+            : messageText,
         ...(context ? { context } : {}),
         ...(input.message.idleCompaction === undefined
           ? {}
@@ -1067,7 +1075,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
       messageId: input.message.messageId,
-      text: input.message.text,
+      text: messageText,
       ...(context ? { context } : {}),
       ...(input.message.idleCompaction === undefined
         ? {}

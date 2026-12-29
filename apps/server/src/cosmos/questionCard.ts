@@ -1,3 +1,5 @@
+import { oneLine } from "@t3tools/shared/cardSignature";
+
 /** The page of a question that a caller from outside puts into a thread. It works as an OUI page does. */
 
 /**
@@ -48,8 +50,6 @@ const scriptJson = (value: unknown) =>
       : entry,
   ).replaceAll(ESCAPE_MARK, "\\u");
 
-/** A label or a name that spans lines could put a second signature into the answer. */
-const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, " ").trim();
 /**
  * Characters that show nothing or turn the direction of the text. Not a line break, a tab, or the
  * joiner that makes one emoji out of several.

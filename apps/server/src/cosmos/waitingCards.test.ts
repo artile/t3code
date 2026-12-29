@@ -124,6 +124,7 @@ describe("signedPageNames", () => {
       { creationSource: "server" },
       { creationSource: "provider" },
       { scheduledTaskId: "task" },
+      { context: { version: 1, records: [], guest: { guestMessageId: "g", name: "G", text: "" } } },
       { ...relayed, senderThreadId: "thread" },
       { ...relayed, linkedSender: { environmentId: "e", threadId: "t", title: "T" } },
       { createdBy: "agent", creationSource: "server" },

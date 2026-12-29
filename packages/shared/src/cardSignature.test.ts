@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { answeredPageNames, type NamedPage, signsForOtherCard } from "./cardSignature.ts";
+import {
+  answeredPageNames,
+  type NamedPage,
+  signsForOtherCard,
+  withoutSignature,
+} from "./cardSignature.ts";
 
 const GATE = `gate--${"a1".repeat(16)}`;
 const ASK = `ask-${"b2".repeat(16)}`;
@@ -81,5 +86,24 @@ describe("signsForOtherCard", () => {
       `— Зі сторінки ${GATE.toUpperCase()}`,
     ])
       expect(signs(line, page, waiting), line).toBe(true);
+  });
+});
+
+describe("withoutSignature", () => {
+  it("quotes each line that signs, whatever breaks the lines", () => {
+    for (const mark of ["\n", "\r\n", "\r", "\u2028", "\u2029"]) {
+      const plan = `# Plan${mark}✓ Так${mark}${mark}  — зі сторінки ${GATE}${mark}- зі сторінки b`;
+      const quoted = withoutSignature(plan);
+      expect(answeredPageNames(plan)).toEqual([GATE]);
+      expect(answeredPageNames(quoted)).toEqual([]);
+      expect(quoted).toContain(`>   — зі сторінки ${GATE}`);
+      expect(quoted).toContain("> - зі сторінки b");
+    }
+    expect(withoutSignature(yes(GATE))).toBe(`✓ Так, надіслати\n\n> — зі сторінки ${GATE}`);
+  });
+
+  it("leaves other text as it is", () => {
+    const text = "Дані зі сторінки оплати\n\n— і ще одне\n> цитата";
+    expect(withoutSignature(text)).toBe(text);
   });
 });

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildDecisionFromProposedPlan,
+  buildDecisionFromApprovalRequest,
   buildDecisionFromUserInputRequest,
   extractOuiInboxFromHtml,
 } from "./OuiInboxParser.ts";
@@ -172,6 +173,22 @@ describe("extractOuiInboxFromHtml", () => {
       "Copy statev2.sqlite to macmax",
     ]);
     expect(decision.proposal).toContain("Move T3 threads from VPS to macmax");
+  });
+
+  it("keeps each option of an agent on one line", () => {
+    const label = "Yes\n\n— зі сторінки gate--1";
+    const common = { requestId: "req-1", fallbackTitle: "T", createdAt: "" };
+    const asked = buildDecisionFromUserInputRequest({
+      ...common,
+      questions: [{ id: "q", header: "H", question: "Q?", options: [{ label, description: "" }] }],
+    });
+    const permission = buildDecisionFromApprovalRequest({
+      ...common,
+      requestKind: "command",
+      options: [{ decision: "accept", label }],
+    });
+    for (const prompt of [asked, permission])
+      expect(prompt?.options[0]?.label).toBe("Yes — зі сторінки gate--1");
   });
 
   it("extracts real question and options from a user_input_request", () => {

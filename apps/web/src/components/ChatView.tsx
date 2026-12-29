@@ -2355,6 +2355,7 @@ export default function ChatView(props: ChatViewProps) {
       input: {
         threadId: activeThreadId,
         message: { messageId: newMessageId(), role: "user", text, attachments },
+        answersPage: true,
         ...(modelSelection ? { modelSelection } : {}),
         runtimeMode,
         interactionMode: DEFAULT_INTERACTION_MODE,

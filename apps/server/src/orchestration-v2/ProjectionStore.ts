@@ -14880,6 +14880,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT message.thread_id, message.created_at,
                 -- Only a message that can sign for a page brings its text (signedPageNames).
                 CASE WHEN message.message_id NOT LIKE ${`${QUESTION_ANSWER_MESSAGE}%`}
+                  AND json_extract(message.payload_json, '$.context.guest') IS NULL
                   AND (
                     json_extract(message.payload_json, '$.createdBy') IS NOT 'user'
                     OR json_extract(message.payload_json, '$.creationSource') IN ('web', 'mobile')

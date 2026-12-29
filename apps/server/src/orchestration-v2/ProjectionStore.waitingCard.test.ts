@@ -219,6 +219,13 @@ it.layer(layerTest)("a thread with several cards", (it) => {
       yield* say("async-answer:two", 5, signature, agent);
       yield* say("several:server", 5, signature, { creationSource: "server" });
       yield* say("several:provider", 5, signature, { creationSource: "provider" });
+      yield* say("several:guest", 5, signature, {
+        context: {
+          version: 1,
+          records: [],
+          guest: { guestMessageId: "guest", name: "Guest", text: signature },
+        },
+      });
       assert.strictEqual((yield* waiting)?.length, 3);
 
       yield* say("several:answer", 6, "✓ Yes\n\n— зі сторінки door", agent);

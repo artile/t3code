@@ -1091,6 +1091,7 @@ export function createThreadOutboxDelivery(): {
           ),
           attachments: prepared.attachments,
         },
+        ...(queuedMessage.answersPage ? { answersPage: true } : {}),
         modelSelection: sendSettings.modelSelection,
         titleSeed: deriveThreadTitleSeed(
           { text: queuedMessage.text, attachments: queuedMessage.attachments },

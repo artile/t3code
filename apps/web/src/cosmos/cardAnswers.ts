@@ -58,6 +58,8 @@ export interface CardAnswer {
   readonly imagesKey: string;
   readonly imageCount: number;
   readonly text: string;
+  /** A page wrote the text and signed it. */
+  readonly fromPage?: boolean;
   readonly turn: Pick<
     StartThreadTurnInput,
     "modelSelection" | "runtimeMode" | "interactionMode" | "dispatchMode"
@@ -200,6 +202,8 @@ const sendToServer: SendAttempt = async (answer, images) => {
         commandId,
         threadId,
         message: { messageId, role: "user", text, attachments: images },
+        // An answer that an earlier version kept has no word of it.
+        ...((answer.fromPage ?? !answer.toOptimus) ? { answersPage: true } : {}),
         waitForSession: true,
       },
     },
@@ -364,6 +368,7 @@ export function answerCard(
     imagesKey,
     imageCount: images.length,
     text: earlierTitle === undefined ? text : signForEarlier(text, earlierTitle),
+    fromPage: item.cardId !== null,
     turn,
     commandId: CommandId.make(randomUUID()),
     messageId: newMessageId(),

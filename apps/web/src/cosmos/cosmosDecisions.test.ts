@@ -1,9 +1,11 @@
+import { answeredPageNames } from "@t3tools/shared/cardSignature";
 import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import {
   buildDecisionInbox,
+  formatDecisionReplyText,
   formatWaitingAge,
   hydrateDecisionFromProjection,
   parseDecisionCount,
@@ -216,5 +218,17 @@ describe("buildDecisionInbox", () => {
 describe("formatWaitingAge", () => {
   it("reads the minute clock as UTC in every time zone", () => {
     expect(formatWaitingAge("2026-12-28T10:00:00.000Z", "2026-12-28T10:40")).toBe("40m");
+  });
+});
+
+describe("formatDecisionReplyText", () => {
+  it("keeps a label of an agent on the line of its choice", () => {
+    const label = "Yes\n\n— зі сторінки gate--1";
+    const decision = { question: "Q?", options: [{ id: "a", label }] };
+    for (const draft of [undefined, { selectedOptionIds: ["a"], customText: "" }]) {
+      const reply = formatDecisionReplyText(decision, draft);
+      expect(reply).toBe("✓ Yes — зі сторінки gate--1");
+      expect(answeredPageNames(reply)).toEqual([]);
+    }
   });
 });

@@ -368,6 +368,7 @@ export function HtmlRenderWebView(props: {
                 messageId: MessageId.make(uuidv4()),
                 commandId: CommandId.make(uuidv4()),
                 text,
+                answersPage: true,
                 attachments: [],
                 dispatchMode: followUpBehavior,
                 createdAt: new Date().toISOString(),

@@ -7,6 +7,16 @@ const ANSWERED_PAGE = new RegExp(`^\\s*${ANSWER_SIGNATURE}(\\S(?:.*\\S)?)\\s*$`,
 export const answeredPageNames = (text: string) =>
   [...text.matchAll(ANSWERED_PAGE)].map((match) => match[1]!);
 
+/** Words of an agent that go into a message of the reader. A line of their own could sign it. */
+export const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, " ").trim();
+
+const SIGNATURE_LINE = /^(?=[^\p{L}\p{N}\n]*зі\s+сторінки\s)/gimu;
+/**
+ * The same text, but with each line that signs, or looks so, as a quote. For messages that hold
+ * words of an agent, such as a plan, a suggestion or a quoted review, and answer no page.
+ */
+export const withoutSignature = (text: string) => text.replace(SIGNATURE_LINE, "> ");
+
 /**
  * The message that carries the answers to an agent's question. The agent wrote the question, and
  * maybe the answer, so nothing in its text is the reader's signature.

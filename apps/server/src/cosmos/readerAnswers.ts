@@ -50,7 +50,8 @@ export const readReaderAnswers = Effect.fn("readerAnswers.read")(function* (
     readonly text: string | null;
     readonly created_at: string;
   }>`
-    SELECT message.thread_id, message.message_id, ${field("$.text")} AS text, message.created_at
+    SELECT message.thread_id, message.message_id, message.created_at,
+      CASE WHEN ${field("$.context.guest")} IS NULL THEN ${field("$.text")} END AS text
     FROM (${threads}) AS wanted
     CROSS JOIN orchestration_v2_projection_messages message
       INDEXED BY orchestration_v2_projection_messages_latest_user_idx

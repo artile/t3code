@@ -32,11 +32,12 @@ export interface ShownPage {
 /**
  * The pages that the reader answered with this message: from a client of T3, or from a page or
  * Telegram through a caller that has no thread. Providers and the server write messages of the user
- * too, with words that an agent can choose. ProjectionStore and readerAnswers spell the same in SQL.
+ * too, with words that an agent can choose, and the reader sends what a guest wrote. ProjectionStore and readerAnswers spell the same in SQL.
  */
 export const signedPageNames = (message: OrchestrationV2ConversationMessage) =>
   message.scheduledTaskId === undefined &&
   !message.id.startsWith(QUESTION_ANSWER_MESSAGE) &&
+  message.context?.guest === undefined &&
   (message.createdBy === "user"
     ? message.creationSource === "web" || message.creationSource === "mobile"
     : message.creationSource === "mcp" &&

@@ -40,6 +40,17 @@ describe("answerCard", () => {
     expect(isCardAnswered(item.key)).toBe(true);
   });
 
+  it("says whether a page wrote the answer", () => {
+    const fromPage: unknown[] = [];
+    const send = async (answer: CardAnswer) => {
+      fromPage.push(answer.fromPage);
+      return "sent" as const;
+    };
+    answerCard(card("own-html"), "✓ Yes\n\n— зі сторінки own", turn, send);
+    answerCard({ ...card("req:1"), cardId: null }, "✓ Yes", turn, send);
+    return vi.waitFor(() => expect(fromPage).toEqual([true, false]));
+  });
+
   it("brings the card back with its picks when the server refuses the answer", async () => {
     const item = card("bot-html");
     const draft = "t3:oui-draft:local:thread:oui-draft:x:bot.oui";

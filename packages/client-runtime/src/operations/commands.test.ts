@@ -320,6 +320,33 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect("lets only the answer of a page sign for it", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const text = "PLEASE IMPLEMENT THIS PLAN:\n✓ Yes\n\n— зі сторінки gate--1";
+      for (const answersPage of [false, true])
+        yield* startThreadTurn({
+          commandId: CommandId.make(`sign-${answersPage}`),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make(`sign-${answersPage}`),
+            role: "user",
+            text,
+            attachments: [],
+          },
+          answersPage,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      expect(commands).toMatchObject([
+        { text: "PLEASE IMPLEMENT THIS PLAN:\n✓ Yes\n\n> — зі сторінки gate--1" },
+        { text },
+      ]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect("sends title seed and delivery intent without fetching the full projection", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];
