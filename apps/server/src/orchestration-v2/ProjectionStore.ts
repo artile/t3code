@@ -3238,7 +3238,7 @@ function shellFromState(input: {
     ...(input.promise === undefined ? {} : { promise: input.promise }),
     ...(input.state.thread.openWork === undefined
       ? {}
-      : { openWork: input.state.thread.openWork.items }),
+      : { openWorkItems: input.state.thread.openWork.items }),
   };
 }
 

@@ -2960,7 +2960,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** Fork: null once the agent came back. Absent from older servers. */
   promise: Schema.optional(Schema.NullOr(CosmosPromise)),
   /** Fork: work sent to other threads with no answer yet, oldest first. */
-  openWork: Schema.optional(Schema.Array(CosmosOpenWorkItem)),
+  openWorkItems: Schema.optional(Schema.Array(CosmosOpenWorkItem)),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
 
@@ -3060,7 +3060,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   pendingNote: Schema.optionalKey(OrchestrationV2ThreadShell.fields.pendingNote),
   waitingCards: Schema.optionalKey(OrchestrationV2ThreadShell.fields.waitingCards),
   promise: Schema.optionalKey(OrchestrationV2ThreadShell.fields.promise),
-  openWork: Schema.optionalKey(OrchestrationV2ThreadShell.fields.openWork),
+  openWorkItems: Schema.optionalKey(OrchestrationV2ThreadShell.fields.openWorkItems),
 } satisfies Record<Exclude<keyof typeof OrchestrationV2ThreadShell.fields, "id">, unknown>);
 export type OrchestrationV2ThreadShellPatch = typeof OrchestrationV2ThreadShellPatch.Type;
 

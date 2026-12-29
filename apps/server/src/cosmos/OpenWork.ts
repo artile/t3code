@@ -596,16 +596,13 @@ export const makeFollower = Effect.gen(function* () {
         readonly run_id: string;
         readonly completed_at: string | null;
         readonly own: number;
-        readonly wakes: number;
+        readonly heard: number;
       }>`
         SELECT run.run_id, run.completed_at,
           json_extract(run.payload_json, '$.userMessageId') = message.message_id AS own, (
           SELECT count(*) FROM orchestration_v2_projection_messages other
-          WHERE other.run_id = run.run_id AND (
-            other.message_id LIKE 'message:open-work:%'
-            OR other.message_id LIKE 'message:launch-notice:%'
-          )
-        ) AS wakes
+          WHERE other.run_id = run.run_id AND other.role = 'user'
+        ) AS heard
         FROM orchestration_v2_projection_messages message
         JOIN orchestration_v2_projection_runs run ON run.run_id = message.run_id
         WHERE message.message_id = ${item.wokenBy ?? ""}
@@ -638,14 +635,14 @@ export const makeFollower = Effect.gen(function* () {
         const tool = resolveT3McpToolId(call.tool) ?? "";
         const names = call.names === 1;
         const isAfterEnd = Date.parse(call.updated_at) > endedAt;
-        // Without its name, a card or new work is about this only in the turn that this wake began.
+        // Without its name, a card or new work is about this only in a turn that heard of nothing else.
         const isOwnTurn =
-          wakeRun?.own === 1 && wakeRun.wakes === 1 && call.run_id === wakeRun.run_id;
+          wakeRun?.own === 1 && wakeRun.heard === 1 && call.run_id === wakeRun.run_id;
         const putsAway =
           names &&
           (tool === "t3_thread_interrupt" ||
             (tool === "t3_thread_organize" && PUTTING_AWAY.has(call.action ?? "")));
-        const showsOrSends = MOVING_TOOLS.has(tool) || (call.shows === 1 && isAfterEnd);
+        const showsOrSends = isAfterEnd && (MOVING_TOOLS.has(tool) || call.shows === 1);
         if (putsAway || (showsOrSends && (names || isOwnTurn))) movedOn = { runId: call.run_id };
         if (names && isAfterEnd) read = { runId: call.run_id };
       }
@@ -752,7 +749,7 @@ export const makeFollower = Effect.gen(function* () {
     const step = nextOpenWorkStep(item, facts, nowMs);
     const about = { key: openWorkKey(item), askId: item.lastAskId };
     // Each command is taken once, so the count makes the next wake a new one.
-    const wakeId = `${item.lastAskId}:${item.wakes ?? 0}`;
+    const wakeId = `${item.lastAskId}:${item.askedAt}:${item.wakes ?? 0}`;
     switch (step.type) {
       case "wait":
         return;

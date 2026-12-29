@@ -82,6 +82,8 @@ describe("open work", () => {
     const failed = { type: "stopped", since: T0 + 9_000, completed: false } as const;
     expect(step(item(), { worker: failed })).toEqual({ type: "wake", reason: "stopped" });
     const wake = { type: "wake", reason: "stopped" };
+    // It said that it started, and asks the reader: the work is not over.
+    expect(step(item(), { worker: { type: "asks" } }).type).toBe("wait");
     // It said that it started, went on for an hour, and ended without a word.
     const quiet = { type: "stopped", since: T0 + 3_600_000, completed: true } as const;
     expect(step(item(), { worker: quiet })).toEqual(wake);

@@ -277,7 +277,9 @@ function readWork(
   for (const thread of sortWorkingThreadsBySend(listed)) {
     if (thread.deletedAt != null) continue;
     const promise = thread.source?.promise ?? null;
-    const openWork = (thread.source?.openWork ?? []).filter((item) => item.silentAt === undefined);
+    const openWork = (thread.source?.openWorkItems ?? []).filter(
+      (item) => item.silentAt === undefined,
+    );
     const status = resolveThreadListStatus(thread);
     const label = roleBadgeFor(thread);
     const row = {
@@ -336,7 +338,7 @@ const SILENT_BECAUSE = {
 /** Work that nobody answered for. T3 told the agent that sent it, and the agent did nothing. */
 function silentWorkAlerts(thread: EnvironmentThreadShell): StackItem[] {
   if (thread.archivedAt != null || thread.deletedAt != null) return [];
-  return silentWork(thread.source ?? {}).map((item) =>
+  return silentWork(thread.source?.openWorkItems).map((item) =>
     plainAlert(thread, {
       id: `silent:${openWorkKey(item)}:${item.silentAt}`,
       createdAt: item.silentAt!,

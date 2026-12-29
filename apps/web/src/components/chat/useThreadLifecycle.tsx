@@ -728,7 +728,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     ? openWorkNowItem({
         environmentId,
         threadId: activeThread.id,
-        items: activeThreadShell?.source.openWork ?? [],
+        items: activeThreadShell?.source.openWorkItems ?? [],
         onOpenThread: onOpenRelatedThreadStable,
       })
     : null;

@@ -475,7 +475,7 @@ export interface AgentAwarenessSource {
     threadId: ThreadId,
   ) => Effect.Effect<Pick<
     OrchestrationV2ThreadShell,
-    "waitingCards" | "promise" | "limitRecovery" | "openWork"
+    "waitingCards" | "promise" | "limitRecovery" | "openWorkItems"
   > | null>;
 }
 
@@ -718,7 +718,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     );
     heardCards.set(thread.id, look.heard);
     const now = yield* Clock.currentTimeMillis;
-    const silent = silentWork(cards).at(-1);
+    const silent = silentWork(cards.openWorkItems).at(-1);
     const fresh = look.fresh.find(isQuestion) ?? look.fresh.at(-1);
     if (fresh !== undefined) {
       phoneCards.set(thread.id, {
@@ -1381,7 +1381,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           // Fork: only this tells that work went silent; the thread itself did nothing.
           const wentSilent =
             event.type === "thread.visit-recorded" &&
-            silentWork({ openWork: event.payload.openWork?.items }).length > 0;
+            silentWork(event.payload.openWork?.items).length > 0;
           if (!wentSilent && !shouldPublishAgentAwarenessEvent(event, isForegroundItem(event))) {
             return Effect.void;
           }

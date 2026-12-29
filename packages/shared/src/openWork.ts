@@ -11,12 +11,14 @@ export type OpenWorkChange = Extract<
 
 /** A turn often ends just before the report or a next turn, so a stop counts after this rest. */
 export const STOPPED_GRACE_MS = 5 * 60_000;
+/** A turn that goes on for this long after its report still had more to do. */
+const REPORT_REST_MS = 60_000;
 /** Work with no sign of life for this long has hung, or its machine is gone. */
 export const QUIET_LIMIT_MS = 3 * 60 * 60_000;
 /** A sender that never got to its wake, such as at a usage limit, has this long. */
 export const WAKE_LIMIT_MS = 15 * 60_000;
 /** Each wake costs a turn. Work that three of them did not bring on is for the reader. */
-export const WAKES_LIMIT = 3;
+const WAKES_LIMIT = 3;
 const KEPT_LIMIT = 60;
 
 export const openWorkKey = (work: {
@@ -190,9 +192,8 @@ export function nextOpenWorkStep(
   // After "I started" the work goes on, and its end is still to be told.
   const wentOn =
     worker.type === "stopped" &&
-    worker.since > lastReport + (worker.completed ? STOPPED_GRACE_MS : 0);
-  if (answered && !wentOn && (worker.type === "stopped" || worker.type === "asks"))
-    return { type: "close", by: "report" };
+    worker.since > lastReport + (worker.completed ? REPORT_REST_MS : 0);
+  if (answered && !wentOn && worker.type === "stopped") return { type: "close", by: "report" };
   if (item.wokenAt !== undefined || item.silentAt !== undefined)
     return stepAfterWake(item, worker, sender, nowMs);
   const step = stepBeforeWake(item, worker, launchNotice, answered, nowMs);
@@ -311,11 +312,9 @@ export const isQuietReportTurn = (
 ) => !lastWords.includes("?") && openWork?.resultRuns?.includes(runId) !== true;
 
 /** Work the thread sent out that nobody answered, and that its agent did nothing about. Newest last. */
-export const silentWork = (thread: {
-  readonly openWork?: ReadonlyArray<CosmosOpenWorkItem> | undefined;
-}) =>
+export const silentWork = (items: ReadonlyArray<CosmosOpenWorkItem> = []) =>
   // The filter's own array, so the sort changes nothing of the thread.
-  (thread.openWork ?? [])
+  items
     .filter((item) => item.silentAt !== undefined)
     .sort((a, b) => a.silentAt!.localeCompare(b.silentAt!));
 

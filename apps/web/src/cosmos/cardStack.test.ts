@@ -169,8 +169,13 @@ describe("work that a thread sent to other threads", () => {
 
   it("is listed while it goes on, and is a card once its agent did nothing about its silence", () => {
     const silent = work("coop", { silentAt: "2026-12-28T11:00:00.000Z", wokenFor: "stopped" });
-    const boss = (openWork: object[], source: object = {}) =>
-      buildCardStack([shell("boss", { waitingCards: [], openWork, ...source })], NONE, NONE, NOW);
+    const boss = (openWorkItems: object[], source: object = {}) =>
+      buildCardStack(
+        [shell("boss", { waitingCards: [], openWorkItems, ...source })],
+        NONE,
+        NONE,
+        NOW,
+      );
 
     const goesOn = boss(["a", "b", "c", "d", "e"].map((title) => work(title)));
     expect(goesOn.later.map(({ text }) => text)).toEqual(["Чекає: a, b, c і ще 2"]);

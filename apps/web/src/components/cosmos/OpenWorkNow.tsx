@@ -36,7 +36,7 @@ function stateOf(item: CosmosOpenWorkItem, thread: EnvironmentThreadShell | null
     (thread.source.waitingCards ?? []).some(isQuestion)
   )
     return "чекає на тебе";
-  if ((thread.source.openWork ?? []).length > 0 || thread.pendingBackgroundTasks.length > 0)
+  if ((thread.source.openWorkItems ?? []).length > 0 || thread.pendingBackgroundTasks.length > 0)
     return "чекає на свою роботу";
   return "зупинився";
 }
