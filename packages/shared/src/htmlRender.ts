@@ -463,6 +463,17 @@ function readUiMessageText(params: Record<string, unknown>): string | undefined 
   return parts.join("\n");
 }
 
+// oxlint-disable-next-line t3code/no-em-dash-copy -- the exact text that the card pages write
+const PAGE_SIGNATURE = /^\s*— зі сторінки \S+\s*$/mu;
+
+/**
+ * Fork: an agent writes the page, and its message is stored under the reader's name. Every message of a page
+ * carries a page signature, so a reader of the thread can tell it from words that the person typed.
+ */
+export const signPageMessage = (text: string): string =>
+  // oxlint-disable-next-line t3code/no-em-dash-copy -- the exact text that the card pages write
+  PAGE_SIGNATURE.test(text) ? text : `${text}\n\n— зі сторінки page`;
+
 export function readHtmlRenderThreadMessageRequest(
   data: unknown,
 ): HtmlRenderThreadMessageRequest | undefined {
@@ -499,7 +510,7 @@ export function readHtmlRenderThreadMessageRequest(
       error: `The text is longer than ${HTML_RENDER_MAX_THREAD_MESSAGE_LENGTH} characters.`,
     };
   }
-  return { id, kind, text };
+  return { id, kind, text: kind === "send" ? signPageMessage(text) : text };
 }
 
 interface HtmlRenderImage {

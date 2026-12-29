@@ -20,6 +20,7 @@ import {
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   readHtmlRenderImageRequest,
+  signPageMessage,
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
@@ -334,7 +335,7 @@ export function HtmlRenderWebView(props: {
                 threadId: props.threadId,
                 messageId: MessageId.make(uuidv4()),
                 commandId: CommandId.make(uuidv4()),
-                text,
+                text: signPageMessage(text),
                 attachments: [],
                 dispatchMode: followUpBehavior,
                 createdAt: new Date().toISOString(),

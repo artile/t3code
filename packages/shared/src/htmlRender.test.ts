@@ -140,7 +140,16 @@ describe("readHtmlRenderThreadMessageRequest", () => {
           ],
         }),
       ),
-    ).toEqual({ id: 7, kind: "send", text: "first\nsecond" });
+    ).toEqual({ id: 7, kind: "send", text: "first\nsecond\n\n— зі сторінки page" });
+  });
+
+  it("keeps the name that a page signs with", () => {
+    const text = "✓ Yes\n\n— зі сторінки reply-1";
+    expect(
+      readHtmlRenderThreadMessageRequest(
+        uiMessage({ role: "user", content: [{ type: "text", text }] }),
+      ),
+    ).toEqual({ id: 7, kind: "send", text });
   });
 
   it("reads the text of a t3/compose request", () => {
