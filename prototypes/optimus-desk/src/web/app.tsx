@@ -15,6 +15,7 @@ import {
   type View,
   viewStore,
 } from "./desk.ts";
+import { syncFavicon } from "./favicon.ts";
 import { Help } from "./help.tsx";
 import { Lightbox } from "./lightbox.tsx";
 import { leftKeys, parcelsStore, slowStore } from "./outbox.ts";
@@ -254,6 +255,7 @@ export function App() {
   useEffect(() => {
     document.title = count > 0 ? `(${count}) Optimus` : "Optimus";
     syncAppBadge(count);
+    syncFavicon(count);
   }, [count]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
