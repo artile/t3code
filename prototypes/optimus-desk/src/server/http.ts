@@ -5,6 +5,11 @@ import * as NodePath from "node:path";
 
 import { withDeskCardStyle } from "../shared/cardHtml.ts";
 import type { ActionResult, AnswerInput, Bridge, SendInput } from "../shared/protocol.ts";
+import {
+  createCfAccessVerifier,
+  hasCloudflareEdgeHeaders,
+  type CfAccessVerifier,
+} from "./cfAccess.ts";
 import { FAKE, OPEN, type DeskConfig } from "./config.ts";
 import type { Events } from "./events.ts";
 import {
@@ -176,9 +181,22 @@ function sendOf(body: Record<string, unknown>): SendInput {
   };
 }
 
-export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, events: Events) {
+export interface DeskOptions {
+  readonly cfAccess?: CfAccessVerifier;
+}
+
+export function openDesk(
+  config: DeskConfig,
+  bridge: Bridge,
+  signIn: SignIn,
+  events: Events,
+  options?: DeskOptions,
+) {
   const originOf = new Map(config.origins.map((origin) => [new URL(origin).host, origin]));
   const peers = new Set(["127.0.0.1", ...config.peers]);
+  const cfAccess =
+    options?.cfAccess ??
+    (config.cloudflareAccess ? createCfAccessVerifier(config.cloudflareAccess) : null);
   let web = filesOf(WEB);
   let open = filesOfLogin(web);
   /** What stays open for a session: event streams and calls to the voice. */
@@ -274,9 +292,19 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       return res.end("ok");
     }
     const hosts = req.rawHeaders.filter((name, at) => at % 2 === 0 && /^host$/i.test(name));
-    const origin = hosts.length === 1 ? originOf.get(req.headers.host ?? "") : undefined;
+    const host = hosts.length === 1 ? (req.headers.host ?? "").toLowerCase() : "";
+    const origin = host !== "" ? originOf.get(host) : undefined;
     if (origin === undefined) return refuse(res, 421);
-    if (!peers.has(peerOf(req))) return refuse(res, 403);
+    if (cfAccess?.isProtectedHost(host)) {
+      const verified = await cfAccess.verifyRequest(req);
+      if (!verified.ok) {
+        console.error(new Date().toISOString(), "cf-access refused:", verified.reason);
+        return refuse(res, 403);
+      }
+    } else {
+      if (cfAccess !== null && hasCloudflareEdgeHeaders(req)) return refuse(res, 403);
+      if (!peers.has(peerOf(req))) return refuse(res, 403);
+    }
     if (!path.startsWith("/")) return refuse(res, 400);
     if (!get && req.method !== "POST") return refuse(res, 405);
 

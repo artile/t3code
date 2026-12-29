@@ -6,11 +6,28 @@ import * as NodePath from "node:path";
 
 import type { BridgeConfig } from "../shared/protocol.ts";
 
+export interface CloudflareAccessConfig {
+  /** Lowercase host(s) routed via cloudflared that require a valid CF Access JWT. */
+  readonly hosts: readonly string[];
+  /** Cloudflare Access team subdomain (for `<teamName>.cloudflareaccess.com`). */
+  readonly teamName: string;
+  /** Expected Application Audience (AUD) tag in the Access JWT. */
+  readonly aud: string;
+  /** Allowed email addresses, matched case-insensitively. */
+  readonly allowedEmails: readonly string[];
+  /** Optional HTTPS override for the JWKS certs endpoint. */
+  readonly jwksUrl?: string;
+  /** Optional HTTPS origin override for the expected `iss` claim. */
+  readonly issuer?: string;
+}
+
 export interface DeskConfig extends BridgeConfig {
   readonly origins: readonly string[];
   readonly listen: readonly (readonly [host: string, port: number])[];
   /** Tailnet addresses of his own devices. Anybody else is refused before the sign-in page. */
   readonly peers: readonly string[];
+  /** Optional Cloudflare Access JWT verification for public hosts behind cloudflared. */
+  readonly cloudflareAccess?: CloudflareAccessConfig;
 }
 
 export const FAKE = process.env.OPTIMUS_DESK_FAKE === "1";
@@ -24,6 +41,76 @@ export const STATE =
 export const VOICE_SOCKET = NodePath.join(STATE, "voice.sock");
 export const BRIDGE_SOCKET = NodePath.join(STATE, "bridge.sock");
 
+const TEAM_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function validateCloudflareAccess(
+  value: unknown,
+  originHosts: ReadonlySet<string>,
+  listen: readonly (readonly [host: string, port: number])[],
+): CloudflareAccessConfig {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error("config.json: cloudflareAccess must be an object");
+  const cf = value as Record<string, unknown>;
+  if (!Array.isArray(cf.hosts) || cf.hosts.length === 0)
+    throw new Error("config.json: cloudflareAccess.hosts must be a non-empty array");
+  const seenHosts = new Set<string>();
+  const hosts: string[] = [];
+  for (const host of cf.hosts) {
+    if (typeof host !== "string" || host === "" || host !== host.toLowerCase())
+      throw new Error("config.json: cloudflareAccess.hosts entries must be lowercase hostnames");
+    if (!originHosts.has(host))
+      throw new Error(`config.json: cloudflareAccess host ${host} is not in origins`);
+    if (seenHosts.has(host))
+      throw new Error(`config.json: duplicate cloudflareAccess host ${host}`);
+    seenHosts.add(host);
+    hosts.push(host);
+  }
+  if (typeof cf.teamName !== "string" || !TEAM_NAME_RE.test(cf.teamName))
+    throw new Error("config.json: cloudflareAccess.teamName must be a valid Access team name");
+  if (typeof cf.aud !== "string" || !/^\S+$/.test(cf.aud))
+    throw new Error("config.json: cloudflareAccess.aud must be a non-empty string");
+  if (
+    !Array.isArray(cf.allowedEmails) ||
+    cf.allowedEmails.length === 0 ||
+    !cf.allowedEmails.every((email) => typeof email === "string" && EMAIL_RE.test(email))
+  )
+    throw new Error("config.json: cloudflareAccess.allowedEmails must list valid email addresses");
+
+  let jwksUrl: string | undefined;
+  if (cf.jwksUrl !== undefined) {
+    if (typeof cf.jwksUrl !== "string")
+      throw new Error("config.json: cloudflareAccess.jwksUrl must be an https URL");
+    const parsed = new URL(cf.jwksUrl);
+    if (parsed.protocol !== "https:")
+      throw new Error("config.json: cloudflareAccess.jwksUrl must use https");
+    jwksUrl = cf.jwksUrl;
+  }
+
+  let issuer: string | undefined;
+  if (cf.issuer !== undefined) {
+    if (
+      typeof cf.issuer !== "string" ||
+      new URL(cf.issuer).origin !== cf.issuer ||
+      !cf.issuer.startsWith("https://")
+    )
+      throw new Error("config.json: cloudflareAccess.issuer must be a plain https origin");
+    issuer = cf.issuer;
+  }
+
+  if (!listen.some(([host]) => host === "127.0.0.1"))
+    throw new Error("config.json: cloudflareAccess requires a 127.0.0.1 listen entry");
+
+  return {
+    hosts,
+    teamName: cf.teamName,
+    aud: cf.aud,
+    allowedEmails: cf.allowedEmails,
+    ...(jwksUrl === undefined ? {} : { jwksUrl }),
+    ...(issuer === undefined ? {} : { issuer }),
+  };
+}
+
 /** Loopback or the tailnet range. Never a wildcard, a LAN address or a name. */
 function mayListen(host: string): boolean {
   if (!NodeNet.isIPv4(host)) return false;
@@ -31,10 +118,10 @@ function mayListen(host: string): boolean {
   return a === 127 || (a === 100 && b >= 64 && b < 128);
 }
 
-export function readConfig(): DeskConfig {
-  NodeFS.mkdirSync(STATE, { recursive: true, mode: 0o700 });
+export function readConfig(state = STATE): DeskConfig {
+  NodeFS.mkdirSync(state, { recursive: true, mode: 0o700 });
   const port = Number(process.env.OPTIMUS_DESK_PORT) || undefined;
-  const file = NodePath.join(STATE, "config.json");
+  const file = NodePath.join(state, "config.json");
   if (FAKE && (OPEN || !NodeFS.existsSync(file))) {
     const own = port ?? 4475;
     const more = process.env.OPTIMUS_DESK_ORIGINS?.split(",") ?? [];
@@ -54,8 +141,20 @@ export function readConfig(): DeskConfig {
     throw new Error("config.json: listen and origins must not be empty");
   if (!Array.isArray(config.peers) || !config.peers.every((peer) => NodeNet.isIP(peer) !== 0))
     throw new Error("config.json: peers must list the addresses of his devices");
-  for (const origin of config.origins)
-    if (new URL(origin).origin !== origin || !origin.startsWith("https://"))
+  const originHosts = new Set<string>();
+  for (const origin of config.origins) {
+    const parsed = new URL(origin);
+    if (parsed.origin !== origin || !origin.startsWith("https://"))
       throw new Error(`config.json: ${origin} is not a plain https origin`);
-  return { ...config, listen };
+    originHosts.add(parsed.host);
+  }
+  const cloudflareAccess =
+    config.cloudflareAccess === undefined
+      ? undefined
+      : validateCloudflareAccess(config.cloudflareAccess, originHosts, listen);
+  return {
+    ...config,
+    listen,
+    ...(cloudflareAccess === undefined ? {} : { cloudflareAccess }),
+  };
 }
