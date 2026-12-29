@@ -134,8 +134,11 @@ function shouldPublishAgentAwarenessEvent(
     case "provider-turn.updated":
       return false;
     case "thread.visit-recorded":
-      // Fork: a phone may still show the card that this visit closed.
-      return event.payload.closedCards !== undefined;
+      // Fork: a phone may still show the card that this visit closed, or need a fallback error card.
+      return (
+        event.payload.closedCards !== undefined ||
+        event.payload.frontErrorFallbackRunId !== undefined
+      );
     case "turn-item.updated":
       return (
         // Fork: a page with no run is a card that came between turns.
@@ -475,6 +478,8 @@ export interface AgentAwarenessSource {
     OrchestrationV2ThreadShell,
     "waitingCards" | "limitRecovery" | "errorRoutedToFront"
   > | null>;
+  /** Fork: checks whether a failed thread's error is routed to front-thread regardless of notifyForCardsOnly. */
+  readonly isErrorRoutedToFront?: (threadId: ThreadId) => Effect.Effect<boolean>;
 }
 
 interface PhoneCard {
@@ -488,6 +493,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   threads,
   projects,
   readCards,
+  isErrorRoutedToFront,
 }: AgentAwarenessSource) {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
@@ -689,6 +695,13 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     snapshot: ReturnType<typeof resolveAgentAwarenessRelayPublishSnapshot>,
     turnState: RelayAgentActivityState | null,
   ) {
+    if (
+      turnState?.phase === "failed" &&
+      isErrorRoutedToFront !== undefined &&
+      (yield* isErrorRoutedToFront(thread.id))
+    ) {
+      return { ...snapshot, state: null };
+    }
     const cards = readCards === undefined ? null : yield* readCards(thread.id);
     if (cards === null) return snapshot;
     if (turnState?.phase === "failed") {
@@ -1401,7 +1414,17 @@ export const make = Effect.gen(function* () {
         }).pipe(Effect.as(null)),
       ),
     );
-  return yield* makeWithSource({ threads, projects, readCards });
+  const isErrorRoutedToFront = (threadId: ThreadId) =>
+    threads.getThreadShell(threadId).pipe(
+      Effect.map((shell) => shell?.errorRoutedToFront === true),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not check front-thread error routing for the phone", {
+          threadId,
+          cause,
+        }).pipe(Effect.as(false)),
+      ),
+    );
+  return yield* makeWithSource({ threads, projects, readCards, isErrorRoutedToFront });
 });
 
 export const layer = Layer.effect(AgentAwarenessRelay, make);

@@ -26,7 +26,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
-import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -37,7 +36,16 @@ import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { forkParked } from "../serverActivation.ts";
-import { type FrontThread, isSelfFrontThread, readFrontThreadFromDir } from "./frontThread.ts";
+import {
+  encodeNotifiedFrontErrorRuns,
+  FRONT_ERROR_NOTIFIED_FILE,
+  FRONT_ERROR_NOTIFIED_LIMIT,
+  FRONT_ERROR_RECENT_WINDOW_MS,
+  type FrontThread,
+  isSelfFrontThread,
+  readFrontThreadFromDir,
+  readNotifiedFrontErrorRunsFromDir,
+} from "./frontThread.ts";
 
 /** Grace window before notifying front-thread so model fallback and limit auto-resume act first. */
 export const FRONT_ERROR_GRACE_MS = FAILURE_GRACE_MS;
@@ -45,18 +53,10 @@ const TICK = Duration.seconds(15);
 const REST = Duration.millis(500);
 const RELISTEN = Duration.seconds(5);
 const FRONT_TIMEOUT = Duration.seconds(20);
-/** Startup scan window so restarts catch fresh failures without flooding old ones. */
-const RECENT_FAILURE_WINDOW_MS = 10 * 60_000;
 const RETRY_INTERVAL_MS = 2 * 60_000;
 const MAX_RETRY_AGE_MS = 30 * 60_000;
 const MAX_DELIVERY_ATTEMPTS = 5;
-const MAX_NOTIFIED_RUNS = 500;
 const MAX_ERROR_CHARS = 1500;
-const NOTIFIED_FILE = "front-error-notified.json";
-
-const NotifiedRunsSchema = Schema.fromJsonString(Schema.Array(Schema.String));
-const decodeNotifiedRuns = Schema.decodeUnknownOption(NotifiedRunsSchema);
-const encodeNotifiedRuns = Schema.encodeUnknownOption(NotifiedRunsSchema);
 
 const millis = (at: DateTime.Utc | null | undefined) =>
   at == null ? null : DateTime.toEpochMillis(at);
@@ -134,13 +134,24 @@ export function formatFrontErrorMessage(input: {
   );
 }
 
-/** Extracts the thread id of a newly failed run event. */
-export function frontErrorThreadId(event: OrchestrationV2DomainEvent): ThreadId | null {
-  return event.type === "run.updated" &&
+export type FrontErrorJob =
+  | { readonly type: "failed"; readonly threadId: ThreadId }
+  | { readonly type: "front-gone"; readonly threadId: ThreadId }
+  | { readonly type: "scan" };
+
+/** Extracts the error-routing job from a domain event, if any. */
+export function frontErrorJob(event: OrchestrationV2DomainEvent): FrontErrorJob | null {
+  if (
+    event.type === "run.updated" &&
     event.payload.status === "failed" &&
     event.payload.completedAt !== null
-    ? event.threadId
-    : null;
+  ) {
+    return { type: "failed", threadId: event.threadId };
+  }
+  if (event.type === "thread.archived" || event.type === "thread.deleted") {
+    return { type: "front-gone", threadId: event.threadId };
+  }
+  return null;
 }
 
 interface PendingFailure {
@@ -161,7 +172,7 @@ export const makeRouter = Effect.gen(function* () {
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
 
-  const notifiedPath = path.join(stateDir, NOTIFIED_FILE);
+  const notifiedPath = path.join(stateDir, FRONT_ERROR_NOTIFIED_FILE);
   const notified = new Set<string>();
   const pending = new Map<ThreadId, PendingFailure>();
   const remoteFront = yield* Semaphore.make(1);
@@ -169,23 +180,18 @@ export const makeRouter = Effect.gen(function* () {
   const readFront = () => readFrontThreadFromDir({ fs, path, stateDir, hereId });
 
   const load = Effect.fn("FrontThreadErrors.load")(function* () {
-    const raw = yield* fs.readFileString(notifiedPath).pipe(Effect.orElseSucceed(() => null));
-    if (raw === null) return;
-    const decoded = decodeNotifiedRuns(raw);
-    if (Option.isNone(decoded)) return;
+    const loaded = yield* readNotifiedFrontErrorRunsFromDir({ fs, path, stateDir });
     notified.clear();
-    for (const runId of decoded.value.slice(-MAX_NOTIFIED_RUNS)) {
-      notified.add(runId);
-    }
+    for (const runId of loaded) notified.add(runId);
   });
 
   const persistNotified = Effect.fn("FrontThreadErrors.persistNotified")(function* () {
-    const trimmed = [...notified].slice(-MAX_NOTIFIED_RUNS);
+    const trimmed = [...notified].slice(-FRONT_ERROR_NOTIFIED_LIMIT);
     if (trimmed.length !== notified.size) {
       notified.clear();
       for (const runId of trimmed) notified.add(runId);
     }
-    const encoded = encodeNotifiedRuns(trimmed);
+    const encoded = encodeNotifiedFrontErrorRuns(trimmed);
     if (Option.isNone(encoded)) return;
     yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.ignore);
     yield* fs
@@ -203,6 +209,31 @@ export const makeRouter = Effect.gen(function* () {
     if (notified.has(runId)) return;
     notified.add(runId);
     yield* persistNotified();
+  });
+
+  /** Marks a failed run as fallen back to user cards and emits a visit event so clients and relay refresh. */
+  const fallbackToUser = Effect.fn("FrontThreadErrors.fallbackToUser")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    yield* threads
+      .dispatch({
+        type: "thread.front-error.fallback",
+        commandId: CommandId.make(`server:front-error-fallback:${threadId}:${runId}`),
+        threadId,
+        runId,
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterrupts(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Front thread errors: failed to record fallback for thread", {
+                threadId,
+                runId,
+                cause,
+              }),
+        ),
+      );
   });
 
   const scopeOf = (
@@ -268,19 +299,18 @@ export const makeRouter = Effect.gen(function* () {
         })
         .pipe(
           Effect.as("delivered" as const),
-          Effect.catchTags({
-            OrchestratorCommandPreviouslyRejectedError: (cause) =>
-              Effect.logWarning("Front thread errors: front notification was previously rejected", {
-                failedThreadId: shell.id,
-                runId,
-                cause,
-              }).pipe(Effect.as("drop" as const)),
-            OrchestratorDispatchError: (cause) =>
-              Effect.logWarning("Front thread errors: failed to notify local front thread", {
-                failedThreadId: shell.id,
-                runId,
-                cause,
-              }).pipe(Effect.as("retry" as const)),
+          Effect.catch((error) => {
+            const rejected =
+              typeof error === "object" &&
+              error !== null &&
+              "_tag" in error &&
+              error._tag === "OrchestratorCommandPreviouslyRejectedError";
+            return Effect.logWarning(
+              rejected
+                ? "Front thread errors: front notification was previously rejected"
+                : "Front thread errors: failed to notify local front thread",
+              { failedThreadId: shell.id, runId, cause: error },
+            ).pipe(Effect.as(rejected ? ("drop" as const) : ("retry" as const)));
           }),
         );
     }
@@ -341,9 +371,9 @@ export const makeRouter = Effect.gen(function* () {
     });
   });
 
-  const scanRecentFailures = Effect.fn("FrontThreadErrors.scanRecentFailures")(function* () {
+  const recentFailedThreadIds = Effect.fn("FrontThreadErrors.recentFailedThreadIds")(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
-    const since = isoOf(nowMs - RECENT_FAILURE_WINDOW_MS);
+    const since = isoOf(nowMs - FRONT_ERROR_RECENT_WINDOW_MS);
     const rows = yield* sql<{ readonly thread_id: string }>`
       SELECT DISTINCT t.thread_id
       FROM orchestration_v2_projection_threads t
@@ -354,17 +384,97 @@ export const makeRouter = Effect.gen(function* () {
         AND r.completed_at IS NOT NULL
         AND r.completed_at > ${since}
     `;
-    for (const row of rows) {
-      yield* observe(ThreadId.make(row.thread_id)).pipe(
+    return rows.map((row) => ThreadId.make(row.thread_id));
+  });
+
+  const scanRecentFailures = Effect.fn("FrontThreadErrors.scanRecentFailures")(function* () {
+    const threadIds = yield* recentFailedThreadIds();
+    for (const threadId of threadIds) {
+      yield* observe(threadId).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterrupts(cause)
             ? Effect.interrupt
             : Effect.logWarning("Front thread errors: could not inspect failed thread", {
-                threadId: row.thread_id,
+                threadId,
                 cause,
               }),
         ),
       );
+    }
+  });
+
+  /**
+   * When the configured local front-thread is archived or deleted, refresh any currently failed
+   * threads that were still waiting for delivery so connected clients and relay surface their cards.
+   */
+  const handleFrontUnavailable = Effect.fn("FrontThreadErrors.handleFrontUnavailable")(function* (
+    goneThreadId: ThreadId,
+  ) {
+    const front = yield* readFront();
+    if (front === null || !isSelfFrontThread(front, goneThreadId)) return;
+    const candidates = new Map<ThreadId, RunId>();
+    for (const [threadId, entry] of pending) {
+      candidates.set(threadId, entry.runId);
+      pending.delete(threadId);
+    }
+    const recentIds = yield* recentFailedThreadIds().pipe(Effect.orElseSucceed(() => []));
+    for (const threadId of recentIds) {
+      if (threadId === goneThreadId || candidates.has(threadId)) continue;
+      const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+      if (
+        shell !== null &&
+        shell.status === "failed" &&
+        shell.activeRunId === null &&
+        shell.latestRunId !== null &&
+        !notified.has(shell.latestRunId)
+      ) {
+        candidates.set(threadId, shell.latestRunId);
+      }
+    }
+    for (const [threadId, runId] of candidates) {
+      yield* fallbackToUser(threadId, runId);
+    }
+  });
+
+  const processPendingEntry = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    entry: PendingFailure,
+    front: FrontThread,
+    nowMs: number,
+  ) {
+    if (nowMs < entry.nextAttemptAtMs) return;
+    if (notified.has(entry.runId)) {
+      pending.delete(threadId);
+      return;
+    }
+    const shell = yield* threads.getThreadShell(threadId);
+    if (
+      shell === null ||
+      shell.latestRunId !== entry.runId ||
+      !isFailedRunEligible(shell, front, nowMs)
+    ) {
+      pending.delete(threadId);
+      return;
+    }
+    const outcome = yield* deliver(shell, front);
+    if (outcome === "delivered") {
+      yield* markNotified(entry.runId);
+      pending.delete(threadId);
+    } else if (outcome === "drop") {
+      pending.delete(threadId);
+      yield* fallbackToUser(threadId, entry.runId);
+    } else {
+      const attempts = entry.attempts + 1;
+      if (attempts >= MAX_DELIVERY_ATTEMPTS || nowMs - entry.failedAtMs > MAX_RETRY_AGE_MS) {
+        pending.delete(threadId);
+        yield* fallbackToUser(threadId, entry.runId);
+      } else {
+        pending.set(threadId, {
+          ...entry,
+          attempts,
+          nextAttemptAtMs: nowMs + RETRY_INTERVAL_MS,
+        });
+      }
     }
   });
 
@@ -379,48 +489,27 @@ export const makeRouter = Effect.gen(function* () {
       return;
     }
     for (const [threadId, entry] of pending) {
-      if (nowMs < entry.nextAttemptAtMs) continue;
-      if (notified.has(entry.runId)) {
-        pending.delete(threadId);
-        continue;
-      }
-      const shell = yield* threads.getThreadShell(threadId);
-      if (
-        shell === null ||
-        shell.latestRunId !== entry.runId ||
-        !isFailedRunEligible(shell, front, nowMs)
-      ) {
-        pending.delete(threadId);
-        continue;
-      }
-      const outcome = yield* deliver(shell, front);
-      if (outcome === "delivered") {
-        yield* markNotified(entry.runId);
-        pending.delete(threadId);
-      } else if (outcome === "drop") {
-        pending.delete(threadId);
-      } else {
-        const attempts = entry.attempts + 1;
-        if (attempts >= MAX_DELIVERY_ATTEMPTS || nowMs - entry.failedAtMs > MAX_RETRY_AGE_MS) {
-          pending.delete(threadId);
-        } else {
-          pending.set(threadId, {
-            ...entry,
-            attempts,
-            nextAttemptAtMs: nowMs + RETRY_INTERVAL_MS,
-          });
-        }
-      }
+      yield* processPendingEntry(threadId, entry, front, nowMs).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterrupts(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Front thread errors: unexpected error while routing thread", {
+                threadId,
+                runId: entry.runId,
+                cause,
+              }),
+        ),
+      );
     }
   });
 
-  return { load, observe, scanRecentFailures, sweep };
+  return { load, observe, scanRecentFailures, handleFrontUnavailable, sweep };
 });
 
 const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const router = yield* makeRouter;
-  const jobs = yield* Queue.unbounded<ThreadId | "scan">();
+  const jobs = yield* Queue.unbounded<FrontErrorJob>();
 
   yield* forkParked(
     Effect.gen(function* () {
@@ -439,9 +528,11 @@ const make = Effect.gen(function* () {
         const batch = [...Option.toArray(first), ...(yield* Queue.clear(jobs))];
         let shouldScan = false;
         const observed = new Set<ThreadId>();
+        const gone = new Set<ThreadId>();
         for (const item of batch) {
-          if (item === "scan") shouldScan = true;
-          else observed.add(item);
+          if (item.type === "scan") shouldScan = true;
+          else if (item.type === "failed") observed.add(item.threadId);
+          else gone.add(item.threadId);
         }
         if (shouldScan) {
           yield* router
@@ -453,6 +544,18 @@ const make = Effect.gen(function* () {
                   : Effect.logWarning("Front thread errors: startup scan failed", { cause }),
               ),
             );
+        }
+        for (const threadId of gone) {
+          yield* router.handleFrontUnavailable(threadId).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterrupts(cause)
+                ? Effect.interrupt
+                : Effect.logWarning("Front thread errors: front-unavailable refresh failed", {
+                    threadId,
+                    cause,
+                  }),
+            ),
+          );
         }
         for (const threadId of observed) {
           yield* router
@@ -480,10 +583,12 @@ const make = Effect.gen(function* () {
 
   yield* forkParked(
     Effect.gen(function* () {
-      yield* Effect.forkChild(Effect.sleep(REST).pipe(Effect.andThen(Queue.offer(jobs, "scan"))));
+      yield* Effect.forkChild(
+        Effect.sleep(REST).pipe(Effect.andThen(Queue.offer(jobs, { type: "scan" }))),
+      );
       yield* Stream.runForEach(threads.streamReactorEvents("lifecycle"), (event) => {
-        const threadId = frontErrorThreadId(event);
-        return threadId === null ? Effect.void : Queue.offer(jobs, threadId).pipe(Effect.asVoid);
+        const job = frontErrorJob(event);
+        return job === null ? Effect.void : Queue.offer(jobs, job).pipe(Effect.asVoid);
       });
     }).pipe(
       Effect.exit,

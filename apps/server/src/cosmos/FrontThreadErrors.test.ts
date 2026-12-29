@@ -31,6 +31,9 @@ const setUp = Effect.fn(function* (
   name: string,
   remoteCall: (params: unknown) => Effect.Effect<unknown, OrchestratorMcpFailure> = () =>
     Effect.die("No remote front-thread expected"),
+  dispatchOverride?: (
+    command: DispatchWake,
+  ) => Effect.Effect<{ readonly sequence: number; readonly storedEvents: readonly [] }, unknown>,
 ) {
   const { write } = yield* EventSink.EventSinkV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -48,10 +51,12 @@ const setUp = Effect.fn(function* (
       ...threads,
       dispatch: (command) =>
         command.type === "message.dispatch"
-          ? Effect.sync(() => {
-              wakes.push(command);
-              return { sequence: 0, storedEvents: [] };
-            })
+          ? dispatchOverride !== undefined
+            ? (dispatchOverride(command) as Effect.Effect<never>)
+            : Effect.sync(() => {
+                wakes.push(command);
+                return { sequence: 0, storedEvents: [] };
+              })
           : threads.dispatch(command),
     }),
     Effect.provideService(PeerForwarding.PeerForwarding, {
@@ -317,6 +322,126 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "front-thread-errors" })
         yield* router.sweep();
         assert.lengthOf(wakes, 0);
       }),
+    );
+
+    it.effect(
+      "falls back to user error cards when delivery exhausts retries, when front-thread is archived, or when an old un-notified error ages out",
+      () =>
+        Effect.gen(function* () {
+          // 1. Exhausting remote delivery retries records frontErrorFallbackRunId so errorRoutedToFront drops.
+          const exhausted = yield* setUp("exhaust", () =>
+            Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Peer permanently unreachable",
+              }),
+            ),
+          );
+          yield* exhausted.nameFront("t3-thread://v2/env-mac/optimus-front");
+          const failedRunId = yield* exhausted.failThread(exhausted.worker, "exhaust-1");
+          assert.strictEqual(
+            (yield* exhausted.threads.getThreadShell(exhausted.worker))?.errorRoutedToFront,
+            true,
+          );
+          const exhaustRouter = yield* exhausted.start;
+          yield* exhaustRouter.observe(exhausted.worker);
+          yield* TestClock.adjust("35 seconds");
+          for (let attempt = 0; attempt < 5; attempt += 1) {
+            yield* exhaustRouter.sweep();
+            yield* TestClock.adjust("2 minutes");
+          }
+          const afterExhaust = yield* exhausted.threads.getThreadShell(exhausted.worker);
+          assert.isUndefined(afterExhaust?.errorRoutedToFront);
+          const { thread: afterExhaustRecord } = yield* exhausted.threads.getThreadRecords(
+            exhausted.worker,
+            [],
+          );
+          assert.strictEqual(afterExhaustRecord.frontErrorFallbackRunId, failedRunId);
+
+          // 2. Archiving a local front-thread triggers handleFrontUnavailable and emits fallback for pending threads.
+          const gone = yield* setUp("gone-front");
+          yield* gone.nameFront();
+          const pendingRunId = yield* gone.failThread(gone.worker, "gone-1");
+          const goneRouter = yield* gone.start;
+          yield* goneRouter.observe(gone.worker);
+          yield* gone.threads.dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make("gone-front:archive"),
+            threadId: gone.front,
+          });
+          yield* goneRouter.handleFrontUnavailable(gone.front);
+          const { thread: goneRecord } = yield* gone.threads.getThreadRecords(gone.worker, []);
+          assert.strictEqual(goneRecord.frontErrorFallbackRunId, pendingRunId);
+          assert.isUndefined((yield* gone.threads.getThreadShell(gone.worker))?.errorRoutedToFront);
+
+          // 3. An old un-notified failure (>2h) is NOT suppressed, whereas an old notified failure stays suppressed.
+          const aged = yield* setUp("aged");
+          yield* aged.nameFront();
+          yield* aged.failThread(aged.worker, "aged-unnotified");
+          assert.strictEqual(
+            (yield* aged.threads.getThreadShell(aged.worker))?.errorRoutedToFront,
+            true,
+          );
+          yield* TestClock.adjust("3 hours");
+          assert.isUndefined((yield* aged.threads.getThreadShell(aged.worker))?.errorRoutedToFront);
+
+          yield* aged.failThread(aged.worker, "aged-notified");
+          const agedRouter = yield* aged.start;
+          yield* agedRouter.observe(aged.worker);
+          yield* TestClock.adjust("35 seconds");
+          yield* agedRouter.sweep();
+          assert.lengthOf(aged.wakes, 1);
+          yield* TestClock.adjust("3 hours");
+          assert.strictEqual(
+            (yield* aged.threads.getThreadShell(aged.worker))?.errorRoutedToFront,
+            true,
+          );
+        }),
+    );
+
+    it.effect(
+      "isolates unexpected dispatch errors per entry so one failing thread does not block the queue",
+      () =>
+        Effect.gen(function* () {
+          const delivered: string[] = [];
+          let failedOnce = false;
+          const isolated = yield* setUp("iso", undefined, (command) => {
+            if (!failedOnce && command.text.includes("iso:worker")) {
+              failedOnce = true;
+              return Effect.fail({ _tag: "ThreadManagementProviderInstanceDisabledError" });
+            }
+            delivered.push(command.text);
+            return Effect.succeed({ sequence: 0, storedEvents: [] });
+          });
+          yield* isolated.nameFront();
+          const second = ThreadId.make("iso:worker-2");
+          yield* isolated.write({
+            events: [
+              threadCreatedEvent(
+                `${second}:created`,
+                makeThread(second, yield* DateTime.now, { title: "coop MR" }),
+              ),
+            ],
+          });
+          yield* isolated.failThread(isolated.worker, "iso-1", "First error");
+          yield* isolated.failThread(second, "iso-2", "Second error");
+
+          const router = yield* isolated.start;
+          yield* router.observe(isolated.worker);
+          yield* router.observe(second);
+          yield* TestClock.adjust("35 seconds");
+          yield* router.sweep();
+
+          // Second thread is delivered in the very same sweep despite the unexpected error on the first.
+          assert.lengthOf(delivered, 1);
+          assert.include(delivered[0]!, second);
+
+          // First thread succeeds on retry.
+          yield* TestClock.adjust("2 minutes");
+          yield* router.sweep();
+          assert.lengthOf(delivered, 2);
+          assert.include(delivered[1]!, isolated.worker);
+        }),
     );
   },
 );

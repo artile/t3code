@@ -469,10 +469,11 @@ export function startThreadNotifications(
       const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
       let status = resolveThreadListStatus(thread);
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
+      const errorHandledByServer =
+        rawThread.errorRoutedToFront === true || rawThread.limitRecovery?.autoResume === true;
       // A side chat's requests notify through its parent.
       const needsAttention =
-        status === "failed" ||
-        status === "limited" ||
+        (!errorHandledByServer && (status === "failed" || status === "limited")) ||
         (!sideChat &&
           (status === "input" ||
             status === "action" ||

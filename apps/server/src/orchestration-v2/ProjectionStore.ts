@@ -126,9 +126,11 @@ import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import {
+  FRONT_ERROR_RECENT_WINDOW_MS,
   type FrontThread,
   isSelfFrontThread,
   readFrontThreadFromDir,
+  readNotifiedFrontErrorRunsFromDir,
 } from "../cosmos/frontThread.ts";
 import {
   buildDecisionFromApprovalRequest,
@@ -15199,6 +15201,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       let resolvedFront:
         | { readonly checked: false }
         | { readonly checked: true; readonly front: FrontThread | null } = { checked: false };
+      let resolvedNotifiedRuns: ReadonlySet<string> | null = null;
+      const resolveNotifiedRuns = Effect.fnUntraced(function* () {
+        if (resolvedNotifiedRuns !== null) return resolvedNotifiedRuns;
+        if (Option.isNone(optionalServerConfig) || Option.isNone(optionalFileSystem)) {
+          resolvedNotifiedRuns = new Set<string>();
+          return resolvedNotifiedRuns;
+        }
+        resolvedNotifiedRuns = yield* readNotifiedFrontErrorRunsFromDir({
+          fs: optionalFileSystem.value,
+          path: Option.getOrUndefined(optionalPath),
+          stateDir: optionalServerConfig.value.stateDir,
+        });
+        return resolvedNotifiedRuns;
+      });
       const resolveActiveFront = Effect.fnUntraced(function* () {
         if (resolvedFront.checked) return resolvedFront.front;
         const front = yield* readConfiguredFrontThread();
@@ -15389,9 +15405,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             });
         }
         const readerMessages = readerMessagesByThread.get(row.thread_id) ?? [];
-        const activeFront = state.latestRunStatus === "failed" ? yield* resolveActiveFront() : null;
-        const errorRoutedToFront =
-          activeFront !== null && !isSelfFrontThread(activeFront, state.thread.id);
+        let errorRoutedToFront = false;
+        if (
+          state.latestRunStatus === "failed" &&
+          state.latestRunId !== null &&
+          state.thread.frontErrorFallbackRunId !== state.latestRunId
+        ) {
+          const activeFront = yield* resolveActiveFront();
+          if (activeFront !== null && !isSelfFrontThread(activeFront, state.thread.id)) {
+            const failedAtMs = DateTime.toEpochMillis(
+              state.latestRunCompletedAt ?? state.updatedAt,
+            );
+            errorRoutedToFront =
+              nowEpochMs - failedAtMs <= FRONT_ERROR_RECENT_WINDOW_MS ||
+              (yield* resolveNotifiedRuns()).has(state.latestRunId);
+          }
+        }
         shells.push(
           shellFromState({
             state,

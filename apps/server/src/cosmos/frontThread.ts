@@ -2,7 +2,9 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 /**
  * In the state folder: the thread that looks after stalled work and failed runs, as its id or its
@@ -10,6 +12,14 @@ import * as Path from "effect/Path";
  * takes effect without a server restart.
  */
 export const FRONT_THREAD_FILE = "front-thread";
+export const FRONT_ERROR_NOTIFIED_FILE = "front-error-notified.json";
+/** Window for startup failure catch-up and pre-delivery error card suppression. */
+export const FRONT_ERROR_RECENT_WINDOW_MS = 2 * 60 * 60_000;
+export const FRONT_ERROR_NOTIFIED_LIMIT = 500;
+
+const NotifiedRunsSchema = Schema.fromJsonString(Schema.Array(Schema.String));
+export const decodeNotifiedFrontErrorRuns = Schema.decodeUnknownOption(NotifiedRunsSchema);
+export const encodeNotifiedFrontErrorRuns = Schema.encodeUnknownOption(NotifiedRunsSchema);
 
 export interface FrontThread {
   readonly threadId: ThreadId;
@@ -34,18 +44,35 @@ export function parseFrontThread(text: string, hereId?: EnvironmentId | null): F
 export const isSelfFrontThread = (front: FrontThread, threadId: ThreadId): boolean =>
   front.environmentId === undefined && front.threadId === threadId;
 
+const joinStateFile = (stateDir: string, file: string, path?: Path.Path) =>
+  path !== undefined ? path.join(stateDir, file) : `${stateDir.replace(/[\\/]+$/, "")}/${file}`;
+
 export function readFrontThreadFromDir(input: {
   readonly fs: FileSystem.FileSystem;
   readonly path?: Path.Path | undefined;
   readonly stateDir: string;
   readonly hereId?: EnvironmentId | null;
 }): Effect.Effect<FrontThread | null> {
-  const filePath =
-    input.path !== undefined
-      ? input.path.join(input.stateDir, FRONT_THREAD_FILE)
-      : `${input.stateDir.replace(/[\\/]+$/, "")}/${FRONT_THREAD_FILE}`;
-  return input.fs.readFileString(filePath).pipe(
+  return input.fs.readFileString(joinStateFile(input.stateDir, FRONT_THREAD_FILE, input.path)).pipe(
     Effect.map((text) => parseFrontThread(text, input.hereId)),
     Effect.orElseSucceed(() => null),
   );
+}
+
+export function readNotifiedFrontErrorRunsFromDir(input: {
+  readonly fs: FileSystem.FileSystem;
+  readonly path?: Path.Path | undefined;
+  readonly stateDir: string;
+}): Effect.Effect<ReadonlySet<string>> {
+  return input.fs
+    .readFileString(joinStateFile(input.stateDir, FRONT_ERROR_NOTIFIED_FILE, input.path))
+    .pipe(
+      Effect.map((raw) => {
+        const decoded = decodeNotifiedFrontErrorRuns(raw);
+        return Option.isSome(decoded)
+          ? new Set(decoded.value.slice(-FRONT_ERROR_NOTIFIED_LIMIT))
+          : new Set<string>();
+      }),
+      Effect.orElseSucceed(() => new Set<string>()),
+    );
 }

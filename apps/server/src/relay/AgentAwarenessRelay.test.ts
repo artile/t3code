@@ -174,6 +174,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly sharedSecrets?: ServerSecretStore.ServerSecretStore["Service"];
     readonly readCards?: AgentAwarenessRelay.AgentAwarenessSource["readCards"];
+    readonly isErrorRoutedToFront?: AgentAwarenessRelay.AgentAwarenessSource["isErrorRoutedToFront"];
   } = {},
 ) {
   const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -282,6 +283,9 @@ const makeTestRelay = Effect.fnUntraced(function* (
     threads,
     projects,
     ...(options.readCards === undefined ? {} : { readCards: options.readCards }),
+    ...(options.isErrorRoutedToFront === undefined
+      ? {}
+      : { isErrorRoutedToFront: options.isErrorRoutedToFront }),
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -975,6 +979,28 @@ describe("AgentAwarenessRelay", () => {
         yield* wait;
         assert.deepEqual(rings(), ["failed"]);
       }),
+    );
+
+    it.effect(
+      "suppresses a failed run routed to front-thread even when notifyForCardsOnly is off",
+      () =>
+        Effect.gen(function* () {
+          const routed = yield* Ref.make(true);
+          const test = yield* makeTestRelay({
+            isErrorRoutedToFront: () => Ref.get(routed),
+          });
+          const at = DateTime.makeUnsafe(NOW);
+          yield* Ref.set(
+            test.currentShell,
+            shell({ status: "failed", updatedAt: at, latestRunCompletedAt: at }),
+          );
+          yield* test.relay.publishThread(THREAD_ID);
+          assert.lengthOf(test.publications, 0);
+
+          yield* Ref.set(routed, false);
+          yield* test.relay.publishThread(THREAD_ID);
+          assert.equal(test.publications.at(-1)?.state?.phase, "failed");
+        }),
     );
 
     it.effect("a permission rings with no card of the agent", () =>

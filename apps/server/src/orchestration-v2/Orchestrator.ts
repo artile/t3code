@@ -1007,6 +1007,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.page.show":
       return command.threadId;
     case "thread.open-work.record":
+    case "thread.front-error.fallback":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -5539,6 +5540,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: { lastVisitedAt: thread.lastVisitedAt, openWork },
     });
   });
+
+  /** Fork: marks a failed run as fallen back to user cards so connected clients and relay refresh. */
+  const dispatchFrontErrorFallback = Effect.fn("orchestrationV2.dispatch.frontErrorFallback")(
+    function* (
+      command: Extract<
+        OrchestrationV2ServerCommand,
+        { readonly type: "thread.front-error.fallback" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const thread = yield* projectionStore
+        .getThread(command.threadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      if (thread.frontErrorFallbackRunId === command.runId) return;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.visit-recorded",
+        threadId: command.threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: yield* DateTime.now,
+        payload: { lastVisitedAt: thread.lastVisitedAt, frontErrorFallbackRunId: command.runId },
+      });
+    },
+  );
 
   // Recheck under the lock after reading the host. Record the watch first so wake events carry it.
   const dispatchPullRequestWatchSync = Effect.fn("orchestrationV2.dispatch.pullRequestWatchSync")(
@@ -20082,6 +20113,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.open-work.record":
         yield* dispatchOpenWork(command, events);
         break;
+      case "thread.front-error.fallback":
+        yield* dispatchFrontErrorFallback(command, events);
+        break;
       case "thread.auto-settle": {
         // Recheck live state; changes and explicit overrides take precedence over the sweep snapshot.
         const thread = yield* projectionStore
@@ -20874,6 +20908,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A stale visit changes no read state.
           command.type === "thread.visit" ||
           command.type === "thread.open-work.record" ||
+          command.type === "thread.front-error.fallback" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           // Stopping an unlinked or already-stopped watch, or repeating an active watch, changes nothing.

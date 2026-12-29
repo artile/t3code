@@ -694,6 +694,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   closedCards: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** Fork: what this thread sent to other threads and still waits for. */
   openWork: Schema.optional(CosmosOpenWork),
+  /** Fork: failed run that could not be delivered to front-thread and falls back to user cards. */
+  frontErrorFallbackRunId: Schema.optional(Schema.NullOr(RunId)),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -733,6 +735,7 @@ export const OrchestrationV2ThreadVisit = Schema.Struct({
   opens: OrchestrationV2AppThread.fields.opens,
   closedCards: OrchestrationV2AppThread.fields.closedCards,
   openWork: OrchestrationV2AppThread.fields.openWork,
+  frontErrorFallbackRunId: OrchestrationV2AppThread.fields.frontErrorFallbackRunId,
 });
 export type OrchestrationV2ThreadVisit = typeof OrchestrationV2ThreadVisit.Type;
 
@@ -746,6 +749,9 @@ export function applyOrchestrationV2ThreadVisit<Thread extends OrchestrationV2Ap
     ...(visit.opens === undefined ? {} : { opens: visit.opens }),
     ...(visit.closedCards === undefined ? {} : { closedCards: visit.closedCards }),
     ...(visit.openWork === undefined ? {} : { openWork: visit.openWork }),
+    ...(visit.frontErrorFallbackRunId === undefined
+      ? {}
+      : { frontErrorFallbackRunId: visit.frontErrorFallbackRunId }),
   };
 }
 
@@ -3337,6 +3343,7 @@ export const OrchestrationV2ThreadVisitJson = Schema.Struct({
   opens: OrchestrationV2AppThreadJson.fields.opens,
   closedCards: OrchestrationV2AppThreadJson.fields.closedCards,
   openWork: OrchestrationV2AppThreadJson.fields.openWork,
+  frontErrorFallbackRunId: OrchestrationV2AppThreadJson.fields.frontErrorFallbackRunId,
 });
 
 export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => ({
@@ -4398,6 +4405,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
         dueAt: Schema.String,
       }),
     ]),
+  }),
+  /** Fork: records that a failed run could not be routed to front-thread, refreshing clients to show the error card. */
+  Schema.Struct({
+    type: Schema.Literal("thread.front-error.fallback"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
   }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
