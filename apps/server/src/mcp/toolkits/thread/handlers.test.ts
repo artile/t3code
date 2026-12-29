@@ -196,6 +196,38 @@ it.effect("t3_queue edit keeps the context and the words of a person", () => {
       senderThreadId: threadId,
     });
     expect(yield* edit("Mine, again", "agents").pipe(asAgent)).toBe("Mine, again");
+
+    // The card of an answer is closed, so only the user can take the answer back.
+    const signed = "✓ Yes\n\n— зі сторінки price";
+    for (const [id, sent] of [
+      ["answer", { createdBy: "user", creationSource: "web" }],
+      ["telegram", { createdBy: "agent", creationSource: "mcp" }],
+    ] as const) {
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`send:${id}`),
+        threadId,
+        messageId: MessageId.make(id),
+        text: signed,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        ...sent,
+      });
+      expect(yield* edit("✓ No", id).pipe(asAgent)).toBe(signed);
+    }
+    const cancel = Effect.fnUntraced(function* (messageId: string) {
+      const statusOf = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
+        runs.find((run) => run.userMessageId === messageId)!,
+      );
+      yield* toolkit
+        .handle("t3_queue", { action: "cancel", threadId, queuedRunId: (yield* statusOf).id })
+        .pipe(Stream.unwrap, Stream.runDrain);
+      return (yield* statusOf).status;
+    });
+    expect(yield* cancel("answer").pipe(asAgent)).toBe("queued");
+    expect(yield* cancel("telegram").pipe(asAgent)).toBe("queued");
+    expect(yield* cancel("waiting").pipe(asAgent)).toBe("cancelled");
+    expect(yield* cancel("answer")).toBe("cancelled");
   }).pipe(
     Effect.provide(
       McpToolAccess.HandlersLayer.layer(layerHandlers).pipe(Layer.provideMerge(layerDependencies)),

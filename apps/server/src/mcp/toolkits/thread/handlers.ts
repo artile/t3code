@@ -22,6 +22,7 @@ import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
 import { waitingQuestionCards } from "../../../cosmos/highlightQuestions.ts";
 import { isGateCard } from "../../../cosmos/questionCard.ts";
+import { signedPageNames } from "../../../cosmos/waitingCards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -179,23 +180,30 @@ const isAgentCall = Effect.map(
   (scope) => McpInvocationContext.callerThread(scope) !== undefined,
 );
 
-/** An edit keeps the author, so an agent's words would stand under the user's name. */
+/** What an agent may not do to a queued message of the user; its own messages it may. */
 const refuseUsersQueuedMessage = Effect.fn("mcp.refuseUsersQueuedMessage")(function* (
   threadId: ThreadId | undefined,
   runId: RunId,
+  action: "edit" | "cancel",
 ) {
   const { threads, projection } = yield* readThread(threadId, ["runs"], { runIds: [runId] });
   const messageId = projection.runs.find((run) => run.id === runId)?.userMessageId;
   if (messageId === undefined) return;
-  const messages = yield* threads
+  const message = (yield* threads
     .getMessagesById(projection.thread.id, [messageId])
-    .pipe(Effect.mapError(unavailable));
-  if (messages.get(messageId)?.createdBy !== "user") return;
-  return yield* new OrchestratorMcpFailure({
-    code: "capability_denied",
-    message:
-      "The user wrote this queued message, and an edit would put your words under their name. Send your own message, or cancel this one if they asked you to.",
-  });
+    .pipe(Effect.mapError(unavailable))).get(messageId);
+  if (message === undefined) return;
+  const answered = signedPageNames(message);
+  // An edit keeps the author, so the agent's words would stand under the user's name. The card of
+  // an answer is closed already, so a cancelled answer would be lost without a sign.
+  const refusal =
+    answered.length > 0
+      ? `This queued message is the user's answer to ${answered.join(", ")}. Let it run.`
+      : action === "edit" && message.createdBy === "user"
+        ? "The user wrote this queued message, and an edit would put your words under their name. Send your own message, or cancel this one if they asked you to."
+        : undefined;
+  if (refusal !== undefined)
+    return yield* new OrchestratorMcpFailure({ code: "capability_denied", message: refusal });
 });
 
 // The tool is hidden while the setting is off. A call that still arrives is refused here too.
@@ -481,7 +489,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           case "edit": {
             const text = yield* required(input.text, "text");
             const { threads, projection } = yield* readThread(input.threadId);
-            if (yield* isAgentCall) yield* refuseUsersQueuedMessage(input.threadId, runId);
+            if (yield* isAgentCall) yield* refuseUsersQueuedMessage(input.threadId, runId, "edit");
             // An agent must not turn a person's queued message into a provider sign-out.
             const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
               type: "queued-run.edit",
@@ -539,6 +547,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             }));
           }
           default:
+            if (yield* isAgentCall)
+              yield* refuseUsersQueuedMessage(input.threadId, runId, "cancel");
             return yield* dispatch(input.threadId, (common) => ({
               ...common,
               type: "queued-run.cancel",
