@@ -879,10 +879,17 @@ export const layerAssetRoute = HttpRouter.add(
     if (!asset) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
+    const htmlRenderScript =
+      (url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM) ? HTML_RENDER_ESCAPE_SCRIPT : "") +
+      (url.value.searchParams.has(HTML_RENDER_SELECTION_PARAM)
+        ? HTML_RENDER_SELECTION_SCRIPT
+        : "") +
+      (url.value.searchParams.has(HTML_RENDER_HIGHLIGHT_PARAM) ? HTML_RENDER_HIGHLIGHT_STYLE : "") +
+      (url.value.searchParams.has(HTML_RENDER_CARD_STATUS_PARAM)
+        ? HTML_RENDER_CARD_STATUS_SCRIPT
+        : "");
     if (asset.kind === "html") {
-      const html = url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM)
-        ? `${asset.html}${HTML_RENDER_ESCAPE_SCRIPT}`
-        : asset.html;
+      const html = htmlRenderScript ? `${asset.html}${htmlRenderScript}` : asset.html;
       const digest = yield* Digest.Digest;
       const bytes = new TextEncoder().encode(html);
       const hash = yield* digest.digestHex(Digest.sha256, bytes);
@@ -939,19 +946,7 @@ export const layerAssetRoute = HttpRouter.add(
     return yield* assetFileResponse(
       {
         ...asset,
-        htmlRenderScript:
-          (url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM)
-            ? HTML_RENDER_ESCAPE_SCRIPT
-            : "") +
-          (url.value.searchParams.has(HTML_RENDER_SELECTION_PARAM)
-            ? HTML_RENDER_SELECTION_SCRIPT
-            : "") +
-          (url.value.searchParams.has(HTML_RENDER_HIGHLIGHT_PARAM)
-            ? HTML_RENDER_HIGHLIGHT_STYLE
-            : "") +
-          (url.value.searchParams.has(HTML_RENDER_CARD_STATUS_PARAM)
-            ? HTML_RENDER_CARD_STATUS_SCRIPT
-            : ""),
+        htmlRenderScript,
       },
       request.method === "GET" ? request.headers.range : undefined,
       request.headers["if-range"],

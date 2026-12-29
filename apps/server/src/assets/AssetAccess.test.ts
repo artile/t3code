@@ -17,6 +17,12 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  HTML_RENDER_CARD_STATUS_PARAM,
+  HTML_RENDER_CARD_STATUS_SCRIPT,
+  HTML_RENDER_HIGHLIGHT_PARAM,
+  HTML_RENDER_HIGHLIGHT_STYLE,
+} from "@t3tools/shared/htmlRender";
 import { PROJECT_FAVICON_FALLBACK_MARKER } from "@t3tools/shared/projectFavicon";
 import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
@@ -2181,6 +2187,57 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
           );
           expect(updatedByMtime.status).toBe(200);
           expect(yield* Effect.promise(() => updatedByMtime.text())).toBe("body{color:tan}");
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "injects highlight style and card status script on selection-bridged html attachments",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const shared = yield* Layer.build(
+            Layer.mergeAll(layerTest, Layer.succeed(Orchestrator.OrchestratorV2, orchestrator)),
+          );
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const config = yield* ServerConfig.ServerConfig.pipe(Effect.provide(shared));
+          const attachmentId = "thread-1-00000000-0000-4000-8000-000000000099-html";
+          const filePath = path.join(config.attachmentsDir, `${attachmentId}.html`);
+          yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+          yield* fs.writeFileString(
+            filePath,
+            '<!doctype html><html><body><div id="oui-shell">Card</div></body></html>',
+          );
+
+          const issued = yield* issueAssetUrl({
+            resource: {
+              _tag: "attachment",
+              attachmentId,
+              fileName: "card.html",
+              mimeType: "text/html",
+              disposition: "inline",
+            },
+          }).pipe(Effect.provide(shared));
+
+          const { handler, dispose } = HttpRouter.toWebHandler(
+            layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+            { disableLogger: true },
+          );
+          yield* Effect.addFinalizer(() => Effect.promise(dispose));
+
+          const url = new URL(`http://localhost${issued.relativeUrl}`);
+          url.searchParams.set("t3-html-selection", "1");
+          url.searchParams.set(HTML_RENDER_HIGHLIGHT_PARAM, "");
+          url.searchParams.set(HTML_RENDER_CARD_STATUS_PARAM, "");
+
+          const response = yield* Effect.promise(() => handler(new Request(url.toString())));
+          expect(response.status).toBe(200);
+          const body = yield* Effect.promise(() => response.text());
+          expect(body).toContain('method = "t3/selection"');
+          expect(body).toContain(HTML_RENDER_HIGHLIGHT_STYLE);
+          expect(body).toContain(HTML_RENDER_CARD_STATUS_SCRIPT);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
