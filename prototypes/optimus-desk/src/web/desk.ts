@@ -25,6 +25,40 @@ export interface Front {
 export const frontStore = createStore<Front>({ key: null, move: "open" });
 export const showCard = (key: string | null, move: Front["move"]) => frontStore.set({ key, move });
 
+export interface ClosedCard {
+  readonly key: string;
+  readonly environmentId: string;
+  readonly environmentLabel: string;
+  readonly threadId: string;
+  readonly threadTitle: string;
+  readonly title: string;
+  readonly kind: DeskCard["kind"];
+  readonly closedAt: string;
+  readonly action: "answered" | "done" | "seen" | "closed";
+}
+
+/** Cards closed on this device or seen disappearing from the live stack (latest 30). */
+export const closedCardsStore = createKeptStore<readonly ClosedCard[]>("desk:closed", []);
+const KEPT_CLOSED = 30;
+export function recordClosedCard(card: DeskCard, action: ClosedCard["action"]) {
+  closedCardsStore.set((items) =>
+    [
+      {
+        key: card.key,
+        environmentId: card.environmentId,
+        environmentLabel: card.environmentLabel,
+        threadId: card.threadId,
+        threadTitle: card.threadTitle,
+        title: card.title,
+        kind: card.kind,
+        closedAt: new Date().toISOString(),
+        action,
+      },
+      ...items.filter((other) => other.key !== card.key),
+    ].slice(0, KEPT_CLOSED),
+  );
+}
+
 /** Cards put aside live on this device alone. */
 export const asideStore = createKeptStore<readonly string[]>("desk:aside", []);
 export const seenStore = createKeptStore<readonly string[]>("desk:seen", []);
@@ -111,8 +145,22 @@ export async function loadOlder() {
 
 const stream = listen("/api/events", (data) => {
   const event = JSON.parse(data) as DeskEvent;
-  if (event.type === "state") deskStateStore.set(event.state);
-  else if (event.type === "chat") chatStore.set((before) => mergeChat(before, event.chat));
+  if (event.type === "state") {
+    const prev = deskStateStore.get();
+    if (prev !== null) {
+      const nextKeys = new Set(event.state.cards.map((card) => card.key));
+      const existingClosed = new Set(closedCardsStore.get().map((item) => item.key));
+      for (const card of prev.cards) {
+        if (!nextKeys.has(card.key) && !existingClosed.has(card.key)) {
+          recordClosedCard(card, "closed");
+        }
+      }
+      if (closedCardsStore.get().some((item) => nextKeys.has(item.key))) {
+        closedCardsStore.set((items) => items.filter((item) => !nextKeys.has(item.key)));
+      }
+    }
+    deskStateStore.set(event.state);
+  } else if (event.type === "chat") chatStore.set((before) => mergeChat(before, event.chat));
   // `signed-out` also comes when the server stops. The next try tells: only a 401 leads to /login.
 });
 export const onlineStore = stream.online;

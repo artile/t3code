@@ -7,7 +7,7 @@ import type {
   DeskImageAttachment,
   SendInput,
 } from "../shared/protocol.ts";
-import { chatStore, deskStateStore, goTo, setAside, showCard } from "./desk.ts";
+import { chatStore, deskStateStore, goTo, recordClosedCard, setAside, showCard } from "./desk.ts";
 import { type Drafts, pageScope, putDrafts, takeDrafts } from "./drafts.ts";
 import { call, HttpError } from "./net.ts";
 import { restoreScopePhotos } from "./photos.tsx";
@@ -258,12 +258,14 @@ export function answerCard(
     ...(picks ? { picks } : {}),
     ...(attachments && attachments.length > 0 ? { attachments } : {}),
   });
+  recordClosedCard(card, "answered");
   return true;
 }
 export const plainScope = (key: string) => `plain:${key}`;
 export function markDone(card: DeskCard) {
   if (isLeft(card.key)) return;
   sendAway(card, { kind: "done", text: "", drafts: {} });
+  recordClosedCard(card, "done");
 }
 
 const parcelMatchesEntry = (parcel: Parcel, entry: ChatEntry) => {

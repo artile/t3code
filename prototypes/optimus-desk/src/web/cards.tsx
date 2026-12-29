@@ -43,14 +43,17 @@ import { t3ThreadHref } from "./deeplink.ts";
 import {
   ageOf,
   asideStore,
+  type ClosedCard,
+  closedCardsStore,
   deskStateStore,
   frontStore,
   goTo,
   isMachineOff,
   markSeen,
   onlineStore,
-  seenStore,
   pickedStore,
+  recordClosedCard,
+  seenStore,
   setAside,
   setPicked,
   showCard,
@@ -254,6 +257,45 @@ function WorkRow({ work, now }: { readonly work: DeskWork; readonly now: number 
       {work.text === null ? null : <span className="line-clamp-2 pl-3">{work.text}</span>}
       <EnvIcon label={work.environmentLabel} className="ml-3 size-3.5 opacity-80" />
     </div>
+  );
+}
+
+const CLOSED_ACTION: Readonly<Record<ClosedCard["action"], string>> = {
+  answered: "Відповів",
+  done: "Виконано",
+  seen: "Переглянуто",
+  closed: "Закрито",
+};
+
+function ClosedRow({ card, now }: { readonly card: ClosedCard; readonly now: number }) {
+  const href = t3ThreadHref(card.environmentId, card.threadId);
+  const body = (
+    <>
+      <span className="flex w-full items-center gap-1.5 text-xs">
+        <span className="min-w-0 truncate font-medium text-foreground/80">{card.threadTitle}</span>
+        <span className="flex-1" />
+        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+          {ageOf(card.closedAt, now)}
+        </span>
+      </span>
+      <span className="line-clamp-2 w-full text-muted-foreground text-xs leading-snug">
+        {card.title}
+      </span>
+      <span className="flex w-full items-center gap-1.5 text-2xs text-muted-foreground/80">
+        <Badge {...KIND[card.kind]} />
+        <EnvIcon label={card.environmentLabel} className="size-3" />
+        <span>{CLOSED_ACTION[card.action]}</span>
+      </span>
+    </>
+  );
+  const cls =
+    "flex w-full flex-col gap-1 rounded-lg px-2.5 py-2 text-left opacity-75 transition-colors hover:bg-muted hover:opacity-100";
+  return href ? (
+    <a href={href} target="_top" rel="noreferrer" title="Відкрити в T3" className={cls}>
+      {body}
+    </a>
+  ) : (
+    <div className={cls}>{body}</div>
   );
 }
 
@@ -525,6 +567,7 @@ export function Cards(props: { readonly visible: boolean }) {
   const parcels = useStore(parcelsStore);
   const asideKeys = useStore(asideStore);
   const seenKeys = useStore(seenStore);
+  const closedCards = useStore(closedCardsStore);
   const front = useStore(frontStore);
   const talkPages = useStore(talkPagesStore);
   const now = useStore(minuteStore);
@@ -608,7 +651,13 @@ export function Cards(props: { readonly visible: boolean }) {
     .map((card) => card.key)
     .join("\n");
   useEffect(() => {
-    if (inSight && over !== "") reportSeen(over.split("\n"));
+    if (!inSight || over === "") return;
+    const keys = over.split("\n");
+    for (const key of keys) {
+      const matched = waiting.find((card) => card.key === key);
+      if (matched) recordClosedCard(matched, "seen");
+    }
+    reportSeen(keys);
   }, [inSight, over]);
 
   const move = (card: DeskCard | null) => {
@@ -744,6 +793,9 @@ export function Cards(props: { readonly visible: boolean }) {
     .toSorted((a, b) => (a.key < b.key ? -1 : 1));
   const failed = shown === null ? undefined : failedOf(parcels, shown.key);
 
+  const activeKeys = new Set(listed.map((card) => card.key));
+  const closedList = closedCards.filter((card) => !activeKeys.has(card.key));
+
   const rows = (after: () => void) => (
     <>
       {waiting.map((card, index) => (
@@ -783,6 +835,11 @@ export function Cards(props: { readonly visible: boolean }) {
         ))}
       </Fold>
       <WorkLists state={state} now={now} />
+      <Fold title="Закриті" count={closedList.length}>
+        {closedList.map((card) => (
+          <ClosedRow key={card.key} card={card} now={now} />
+        ))}
+      </Fold>
     </>
   );
   const place = shownIsAside
