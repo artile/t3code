@@ -8,6 +8,7 @@ import { defaultGhosttyHost, type GhosttyHost, resolveGhosttyHost } from "./host
 import {
   collectWrappedTerminalLinkLine,
   extractTerminalLinks,
+  isTerminalUrl,
   type TerminalLinkMatch,
 } from "./links";
 import {
@@ -739,6 +740,7 @@ export class GhosttyTerminalSurface {
     x: number;
     y: number;
     clickCount: number;
+    button: number;
   } | null = null;
   private hoveredLink: TerminalLinkWithRange | null = null;
   private explicitHoverRange: TerminalLinkWithRange | null = null;
@@ -1849,9 +1851,28 @@ export class GhosttyTerminalSurface {
       this.captureCanvasPress(event);
       return;
     }
-    if (event.button === 1 && isMiddleClickPastePlatform()) {
-      // Keep pointerdown uncancelled so compatibility mousedown activates the split pane.
-      this.middleClickHandled = this.host.primaryPasteEnabled() && this.pasteTerminalSelection();
+    if (event.button === 1) {
+      const link = !event.shiftKey ? this.linkAt(event.clientX, event.clientY, true) : null;
+      if (link && isTerminalUrl(link.text)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.middleClickHandled = true;
+        this.linkActivationPointerId = event.pointerId;
+        this.linkActivationLink = link;
+        this.linkActivationValidation = this.validateLink(link.text);
+        this.linkActivationOrigin = {
+          x: event.clientX,
+          y: event.clientY,
+          clickCount: 1,
+          button: 1,
+        };
+        this.captureCanvasPress(event);
+        return;
+      }
+      if (isMiddleClickPastePlatform()) {
+        // Keep pointerdown uncancelled so compatibility mousedown activates the split pane.
+        this.middleClickHandled = this.host.primaryPasteEnabled() && this.pasteTerminalSelection();
+      }
       return;
     }
     if (!isTerminalPrimaryPress(event)) return;
@@ -1867,6 +1888,7 @@ export class GhosttyTerminalSurface {
         x: event.clientX,
         y: event.clientY,
         clickCount,
+        button: 0,
       };
       this.captureCanvasPress(event);
       return;
@@ -1965,6 +1987,13 @@ export class GhosttyTerminalSurface {
       this.linkActivationValidation = undefined;
       this.linkActivationOrigin = null;
       this.clearHoveredLink();
+      if (origin.button !== 0) {
+        if (this.canvas.hasPointerCapture(pressId)) {
+          this.canvas.releasePointerCapture(pressId);
+        }
+        this.canvasPress = null;
+        return;
+      }
       this.beginSelection(
         {
           clientX: origin.x,

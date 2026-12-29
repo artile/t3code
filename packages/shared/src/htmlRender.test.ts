@@ -105,6 +105,13 @@ describe("readHtmlRenderLinkRequest", () => {
     expect(
       readHtmlRenderLinkRequest(link("https://example.com/a", { metaKey: true, ctrlKey: "yes" })),
     ).toEqual({ id: 1, url: "https://example.com/a", metaKey: true, ctrlKey: false });
+    expect(readHtmlRenderLinkRequest(link("https://example.com/a", { button: 1 }))).toEqual({
+      id: 1,
+      url: "https://example.com/a",
+      metaKey: false,
+      ctrlKey: false,
+      button: 1,
+    });
     expect(readHtmlRenderLinkRequest(link("javascript:alert(1)"))).toBeUndefined();
     expect(readHtmlRenderLinkRequest(link("file:///etc/passwd"))).toBeUndefined();
     expect(

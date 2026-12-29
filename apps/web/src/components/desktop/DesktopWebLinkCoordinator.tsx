@@ -25,7 +25,6 @@ import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useScratchProject } from "../../hooks/useScratchProject";
-import { useClientSettings } from "../../hooks/useSettings";
 import { useOpenChangeRequestLink } from "../../lib/openPullRequestLink";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -88,7 +87,8 @@ export function DesktopWebLinkCoordinator() {
   const router = useRouter();
   const gt = useGT();
   const primaryEnvironment = usePrimaryEnvironment();
-  const openPullRequestsInApp = useClientSettings((settings) => settings.pullRequestLinksOpenInApp);
+  // Fork: in-app PR viewer is disabled, so do not hold launch PR links waiting for project discovery.
+  const openPullRequestsInApp = false;
   const openChangeRequest = useOpenChangeRequestLink();
   const { scratchEnvironmentId, scratchWorkspaceRootFor, openScratchProject } = useScratchProject();
   const openThread = useNewThreadHandler();

@@ -87,7 +87,6 @@ import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { useOpenThreadLink } from "~/lib/openThreadLink";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { readLocalApi } from "~/localApi";
 import { cn } from "~/lib/utils";
 import { readThreadShell, readThreadTurnItems } from "~/state/entities";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
@@ -604,32 +603,37 @@ export function HtmlRenderDocument(props: {
   const openIssueLink = useOpenIssueLink(props.threadRef);
   const openLink = useOpenLink(props.threadRef);
   const openThreadLink = useOpenThreadLink(props.threadRef);
-  const open = useEffectEvent((url: string, modifiers: { metaKey: boolean; ctrlKey: boolean }) => {
-    if (modifiers.metaKey || modifiers.ctrlKey) {
-      void readLocalApi()
-        ?.shell.openExternal(url)
-        .catch((cause: unknown) => console.error(cause));
-      return;
-    }
-    const frame = frameRef.current;
-    if (openThreadLink(url, frame?.ownerDocument !== document)) {
-      if (frame?.closest("[data-card-stack]")) closeCardStack();
-      return;
-    }
-    const event = {
-      ...modifiers,
-      preventDefault: () => undefined,
-      stopPropagation: () => undefined,
-    };
-    if (
-      props.threadRef !== undefined &&
-      (openChangeRequestLink(event, url, undefined, props.threadRef.environmentId) ||
-        openIssueLink(event, url, props.threadRef.environmentId))
-    ) {
-      return;
-    }
-    void openLink(url, { event: modifiers }).catch((cause: unknown) => console.error(cause));
-  });
+  const open = useEffectEvent(
+    (
+      url: string,
+      modifiers: { metaKey: boolean; ctrlKey: boolean; button?: number | undefined },
+    ) => {
+      if (modifiers.metaKey || modifiers.ctrlKey || modifiers.button === 1) {
+        void openLink(url, { event: modifiers }).catch((cause: unknown) => console.error(cause));
+        return;
+      }
+      const frame = frameRef.current;
+      if (openThreadLink(url, frame?.ownerDocument !== document)) {
+        if (frame?.closest("[data-card-stack]")) closeCardStack();
+        return;
+      }
+      const event = {
+        metaKey: modifiers.metaKey,
+        ctrlKey: modifiers.ctrlKey,
+        ...(modifiers.button === undefined ? {} : { button: modifiers.button }),
+        preventDefault: () => undefined,
+        stopPropagation: () => undefined,
+      };
+      if (
+        props.threadRef !== undefined &&
+        (openChangeRequestLink(event, url, undefined, props.threadRef.environmentId) ||
+          openIssueLink(event, url, props.threadRef.environmentId))
+      ) {
+        return;
+      }
+      void openLink(url, { event: modifiers }).catch((cause: unknown) => console.error(cause));
+    },
+  );
   const { onFullscreenChange } = props;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports fullscreen to the parent while the image viewer is open, and clears it on unmount
   useEffect(() => {

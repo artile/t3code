@@ -47,7 +47,7 @@ function setup() {
   state.openIssue.mockReset();
 }
 
-function click(modifiers: { altKey?: boolean; shiftKey?: boolean } = {}) {
+function click(modifiers: { altKey?: boolean; shiftKey?: boolean; button?: number } = {}) {
   return {
     metaKey: false,
     ctrlKey: false,
@@ -58,14 +58,24 @@ function click(modifiers: { altKey?: boolean; shiftKey?: boolean } = {}) {
 }
 
 describe("useOpenIssueLink", () => {
-  it("opens a plain click on a bound repository's issue beside the thread", () => {
-    setup();
-    const event = click();
-    expect(useOpenIssueLink(threadRef)(event, url)).toBe(true);
-    expect(event.preventDefault).toHaveBeenCalled();
-    expect(state.openIssue).toHaveBeenCalledWith(
-      threadRef,
-      expect.objectContaining({ tracker: "github", scope: "owner/repo", key: "1" }),
-    );
-  });
+  it.each([
+    ["GitHub issue", url],
+    ["Linear issue", "https://linear.app/team/issue/ENG-42"],
+    ["Todoer issue", "https://todoer.myremo.ai/COSM-123"],
+    ["Jira issue", "https://acme.atlassian.net/browse/PROJ-9"],
+  ])(
+    "does not hijack normal or middle clicks on a %s into the in-app Issues panel",
+    (_label, issueUrl) => {
+      setup();
+      const normalClick = click();
+      expect(useOpenIssueLink(threadRef)(normalClick, issueUrl)).toBe(false);
+      expect(normalClick.preventDefault).not.toHaveBeenCalled();
+
+      const middleClick = click({ button: 1 });
+      expect(useOpenIssueLink(threadRef)(middleClick, issueUrl)).toBe(false);
+      expect(middleClick.preventDefault).not.toHaveBeenCalled();
+
+      expect(state.openIssue).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -298,6 +298,39 @@ describe("HtmlRenderDocument", () => {
     );
   });
 
+  it("opens middle-clicked links in the system browser directly, even from an unfocused frame", async () => {
+    links.openLink.mockClear();
+    links.openChangeRequestLink.mockClear();
+    links.openIssueLink.mockClear();
+    const externalUrl = "https://github.com/pingdotgg/t3code/pull/123";
+    const html = injectHtmlRenderBootstrap(
+      `<!doctype html><html><body><a href="${externalUrl}">PR #123</a></body></html>`,
+    );
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("thread"));
+    await using screen = await render(
+      <>
+        <button type="button">Outside focus</button>
+        <HtmlRenderDocument src={src} title="MiddleClickLinks" threadRef={threadRef} />
+      </>,
+    );
+    await screen.getByRole("button", { name: "Outside focus" }).click();
+
+    await page
+      .frameLocator(screen.getByTitle("MiddleClickLinks"))
+      .getByRole("link")
+      .click({ button: "middle" });
+
+    await vi.waitFor(() =>
+      expect(links.openLink).toHaveBeenCalledWith(externalUrl, {
+        event: expect.objectContaining({ button: 1 }),
+      }),
+    );
+    expect(links.openChangeRequestLink).not.toHaveBeenCalled();
+    expect(links.openIssueLink).not.toHaveBeenCalled();
+  });
+
   it("cancels a clicked thread link so the frame does not navigate away from the report", async () => {
     const html = injectHtmlRenderBootstrap(`<!doctype html><html><body>
       <a href="t3-thread://v2/environment/thread">Open owner</a>

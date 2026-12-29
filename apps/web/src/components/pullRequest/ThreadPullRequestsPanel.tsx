@@ -43,7 +43,6 @@ import { useLocalStorage } from "~/hooks/useLocalStorage";
 import type { Unresolved } from "~/i18n/messages";
 import { pullRequestLinkPanelTarget, useOpenPrLink } from "~/lib/openPullRequestLink";
 import { preloadPullRequestDetailPanel } from "../chat/rightPanelSurfacePreload";
-import { useClientSettings } from "~/hooks/useSettings";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import {
   linkedThreadPullRequestReference,
@@ -618,7 +617,8 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
     ),
   );
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const opensInApp = useClientSettings((settings) => settings.pullRequestLinksOpenInApp);
+  // Fork: in-app PR viewer is disabled, so skip hover detail prefetching.
+  const opensInApp = false;
   const prefetch = usePullRequestIntentPrefetch((target) =>
     links.some(
       (link) =>
