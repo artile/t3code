@@ -57,7 +57,20 @@ def load_fm():
 
 
 def open_cards():
-    """Every card on Tao's desk that waits for an answer, by the same rule as `fm open`."""
+    """The cards of both machines as the desk shows them. Without the desk: this Mac's, by the rule of `fm open`."""
+    try:
+        [desk] = far("cards", root="")
+        kinds = {"urgent": "терміново", "decision": "рішення", "alert": "увага", "result": "результат, відповідь не обов'язкова"}
+        out = [f"- [{kinds.get(k['kind'], k['kind'])}] «{cut(k['title'], 200)}», тред «{cut(k['threadTitle'], 120)}», {k['environmentLabel']}, з {clock(k['createdAt'])}"
+               for k in desk["cards"]]
+        lost = "".join(f"\n{e['label']} зараз не відповідає, його картки можуть бути застарілі." for e in desk["environments"] if not e["online"])
+        return (f"Усього {len(out)}.\n" + "\n".join(out) if out else "Жодної.") + lost
+    except (Far, KeyError, TypeError, ValueError) as e:
+        print("desk cards:", type(e).__name__, e, file=sys.stderr)
+    return "Лише цей Mac, список може бути неточний.\n" + mac_cards()
+
+
+def mac_cards():
     out = []
     try:
         m = load_fm()
@@ -186,7 +199,7 @@ def snapshot():
     with db() as c:
         talk = last_messages(c, OPTIMUS, 15, 450)
     here = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
-    return (f"Зараз {here}.\n\n## Картки, що чекають на Тао (повний список цього Mac)\n{open_cards()}\n\n## Проєкти і coop\n{cut(speakable(fm('projects')), 7000)}\n\n"
+    return (f"Зараз {here}.\n\n## Картки, що чекають на Тао (повний список, Mac і cosmobox)\n{open_cards()}\n\n## Проєкти і coop\n{cut(speakable(fm('projects')), 7000)}\n\n"
             f"## Робота, яку веде Optimus\n{cut(speakable(fm('open')), 9000)}\n\n"
             f"## Закрито або закінчено за останні 24 години (лише цей Mac, найновіші перші)\n{recent()}\n\n"
             f"## Останні повідомлення в треді Optimus\n{talk}")
@@ -205,11 +218,11 @@ class BridgeConnection(http.client.HTTPConnection):
         self.sock.connect(str(STATE / "bridge.sock"))
 
 
-def far(path, **query):
+def far(path, root="remote/", **query):
     """The one way to the other machine. It can only GET."""
     try:
         with contextlib.closing(BridgeConnection("localhost", timeout=7)) as c:
-            c.request("GET", f"/remote/{path}?" + urllib.parse.urlencode(query))
+            c.request("GET", f"/{root}{path}?" + urllib.parse.urlencode(query))
             answer = c.getresponse()
             data = answer.read(500_001)
             if answer.status != 200 or not isinstance(rows := json.loads(data), list):

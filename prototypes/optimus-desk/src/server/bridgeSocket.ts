@@ -6,13 +6,17 @@ import type { Bridge } from "../shared/protocol.ts";
 import { BRIDGE_SOCKET } from "./config.ts";
 import { brief, json, refuse } from "./replies.ts";
 
-/** Two reads of the linked machine for the voice process, on a socket only this user can open. */
+/** The cards as the desk shows them, and two reads of the linked machine, for the voice process, on a socket only this user can open. */
 export function openBridgeSocket(bridge: Bridge) {
   const server = NodeHttp.createServer((req, res) => {
     const [path, query] = (req.url ?? "").split(/\?(.*)/s, 2);
     const params = new URLSearchParams(query);
     const read = async () => {
       if (req.method !== "GET") return refuse(res, 405);
+      if (path === "/cards") {
+        const { cards, environments } = bridge.state();
+        return json(res, 200, [{ cards, environments }]);
+      }
       if (path === "/remote/find") {
         const words = (params.get("words") ?? "").trim().slice(0, 200);
         return json(res, 200, words === "" ? [] : await bridge.findRemoteThreads(words));

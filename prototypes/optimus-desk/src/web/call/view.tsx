@@ -258,12 +258,13 @@ export default function CallView({ visible }: { readonly visible: boolean }) {
               className="mt-1.5 block h-11 w-full rounded-lg border border-input bg-popover px-2.5 text-base text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 md:text-sm dark:bg-[#171717]"
             >
               {known === null ? <option value="">Голоси ще не прийшли</option> : null}
-              {known?.voices.map(({ id, name, note }) => (
+              {known?.voices.map(({ id, name }) => (
                 <option key={id} value={id}>
-                  {name}: {note}
+                  {name}
                 </option>
               ))}
             </select>
+            <span className="mt-1 block">{known?.voices.find(({ id }) => id === voice)?.note}</span>
           </label>
         </div>
         <div>

@@ -216,7 +216,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       while (failures[0] !== undefined && now - failures[0] > 60_000) failures.shift();
       if (failures.length >= FAILURES_PER_MINUTE) return refuse(res, 429);
       failures.push(now);
-      console.error("a sign-in was refused");
+      console.error(new Date(now).toISOString(), "a sign-in was refused, from", peerOf(req));
       return refuse(res, 403);
     }
     res.writeHead(204, {

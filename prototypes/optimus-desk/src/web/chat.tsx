@@ -332,6 +332,8 @@ export function Chat({ visible }: { readonly visible: boolean }) {
   const listRef = useRef<HTMLOListElement>(null);
   /** He reads the end, so new words keep it in sight. */
   const atEnd = useRef(true);
+  /** The heights at the last scroll: a talk that grew has not been scrolled by him. */
+  const size = useRef("");
   const [away, setAway] = useState(false);
   const anchor = useRef<{ id: string; top: number } | null>(null);
 
@@ -351,6 +353,10 @@ export function Chat({ visible }: { readonly visible: boolean }) {
   };
   const onScroll = () => {
     const scroller = scrollerRef.current!;
+    const now = `${scroller.scrollHeight}:${scroller.clientHeight}`;
+    const grown = now !== size.current;
+    size.current = now;
+    if (grown && atEnd.current) scroller.scrollTop = scroller.scrollHeight;
     const rest = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     atEnd.current = rest <= END_PX;
     setAway(rest > scroller.clientHeight);
@@ -382,7 +388,9 @@ export function Chat({ visible }: { readonly visible: boolean }) {
     const list = listRef.current;
     if (scroller === null || list === null) return;
     const watch = new ResizeObserver(() => {
-      if (atEnd.current) scroller.scrollTop = scroller.scrollHeight;
+      if (!atEnd.current) return;
+      scroller.scrollTop = scroller.scrollHeight;
+      size.current = `${scroller.scrollHeight}:${scroller.clientHeight}`;
     });
     watch.observe(scroller);
     watch.observe(list);
@@ -446,17 +454,17 @@ export function Chat({ visible }: { readonly visible: boolean }) {
           ) : null}
         </ol>
       </div>
-      {away ? (
-        <button
-          type="button"
-          aria-label="До останнього повідомлення"
-          onClick={toEnd}
-          className="absolute right-4 bottom-24 flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-popover shadow-lg hover:bg-accent md:right-8"
-        >
-          <ArrowDownIcon className="size-4.5" />
-        </button>
-      ) : null}
-      <div className="shrink-0 px-2 pt-1 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] md:px-6 md:pb-4">
+      <div className="relative shrink-0 px-2 pt-1 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] md:px-6 md:pb-4">
+        {away ? (
+          <button
+            type="button"
+            aria-label="До останнього повідомлення"
+            onClick={toEnd}
+            className="-top-14 absolute right-4 flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-popover shadow-lg hover:bg-accent md:right-8"
+          >
+            <ArrowDownIcon className="size-4.5" />
+          </button>
+        ) : null}
         <div className="mx-auto w-full max-w-(--chat-content-max-width)">
           <Composer visible={visible} onSend={() => requestAnimationFrame(toEnd)} />
         </div>

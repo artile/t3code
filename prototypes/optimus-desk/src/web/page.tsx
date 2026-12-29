@@ -100,6 +100,14 @@ export function PageFrame(props: {
   const [height, setHeight] = useState<number | null>(null);
   const [known, setKnown] = useState<number | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "stuck">("loading");
+  // A page that starts before its frame has a place reads a width of 0 and takes itself for a desktop.
+  const [placed, setPlaced] = useState(false);
+  useEffect(() => {
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setPlaced(true));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
   const online = useStore(onlineStore);
   // Each try is a new frame: one that opened without a connection holds the browser's error page.
   const [tries, setTries] = useState(0);
@@ -239,7 +247,7 @@ export function PageFrame(props: {
       <iframe
         key={tries}
         ref={frameRef}
-        src={src}
+        src={placed ? src : undefined}
         title={props.title}
         data-page-id={pageId}
         // Never allow-same-origin: the page must not reach the desk's session.
