@@ -49,6 +49,7 @@ function InlinePage(props: {
   const state = useStore(deskStateStore);
   const parcels = useStore(parcelsStore);
   const open = useStore(reachStore) === page.pageId;
+  const onDesk = useStore(deskStore);
   const stopped = useStore(thievesStore).includes(page.pageId);
   const boxRef = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
@@ -64,6 +65,8 @@ function InlinePage(props: {
     const watch = new IntersectionObserver(
       (entries) => {
         const isNear = entries.at(-1)!.isIntersecting;
+        // He writes in it, however far he scrolls to read.
+        if (!isNear && box.contains(document.activeElement)) return;
         if (!isNear && box.clientHeight > 0) setHeight(box.clientHeight);
         setNear(isNear);
       },
@@ -118,7 +121,11 @@ function InlinePage(props: {
             onPointerMove={(event) => {
               if (event.movementX !== 0 || event.movementY !== 0) reachPage(page.pageId, false);
             }}
-            onPointerDown={() => reachPage(page.pageId, true)}
+            onPointerDown={(event) => {
+              if (event.pointerType === "mouse") reachPage(page.pageId, true);
+            }}
+            // A finger that comes down may only want to scroll.
+            onClick={() => onDesk || reachPage(page.pageId, true)}
           />
         ) : null}
       </div>
