@@ -2,8 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 
-import { answeredHtmlRenderIds } from "./htmlRenderCards.ts";
-import type { ThreadStructureVisibleTurnItem } from "./state/shell.ts";
+import {
+  answeredHtmlRenderIds,
+  isHtmlRenderCardClosed,
+  threadClosedCardIds,
+} from "./htmlRenderCards.ts";
+import type { ThreadStructure, ThreadStructureVisibleTurnItem } from "./state/shell.ts";
 
 const NOW = DateTime.makeUnsafe("2026-12-29T12:00:00.000Z");
 const THREAD = ThreadId.make("thread-1");
@@ -131,5 +135,76 @@ describe("answeredHtmlRenderIds", () => {
       }),
     ];
     expect([...answeredHtmlRenderIds(rows)]).toEqual(["relayed-html"]);
+  });
+});
+
+describe("threadClosedCardIds", () => {
+  it("returns server closedCards or a stable empty array when absent", () => {
+    expect(threadClosedCardIds(null)).toEqual([]);
+    const withoutClosed = { thread: {} } as unknown as ThreadStructure;
+    expect(threadClosedCardIds(withoutClosed)).toBe(threadClosedCardIds(null));
+    const withClosed = {
+      thread: { closedCards: ["done-1-html", "done-2-html"] },
+    } as unknown as ThreadStructure;
+    expect(threadClosedCardIds(withClosed)).toEqual(["done-1-html", "done-2-html"]);
+  });
+});
+
+describe("isHtmlRenderCardClosed", () => {
+  it("collapses cards answered in history, closed on server, or marked done/closed locally", () => {
+    expect(isHtmlRenderCardClosed({ answeredInHistory: false, closedOnServer: false })).toBe(false);
+    expect(isHtmlRenderCardClosed({ answeredInHistory: true, closedOnServer: false })).toBe(true);
+    expect(isHtmlRenderCardClosed({ answeredInHistory: false, closedOnServer: true })).toBe(true);
+    expect(
+      isHtmlRenderCardClosed({
+        answeredInHistory: false,
+        closedOnServer: false,
+        answeredOptimistically: true,
+      }),
+    ).toBe(true);
+    expect(
+      isHtmlRenderCardClosed({
+        answeredInHistory: false,
+        closedOnServer: false,
+        doneOptimistically: true,
+      }),
+    ).toBe(true);
+    expect(
+      isHtmlRenderCardClosed({
+        answeredInHistory: false,
+        closedOnServer: false,
+        closedLocally: true,
+        activeInStack: false,
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps cards expanded when reopened, when an answer failed, or when reopened remotely into the active stack", () => {
+    expect(
+      isHtmlRenderCardClosed({
+        answeredInHistory: true,
+        closedOnServer: true,
+        doneOptimistically: true,
+        closedLocally: true,
+        reopened: true,
+      }),
+    ).toBe(false);
+    expect(
+      isHtmlRenderCardClosed({
+        answeredInHistory: true,
+        closedOnServer: true,
+        answeredOptimistically: true,
+        closedLocally: true,
+        failedAnswer: true,
+      }),
+    ).toBe(false);
+    expect(
+      isHtmlRenderCardClosed({
+        answeredInHistory: false,
+        closedOnServer: false,
+        closedLocally: true,
+        activeInStack: true,
+      }),
+    ).toBe(false);
   });
 });
