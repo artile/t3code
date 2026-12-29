@@ -68,10 +68,10 @@ const setUp = Effect.fn(function* (
     });
   let ordinal = 0;
   /** A message from one thread to the other, and the turn that it starts there. */
-  const send = Effect.fnUntraced(function* (from: ThreadId, to: ThreadId, id: string) {
+  const send = Effect.fnUntraced(function* (from: ThreadId, to: ThreadId, id: string, daysAgo = 0) {
     ordinal += 1;
     yield* TestClock.adjust("1 second");
-    const now = yield* DateTime.now;
+    const now = DateTime.subtract(yield* DateTime.now, { days: daysAgo });
     const runId = RunId.make(`${name}:run:${id}`);
     const message = makeMessage(to, MessageId.make(`${name}:${id}`), now, {
       role: "user",
@@ -169,9 +169,14 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
       ] as const)
         yield* follower.hear(yield* send(from, to, `${from}-${to}`));
       assert.lengthOf((yield* openWorkOf(other))?.items ?? [], 1);
-      yield* TestClock.adjust("6 minutes");
-      yield* follower.look(null);
+      // Nobody does anything about it, so it must reach the reader and not go round for ever.
+      for (let round = 0; round < 12; round += 1) {
+        yield* TestClock.adjust("6 minutes");
+        yield* follower.look(null);
+      }
       assert.lengthOf(wakes, 1);
+      for (const id of [boss, worker, other])
+        assert.isDefined((yield* openWorkOf(id))?.items[0]?.silentAt);
     }),
   );
 
@@ -179,12 +184,15 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
     Effect.gen(function* () {
       const { start, boss, worker, send, openWorkOf } = yield* setUp("reverse");
       const follower = yield* start;
-      yield* follower.hear(yield* send(boss, worker, "ask"));
-      yield* follower.hear(yield* send(worker, boss, "report"));
+      yield* follower.hear(yield* send(boss, worker, "ask", 3));
+      yield* follower.hear(yield* send(worker, boss, "report", 2));
       yield* follower.look(null);
-      yield* TestClock.adjust("2 days");
+      assert.deepEqual((yield* openWorkOf(boss))?.items, []);
       yield* follower.hear(yield* send(worker, boss, "new-work"));
       assert.lengthOf((yield* openWorkOf(worker))?.items ?? [], 1);
+      // The other thread's answer is a report, whoever gave the work first.
+      yield* follower.hear(yield* send(boss, worker, "answer"));
+      assert.deepEqual((yield* openWorkOf(boss))?.items, []);
     }),
   );
 
@@ -288,9 +296,12 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
         title: "Box coop",
         dueAt: DateTime.formatIso(DateTime.add(now, { minutes: 60 })),
       });
-      yield* follower.lookAway();
+      for (let read = 0; read < 3; read += 1) {
+        yield* follower.lookAway();
+        yield* TestClock.adjust("2 minutes");
+      }
       yield* follower.look(null);
-      yield* TestClock.adjust("59 minutes");
+      yield* TestClock.adjust("53 minutes");
       yield* follower.look(null);
       assert.lengthOf(wakes, 0);
       yield* TestClock.adjust("2 minutes");

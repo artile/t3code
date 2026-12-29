@@ -58,6 +58,8 @@ import { forkParked } from "../serverActivation.ts";
 const TICK = Duration.minutes(1);
 const REMOTE_LOOK_MS = 2 * 60_000;
 const REMOTE_REST = Duration.seconds(10);
+const MISSES_LIMIT = 3;
+const UNKNOWN_LIMIT_MS = 15 * 60_000;
 const REST = Duration.millis(500);
 const RELISTEN = Duration.seconds(5);
 const HEAR_AGAIN = Duration.minutes(1);
@@ -146,6 +148,8 @@ const wakeText = (
   }
 };
 
+const wakeMessageId = (id: string) => `message:open-work:${id}`;
+
 const LedgerRow = Schema.fromJsonString(
   Schema.Struct({ items: Schema.Array(Schema.Struct({ threadId: Schema.String })) }),
 );
@@ -158,6 +162,11 @@ export const makeFollower = Effect.gen(function* () {
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
+  const warn = (what: string) => (cause: Cause.Cause<unknown>) =>
+    Cause.hasInterrupts(cause)
+      ? Effect.interrupt
+      : Effect.logWarning(`Open work: ${what}; it is tried again`, { cause });
+  const unknownSince = new Map<string, number>();
   const remoteKey = (senderId: ThreadId, item: CosmosOpenWorkItem) =>
     `${senderId}:${openWorkKey(item)}:${item.lastAskId}`;
   const refused = (item: CosmosOpenWorkItem, cause: unknown) =>
@@ -166,7 +175,15 @@ export const makeFollower = Effect.gen(function* () {
     );
   /** Threads with open work, and the threads here that they wait for. */
   const senders = new Map<ThreadId, ReadonlySet<string>>();
-  const remote = new Map<string, { readonly at: number; readonly state: WorkerState }>();
+  const remote = new Map<
+    string,
+    {
+      readonly at: number;
+      readonly state: WorkerState;
+      readonly turnStartedAt: number | null | undefined;
+      readonly misses: number;
+    }
+  >();
 
   const load = sql<{ readonly thread_id: string; readonly open_work: string }>`
     SELECT thread_id, json_extract(payload_json, '$.openWork') AS open_work
@@ -235,9 +252,9 @@ export const makeFollower = Effect.gen(function* () {
     const { thread } = yield* threads.getThreadRecords(senderId, []);
     const known = thread.openWork?.workers.includes(openWorkKey(target)) === true;
     if (
-      !known &&
       input.dueAt === undefined &&
-      ((yield* owes(target, senderId)) || (yield* wroteLately(senderId, target.threadId, input.at)))
+      ((yield* owes(target, senderId)) ||
+        (!known && (yield* wroteLately(senderId, target.threadId, input.at))))
     )
       return;
     yield* record(
@@ -348,6 +365,7 @@ export const makeFollower = Effect.gen(function* () {
     item: CosmosOpenWorkItem & { readonly environmentId: string },
   ) {
     const askedAt = item.lastAskedAt;
+    let turnStartedAt: number | null | undefined;
     const state = yield* forwarding
       .readThread(
         {
@@ -368,6 +386,9 @@ export const makeFollower = Effect.gen(function* () {
       .pipe(
         Effect.map(({ thread, recentRuns }): WorkerState => {
           const activeAt = Date.parse(thread.updatedAt);
+          const run = recentRuns[0];
+          if (run !== undefined)
+            turnStartedAt = run.startedAt == null ? null : Date.parse(run.startedAt);
           if (thread.archived) return { type: "stopped", since: activeAt, completed: false };
           if (thread.activeRunId !== null) return { type: "working", activeAt };
           if (thread.pendingRequestCount > 0 || (thread.asksUserSince ?? "") > askedAt)
@@ -386,7 +407,7 @@ export const makeFollower = Effect.gen(function* () {
             ? { type: "working", activeAt }
             : {
                 type: "stopped",
-                since: Date.parse(recentRuns[0]?.completedAt ?? thread.updatedAt),
+                since: Date.parse(run?.completedAt ?? thread.updatedAt),
                 completed: thread.status === "completed",
               };
         }),
@@ -399,7 +420,17 @@ export const makeFollower = Effect.gen(function* () {
           ),
         ),
       );
-    remote.set(remoteKey(sender.id, item), { at: yield* Clock.currentTimeMillis, state });
+    const at = yield* Clock.currentTimeMillis;
+    const key = remoteKey(sender.id, item);
+    const known = remote.get(key);
+    // One read that fails is a hiccup of the network.
+    const misses = state.type === "unreachable" ? (known?.misses ?? 0) + 1 : 0;
+    remote.set(
+      key,
+      misses > 0 && misses < MISSES_LIMIT
+        ? { state: { type: "unknown" }, turnStartedAt: undefined, ...known, at, misses }
+        : { state, turnStartedAt, at, misses },
+    );
   });
 
   /**
@@ -410,9 +441,9 @@ export const makeFollower = Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
     const news = new Set<ThreadId>();
     const reads: Array<Effect.Effect<void>> = [];
-    for (const senderId of senders.keys()) {
+    const findReads = Effect.fnUntraced(function* (senderId: ThreadId) {
       const sender = yield* threads.getThreadShell(senderId);
-      if (!isLive(sender)) continue;
+      if (!isLive(sender)) return;
       const { thread } = yield* threads.getThreadRecords(senderId, []);
       for (const item of thread.openWork?.items ?? []) {
         const { environmentId } = item;
@@ -420,9 +451,16 @@ export const makeFollower = Effect.gen(function* () {
         const known = remote.get(remoteKey(senderId, item));
         if (known !== undefined && nowMs - known.at < REMOTE_LOOK_MS) continue;
         news.add(senderId);
-        reads.push(lookThere(sender, { ...item, environmentId }));
+        reads.push(
+          lookThere(sender, { ...item, environmentId }).pipe(
+            Effect.catchCause(warn(`could not look at ${item.threadId}`)),
+          ),
+        );
       }
-    }
+    });
+    // One that cannot be read must not hide the others.
+    for (const senderId of senders.keys())
+      yield* findReads(senderId).pipe(Effect.catchCause(warn(`could not read ${senderId}`)));
     yield* Effect.all(reads, { concurrency: 4, discard: true });
     return news;
   });
@@ -434,20 +472,28 @@ export const makeFollower = Effect.gen(function* () {
   ) {
     const leadsBack = Effect.fnUntraced(function* (from: ThreadId) {
       const seen = new Set<string>();
+      let isBack = false;
       let next: ReadonlyArray<string> = [from];
       for (let step = 0; step < CHAIN_LIMIT && next.length > 0; step += 1) {
         const further: string[] = [];
         for (const id of next) {
-          if (id === askerId) return true;
+          if (id === askerId) {
+            isBack = true;
+            continue;
+          }
           if (seen.has(id)) continue;
           seen.add(id);
+          const shell = yield* threads.getThreadShell(ThreadId.make(id));
+          // Somebody on the way is at work, so the chain moves.
+          if (isLive(shell) && (shell.activeRunId !== null || RUNNING.has(shell.status)))
+            return false;
           const { thread } = yield* threads.getThreadRecords(ThreadId.make(id), []);
           for (const item of thread.openWork?.items ?? [])
             if (item.environmentId === undefined) further.push(item.threadId);
         }
         next = further;
       }
-      return false;
+      return isBack;
     });
     const { thread } = yield* threads.getThreadRecords(threadId, []);
     for (const item of thread.openWork?.items ?? []) {
@@ -458,10 +504,10 @@ export const makeFollower = Effect.gen(function* () {
     return false;
   });
 
-  /** Where the worker is in the newest message's turn. Only a thread here tells. */
-  const readTurnStart = (item: CosmosOpenWorkItem) =>
+  /** Where the worker is in the newest message's turn. */
+  const readTurnStart = (senderId: ThreadId, item: CosmosOpenWorkItem) =>
     item.environmentId !== undefined
-      ? Effect.undefined
+      ? Effect.sync(() => remote.get(remoteKey(senderId, item))?.turnStartedAt)
       : sql<{ readonly started_at: string | null; readonly own: number }>`
           SELECT json_extract(run.payload_json, '$.startedAt') AS started_at,
             json_extract(run.payload_json, '$.userMessageId') = message.message_id AS own
@@ -478,6 +524,23 @@ export const makeFollower = Effect.gen(function* () {
           ),
         );
 
+  /** A thread there that no read reaches at all is out of reach, whatever the reason. */
+  const knownRemote = (
+    senderId: ThreadId,
+    item: CosmosOpenWorkItem,
+    nowMs: number,
+  ): WorkerState => {
+    const key = remoteKey(senderId, item);
+    const state: WorkerState = remote.get(key)?.state ?? { type: "unknown" };
+    if (state.type !== "unknown") {
+      unknownSince.delete(key);
+      return state;
+    }
+    const since = unknownSince.get(key) ?? nowMs;
+    unknownSince.set(key, since);
+    return nowMs - since > UNKNOWN_LIMIT_MS ? { type: "unreachable" } : state;
+  };
+
   const readFacts = Effect.fn("OpenWork.readFacts")(function* (
     sender: OrchestrationV2ThreadShell,
     item: CosmosOpenWorkItem,
@@ -493,13 +556,14 @@ export const makeFollower = Effect.gen(function* () {
             isLive(shell) && (yield* waitsElsewhere(workerId, sender.id)),
             nowMs,
           )
-        : (remote.get(remoteKey(sender.id, item))?.state ?? { type: "unknown" });
+        : knownRemote(sender.id, item, nowMs);
     const heard = yield* sql<{
+      readonly message_id: string;
       readonly created_at: string;
       readonly run_id: string | null;
       readonly notice: number;
     }>`
-      SELECT created_at, run_id,
+      SELECT message_id, created_at, run_id,
         json_extract(payload_json, '$.notification.source.launchedThreadId') IS NOT NULL AS notice
       FROM orchestration_v2_projection_messages
       WHERE thread_id = ${sender.id} AND role = 'user' AND created_at > ${item.askedAt}
@@ -519,36 +583,55 @@ export const makeFollower = Effect.gen(function* () {
         WHERE caller_thread_id = ${sender.id} AND thread_id = ${item.threadId}
       ) AS found
     `;
-    let movedOnAt: number | null = null;
-    let readAt: number | null = null;
+    let heardWake = false;
+    let movedOn: OpenWorkFacts["sender"]["movedOn"] = null;
+    let read: OpenWorkFacts["sender"]["read"] = null;
     let droppedAt: number | null = null;
-    if (item.wokenAt !== undefined) {
+    if (item.wokenAt !== undefined && item.wokenBy !== undefined) {
+      const [wakeRun] = yield* sql<{
+        readonly run_id: string;
+        readonly completed_at: string | null;
+        readonly wakes: number;
+      }>`
+        SELECT run.run_id, run.completed_at, (
+          SELECT count(*) FROM orchestration_v2_projection_messages other
+          WHERE other.run_id = run.run_id AND (
+            other.message_id LIKE 'message:open-work:%'
+            OR other.message_id LIKE 'message:launch-notice:%'
+          )
+        ) AS wakes
+        FROM orchestration_v2_projection_messages message
+        JOIN orchestration_v2_projection_runs run ON run.run_id = message.run_id
+        WHERE message.message_id = ${item.wokenBy}
+      `;
+      heardWake = wakeRun !== undefined && wakeRun.completed_at !== null;
       const calls = yield* sql<{
-        readonly updated_at: string;
+        readonly run_id: string;
         readonly tool: string | null;
         readonly shows: number;
         readonly names: number;
       }>`
-        SELECT updated_at, json_extract(payload_json, '$.toolName') AS tool,
-          instr(payload_json, '"htmlRender"') > 0 AS shows,
-          instr(json_extract(payload_json, '$.input'), ${item.threadId}) > 0 AS names
+        SELECT item.run_id, json_extract(item.payload_json, '$.toolName') AS tool,
+          instr(item.payload_json, '"htmlRender"') > 0 AS shows,
+          instr(json_extract(item.payload_json, '$.input'), ${item.threadId}) > 0 AS names
         FROM (
-          SELECT type, status, updated_at, payload_json FROM orchestration_v2_projection_turn_items
+          SELECT run_id, type, status, updated_at, payload_json
+          FROM orchestration_v2_projection_turn_items
           WHERE thread_id = ${sender.id} ORDER BY ordinal DESC LIMIT ${TOUCH_WINDOW}
-        )
-        WHERE type IN ('dynamic_tool', 'command_execution') AND status = 'completed'
-          AND updated_at > ${item.wokenAt}
+        ) item
+        JOIN orchestration_v2_projection_runs run ON run.run_id = item.run_id
+        WHERE item.type IN ('dynamic_tool', 'command_execution') AND item.status = 'completed'
+          AND item.updated_at > ${item.wokenAt} AND run.status = 'completed'
+        ORDER BY item.updated_at
       `;
       for (const call of calls) {
-        const at = Date.parse(call.updated_at);
         const tool = resolveT3McpToolId(call.tool) ?? "";
-        if (
-          call.shows === 1 ||
-          MOVING_TOOLS.has(tool) ||
-          (call.names === 1 && ENDING_TOOLS.has(tool))
-        )
-          movedOnAt = Math.max(movedOnAt ?? 0, at);
-        if (call.names === 1) readAt = Math.max(readAt ?? 0, at);
+        const names = call.names === 1;
+        // Without its name, a card or new work is about this only in the turn that heard of it alone.
+        const isAboutThis = names || (call.run_id === wakeRun?.run_id && wakeRun.wakes === 1);
+        const moves = call.shows === 1 || MOVING_TOOLS.has(tool) || ENDING_TOOLS.has(tool);
+        if (moves && isAboutThis) movedOn = { runId: call.run_id };
+        if (names) read = { runId: call.run_id };
       }
     }
     if (item.silentAt !== undefined) {
@@ -570,32 +653,34 @@ export const makeFollower = Effect.gen(function* () {
       },
       sender: {
         busy: sender.activeRunId !== null || RUNNING.has(sender.status),
-        completedAt: sender.status === "completed" ? millis(sender.latestRunCompletedAt) : null,
-        lastTurnEndedAt: millis(sender.latestRunCompletedAt),
-        movedOnAt,
-        readAt,
+        heardWake,
+        movedOn,
+        read,
         droppedAt,
       },
-      turnStartedAt: yield* readTurnStart(item),
+      turnStartedAt: yield* readTurnStart(sender.id, item),
       reportRunId: heard.findLast((row) => row.notice === 0)?.run_id ?? null,
-    } satisfies OpenWorkFacts & { readonly reportRunId: string | null };
+      noticeId: notices.at(-1)?.message_id ?? null,
+    } satisfies OpenWorkFacts & {
+      readonly reportRunId: string | null;
+      readonly noticeId: string | null;
+    };
   });
 
   const wake = (
     senderId: ThreadId,
     item: CosmosOpenWorkItem,
     reason: "stopped" | "late" | "unreachable",
+    id: string,
   ) => {
     const target = ThreadId.make(item.threadId);
     const environmentId =
       item.environmentId === undefined ? hereId : EnvironmentId.make(item.environmentId);
-    // The deadline moves after each look at late work, and the next wake is a new one.
-    const id = `${senderId}:${item.lastAskId}:${reason}:${item.dueAt ?? ""}`;
     return threads.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:open-work-wake:${id}`),
       threadId: senderId,
-      messageId: MessageId.make(`message:open-work:${id}`),
+      messageId: MessageId.make(wakeMessageId(id)),
       text: wakeText(
         item,
         formatThreadLink({ environmentId, threadId: target }, item.title),
@@ -650,6 +735,8 @@ export const makeFollower = Effect.gen(function* () {
     const facts = yield* readFacts(sender, item, nowMs);
     const step = nextOpenWorkStep(item, facts, nowMs);
     const about = { key: openWorkKey(item), askId: item.lastAskId };
+    // Each command is taken once, so the count makes the next wake a new one.
+    const wakeId = `${item.lastAskId}:${item.wakes ?? 0}`;
     switch (step.type) {
       case "wait":
         return;
@@ -662,14 +749,15 @@ export const makeFollower = Effect.gen(function* () {
             at,
             ...(step.by === "report" && facts.reportRunId !== null
               ? { runId: facts.reportRunId }
-              : step.by === "reading" && sender.latestRunId !== null
-                ? { runId: sender.latestRunId, isResult: true as const }
+              : step.by === "sender"
+                ? { runId: step.runId, ...(step.read ? { isResult: true as const } : {}) }
                 : {}),
           },
           `closed:${about.askId}`,
         );
       case "wake": {
-        const taken = yield* wake(senderId, item, step.reason).pipe(
+        const id = `${senderId}:${wakeId}`;
+        const taken = yield* wake(senderId, item, step.reason, id).pipe(
           Effect.as(true),
           // Asked again, the same command is refused again, so only the reader is left to tell.
           Effect.catchTags({
@@ -679,42 +767,34 @@ export const makeFollower = Effect.gen(function* () {
         );
         yield* record(
           senderId,
-          { type: "woke", ...about, at, reason: step.reason },
-          `woke:${about.askId}:${step.reason}:${item.dueAt ?? ""}`,
+          { type: "woke", ...about, at, reason: step.reason, messageId: wakeMessageId(id) },
+          `woke:${wakeId}`,
         );
-        if (!taken)
-          yield* record(
-            senderId,
-            { type: "silent", ...about, at },
-            `unheard:${about.askId}:${step.reason}:${item.dueAt ?? ""}`,
-          );
+        if (!taken) yield* record(senderId, { type: "silent", ...about, at }, `unheard:${wakeId}`);
         return;
       }
       case "woken":
         return yield* record(
           senderId,
-          { type: "woke", ...about, at: isoOf(step.at), reason: "stopped" },
-          `noticed:${about.askId}:${step.at}:${item.dueAt ?? ""}`,
+          {
+            type: "woke",
+            ...about,
+            at: isoOf(step.at),
+            reason: "stopped",
+            messageId: facts.noticeId ?? "",
+          },
+          `noticed:${wakeId}`,
         );
       case "extend":
         return yield* record(
           senderId,
           { type: "extended", ...about, dueAt: isoOf(nowMs + EXTEND_MS) },
-          `extended:${about.askId}:${item.wokenAt ?? ""}`,
+          `extended:${wakeId}`,
         );
       case "tell-reader":
-        return yield* record(
-          senderId,
-          { type: "silent", ...about, at },
-          `silent:${about.askId}:${item.wokenAt ?? ""}`,
-        );
+        return yield* record(senderId, { type: "silent", ...about, at }, `silent:${wakeId}`);
     }
   });
-
-  const warn = (what: string) => (cause: Cause.Cause<unknown>) =>
-    Cause.hasInterrupts(cause)
-      ? Effect.interrupt
-      : Effect.logWarning(`Open work: ${what}; it is tried again`, { cause });
 
   /** Takes each open item of the sender one step further. */
   const lookAt = Effect.fn("OpenWork.lookAt")(function* (senderId: ThreadId) {

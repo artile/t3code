@@ -206,7 +206,7 @@ export const CosmosPromise = Schema.Struct({
 export type CosmosPromise = typeof CosmosPromise.Type;
 
 /** Work a thread sent to another thread and has no answer to yet. T3 keeps it, no agent writes it. */
-export const CosmosOpenWorkItem = Schema.Struct({
+const CosmosOpenWorkItemFields = {
   threadId: TrimmedNonEmptyString,
   /** The linked environment the other thread is in. Absent: this one. */
   environmentId: Schema.optional(TrimmedNonEmptyString),
@@ -217,17 +217,22 @@ export const CosmosOpenWorkItem = Schema.Struct({
   lastAskId: Schema.String,
   /** Messages that asked for a turn of their own. One report may answer fewer than all of them. */
   asks: Schema.Number,
-  /** As it was before the newest message, for one that turns out to want no report. */
-  before: Schema.optional(
-    Schema.Struct({ lastAskedAt: Schema.String, lastAskId: Schema.String, asks: Schema.Number }),
-  ),
   /** When the sender expects the report, where it said so. */
   dueAt: Schema.optional(Schema.String),
   /** T3 told the sender that no report came. */
   wokenAt: Schema.optional(Schema.String),
   wokenFor: Schema.optional(Schema.Literals(["stopped", "late", "unreachable"])),
+  /** The message that told it. */
+  wokenBy: Schema.optional(Schema.String),
+  /** How often, since the newest message. */
+  wakes: Schema.optional(Schema.Number),
   /** The sender did nothing about it, so the reader has to know. */
   silentAt: Schema.optional(Schema.String),
+};
+export const CosmosOpenWorkItem = Schema.Struct({
+  ...CosmosOpenWorkItemFields,
+  /** As it was before the newest message, for one that turns out to want no report. */
+  before: Schema.optional(Schema.Struct(CosmosOpenWorkItemFields)),
 });
 export type CosmosOpenWorkItem = typeof CosmosOpenWorkItem.Type;
 

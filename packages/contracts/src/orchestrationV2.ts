@@ -4352,6 +4352,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
         askId: Schema.String,
         at: Schema.String,
         reason: Schema.Literals(["stopped", "late", "unreachable"]),
+        messageId: Schema.String,
       }),
       Schema.Struct({
         type: Schema.Literal("silent"),
