@@ -34,12 +34,18 @@ function parseProjects(text: string) {
     .sort((a, b) => b.root.length - a.root.length);
 }
 
-export const makeProjectTierResolver = Effect.fn("ProjectTierResolver.make")(function* () {
+const DEFAULT_PROJECTS_TOML_PATHS = [
+  "/Users/tao/Tools/optimus/projects.toml",
+  "/Users/tao/Tools/first-mate/projects.toml",
+] as const;
+
+export const makeProjectTierResolver = Effect.fn("ProjectTierResolver.make")(function* (
+  defaultPaths: ReadonlyArray<string> = DEFAULT_PROJECTS_TOML_PATHS,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const file = yield* Config.String("T3CODE_PROJECTS_TOML").pipe(
-    Effect.orElseSucceed(() => "/Users/tao/Tools/first-mate/projects.toml"),
-  );
+  const configuredFile = yield* Config.String("T3CODE_PROJECTS_TOML").pipe(Effect.option);
+  const candidateFiles = Option.isSome(configuredFile) ? [configuredFile.value] : defaultPaths;
   const consoleFile = yield* Config.String(COSMOS_CONSOLE_ENV).pipe(
     Effect.orElseSucceed(() => "/Users/tao/Projects/cosmos/org/t3-console.toml"),
   );
@@ -69,15 +75,24 @@ export const makeProjectTierResolver = Effect.fn("ProjectTierResolver.make")(fun
       ),
     { concurrency: 4, discard: true },
   );
-  let cached: { stamp: string; entries: ReturnType<typeof parseProjects> } | undefined;
+  let cached:
+    | { file: string; stamp: string; entries: ReturnType<typeof parseProjects> }
+    | undefined;
   const read = Effect.fn("ProjectTierResolver.read")(function* () {
-    const stat = yield* fs.stat(file).pipe(Effect.option);
-    if (Option.isNone(stat)) cached = undefined;
+    let resolved: { file: string; stat: FileSystem.File.Info } | undefined;
+    for (const candidate of candidateFiles) {
+      const stat = yield* fs.stat(candidate).pipe(Effect.option);
+      if (Option.isSome(stat)) {
+        resolved = { file: candidate, stat: stat.value };
+        break;
+      }
+    }
+    if (!resolved) cached = undefined;
     else {
-      const { mtime, size, ino } = stat.value;
+      const { mtime, size, ino } = resolved.stat;
       const stamp = [Option.getOrUndefined(mtime)?.getTime(), size, ino].join(":");
-      if (cached?.stamp !== stamp || Option.isNone(mtime)) {
-        const entries = yield* fs.readFileString(file).pipe(
+      if (cached?.file !== resolved.file || cached?.stamp !== stamp || Option.isNone(mtime)) {
+        const entries = yield* fs.readFileString(resolved.file).pipe(
           Effect.map((text) => {
             try {
               return parseProjects(text);
@@ -87,7 +102,7 @@ export const makeProjectTierResolver = Effect.fn("ProjectTierResolver.make")(fun
           }),
           Effect.orElseSucceed(() => []),
         );
-        cached = { stamp, entries };
+        cached = { file: resolved.file, stamp, entries };
       }
     }
     const entries = cached?.entries ?? [];

@@ -33,7 +33,7 @@ import { say, Toaster } from "./toast.tsx";
 
 const CallView = lazy(() => import("./call/view.tsx"));
 
-/** Monochrome Autobot emblem (matching first-mate/assets/icon.png) in currentColor. */
+/** Monochrome Autobot emblem (matching optimus/assets/icon.png) in currentColor. */
 function OptimusHeadIcon({ className }: { readonly className?: string }) {
   return (
     <svg viewBox="0 0 100 100" fill="currentColor" aria-hidden="true" className={className}>

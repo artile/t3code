@@ -33,3 +33,28 @@ it.effect("resolves client slugs and nested roots, reloading explicit tiers afte
     assert.strictEqual((yield* read)({ workspaceRoot: "/app" }), "personal");
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "falls back to legacy projects.toml when primary path is missing and switches when primary appears",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const primary = root + "/optimus/projects.toml";
+      const fallback = root + "/first-mate/projects.toml";
+      yield* fs.makeDirectory(root + "/first-mate", { recursive: true });
+      yield* fs.writeFileString(fallback, '["/app"]\ntier="product"');
+      const read = yield* makeProjectTierResolver([primary, fallback]).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({
+            T3CODE_COSMOS_CONSOLE: root + "/org/t3-console.toml",
+          }),
+        ),
+      );
+      assert.strictEqual((yield* read)({ workspaceRoot: "/app" }), "product");
+      yield* fs.makeDirectory(root + "/optimus", { recursive: true });
+      yield* fs.writeFileString(primary, '["/app"]\ntier="personal"');
+      assert.strictEqual((yield* read)({ workspaceRoot: "/app" }), "personal");
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
