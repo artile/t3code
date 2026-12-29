@@ -72,6 +72,8 @@ export function takeParcelAttachments(requestId: string): readonly DeskImageAtta
 }
 
 export const parcelsStore = createStore<readonly Parcel[]>(readParcels());
+/** Card keys whose answers the server explicitly accepted (distinguishes `ok` from `gone` after prune). */
+export const confirmedKeysStore = createStore<readonly string[]>([]);
 /** On the way for longer than a busy server needs, so he learns of it. */
 export const slowStore = createStore<readonly string[]>([]);
 export const newId = () => crypto.randomUUID();
@@ -154,7 +156,12 @@ function settle(parcel: Parcel, result: ActionResult) {
   if (result.ok) {
     parcelAttachments.delete(parcel.requestId);
     write({ ...parcel, arrivedAt: Date.now() });
-    if (parcel.kind === "answer") showSent();
+    if (parcel.kind === "answer") {
+      confirmedKeysStore.set((keys) =>
+        keys.includes(parcel.key) ? keys : [...keys, parcel.key].slice(-100),
+      );
+      showSent();
+    }
     return prune();
   }
   if (parcel.kind === "chat") return write({ ...parcel, failed: result.message });

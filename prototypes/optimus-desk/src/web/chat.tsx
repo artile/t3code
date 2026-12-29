@@ -14,6 +14,7 @@ import { CardVoiceBar, DictationBar, MicButton } from "./mic.tsx";
 import {
   answerCard,
   attachmentsOf,
+  confirmedKeysStore,
   forget,
   hasMissingAttachments,
   leftKeys,
@@ -64,6 +65,7 @@ function InlinePage(props: {
   const { page, visible } = props;
   const state = useStore(deskStateStore);
   const parcels = useStore(parcelsStore);
+  const confirmedKeys = useStore(confirmedKeysStore);
   const open = useStore(reachStore) === page.pageId;
   const stopped = useStore(thievesStore).includes(page.pageId);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -96,23 +98,8 @@ function InlinePage(props: {
   const [answeredKey, setAnsweredKey] = useState<string | null>(null);
   const effectiveCardKey = page.cardKey ?? answeredKey;
   const card = state?.cards.find((it) => it.key === effectiveCardKey);
-  const parcel =
-    effectiveCardKey === null
-      ? undefined
-      : parcels.find((it) => it.kind !== "chat" && it.key === effectiveCardKey && !it.failed);
-  const failedParcel =
-    effectiveCardKey === null
-      ? undefined
-      : parcels.find(
-          (it) => it.kind !== "chat" && it.key === effectiveCardKey && it.failed !== undefined,
-        );
   const sent = effectiveCardKey !== null && leftKeys(parcels).has(effectiveCardKey);
-  const confirmed =
-    parcel?.arrivedAt !== undefined ||
-    (answeredKey !== null &&
-      card === undefined &&
-      parcel === undefined &&
-      failedParcel === undefined);
+  const confirmed = effectiveCardKey !== null && confirmedKeys.includes(effectiveCardKey);
   const sending = sent && !confirmed;
   // The same card is live in the other view: only one of the two may hold his picks.
   const live = near && (visible || card === undefined);
