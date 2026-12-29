@@ -265,6 +265,15 @@ export const isQuietReportTurn = (
   openWork: CosmosOpenWork | undefined,
 ) => !lastWords.includes("?") && openWork?.resultRuns?.includes(runId) !== true;
 
+/** Work the thread sent out that nobody answered, and that its agent did nothing about. Newest last. */
+export const silentWork = (thread: {
+  readonly openWork?: ReadonlyArray<CosmosOpenWorkItem> | undefined;
+}) =>
+  // The filter's own array, so the sort changes nothing of the thread.
+  (thread.openWork ?? [])
+    .filter((item) => item.silentAt !== undefined)
+    .sort((a, b) => a.silentAt!.localeCompare(b.silentAt!));
+
 const OPEN_WORK_TASK_ID = "open-work:";
 export const isOpenWorkTask = (task: { readonly taskId: string }) =>
   task.taskId.startsWith(OPEN_WORK_TASK_ID);

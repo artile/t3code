@@ -23,10 +23,8 @@ import {
   hasGoneSilent,
   isQuestion,
   type RingingCard,
-  silentWork,
 } from "@t3tools/shared/cardAlerts";
 import { answeredPageNames, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
-import { dropWorkLabel, openWorkKey } from "@t3tools/shared/openWork";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
@@ -51,6 +49,7 @@ import {
   type LiveHighSignalNote,
   roleBadgeFor,
 } from "./cosmosDecisions";
+import { dropWorkLabel, openWorkKey, silentWork } from "@t3tools/shared/openWork";
 
 interface StackItemBase {
   readonly key: string;
