@@ -4,7 +4,10 @@ import {
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
 import { shownCards } from "@t3tools/client-runtime/html-render-cards";
-import { refusePhonePageMessage } from "@t3tools/client-runtime/html-render-phone-message";
+import {
+  HTML_RENDER_NATIVE_BRIDGE_SCRIPT,
+  receiveHtmlRenderPageRequest,
+} from "@t3tools/client-runtime/html-render-page-bridge";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useNavigation } from "@react-navigation/native";
 import {
@@ -22,12 +25,9 @@ import {
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   readHtmlRenderImageRequest,
-  HTML_RENDER_THREAD_MESSAGE_ERRORS,
-  readHtmlRenderThreadMessageRequest,
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
-import { signedByPage } from "@t3tools/shared/cardSignature";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT } from "gt-react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -89,7 +89,7 @@ function postTheme(view: WebView<object> | null, theme: HtmlRenderTheme) {
 const OVERFLOW_MESSAGE_TYPE = "t3-html-render-overflow";
 const DYNAMIC_MAX_HEIGHT = 6_000;
 
-const OVERFLOW_SCRIPT = `(function(){window.__T3_OUI_BRIDGE__=true;var last,lastH=0,sentReady=false;function measureH(){var d=document.documentElement,b=document.body;var sh=Math.max(d.scrollHeight,b?b.scrollHeight:0);var rh=b?Math.ceil(b.getBoundingClientRect().height):sh;return Math.ceil(sh>window.innerHeight+1?sh:Math.min(sh,Math.max(rh,80)));}function report(){var d=document.documentElement,b=document.body;var x=Math.max(d.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1,y=Math.max(d.scrollHeight,b?b.scrollHeight:0)>window.innerHeight+1,h=measureH(),o=x+","+y+","+h;if(o===last&&sentReady)return;last=o;sentReady=true;lastH=h;window.ReactNativeWebView.postMessage(JSON.stringify({type:${JSON.stringify(OVERFLOW_MESSAGE_TYPE)},x:x,y:y,height:h,ready:true}));}requestAnimationFrame(report);if(window.ResizeObserver){var r=new ResizeObserver(report);r.observe(document.documentElement);if(document.body)r.observe(document.body);}window.addEventListener("resize",report);})();true;`;
+const OVERFLOW_SCRIPT = `(function(){var last,lastH=0,sentReady=false;function measureH(){var d=document.documentElement,b=document.body;var sh=Math.max(d.scrollHeight,b?b.scrollHeight:0);var rh=b?Math.ceil(b.getBoundingClientRect().height):sh;return Math.ceil(sh>window.innerHeight+1?sh:Math.min(sh,Math.max(rh,80)));}function report(){var d=document.documentElement,b=document.body;var x=Math.max(d.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1,y=Math.max(d.scrollHeight,b?b.scrollHeight:0)>window.innerHeight+1,h=measureH(),o=x+","+y+","+h;if(o===last&&sentReady)return;last=o;sentReady=true;lastH=h;window.ReactNativeWebView.postMessage(JSON.stringify({type:${JSON.stringify(OVERFLOW_MESSAGE_TYPE)},x:x,y:y,height:h,ready:true}));}requestAnimationFrame(report);if(window.ResizeObserver){var r=new ResizeObserver(report);r.observe(document.documentElement);if(document.body)r.observe(document.body);}window.addEventListener("resize",report);})();true;`;
 
 type Overflow = {
   readonly x: boolean;
@@ -124,57 +124,6 @@ function readOverflowMessage(message: unknown): Overflow | null {
     ...(height !== undefined ? { height } : {}),
     ...(ready !== undefined ? { ready } : {}),
   };
-}
-
-const OUI_MOBILE_DRAFTS = new Map<string, string>();
-const OUI_MOBILE_DRAFT_MAX_ENTRIES = 64;
-
-type OuiRpcRequest = {
-  readonly id?: string | number;
-  readonly method: string;
-  readonly params?: Record<string, unknown>;
-};
-
-function readOuiRpcRequest(message: unknown): OuiRpcRequest | null {
-  if (
-    typeof message !== "object" ||
-    message === null ||
-    !("jsonrpc" in message) ||
-    message.jsonrpc !== "2.0" ||
-    !("method" in message) ||
-    typeof message.method !== "string"
-  ) {
-    return null;
-  }
-  const hasId =
-    "id" in message && (typeof message.id === "string" || typeof message.id === "number");
-  if (!hasId && !message.method.startsWith("oui/draft-")) {
-    return null;
-  }
-  const params =
-    "params" in message && typeof message.params === "object" && message.params !== null
-      ? (message.params as Record<string, unknown>)
-      : undefined;
-  return {
-    ...(hasId ? { id: message.id as string | number } : {}),
-    method: message.method,
-    ...(params ? { params } : {}),
-  };
-}
-
-function postRpcReply(
-  view: WebView<object> | null,
-  id: string | number | undefined,
-  reply:
-    | { readonly ok: true; readonly result?: Record<string, unknown> }
-    | { readonly error: string },
-) {
-  if (id === undefined) return;
-  const payload =
-    "ok" in reply
-      ? { jsonrpc: "2.0", id, result: reply.result ?? {} }
-      : { jsonrpc: "2.0", id, error: { code: -32000, message: reply.error } };
-  view?.injectJavaScript(`window.postMessage(${JSON.stringify(payload)}, "*"); true;`);
 }
 
 function parseMessage(data: string): unknown {
@@ -257,6 +206,41 @@ export function HtmlRenderWebView(props: {
       : null;
   const cutLoad = useCutWebViewLoad(() => props.onLoadError?.());
   const scrollable = !props.nested || overflow.x || overflow.y;
+  const receivePageRequest = (message: unknown) =>
+    receiveHtmlRenderPageRequest(message, {
+      draftScope: `${props.environmentId}:${props.threadId}`,
+      page: props,
+      cards: () => ({
+        waiting: thread === null ? undefined : readThreadShell(thread)?.source.waitingCards,
+        shown: thread === null ? [] : shownCards(readThreadTurnItems(thread)),
+      }),
+      touchedAt,
+      now: Date.now(),
+      send:
+        thread &&
+        ((text) => {
+          const preferences = appAtomRegistry.get(mobilePreferencesAtom);
+          return enqueueThreadOutboxMessage({
+            ...thread,
+            messageId: MessageId.make(uuidv4()),
+            commandId: CommandId.make(uuidv4()),
+            text,
+            answersPage: true,
+            attachments: [],
+            dispatchMode:
+              (AsyncResult.isSuccess(preferences)
+                ? preferences.value.followUpBehavior
+                : undefined) ?? DEFAULT_FOLLOW_UP_BEHAVIOR,
+            createdAt: new Date().toISOString(),
+          });
+        }),
+      compose: props.onCite,
+      openLink: (url) => void openLink(url),
+      reply: (reply) =>
+        webView.current?.injectJavaScript(
+          `window.postMessage(${JSON.stringify(reply)}, "*"); true;`,
+        ),
+    });
   return (
     <View
       ref={container}
@@ -315,115 +299,16 @@ export function HtmlRenderWebView(props: {
         onHttpError={props.onLoadError}
         onContentProcessDidTerminate={restart}
         onRenderProcessGone={restart}
+        injectedJavaScriptBeforeContentLoaded={`${HTML_RENDER_NATIVE_BRIDGE_SCRIPT}true;`}
         injectedJavaScript={
+          HTML_RENDER_NATIVE_BRIDGE_SCRIPT +
           (props.nested ? OVERFLOW_SCRIPT : "") +
           HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT +
           HTML_RENDER_NATIVE_SELECTION_SCRIPT
         }
         onMessage={(event: WebViewMessageEvent) => {
           const message = parseMessage(event.nativeEvent.data);
-          const rpc = readOuiRpcRequest(message);
-          if (rpc !== null) {
-            const request = readHtmlRenderThreadMessageRequest(message);
-            if (request !== undefined) {
-              const refuse = (error: string) =>
-                postRpcReply(webView.current, request.id, { error });
-              if ("error" in request) {
-                refuse(request.error);
-                return;
-              }
-              const cards = {
-                waiting: thread === null ? undefined : readThreadShell(thread)?.source.waitingCards,
-                shown: thread === null ? [] : shownCards(readThreadTurnItems(thread)),
-              };
-              const refusal = refusePhonePageMessage({
-                text: request.text,
-                page: props,
-                cards,
-                touchedAt: touchedAt.current,
-                now: Date.now(),
-              });
-              if (refusal !== undefined) {
-                refuse(refusal);
-                return;
-              }
-              if (request.kind === "compose") {
-                if (props.onCite?.(request.text))
-                  postRpcReply(webView.current, request.id, { ok: true });
-                else refuse(HTML_RENDER_THREAD_MESSAGE_ERRORS.composerBusy);
-                return;
-              }
-              if (thread === null) {
-                refuse(HTML_RENDER_THREAD_MESSAGE_ERRORS.noThread);
-                return;
-              }
-              // One touch is one message.
-              touchedAt.current = null;
-              const text = signedByPage(request.text.trim(), props, cards);
-              const prefsResult = appAtomRegistry.get(mobilePreferencesAtom);
-              const followUpBehavior = AsyncResult.isSuccess(prefsResult)
-                ? (prefsResult.value.followUpBehavior ?? DEFAULT_FOLLOW_UP_BEHAVIOR)
-                : DEFAULT_FOLLOW_UP_BEHAVIOR;
-              void enqueueThreadOutboxMessage({
-                ...thread,
-                messageId: MessageId.make(uuidv4()),
-                commandId: CommandId.make(uuidv4()),
-                text,
-                answersPage: true,
-                attachments: [],
-                dispatchMode: followUpBehavior,
-                createdAt: new Date().toISOString(),
-              }).then(
-                () => postRpcReply(webView.current, rpc.id, { ok: true }),
-                (err) =>
-                  postRpcReply(webView.current, rpc.id, {
-                    error: err instanceof Error ? err.message : "send_failed",
-                  }),
-              );
-              return;
-            }
-            if (rpc.method === "ui/open-link") {
-              const url = typeof rpc.params?.url === "string" ? rpc.params.url : "";
-              if (/^https?:/i.test(url)) {
-                void openLink(url);
-                postRpcReply(webView.current, rpc.id, { ok: true });
-              } else {
-                postRpcReply(webView.current, rpc.id, { error: "invalid_url" });
-              }
-              return;
-            }
-            if (rpc.method.startsWith("oui/draft-")) {
-              const rawKey =
-                typeof rpc.params?.key === "string" ? rpc.params.key.slice(0, 160) : "";
-              const scope =
-                props.environmentId && props.threadId
-                  ? `${props.environmentId}:${props.threadId}`
-                  : "global";
-              const key = rawKey ? `${scope}:${rawKey}` : "";
-              if (rpc.method === "oui/draft-get") {
-                const value = key ? (OUI_MOBILE_DRAFTS.get(key) ?? null) : null;
-                postRpcReply(webView.current, rpc.id, { ok: true, result: { value } });
-              } else if (
-                rpc.method === "oui/draft-set" &&
-                key &&
-                typeof rpc.params?.value === "string" &&
-                rpc.params.value.length <= 16_384
-              ) {
-                if (
-                  OUI_MOBILE_DRAFTS.size >= OUI_MOBILE_DRAFT_MAX_ENTRIES &&
-                  !OUI_MOBILE_DRAFTS.has(key)
-                ) {
-                  const first = OUI_MOBILE_DRAFTS.keys().next().value;
-                  if (first !== undefined) OUI_MOBILE_DRAFTS.delete(first);
-                }
-                OUI_MOBILE_DRAFTS.set(key, rpc.params.value);
-              } else if (rpc.method === "oui/draft-clear" && key) {
-                OUI_MOBILE_DRAFTS.delete(key);
-              }
-              return;
-            }
-            return;
-          }
+          if (receivePageRequest(message)) return;
           const image = imagePreviewSource(message);
           if (image !== null) {
             setPreview(image);

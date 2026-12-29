@@ -283,6 +283,8 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         document={document}
         name={params.name}
         environmentId={environmentId}
+        threadId={threadId}
+        attachmentId={params.attachmentId}
         htmlRender={params.htmlRender === "1"}
         onCite={
           environmentId &&

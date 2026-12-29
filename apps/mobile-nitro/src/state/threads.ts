@@ -403,6 +403,8 @@ export function sendMessage(
     readonly compactFirst?: boolean;
     /** The model the composer shows; without it, the composer's pick. */
     readonly modelSelection?: ModelSelection | null;
+    /** The text is a page's answer that its host checked, so its signature stays. */
+    readonly answersPage?: boolean;
     /** For a sender that keeps the text until then: the message may wait for a reconnect. */
     readonly onSent?: () => void;
   },
@@ -467,6 +469,7 @@ export function sendMessage(
         interactionMode,
         dispatchMode,
         ...(input.freshContext ? { freshContext: true } : {}),
+        ...(input.answersPage ? { answersPage: true } : {}),
         ...(input.onSent ? { waitForSession: true, onSent: input.onSent } : {}),
       },
     });

@@ -3,12 +3,19 @@ import {
   htmlRenderCitation,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
+import { shownCards } from "@t3tools/client-runtime/html-render-cards";
+import {
+  HTML_RENDER_NATIVE_BRIDGE_SCRIPT,
+  receiveHtmlRenderPageRequest,
+} from "@t3tools/client-runtime/html-render-page-bridge";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts/assistantCitations";
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   HTML_RENDER_NATIVE_SELECTION_SCRIPT,
+  HTML_RENDER_THREAD_MESSAGE_ERRORS,
   readHtmlRenderSelection,
   htmlRenderFileName,
   htmlRenderFrameHeight,
@@ -24,8 +31,15 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { Text, useRootContext, View, type ViewRef } from "nitro-ui-renderer";
 
 import { currentFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import { t3Platform } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { refreshAssetUrl, useAssetUrlState, useNewSession } from "../../state/assets.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  sendMessage,
+} from "../../state/threads.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -88,6 +102,10 @@ function htmlRenderResource(attachmentId: string, title: string) {
  * to Safari. Theme changes reach the loaded page as host-context messages.
  */
 function HtmlRenderFrame(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly attachmentId: string;
+  readonly cardName?: string | undefined;
   readonly uri: string;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly nested: boolean;
@@ -126,6 +144,35 @@ function HtmlRenderFrame(props: {
     setOverflow(NO_OVERFLOW);
     setGeneration((value) => value + 1);
   };
+  const touchedAt = useRef<number | null>(null);
+  const { environmentId, threadId } = props;
+  const receivePageRequest = (message: unknown) =>
+    receiveHtmlRenderPageRequest(message, {
+      draftScope: `${environmentId}:${threadId}`,
+      page: props,
+      cards: () => ({
+        waiting: appAtomRegistry.get(environmentThreadShells.threadShellAtom(props))?.source
+          .waitingCards,
+        shown: shownCards(
+          appAtomRegistry.get(environmentThreadDetails.quietVisibleTurnItemsAtom(props)),
+        ),
+      }),
+      touchedAt,
+      now: Date.now(),
+      send: async (text) => {
+        const result = await sendMessage({
+          environmentId,
+          threadId,
+          text,
+          answersPage: true,
+        });
+        if (result === null) throw new Error(HTML_RENDER_THREAD_MESSAGE_ERRORS.threadNotOpen);
+        if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+      },
+      compose: props.onCite,
+      openLink: (url) => void t3Platform().openURL(url),
+      reply: (reply) => post.current?.(reply),
+    });
   return (
     <View
       ref={container}
@@ -143,7 +190,11 @@ function HtmlRenderFrame(props: {
         opensLinksExternally
         nested={props.nested}
         scrollEnabled={!props.nested || overflow.x || overflow.y}
-        injectedScript={(props.nested ? OVERFLOW_SCRIPT : "") + HTML_RENDER_NATIVE_SELECTION_SCRIPT}
+        injectedScript={
+          HTML_RENDER_NATIVE_BRIDGE_SCRIPT +
+          (props.nested ? OVERFLOW_SCRIPT : "") +
+          HTML_RENDER_NATIVE_SELECTION_SCRIPT
+        }
         onAttach={(send) => {
           post.current = send;
           return () => {
@@ -158,8 +209,12 @@ function HtmlRenderFrame(props: {
         }}
         onLoadError={() => props.onLoadError?.()}
         onTerminate={restart}
+        onTouch={() => {
+          touchedAt.current = Date.now();
+        }}
         onMessage={(data) => {
           const message = parseMessage(data);
+          if (receivePageRequest(message)) return;
           const selection = readHtmlRenderSelection(message);
           if (selection !== undefined) setSelected(selection?.text ?? "");
           if (selection && props.nested && container.current) {
@@ -357,6 +412,10 @@ export function TimelineHtmlRender(props: {
         {page.uri !== null ? (
           <HtmlRenderFrame
             key={page.key}
+            environmentId={props.environmentId}
+            threadId={props.threadId}
+            attachmentId={attachmentId}
+            cardName={props.render.card?.name}
             uri={page.uri}
             onCite={
               props.citeItemId && props.canQuote
@@ -404,6 +463,9 @@ export function HtmlRenderScreen() {
       {page.uri !== null ? (
         <HtmlRenderFrame
           key={page.key}
+          environmentId={params.environmentId}
+          threadId={params.threadId}
+          attachmentId={params.attachmentId}
           uri={page.uri}
           onCite={
             params.citeItemId && !locked

@@ -1,11 +1,13 @@
 package com.margelo.nitro.app.t3uikit
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -21,9 +23,19 @@ import com.margelo.nitro.renderer.NativeView
 import com.margelo.nitro.renderer.ViewOperations
 import com.margelo.nitro.renderer.ViewState
 
+/** Reports that a finger came down; the renderer's gestures own the view's touch listener. */
+private class TouchWebView(context: Context) : WebView(context) {
+  var onTouch: (() -> Unit)? = null
+
+  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) onTouch?.invoke()
+    return super.dispatchTouchEvent(event)
+  }
+}
+
 class HybridWebView
 private constructor(
-  private val webView: WebView,
+  private val webView: TouchWebView,
   override val nativeState: ViewState,
 ) : HybridWebViewSpec(), NativeView, ViewOperations by nativeState {
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -109,6 +121,10 @@ private constructor(
 
   override fun setOnTerminate(listener: Callback<() -> Unit>?) {
     onTerminateListener = listener
+  }
+
+  override fun setOnTouch(listener: Callback<() -> Unit>?) {
+    webView.onTouch = listener?.let { { it.callAndForget() } }
   }
 
   private inner class Bridge {
@@ -197,7 +213,7 @@ private constructor(
 
   companion object : HybridWebViewSpec.Companion {
     override fun constructor(): HybridWebView {
-      val webView = WebView(AndroidHost.context)
+      val webView = TouchWebView(AndroidHost.context)
       return HybridWebView(webView, ViewState(webView))
     }
   }

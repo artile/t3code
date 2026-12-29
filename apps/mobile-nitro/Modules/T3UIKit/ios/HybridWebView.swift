@@ -2,6 +2,7 @@ internal import Foundation
 internal import NitroModules
 internal import NitroUIRenderer
 internal import UIKit
+internal import UIKit.UIGestureRecognizerSubclass
 internal import WebKit
 
 final class HybridWebView: HybridWebViewSpec {
@@ -58,6 +59,26 @@ final class HybridWebView: HybridWebViewSpec {
   func setOnTerminate(listener: (any Callback<(), Void>)?) throws {
     view.onTerminate = listener
   }
+
+  func setOnTouch(listener: (any Callback<(), Void>)?) throws {
+    view.onTouch = listener
+  }
+}
+
+/// Reports that a finger came down, then fails, so the page and the list get the touch unchanged.
+private final class TouchObserver: UIGestureRecognizer {
+  var onTouch: (() -> Void)?
+
+  init() {
+    super.init(target: nil, action: nil)
+    cancelsTouchesInView = false
+    delaysTouchesEnded = false
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    onTouch?()
+    state = .failed
+  }
 }
 
 /// Holds the WKWebView, created on the first load because its configuration is fixed from then on.
@@ -83,6 +104,7 @@ final class WebHostView: UIView, WKNavigationDelegate, WKUIDelegate {
   var onLoadEnd: (any Callback<(String), Void>)?
   var onLoadError: (any Callback<(Double, String), Void>)?
   var onTerminate: (any Callback<(), Void>)?
+  var onTouch: (any Callback<(), Void>)?
 
   private var webView: WKWebView?
   private var allowedKeys: Set<String> = []
@@ -90,6 +112,9 @@ final class WebHostView: UIView, WKNavigationDelegate, WKUIDelegate {
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .clear
+    let touches = TouchObserver()
+    touches.onTouch = { [weak self] in self?.onTouch?.callAndForget() }
+    addGestureRecognizer(touches)
   }
 
   required init?(coder: NSCoder) {
