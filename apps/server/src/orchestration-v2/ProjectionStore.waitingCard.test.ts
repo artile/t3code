@@ -299,6 +299,19 @@ it.layer(layerTest)("a question with many newer pages", (it) => {
       );
       return { write };
     });
+    const showTask = Effect.suspend(() => {
+      shown += 1;
+      return store.apply(
+        turnItemUpdatedEvent(
+          `${threadId}:task:${shown}`,
+          makeDynamicToolItem(threadId, TurnItemId.make(`${threadId}:task:${shown}`), time(shown), {
+            ordinal: shown,
+            toolName: "mcp__t3-code__delegate_task",
+            output: { sentMessage: "New tasks", tasks: [] },
+          }),
+        ),
+      );
+    });
     const showMany = Effect.forEach([...Array(70).keys()], () => show(`report-${shown}`), {
       discard: true,
     });
@@ -322,7 +335,7 @@ it.layer(layerTest)("a question with many newer pages", (it) => {
           }),
         ),
       );
-    return { store, show, showMany, questions, answer };
+    return { store, show, showMany, showTask, questions, answer };
   });
 
   it.effect("waits until it is answered, replaced or closed", () =>
@@ -345,6 +358,16 @@ it.layer(layerTest)("a question with many newer pages", (it) => {
       assert.strictEqual(shell?.waitingCards?.length, 61);
       yield* answer("open");
       assert.deepStrictEqual(yield* questions, []);
+    }),
+  );
+
+  it.effect("does not fall out behind other work of the agent", () =>
+    Effect.gen(function* () {
+      const { show, showMany, showTask, questions } = yield* showPages(ThreadId.make("tasks"));
+      yield* show("price", { asks: true });
+      yield* Effect.forEach(Array(210).keys(), () => showTask, { discard: true });
+      yield* showMany;
+      assert.deepStrictEqual(yield* questions, ["price"]);
     }),
   );
 

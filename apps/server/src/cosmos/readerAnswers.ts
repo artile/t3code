@@ -121,7 +121,7 @@ export const readReaderAnswers = Effect.fn("readerAnswers.read")(function* (
         WHERE page.thread_id = wanted.value AND page.inline_work_output >= 0
           AND page.inline_work_output = 1
           AND page.type = 'dynamic_tool' AND page.status = 'completed'
-          AND page.payload_json LIKE '%asks%'
+          AND page.payload_json LIKE '%htmlRender%' AND page.payload_json LIKE '%"asks%'
         ORDER BY page.ordinal DESC
         LIMIT ${PAGE_WINDOW}
       ) recent

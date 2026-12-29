@@ -14809,7 +14809,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               CROSS JOIN orchestration_v2_projection_turn_items question
                 ON question.rowid = old.item_row
               WHERE question.updated_at > ${questionsSince}
-                AND question.payload_json LIKE '%asks%'
+                -- The key of a page's card, in a tool output of any depth. Work with "tasks" is none.
+                AND question.payload_json LIKE '%htmlRender%'
+                AND question.payload_json LIKE '%"asks%'
               LIMIT ${OLD_QUESTION_LIMIT}
             `,
           );
