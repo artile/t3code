@@ -28,6 +28,7 @@ import {
   dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
+  replaceFakeThreads,
   threadWithHistory,
   type FakeDriver,
   type FakeThread,
@@ -825,5 +826,164 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     middleClick(closedRow.element());
     await expect.element(closedRow).toBeVisible();
     expect(dispatchedCommands().length).toBe(beforeCount);
+  });
+
+  it("drops a front card answered on another device from Черга immediately and moves it into Закриті without staying stuck", async () => {
+    resetCardState();
+    const optimusThread: FakeThread = {
+      ...threadWithHistory("thread-optimus-sync", 1),
+      title: "Optimus",
+      latestUserAuthoredMessageAt: "2026-12-29T09:00:00.000Z",
+      waitingCards: [
+        {
+          id: "share-target-html",
+          name: "share-target",
+          kind: "decision",
+          title: "Додати Web Share Target у PWA T3 Answer?",
+          createdAt: "2026-12-29T10:00:00.000Z",
+        },
+      ],
+    };
+    const otherThread: FakeThread = {
+      ...threadWithHistory("thread-other-sync", 1),
+      title: "Other",
+      waitingCards: [
+        {
+          id: "other-card-html",
+          name: "other-card",
+          kind: "result",
+          title: "Друга картка в черзі",
+          createdAt: "2026-12-29T10:01:00.000Z",
+        },
+      ],
+    };
+
+    using _env = installFakeEnvironment([optimusThread, otherThread], { acceptCommands: true });
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${optimusThread.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    await expect.element(nav.getByRole("tab", { name: /Черга 2/ })).toBeVisible();
+    await expect.element(nav.getByText("Додати Web Share Target у PWA T3 Answer?")).toBeVisible();
+
+    // Another client (e.g. phone PWA) answers the front card while desktop has no local input
+    replaceFakeThreads((current) =>
+      current.map((thread) =>
+        thread.id === optimusThread.id
+          ? {
+              ...thread,
+              waitingCards: [],
+              latestUserAuthoredMessageAt: "2026-12-29T10:02:00.000Z",
+            }
+          : thread,
+      ),
+    );
+
+    // Card leaves Черга immediately, no stale "Картку вже закрито" warning, advances to card #2
+    await expect.element(nav.getByRole("tab", { name: /Черга 1/ })).toBeVisible();
+    await expect
+      .element(nav.getByText("Додати Web Share Target у PWA T3 Answer?"))
+      .not.toBeInTheDocument();
+    await expect.element(page.getByText("Картку вже закрито")).not.toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect(
+        nav
+          .getByRole("button", { name: /Друга картка в черзі/ })
+          .element()
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+
+    // And the answered card is now in Закриті as Вирішено without yanking the user off Черга
+    const closedTab = nav.getByRole("tab", { name: /Закриті 1/ });
+    await expect.element(closedTab).toBeVisible();
+    expect(
+      nav
+        .getByRole("tab", { name: /Черга 1/ })
+        .element()
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+
+    // Now the last card is also dismissed from another device -> Черга becomes 0 immediately
+    replaceFakeThreads((current) =>
+      current.map((thread) =>
+        thread.id === otherThread.id ? { ...thread, waitingCards: [] } : thread,
+      ),
+    );
+    await expect.element(nav.getByRole("tab", { name: /Черга 0/ })).toBeVisible();
+    await expect.element(nav.getByRole("tab", { name: /Закриті 2/ })).toBeVisible();
+    await expect.element(page.getByText("Картку вже закрито")).not.toBeInTheDocument();
+
+    // Switching to Закриті shows both synced cards with their resolved/closed status
+    await userEvent.click(nav.getByRole("tab", { name: /Закриті 2/ }));
+    await expect.element(nav.getByText("Додати Web Share Target у PWA T3 Answer?")).toBeVisible();
+    await expect.element(nav.getByText("Друга картка в черзі")).toBeVisible();
+  });
+
+  it("holds a remotely closed front card only while the reader has unsent local picks, then drops it once picks clear", async () => {
+    resetCardState();
+    const optimusThread: FakeThread = {
+      ...threadWithHistory("thread-optimus-draft", 1),
+      title: "Optimus",
+      latestUserAuthoredMessageAt: "2026-12-29T09:00:00.000Z",
+      waitingCards: [
+        {
+          id: "draft-card-html",
+          name: "draft-card",
+          kind: "decision",
+          title: "Картка з локальним чернетковим вибором",
+          createdAt: "2026-12-29T10:00:00.000Z",
+        },
+      ],
+    };
+
+    using _env = installFakeEnvironment([optimusThread], { acceptCommands: true });
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${optimusThread.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    await expect.element(nav.getByText("Картка з локальним чернетковим вибором")).toBeVisible();
+
+    // Simulate unsent local pick inside the card frame
+    const wrapper = document.querySelector<HTMLElement>('[data-html-render-id="draft-card-html"]')!;
+    const fakeFrame = document.createElement("iframe");
+    wrapper.append(fakeFrame);
+    using _frame = { [Symbol.dispose]: () => fakeFrame.remove() };
+
+    const emitPicked = (picked: boolean) => {
+      window.dispatchEvent(
+        new CustomEvent("t3-fork:oui-nav", {
+          detail: {
+            frame: fakeFrame,
+            method: "oui/nav-picked",
+            params: { picked },
+            threadRef: { environmentId: ENVIRONMENT_ID, threadId: optimusThread.id },
+          },
+        }),
+      );
+    };
+    emitPicked(true);
+
+    // Server closes the card elsewhere while user has unsent local picks -> held with warning
+    replaceFakeThreads((current) =>
+      current.map((thread) =>
+        thread.id === optimusThread.id
+          ? {
+              ...thread,
+              waitingCards: [],
+              latestUserAuthoredMessageAt: "2026-12-29T10:02:00.000Z",
+            }
+          : thread,
+      ),
+    );
+    await expect.element(page.getByText("Картку вже закрито")).toBeVisible();
+
+    // Clearing the local pick drops the held card immediately and surfaces it in Закриті
+    emitPicked(false);
+    await expect.element(page.getByText("Картку вже закрито")).not.toBeInTheDocument();
+    await expect.element(nav.getByRole("tab", { name: /Черга 0/ })).toBeVisible();
+    await expect.element(nav.getByRole("tab", { name: /Закриті 1/ })).toBeVisible();
   });
 });

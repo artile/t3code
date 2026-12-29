@@ -279,6 +279,8 @@ export interface FakeThread {
   readonly cosmos?: OrchestrationV2ThreadShell["cosmos"];
   /** Fork: cards waiting for the reader on this thread. */
   readonly waitingCards?: OrchestrationV2ThreadShell["waitingCards"];
+  /** ISO time of the latest user-authored message on this thread. */
+  readonly latestUserAuthoredMessageAt?: string | null;
   /** ISO time of the latest change; a finished run completes then. Defaults to the fixture time. */
   readonly updatedAt?: string;
   /** ISO time the user last opened the thread. Defaults to the fixture time. */
@@ -353,6 +355,14 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     pendingRuntimeRequest: null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
+    ...(thread.latestUserAuthoredMessageAt === undefined
+      ? {}
+      : {
+          latestUserAuthoredMessageAt:
+            thread.latestUserAuthoredMessageAt === null
+              ? null
+              : DateTime.makeUnsafe(thread.latestUserAuthoredMessageAt),
+        }),
     hasActionableProposedPlan: false,
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,

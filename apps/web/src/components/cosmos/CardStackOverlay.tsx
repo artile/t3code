@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork card stack is intentionally authored in Ukrainian */
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import type {
   ThreadStructure,
@@ -32,6 +33,7 @@ import {
   buildClosedStackItems,
   CARD_SHOWN_EVENT,
   CARD_STACK_EVENT,
+  cardKey,
   currentCardItem,
   selectClosedThreadCards,
   selectThreadCard,
@@ -49,6 +51,7 @@ import {
   failedAnswersAtom,
   failedMessagesAtom,
   findOptimusThread,
+  findRemotelyClosedCards,
   forgetReopenedCard,
   formatRevisedDecisionMessage,
   groupStackItems,
@@ -58,6 +61,7 @@ import {
   OPTIMUS_KEY,
   optimusTextAtom,
   openCardStack,
+  pruneConfirmedLocalKeys,
   readStackMove,
   recentClosedRecordsAtom,
   recordClosedCard,
@@ -66,6 +70,7 @@ import {
   sameThread,
   sessionClosedPlainAtom,
   settlesThread,
+  shouldHoldFrontCard,
   snoozesThread,
   seenStackKeysAtom,
   showStackKey,
@@ -80,6 +85,7 @@ import {
   toggleCollapsedStackGroup,
   toggleComposing,
   toggleStackItemAside,
+  unconfirmedCardKeysAtom,
   unreportedCardsAtom,
   visibleGroupItems,
   withCurrentCard,
@@ -88,14 +94,17 @@ import {
 } from "../../cosmos/cardStack";
 import {
   ackedNoteIdsAtom,
+  decisionDraftsAtom,
   decisionOverlayOpenAtom,
   dispatchedDecisionKeysAtom,
   formatWaitingAge,
   doneCardKeysAtom,
+  isDraftReady,
   markCardDone,
 } from "../../cosmos/cosmosDecisions";
 import {
   addCardImages,
+  cardImagesAtom,
   dropCardImages,
   imageFilesOf,
   putCardImages,
@@ -642,6 +651,10 @@ export function CardStackOverlay() {
   const { environmentLabelById } = useEnvironmentLookups();
   const failedAnswers = useAtomValue(failedAnswersAtom);
   const waitingAnswers = useAtomValue(waitingAnswersAtom);
+  const unconfirmedKeys = useAtomValue(unconfirmedCardKeysAtom);
+  const decisionDrafts = useAtomValue(decisionDraftsAtom);
+  const cardImages = useAtomValue(cardImagesAtom);
+  const [pickedCardKeys, setPickedCardKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [stackTab, setStackTab] = useState<"waiting" | "closed">("waiting");
   const [asideOpen, setAsideOpen] = useState(false);
   const [answersOpen, setAnswersOpen] = useState(false);
@@ -654,6 +667,7 @@ export function CardStackOverlay() {
   const projects = useProjects();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const previousStackItemsRef = useRef<Map<string, StackItem> | null>(null);
 
   const routeRef = resolveThreadRouteRef(useParams({ strict: false }));
   const routeKey = routeRef ? scopedThreadKey(routeRef) : null;
@@ -678,21 +692,27 @@ export function CardStackOverlay() {
       closedCards?.includes(current.cardId!) === true ||
       current.thread.settledOverride === "settled");
   const inStack = withCurrentCard(listed, current, currentAnswered, asideKeys);
-  const isInStack = (key: string) =>
-    [...inStack.waiting, ...inStack.aside].some((item) => item.key === key);
+  const inStackItems = [...inStack.waiting, ...inStack.aside];
+  const isInStack = (key: string) => inStackItems.some((item) => item.key === key);
 
-  // The card in front stays there until the reader moves on, also when its agent closes it or shows
-  // it again: another card in its place would take the text and the keys meant for this one.
+  const hasLocalInput = (item: StackItem) =>
+    pickedCardKeys.has(item.key) ||
+    (cardImages.get(item.cardId ?? item.key)?.length ?? 0) > 0 ||
+    (item.cardId === null && isDraftReady(decisionDrafts.get(item.key)));
+
+  // Keep the front card only while the reader has unsent local picks, text, or images in it.
+  // A card closed on another device with no local draft drops out of the queue immediately.
   const [front, setFront] = useState<StackItem | null>(null);
-  const stays =
-    front !== null &&
-    front.key === shownKey &&
-    !answeredKeys.has(front.key) &&
-    !doneKeys.has(front.key);
+  const stays = shouldHoldFrontCard({
+    front,
+    shownKey,
+    answeredKeys,
+    doneKeys,
+    hasLocalInput: front !== null && hasLocalInput(front),
+  });
   const nextFront = !open
     ? null
-    : ([...inStack.waiting, ...inStack.aside].find((item) => item.key === shownKey) ??
-      (stays ? front : null));
+    : (inStackItems.find((item) => item.key === shownKey) ?? (stays ? front : null));
   if (nextFront?.key !== front?.key) setFront(nextFront);
   const heldKey = nextFront !== null && !isInStack(nextFront.key) ? nextFront.key : null;
   // Answers to such cards. One that did not arrive has only this to come back to.
@@ -726,10 +746,15 @@ export function CardStackOverlay() {
   const visibleClosed = visibleGroupItems(closedGroups, "closed", collapsedGroups);
   const visibleWaitingKeys = new Set(visibleWaiting.map((item) => item.key));
   const closedByKey = new Map(closedItems.map((entry) => [entry.item.key, entry] as const));
-  const found =
-    [...waiting, ...aside].find((item) => item.key === shownKey) ??
-    (shownKey !== null ? (closedByKey.get(shownKey)?.item ?? null) : null);
-  const foundIsClosed = found !== null && closedByKey.has(found.key);
+  const foundActive = [...waiting, ...aside].find((item) => item.key === shownKey) ?? null;
+  const foundClosed =
+    foundActive === null &&
+    shownKey !== null &&
+    (stackTab === "closed" || failedAnswers.get(shownKey)?.revision === true)
+      ? (closedByKey.get(shownKey)?.item ?? null)
+      : null;
+  const found = foundActive ?? foundClosed;
+  const foundIsClosed = foundClosed !== null;
   const shown = composing
     ? null
     : stackTab === "closed" && closedItems.length > 0 && !foundIsClosed && found === null
@@ -766,6 +791,72 @@ export function CardStackOverlay() {
           ? findCollapsedGroupIdFor(waitingGroups, "waiting", stackGroupKey(found), collapsedGroups)
           : null
       : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks whether an OUI page in Optimus Desk has unsent local picks or text
+  useEffect(() => {
+    const onOuiNav = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          readonly frame?: HTMLIFrameElement;
+          readonly method?: string;
+          readonly params?: { readonly picked?: unknown };
+          readonly threadRef?: ScopedThreadRef;
+        }>
+      ).detail;
+      if (detail?.method !== "oui/nav-picked" || !detail.frame || !detail.threadRef) return;
+      const cardId =
+        detail.frame.closest<HTMLElement>("[data-html-render-id]")?.dataset.htmlRenderId;
+      if (!cardId) return;
+      const key = cardKey(detail.threadRef.environmentId, detail.threadRef.threadId, cardId);
+      const picked = detail.params?.picked === true;
+      setPickedCardKeys((current) => {
+        if (current.has(key) === picked) return current;
+        const next = new Set(current);
+        if (picked) next.add(key);
+        else next.delete(key);
+        return next;
+      });
+    };
+    window.addEventListener("t3-fork:oui-nav", onOuiNav);
+    return () => window.removeEventListener("t3-fork:oui-nav", onOuiNav);
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs cards closed or answered on another device into Закриті and prunes server-confirmed local overrides
+  useEffect(() => {
+    const currentItems = [...inStack.waiting, ...inStack.aside];
+    const previousItems = (previousStackItemsRef.current ??= new Map());
+    const recordedKeys = new Set(storedClosedRecords.map((record) => record.key));
+    const remotelyClosed = findRemotelyClosedCards({
+      previousItems,
+      currentItems,
+      threads,
+      answeredKeys,
+      doneKeys,
+      recordedKeys,
+      nowIso: new Date().toISOString(),
+    });
+    for (const entry of remotelyClosed) {
+      recordClosedCard(entry.item, { reason: entry.reason, closedAt: entry.closedAt });
+    }
+    pruneConfirmedLocalKeys(threads, unconfirmedKeys);
+    const presentGroups = new Set(
+      threads.map((thread) =>
+        stackGroupKey({ environmentId: thread.environmentId, threadId: thread.id }),
+      ),
+    );
+    for (const [key, item] of previousItems) {
+      if (presentGroups.has(stackGroupKey(item))) previousItems.delete(key);
+    }
+    for (const item of currentItems) previousItems.set(item.key, item);
+  }, [
+    answeredKeys,
+    doneKeys,
+    inStack,
+    previousStackItemsRef,
+    storedClosedRecords,
+    threads,
+    unconfirmedKeys,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the global keybinding dispatcher
   useEffect(
@@ -889,8 +980,18 @@ export function CardStackOverlay() {
     };
   }, [open]);
 
+  const clearPickedKey = (key: string) => {
+    setPickedCardKeys((current) => {
+      if (!current.has(key)) return current;
+      const next = new Set(current);
+      next.delete(key);
+      return next;
+    });
+  };
+
   const answer = (item: StackItem, text: string) => {
     if (isCardAnswered(item.key)) return;
+    clearPickedKey(item.key);
     forgetReopenedCard(item.key);
     const { modelSelection, runtimeMode, interactionMode } = item.thread;
     const turn = { modelSelection, runtimeMode, interactionMode };
@@ -1066,9 +1167,15 @@ export function CardStackOverlay() {
   const markDone = async (item: StackItem) => {
     const isSettled = item.thread.settledOverride === "settled";
     if (isSettled && item.key !== heldKey) return;
+    clearPickedKey(item.key);
     const settles = !isSettled && settlesThread(item, { waiting, aside });
     if (item.key === shown?.key) comeUpAfter(item);
-    recordClosedCard(item, { reason: "dismissed" });
+    if (
+      item.key !== heldKey ||
+      !storedClosedRecords.some((record) => record.key === item.key && record.reason === "answered")
+    ) {
+      recordClosedCard(item, { reason: "dismissed" });
+    }
     markCardDone(item.key);
     if (!settles) return;
     const result = await settleThread(refOf(item));

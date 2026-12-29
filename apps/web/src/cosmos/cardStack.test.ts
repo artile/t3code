@@ -8,6 +8,12 @@ import * as DateTime from "effect/DateTime";
 import { signsForOtherCard } from "@t3tools/shared/cardSignature";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
+  doneCardKeysAtom,
+  dispatchedDecisionKeysAtom,
+  markCardDone,
+  markDecisionDispatched,
+} from "./cosmosDecisions";
+import {
   buildCardStack,
   buildClosedStackItems,
   cardJumpIndex,
@@ -18,11 +24,13 @@ import {
   expandCollapsedStackScope,
   extractCardSignature,
   findOptimusThread,
+  findRemotelyClosedCards,
   findUnreportedCards,
   formatRevisedDecisionMessage,
   groupStackItems,
   isStackGroupCollapsed,
   newerVersionOf,
+  pruneConfirmedLocalKeys,
   recentClosedRecordsAtom,
   recordClosedCard,
   selectClosedThreadCards,
@@ -30,6 +38,7 @@ import {
   type StackItem,
   stackGroupKey,
   settlesThread,
+  shouldHoldFrontCard,
   snoozesThread,
   successorOf,
   toggleCollapsedStackGroup,
@@ -490,6 +499,17 @@ describe("withCurrentCard", () => {
 
     expect(withCurrentCard(stack, last("q-html"), true, NONE)).toBe(stack);
     expect(withCurrentCard(stack, last("other-html"), false, NONE)).toBe(stack);
+
+    // An authoritative empty waitingCards list (card closed/answered on another device) is trusted too.
+    const emptyThread = shell("emptied", { waitingCards: [] });
+    const emptyStack = buildCardStack([emptyThread], NONE, NONE, NOW);
+    const staleCurrent = currentCardItem(emptyThread, {
+      cardId: "closed-remotely-html",
+      title: "Closed elsewhere",
+      createdAt: "2026-12-28T11:50:00.000Z",
+      answered: false,
+    });
+    expect(withCurrentCard(emptyStack, staleCurrent, false, NONE)).toBe(emptyStack);
   });
 
   it("drops a card the reader answered in the chat, also while the server still lists it", () => {
@@ -962,5 +982,258 @@ describe("collapsible stack groups", () => {
 
     expandCollapsedStackGroup(malClosedId);
     expect(appAtomRegistry.get(collapsedStackGroupsAtom).has(malClosedId)).toBe(false);
+  });
+});
+
+describe("remote card close synchronization", () => {
+  it("holds the front card only when the reader has unsent local input on this device", () => {
+    const t = shell("opt", {
+      waitingCards: [
+        {
+          id: "share-html",
+          name: "share-target",
+          kind: "decision",
+          title: "Додати Web Share Target?",
+          createdAt: "2026-12-28T11:50:00.000Z",
+        },
+      ],
+    });
+    const item = buildCardStack([t], NONE, NONE, NOW).waiting[0]!;
+
+    expect(
+      shouldHoldFrontCard({
+        front: item,
+        shownKey: item.key,
+        answeredKeys: NONE,
+        doneKeys: NONE,
+        hasLocalInput: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldHoldFrontCard({
+        front: item,
+        shownKey: item.key,
+        answeredKeys: NONE,
+        doneKeys: NONE,
+        hasLocalInput: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldHoldFrontCard({
+        front: item,
+        shownKey: item.key,
+        answeredKeys: new Set([item.key]),
+        doneKeys: NONE,
+        hasLocalInput: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("detects cards answered or dismissed on another device and ignores snoozed, replaced, local, or offline cards", () => {
+    const answeredBefore = shell("ans", {
+      latestUserAuthoredMessageAt: "2026-12-28T11:00:00.000Z",
+      waitingCards: [
+        {
+          id: "ans-html",
+          name: "ans-card",
+          kind: "decision",
+          title: "Answered on phone",
+          createdAt: "2026-12-28T11:50:00.000Z",
+        },
+      ],
+    });
+    const dismissedBefore = shell("dis", {
+      latestUserAuthoredMessageAt: "2026-12-28T11:00:00.000Z",
+      waitingCards: [
+        {
+          id: "dis-html",
+          name: "dis-card",
+          kind: "result",
+          title: "Dismissed on phone",
+          createdAt: "2026-12-28T11:51:00.000Z",
+        },
+      ],
+    });
+    const snoozedBefore = shell("snz", {
+      waitingCards: [
+        {
+          id: "snz-html",
+          name: "snz-card",
+          kind: "decision",
+          title: "Snoozed elsewhere",
+          createdAt: "2026-12-28T11:52:00.000Z",
+        },
+      ],
+    });
+    const replacedBefore = shell("rep", {
+      waitingCards: [
+        {
+          id: "rep-v1-html",
+          name: "plan",
+          kind: "decision",
+          title: "Old plan",
+          createdAt: "2026-12-28T11:53:00.000Z",
+        },
+      ],
+    });
+    const offlineBefore = shell("off", {
+      waitingCards: [
+        {
+          id: "off-html",
+          name: "off-card",
+          kind: "decision",
+          title: "Disconnected env",
+          createdAt: "2026-12-28T11:54:00.000Z",
+        },
+      ],
+    });
+
+    const initial = buildCardStack(
+      [answeredBefore, dismissedBefore, snoozedBefore, replacedBefore, offlineBefore],
+      NONE,
+      NONE,
+      NOW,
+    );
+    const previousItems = new Map(initial.waiting.map((item) => [item.key, item] as const));
+
+    const answeredAfter = shell("ans", {
+      latestUserAuthoredMessageAt: "2026-12-28T11:59:00.000Z",
+      waitingCards: [],
+    });
+    const dismissedAfter = shell("dis", {
+      latestUserAuthoredMessageAt: "2026-12-28T11:00:00.000Z",
+      waitingCards: [],
+    });
+    const snoozedAfter = shell("snz", {
+      snoozedUntil: "9999-12-31T23:59:59.000Z",
+      waitingCards: snoozedBefore.source.waitingCards,
+    });
+    const replacedAfter = shell("rep", {
+      waitingCards: [
+        {
+          id: "rep-v2-html",
+          name: "plan",
+          kind: "decision",
+          title: "New plan",
+          createdAt: "2026-12-28T11:58:00.000Z",
+        },
+      ],
+    });
+
+    const nextThreads = [answeredAfter, dismissedAfter, snoozedAfter, replacedAfter];
+    const nextStack = buildCardStack(nextThreads, NONE, NONE, NOW);
+    const closed = findRemotelyClosedCards({
+      previousItems,
+      currentItems: [...nextStack.waiting, ...nextStack.aside],
+      threads: nextThreads,
+      answeredKeys: NONE,
+      doneKeys: NONE,
+      recordedKeys: NONE,
+      nowIso: "2026-12-28T12:00:00.000Z",
+    });
+
+    expect(
+      closed.map((entry) => ({
+        cardId: entry.item.cardId,
+        reason: entry.reason,
+        closedAt: entry.closedAt,
+      })),
+    ).toEqual([
+      { cardId: "ans-html", reason: "answered", closedAt: "2026-12-28T11:59:00.000Z" },
+      { cardId: "dis-html", reason: "dismissed", closedAt: "2026-12-28T12:00:00.000Z" },
+    ]);
+  });
+
+  it("prefers closed records with an answer preview over synthetic remote-closed records", () => {
+    const t = shell("merge", { waitingCards: [] });
+    const key = "local:merge:m-html";
+    const items = buildClosedStackItems(
+      [
+        {
+          key,
+          cardId: "m-html",
+          environmentId: t.environmentId,
+          threadId: t.id,
+          label: "merge",
+          summary: "Question",
+          kind: "decision",
+          createdAt: "2026-12-28T11:50:00.000Z",
+          closedAt: "2026-12-28T12:00:05.000Z",
+          reason: "answered",
+        },
+        {
+          key,
+          cardId: "m-html",
+          environmentId: t.environmentId,
+          threadId: t.id,
+          label: "merge",
+          summary: "Question",
+          kind: "decision",
+          createdAt: "2026-12-28T11:50:00.000Z",
+          closedAt: "2026-12-28T12:00:00.000Z",
+          reason: "answered",
+          answerText: "✓ Додати в T3 Answer",
+          signature: "— зі сторінки share-target",
+        },
+      ],
+      [],
+      [t],
+      NONE,
+    );
+
+    expect(items).toHaveLength(1);
+    expect(items[0]?.answerText).toBe("✓ Додати в T3 Answer");
+  });
+
+  it("prunes local done/dispatched keys once the server drops the page card so reopened cards reappear", () => {
+    const doneKey = "local:sync:done-html";
+    const answeredKey = "local:sync:ans-html";
+    const inFlightKey = "local:sync:flight-html";
+    const plainKey = "local:sync:failed:run-1";
+    appAtomRegistry.set(doneCardKeysAtom, new Set());
+    appAtomRegistry.set(dispatchedDecisionKeysAtom, new Set());
+    using _cleanup = {
+      [Symbol.dispose]: () => {
+        appAtomRegistry.set(doneCardKeysAtom, new Set());
+        appAtomRegistry.set(dispatchedDecisionKeysAtom, new Set());
+      },
+    };
+
+    markCardDone(doneKey);
+    markCardDone(plainKey);
+    markDecisionDispatched(answeredKey);
+    markDecisionDispatched(inFlightKey);
+
+    const serverConfirmedGone = shell("sync", { waitingCards: [] });
+    pruneConfirmedLocalKeys([serverConfirmedGone], new Set([inFlightKey]));
+
+    // Confirmed page cards are pruned; unconfirmed in-flight answers and non-page alerts stay.
+    expect(appAtomRegistry.get(doneCardKeysAtom).has(doneKey)).toBe(false);
+    expect(appAtomRegistry.get(doneCardKeysAtom).has(plainKey)).toBe(true);
+    expect(appAtomRegistry.get(dispatchedDecisionKeysAtom).has(answeredKey)).toBe(false);
+    expect(appAtomRegistry.get(dispatchedDecisionKeysAtom).has(inFlightKey)).toBe(true);
+
+    // If another device later reopens done-html on the server, buildCardStack surfaces it again.
+    const reopened = shell("sync", {
+      waitingCards: [
+        {
+          id: "done-html",
+          name: "done-card",
+          kind: "decision",
+          title: "Reopened card",
+          createdAt: "2026-12-28T11:50:00.000Z",
+        },
+      ],
+    });
+    const stack = buildCardStack(
+      [reopened],
+      NONE,
+      new Set([
+        ...appAtomRegistry.get(doneCardKeysAtom),
+        ...appAtomRegistry.get(dispatchedDecisionKeysAtom),
+      ]),
+      NOW,
+    );
+    expect(stack.waiting.map((item) => item.key)).toEqual([doneKey]);
   });
 });

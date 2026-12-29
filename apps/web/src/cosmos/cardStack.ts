@@ -581,10 +581,9 @@ export function currentCardItem(
 }
 
 /**
- * The stack with the open thread's last card in it, first, when the server lists none of that
- * thread. A card the reader answered in the chat, or whose thread is settled, has no place here: a
- * second answer from here would reach the agent twice. A server that lists cards one by one knows
- * best what is answered: a question stays when the reader wrote about something else.
+ * The stack with the open thread's last card in it, first, when an older server does not list
+ * waiting cards one by one. A server that sends `waitingCards` (even `[]`) is authoritative: never
+ * re-inject a card it already dropped as answered or closed on another device.
  */
 export function withCurrentCard(
   listed: CardStack,
@@ -593,16 +592,136 @@ export function withCurrentCard(
   asideKeys: ReadonlySet<string>,
 ): CardStack {
   if (current === null) return listed;
+  if (current.thread.source?.waitingCards !== undefined) return listed;
   const all = [...listed.waiting, ...listed.aside];
-  if (current.thread.source?.waitingCards !== undefined) {
-    if (answered || all.some((item) => sameThread(item, current))) return listed;
-  }
   const others = (items: readonly StackItem[]) => items.filter((item) => item.key !== current.key);
   if (answered) return { ...listed, waiting: others(listed.waiting), aside: others(listed.aside) };
   if (all.some((item) => item.key === current.key)) return listed;
   return asideKeys.has(current.key)
     ? { ...listed, aside: [current, ...listed.aside] }
     : { ...listed, waiting: [current, ...listed.waiting] };
+}
+
+/**
+ * Keeps the front card in view after it leaves the server's stack only while the reader has unsent
+ * local picks, text, or images in it on this device. A card closed elsewhere with no local input
+ * drops immediately so it never hangs in the queue.
+ */
+export function shouldHoldFrontCard(input: {
+  readonly front: StackItem | null;
+  readonly shownKey: string | null;
+  readonly answeredKeys: ReadonlySet<string>;
+  readonly doneKeys: ReadonlySet<string>;
+  readonly hasLocalInput: boolean;
+}): boolean {
+  const { front, shownKey, answeredKeys, doneKeys, hasLocalInput } = input;
+  return (
+    front !== null &&
+    front.key === shownKey &&
+    !answeredKeys.has(front.key) &&
+    !doneKeys.has(front.key) &&
+    hasLocalInput
+  );
+}
+
+export interface RemotelyClosedCard {
+  readonly item: StackItem;
+  readonly reason: ClosedCardReason;
+  readonly closedAt: string;
+}
+
+function isoOf(value: DateTime.Utc | string | null | undefined): string | null {
+  if (value == null) return null;
+  return typeof value === "string" ? value : DateTime.formatIso(value);
+}
+
+/**
+ * Page cards that left the active stack because the server answered, dismissed, or settled them
+ * elsewhere (for example from Optimus Desk PWA), excluding local actions, snoozed/archived/deleted
+ * threads, cards the server still lists, and cards replaced by a newer version under the same name.
+ */
+export function findRemotelyClosedCards(input: {
+  readonly previousItems: ReadonlyMap<string, StackItem>;
+  readonly currentItems: readonly StackItem[];
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly answeredKeys: ReadonlySet<string>;
+  readonly doneKeys: ReadonlySet<string>;
+  readonly recordedKeys: ReadonlySet<string>;
+  readonly nowIso: string;
+}): RemotelyClosedCard[] {
+  const currentKeys = new Set(input.currentItems.map((item) => item.key));
+  const threadsByGroup = new Map(
+    input.threads.map((thread) => [
+      stackGroupKey({ environmentId: thread.environmentId, threadId: thread.id }),
+      thread,
+    ]),
+  );
+  const closed: RemotelyClosedCard[] = [];
+  for (const [key, prev] of input.previousItems) {
+    if (prev.cardId === null) continue;
+    if (currentKeys.has(key)) continue;
+    if (input.answeredKeys.has(key) || input.doneKeys.has(key) || input.recordedKeys.has(key)) {
+      continue;
+    }
+    const nextThread = threadsByGroup.get(stackGroupKey(prev));
+    if (nextThread === undefined || nextThread.deletedAt != null || nextThread.archivedAt != null) {
+      continue;
+    }
+    if (nextThread.source?.waitingCards?.some((card) => card.id === prev.cardId)) continue;
+    if (newerVersionOf(prev, input.currentItems) !== null) continue;
+
+    const prevAuthored = isoOf(
+      prev.thread.source?.latestUserAuthoredMessageAt !== undefined
+        ? prev.thread.source.latestUserAuthoredMessageAt
+        : prev.thread.source?.latestUserMessageAt,
+    );
+    const nextAuthored = isoOf(
+      nextThread.source?.latestUserAuthoredMessageAt !== undefined
+        ? nextThread.source.latestUserAuthoredMessageAt
+        : nextThread.source?.latestUserMessageAt,
+    );
+    const answeredRemotely =
+      nextAuthored !== null && nextAuthored > prev.createdAt && nextAuthored !== prevAuthored;
+    closed.push({
+      item: { ...prev, thread: nextThread },
+      reason: answeredRemotely ? "answered" : "dismissed",
+      closedAt: answeredRemotely ? nextAuthored : input.nowIso,
+    });
+  }
+  return closed;
+}
+
+/**
+ * Drops local optimistic answer/done keys once the server's authoritative `waitingCards` confirms
+ * those page cards are no longer waiting. Keeps reopened cards from staying hidden on the device
+ * that originally closed them.
+ */
+export function pruneConfirmedLocalKeys(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  unconfirmedKeys: ReadonlySet<string> = NONE,
+): void {
+  const byGroup = new Map(
+    threads.map((thread) => [
+      stackGroupKey({ environmentId: thread.environmentId, threadId: thread.id }),
+      thread,
+    ]),
+  );
+  const confirmedGone = (key: string): boolean => {
+    if (unconfirmedKeys.has(key)) return false;
+    const lastColon = key.lastIndexOf(":");
+    if (lastColon <= 0) return false;
+    const cardId = key.slice(lastColon + 1);
+    if (!isPage(cardId)) return false;
+    const thread = byGroup.get(key.slice(0, lastColon));
+    if (thread === undefined || thread.source?.waitingCards === undefined) return false;
+    return !thread.source.waitingCards.some((card) => card.id === cardId);
+  };
+  for (const key of appAtomRegistry.get(doneCardKeysAtom)) {
+    if (confirmedGone(key)) unmarkCardDone(key);
+  }
+  for (const key of appAtomRegistry.get(dispatchedDecisionKeysAtom)) {
+    if (confirmedGone(key)) unmarkDecisionDispatched(key);
+  }
 }
 
 /** The stack with a card that left it but that the reader is still on, next to its thread's others. */
@@ -1024,7 +1143,16 @@ export function buildClosedStackItems(
   for (const record of records) {
     if (activeKeys.has(record.key)) continue;
     const existing = byKey.get(record.key);
-    if (existing !== undefined && existing.closedAt >= record.closedAt) continue;
+    if (existing !== undefined) {
+      const recordHasAnswer = record.answerText !== undefined;
+      const existingHasAnswer = existing.answerText !== undefined;
+      if (existingHasAnswer && !recordHasAnswer && existing.reason === record.reason) continue;
+      if (
+        !(recordHasAnswer && !existingHasAnswer && record.reason === existing.reason) &&
+        existing.closedAt >= record.closedAt
+      )
+        continue;
+    }
     const item = itemFromRecord(record, threads);
     if (item === null) continue;
     byKey.set(record.key, {
