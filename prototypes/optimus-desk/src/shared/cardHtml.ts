@@ -15,6 +15,10 @@ const CARD_HEAD =
   "}" +
   ".openui-callout{background:transparent!important;border-radius:0!important;border-left-width:2.5px!important;padding:2px 0 2px 12px!important}" +
   "body p,body li,body code{overflow-wrap:anywhere}" +
+  "@media (max-width:520px),(pointer:coarse){" +
+  ".oui-navarmed,.oui-navsel{outline:none!important}" +
+  ".oui-kbd-k,#oui-kbd-hint{display:none!important}" +
+  "}" +
   "@media (max-width:520px){" +
   "#oui-bar{margin-top:6px;padding-bottom:2px;gap:4px}" +
   "#oui-send-row{gap:6px}" +
