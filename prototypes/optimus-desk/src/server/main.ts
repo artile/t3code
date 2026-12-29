@@ -60,7 +60,7 @@ const signIn = openSignIn(STATE);
 const events = openEvents(bridge);
 const desk = openDesk(config, bridge, signIn, events);
 const remote = openBridgeSocket(bridge);
-const voice = keepVoice(OPEN ? undefined : key);
+const voice = keepVoice(!FAKE || (key !== undefined && !OPEN), key);
 answer = desk.handle;
 console.log(`the desk is ready${FAKE ? ` with fake data${OPEN ? ", no sign-in" : ""}` : ""}`);
 

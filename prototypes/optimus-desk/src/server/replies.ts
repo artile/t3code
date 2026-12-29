@@ -19,8 +19,8 @@ const PAGE_ONLY = {
 export const LOGIN_HEADERS = {
   ...PAGE_ONLY,
   "Content-Security-Policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
-    "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; " +
+    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
 };
 /** The call runs LiveKit: worklets from blobs, wasm, and ElevenLabs over https and wss. */
 export const PAGE_HEADERS = {

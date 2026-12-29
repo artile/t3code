@@ -7,6 +7,6 @@ const here = import.meta.dirname;
 export const BUILT = NodeFS.existsSync(NodePath.join(here, "server.mjs"));
 const app = BUILT ? here : NodePath.resolve(here, "../..");
 export const WEB = process.env.OPTIMUS_DESK_WEB ?? NodePath.join(app, BUILT ? "web" : "dist/web");
-export const LOGIN = NodePath.join(here, "login");
 export const VOICE = process.env.OPTIMUS_DESK_VOICE ?? NodePath.join(app, "voice/server.py");
+export const VOICE_RUN = NodePath.join(app, "voice/run.sh");
 export const APP = app;

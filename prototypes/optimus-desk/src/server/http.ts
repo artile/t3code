@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import type { ActionResult, AnswerInput, Bridge, SendInput } from "../shared/protocol.ts";
 import { FAKE, OPEN, type DeskConfig } from "./config.ts";
 import type { Events } from "./events.ts";
-import { LOGIN, WEB } from "./paths.ts";
+import { WEB } from "./paths.ts";
 import { API_HEADERS, CARD_HEADERS, json, LOGIN_HEADERS, PAGE_HEADERS, refuse } from "./replies.ts";
 import { SESSION_LIFE, type SignIn } from "./signIn.ts";
 import { toVoice } from "./voice.ts";
@@ -43,19 +43,31 @@ const tokenOf = (req: NodeHttp.IncomingMessage) =>
     ?.slice(COOKIE.length + 1);
 
 /** Every file by its exact URL path, so that no request path ever reaches the disk. */
-function filesOf(dir: string, prefix: string): ReadonlyMap<string, string> {
+function filesOf(dir: string): ReadonlyMap<string, string> {
   try {
     return new Map(
       NodeFS.readdirSync(dir, { recursive: true, withFileTypes: true })
         .filter((entry) => entry.isFile() && !entry.name.endsWith(".map"))
         .map((entry) => {
           const path = NodePath.join(entry.parentPath, entry.name);
-          return [prefix + encodeURI(path.slice(dir.length + 1)), path];
+          return ["/" + encodeURI(path.slice(dir.length + 1)), path];
         }),
     );
   } catch {
     return new Map();
   }
+}
+
+/** The sign-in page and what it names, and what that names: all that a stranger may load. */
+function filesOfLogin(files: ReadonlyMap<string, string>): ReadonlySet<string> {
+  const found = new Set(files.has("/login.html") ? ["/login.html"] : []);
+  for (const url of found) {
+    if (!/\.(html|js|css)$/.test(url)) continue;
+    const content = NodeFS.readFileSync(files.get(url)!, "utf8");
+    for (const other of files.keys())
+      if (!other.endsWith(".html") && content.includes(NodePath.basename(other))) found.add(other);
+  }
+  return found;
 }
 
 class Refusal extends Error {
@@ -66,10 +78,7 @@ class Refusal extends Error {
   }
 }
 
-async function readBody(
-  req: NodeHttp.IncomingMessage,
-  limit: number,
-): Promise<Record<string, unknown>> {
+async function readBytes(req: NodeHttp.IncomingMessage, limit: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req as AsyncIterable<Buffer>) {
@@ -77,8 +86,12 @@ async function readBody(
     if (size > limit) throw new Refusal(413);
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks);
+}
+async function readBody(req: NodeHttp.IncomingMessage, limit: number) {
+  const bytes = await readBytes(req, limit);
   try {
-    const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const body: unknown = JSON.parse(bytes.toString("utf8"));
     if (typeof body === "object" && body !== null && !Array.isArray(body))
       return body as Record<string, unknown>;
   } catch {
@@ -123,8 +136,8 @@ const sendOf = (body: Record<string, unknown>): SendInput => ({
 
 export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, events: Events) {
   const originOf = new Map(config.origins.map((origin) => [new URL(origin).host, origin]));
-  const login = filesOf(LOGIN, "/login/");
-  let web = filesOf(WEB, "/");
+  let web = filesOf(WEB);
+  let open = filesOfLogin(web);
   /** What stays open for a session: event streams and calls to the voice. */
   const held = new Map<string, Set<() => void>>();
   const failures: number[] = [];
@@ -161,6 +174,15 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
     });
     res.end(data);
   };
+
+  /** Names under /assets carry a hash of the content, so a phone loads them once. */
+  const asset = (res: NodeHttp.ServerResponse, path: string) =>
+    file(res, path.endsWith(".html") ? undefined : web.get(path), {
+      ...PAGE_HEADERS,
+      ...(path.startsWith("/assets/") && web.has(path)
+        ? { "Cache-Control": "private, max-age=31536000, immutable" }
+        : {}),
+    });
 
   const postLogin = async (
     req: NodeHttp.IncomingMessage,
@@ -220,20 +242,29 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
         return refuse(res, 415);
       if (path === "/api/login") return await postLogin(req, res, origin);
     }
-    if (get && path === "/login") return file(res, login.get("/login/index.html"), LOGIN_HEADERS);
-    if (get && path.startsWith("/login/")) return file(res, login.get(path), LOGIN_HEADERS);
+    if (FAKE) {
+      web = filesOf(WEB);
+      open = filesOfLogin(web);
+    }
+    if (get && path === "/login") return file(res, web.get("/login.html"), LOGIN_HEADERS);
+    if (get && open.has(path)) return asset(res, path);
 
     const token = tokenOf(req);
     const session = OPEN ? { id: "open" } : signIn.find(token);
     if (session === null) {
       if (!get || /^\/(api|card)(\/|$)/.test(path)) return refuse(res, 401);
+      // A link from another site comes without the strict cookie; the page's own next step has it.
+      if (path === "/" && site === "cross-site" && query !== "again") {
+        res.writeHead(200, { ...LOGIN_HEADERS, "Content-Type": "text/html; charset=utf-8" });
+        return res.end('<!doctype html><meta http-equiv="refresh" content="0;url=/?again">');
+      }
       res.writeHead(302, { ...API_HEADERS, Location: "/login", "Content-Length": 0 });
       return res.end();
     }
     if (!OPEN) signIn.renew(session.id);
 
     if (!get) {
-      if (path.startsWith("/api/voice/")) return voice(req, res, path, query, session.id);
+      if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
       const body = await readBody(req, BODY_LIMIT);
       if (path === "/api/cards/answer") return act(res, () => bridge.answer(answerOf(body)));
       if (path === "/api/cards/done") return act(res, () => bridge.done(text(body.key, 500)));
@@ -264,7 +295,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
         if (before !== null && before.length > 1000) return refuse(res, 400);
         return json(res, 200, await (before ? bridge.chatBefore(before) : bridge.chat()));
       }
-      if (path.startsWith("/api/voice/")) return voice(req, res, path, query, session.id);
+      if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
       return refuse(res, 404);
     }
 
@@ -280,14 +311,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       return res.end(html);
     }
 
-    if (FAKE) web = filesOf(WEB, "/");
-    if (path !== "/") {
-      const hashed = path.startsWith("/assets/");
-      const headers = hashed
-        ? { ...PAGE_HEADERS, "Cache-Control": "private, max-age=31536000, immutable" }
-        : PAGE_HEADERS;
-      return file(res, web.get(path), headers);
-    }
+    if (path !== "/") return asset(res, path);
     // The page load is what keeps the cookie of a used session young.
     if (token !== undefined && !OPEN)
       res.setHeader("Set-Cookie", cookieOf(token, SESSION_LIFE / 1000));
@@ -304,7 +328,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
     throw new Refusal(404);
   };
 
-  const voice = (
+  const voice = async (
     req: NodeHttp.IncomingMessage,
     res: NodeHttp.ServerResponse,
     path: string,
@@ -314,7 +338,8 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
     const own = path.slice("/api/voice".length);
     if (!/^(\/[\w-][\w.-]*)+$/.test(own)) return refuse(res, 404);
     hold(session, res, () => res.destroy());
-    toVoice(req, res, query === "" ? own : `${own}?${query}`);
+    const body = req.method === "POST" ? await readBytes(req, BODY_LIMIT) : null;
+    toVoice(res, query === "" ? own : `${own}?${query}`, body);
   };
 
   return {

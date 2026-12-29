@@ -3,12 +3,15 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 
-import { BRIDGE_SOCKET, STATE, VOICE_SOCKET } from "./config.ts";
-import { VOICE } from "./paths.ts";
+import { STATE, VOICE_SOCKET } from "./config.ts";
+import { VOICE, VOICE_RUN } from "./paths.ts";
 import { API_HEADERS, refuse } from "./replies.ts";
 
-/** Keeps the Python server alive. It alone gets the ElevenLabs key. */
-export function keepVoice(key: string | undefined) {
+/**
+ * Keeps the Python server alive. With no key at hand its own run.sh asks Infisical, so the key never
+ * enters this process and a sleeping Infisical at boot costs the voice only.
+ */
+export function keepVoice(wanted: boolean, key: string | undefined) {
   let child: NodeChildProcess.ChildProcess | null = null;
   let again: NodeJS.Timeout | null = null;
   let wait = 1000;
@@ -17,20 +20,18 @@ export function keepVoice(key: string | undefined) {
   const start = () => {
     again = null;
     const startedAt = Date.now();
-    NodeFS.rmSync(VOICE_SOCKET, { force: true });
     const { PATH, HOME, USER, LANG, TMPDIR } = process.env;
-    child = NodeChildProcess.spawn("python3", ["-u", VOICE], {
-      env: {
-        PATH,
-        HOME,
-        USER,
-        TMPDIR,
-        LANG: LANG ?? "en_US.UTF-8",
-        ELEVENLABS_API_KEY: key,
-        OPTIMUS_DESK_STATE: STATE,
-        OPTIMUS_DESK_VOICE_SOCKET: VOICE_SOCKET,
-        OPTIMUS_DESK_BRIDGE_SOCKET: BRIDGE_SOCKET,
-      },
+    const env = {
+      PATH,
+      HOME,
+      USER,
+      TMPDIR,
+      LANG: LANG ?? "en_US.UTF-8",
+      OPTIMUS_DESK_STATE: STATE,
+    };
+    const [command, args] = key ? ["python3", ["-B", "-u", VOICE]] : ["/bin/sh", [VOICE_RUN]];
+    child = NodeChildProcess.spawn(command, args, {
+      env: key ? { ...env, ELEVENLABS_API_KEY: key } : env,
       stdio: ["ignore", "inherit", "inherit"],
     });
     let ended = false;
@@ -47,7 +48,7 @@ export function keepVoice(key: string | undefined) {
     child.on("error", (error) => next(error.message));
   };
 
-  if (!key) console.error("voice is off: no ELEVENLABS_API_KEY");
+  if (!wanted) console.error("voice is off");
   else if (!NodeFS.existsSync(VOICE)) console.error(`voice is off: no ${VOICE}`);
   else start();
   return {
@@ -59,27 +60,24 @@ export function keepVoice(key: string | undefined) {
   };
 }
 
-const VOICE_BODY_LIMIT = 1_000_000;
-
-/** Passes one checked request to the voice server. Nothing of the client but type, length, body. */
-export function toVoice(req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse, path: string) {
-  const { "content-type": type, "content-length": length } = req.headers;
+/** One checked request for the voice server: nothing of the client but the path and the JSON body. */
+export function toVoice(res: NodeHttp.ServerResponse, path: string, body: Buffer | null) {
   const upstream = NodeHttp.request({
     socketPath: VOICE_SOCKET,
+    agent: false,
     path,
-    method: req.method,
+    method: body ? "POST" : "GET",
     headers: {
       Host: "voice",
-      ...(type === undefined ? {} : { "Content-Type": type }),
-      ...(length === undefined ? {} : { "Content-Length": length }),
+      ...(body ? { "Content-Type": "application/json", "Content-Length": body.length } : {}),
     },
   });
   upstream.on("response", (answer) => {
-    const own = answer.headers;
+    const { "content-type": type, "content-length": length } = answer.headers;
     res.writeHead(answer.statusCode ?? 502, {
       ...API_HEADERS,
-      ...(own["content-type"] === undefined ? {} : { "Content-Type": own["content-type"] }),
-      ...(own["content-length"] === undefined ? {} : { "Content-Length": own["content-length"] }),
+      ...(type === undefined ? {} : { "Content-Type": type }),
+      ...(length === undefined ? {} : { "Content-Length": length }),
       "X-Accel-Buffering": "no",
     });
     res.flushHeaders();
@@ -88,16 +86,8 @@ export function toVoice(req: NodeHttp.IncomingMessage, res: NodeHttp.ServerRespo
   });
   upstream.on("error", () => {
     if (res.headersSent) res.destroy();
-    else refuse(res, 502, "Голос зараз не працює.");
+    else if (!res.destroyed) refuse(res, 502, "Голос зараз не працює.");
   });
   res.on("close", () => upstream.destroy());
-
-  let size = 0;
-  req.on("data", (chunk: Buffer) => {
-    size += chunk.length;
-    if (size <= VOICE_BODY_LIMIT) return;
-    if (!res.headersSent) refuse(res, 413);
-    upstream.destroy();
-  });
-  req.pipe(upstream);
+  upstream.end(body ?? undefined);
 }

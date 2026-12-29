@@ -32,7 +32,8 @@ function mayListen(host: string): boolean {
 export function readConfig(): DeskConfig {
   NodeFS.mkdirSync(STATE, { recursive: true, mode: 0o700 });
   const port = Number(process.env.OPTIMUS_DESK_PORT) || undefined;
-  if (FAKE) {
+  const file = NodePath.join(STATE, "config.json");
+  if (FAKE && (OPEN || !NodeFS.existsSync(file))) {
     const own = port ?? 4475;
     const more = process.env.OPTIMUS_DESK_ORIGINS?.split(",") ?? [];
     return {
@@ -42,9 +43,7 @@ export function readConfig(): DeskConfig {
       optimus: { environmentId: "", threadId: "" },
     };
   }
-  const config = JSON.parse(
-    NodeFS.readFileSync(NodePath.join(STATE, "config.json"), "utf8"),
-  ) as DeskConfig;
+  const config = JSON.parse(NodeFS.readFileSync(file, "utf8")) as DeskConfig;
   const listen = config.listen.map(([host, own]) => [host, port ?? own] as const);
   const wrong = listen.find(([host]) => !mayListen(host));
   if (wrong) throw new Error(`config.json: the desk may not listen on ${wrong[0]}`);
