@@ -186,7 +186,7 @@ function StackRow(props: {
       onClick={props.onOpen}
       className={cn(
         "flex w-full cursor-pointer flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
-        props.shown ? "border-primary/60 bg-card shadow-xs" : "border-transparent hover:bg-muted",
+        props.shown ? "border-border bg-muted/70" : "border-transparent hover:bg-muted/50",
       )}
     >
       <span className="flex w-full items-center gap-1.5 text-xs">
