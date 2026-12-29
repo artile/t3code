@@ -180,6 +180,16 @@ export function markCardDone(key: string): void {
   });
 }
 
+export function unmarkCardDone(key: string): void {
+  appAtomRegistry.update(doneCardKeysAtom, (current) => {
+    if (!current.has(key)) return current;
+    const next = new Set(current);
+    next.delete(key);
+    saveStoredIdSet(DONE_CARDS_STORAGE_KEY, next);
+    return next;
+  });
+}
+
 /** Puts a card back among the waiting ones. */
 export function bringBackKey(key: string): void {
   for (const [atom, storageKey] of [

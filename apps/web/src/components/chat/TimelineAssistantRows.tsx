@@ -30,6 +30,7 @@ import {
   cardStackAtom,
   isUnseenResult,
   markCardSeen,
+  seenStackKeysAtom,
   shownStackCardIdAtom,
 } from "../../cosmos/cardStack";
 import { isMostlyInView, whenRead } from "../../cosmos/whenRead";
@@ -484,9 +485,10 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
   const { threadRef } = ctx;
   const laneRef = useRef<HTMLDivElement>(null);
   const cardId = row.htmlRender.attachmentId;
+  const seen = useAtomValue(seenStackKeysAtom);
   const unseen = useAtomValue(
     cardStackAtom,
-    (stack) => threadRef != null && !inFront && isUnseenResult(stack, threadRef, cardId),
+    (stack) => threadRef != null && !inFront && isUnseenResult(stack, threadRef, cardId, seen),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the scroll place and the window's focus while the result is new
   useEffect(() => {

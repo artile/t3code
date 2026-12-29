@@ -65,7 +65,7 @@ import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
 import { useHtmlRenderReveal } from "~/hooks/useHtmlRenderReveal";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
-import { closeCardStack, isCardDoneKey, isComposeKey } from "~/cosmos/cardStack";
+import { cardJumpIndex, closeCardStack, isCardDoneKey, isComposeKey } from "~/cosmos/cardStack";
 import { resolveShortcutCommand, shortcutConflictKey } from "~/keybindings";
 import { normalizeModifierKey } from "~/shortcutModifierState";
 import {
@@ -783,7 +783,8 @@ export function HtmlRenderDocument(props: {
     if (key !== undefined) {
       // Fork: over the card stack these keys act on the card, also from its comment field.
       const forStack =
-        (isCardDoneKey(key) || isComposeKey(key)) && frame.closest("[data-card-stack]") !== null;
+        (isCardDoneKey(key) || isComposeKey(key) || cardJumpIndex(key) !== null) &&
+        frame.closest("[data-card-stack]") !== null;
       if (forStack || isShortcut(key)) {
         // A page can report any key. Focus the toolbar so Enter cannot activate a button.
         if (resolveShortcutCommand(key, keybindings) === "chat.citeSelection") {

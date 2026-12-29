@@ -7,6 +7,8 @@ import * as DateTime from "effect/DateTime";
 
 import {
   buildCardStack,
+  buildDismissedStackItems,
+  cardJumpIndex,
   currentCardItem,
   findOptimusThread,
   findUnreportedCards,
@@ -18,6 +20,7 @@ import {
   successorOf,
   withCurrentCard,
   withHeldCard,
+  withReopenedCards,
 } from "./cardStack";
 
 const NOW = Date.parse("2026-12-28T12:00:00.000Z");
@@ -639,7 +642,7 @@ describe("a card the reader is on while it leaves the stack", () => {
   });
 });
 
-describe("a result the reader saw", () => {
+describe("a result card only closes when explicitly marked done", () => {
   const card = (id: string, kind: string) => ({
     id: `${id}-html`,
     kind,
@@ -650,19 +653,18 @@ describe("a result the reader saw", () => {
     waitingCards: [card("a", "result"), card("bb", "alert"), card("ccc", "decision")],
   });
   const key = (id: string) => `local:t:${id}-html`;
-  const all = new Set([key("a"), key("bb"), key("ccc")]);
-  const left = (aside: ReadonlySet<string>) => {
-    const stack = buildCardStack([thread], aside, NONE, NOW, NONE, all);
-    return [stack.waiting.map((item) => item.summary), stack.aside.map((item) => item.summary)];
-  };
 
-  it("leaves, but a seen question or alert waits on, and so does a result put aside", () => {
-    expect(left(NONE)).toEqual([["ccc", "bb"], []]);
-    expect(left(new Set([key("a")]))).toEqual([["ccc", "bb"], ["a"]]);
+  it("stays in waiting until explicitly dismissed or answered", () => {
+    const stack = buildCardStack([thread], NONE, NONE, NOW);
+    expect(stack.waiting.map((item) => item.summary)).toEqual(["ccc", "bb", "a"]);
+
+    const afterDone = buildCardStack([thread], NONE, new Set([key("a")]), NOW);
+    expect(afterDone.waiting.map((item) => item.summary)).toEqual(["ccc", "bb"]);
   });
 
-  it("is reported to its server, with the cards marked done", () => {
-    expect(findUnreportedCards([thread], NONE, new Set([key("bb")]), all)).toEqual([
+  it("reports only explicitly dismissed cards to the server", () => {
+    expect(findUnreportedCards([thread], NONE, NONE)).toEqual([]);
+    expect(findUnreportedCards([thread], NONE, new Set([key("a"), key("bb")]))).toEqual([
       {
         environmentId: "local",
         threadId: "t",
@@ -670,6 +672,48 @@ describe("a result the reader saw", () => {
         cardIds: ["a-html", "bb-html"],
       },
     ]);
-    expect(findUnreportedCards([thread], new Set([key("a")]), NONE, all)).toEqual([]);
+  });
+
+  it("can be listed in recently dismissed and reopened back into waiting", () => {
+    const record = {
+      key: key("a"),
+      cardId: "a-html",
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+      label: thread.title,
+      summary: "a",
+      kind: "result" as const,
+      createdAt: "2026-12-28T10:01:00.000Z",
+      dismissedAt: "2026-12-28T11:00:00.000Z",
+    };
+    const closedThread = shell("t", { waitingCards: [card("ccc", "decision")] });
+    const stack = buildCardStack([closedThread], NONE, NONE, NOW);
+    const activeKeys = new Set(stack.waiting.map((item) => item.key));
+
+    const dismissed = buildDismissedStackItems([record], [], [closedThread], activeKeys);
+    expect(dismissed.map((item) => item.summary)).toEqual(["a"]);
+
+    const reopened = withReopenedCards(stack, [record], [closedThread], NONE, NONE);
+    expect(reopened.waiting.map((item) => item.summary)).toEqual(["ccc", "a"]);
+  });
+});
+
+describe("cardJumpIndex", () => {
+  it("matches Mod+1..9 for the platform and ignores other modifiers", () => {
+    const key = (over: Partial<KeyboardEvent>) =>
+      ({
+        code: "Digit2",
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+        ...over,
+      }) as KeyboardEvent;
+
+    expect(cardJumpIndex(key({ metaKey: true }), true)).toBe(1);
+    expect(cardJumpIndex(key({ ctrlKey: true }), true)).toBeNull();
+    expect(cardJumpIndex(key({ ctrlKey: true }), false)).toBe(1);
+    expect(cardJumpIndex(key({ metaKey: true, shiftKey: true }), true)).toBeNull();
+    expect(cardJumpIndex(key({ metaKey: true, code: "Digit0" }), true)).toBeNull();
   });
 });

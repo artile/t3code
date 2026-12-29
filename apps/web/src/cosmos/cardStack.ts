@@ -20,6 +20,7 @@ import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/sta
 import { FAILURE_GRACE_MS, isQuestion, type RingingCard } from "@t3tools/shared/cardAlerts";
 import { answeredPageNames, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+import { isMacPlatform } from "@t3tools/shared/keybindings";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -42,6 +43,7 @@ import {
   type LiveDecisionItem,
   type LiveHighSignalNote,
   roleBadgeFor,
+  unmarkCardDone,
 } from "./cosmosDecisions";
 import { isStalledWork, openWorkKey } from "@t3tools/shared/openWork";
 import { describeWait, type WorkTiming } from "./workWaits";
@@ -327,17 +329,6 @@ const speaksToParent = (thread: EnvironmentThreadShell, underParent: ReadonlySet
   ) &&
   thread.source?.latestUserAuthoredMessageAt == null;
 
-/** A result the reader saw leaves the stack, unless they put it aside to come back to it. */
-const hasLeft = (
-  item: Pick<StackItem, "key" | "kind" | "cardId">,
-  asideKeys: ReadonlySet<string>,
-  leftKeys: ReadonlySet<string>,
-) =>
-  item.cardId !== null &&
-  (item.kind === "result" || item.kind === "current") &&
-  leftKeys.has(item.key) &&
-  !asideKeys.has(item.key);
-
 export interface ClosedCards {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -347,22 +338,18 @@ export interface ClosedCards {
 }
 
 /**
- * The cards that the reader is through with on this device, but that their server still lists. It
- * has to hear of them, so that the reader's other devices drop them too.
+ * The cards that the reader explicitly dismissed on this device, but that their server still lists.
+ * It has to hear of them, so that the reader's other devices drop them too.
  */
 export function findUnreportedCards(
   threads: ReadonlyArray<EnvironmentThreadShell>,
-  asideKeys: ReadonlySet<string>,
+  _asideKeys: ReadonlySet<string>,
   doneKeys: ReadonlySet<string>,
-  leftKeys: ReadonlySet<string>,
 ): ClosedCards[] {
   return threads.flatMap(({ environmentId, id: threadId, source }) => {
-    const closed = (source?.waitingCards ?? []).filter((card) => {
-      const key = cardKey(environmentId, threadId, card.id);
-      return (
-        doneKeys.has(key) || hasLeft({ key, kind: card.kind, cardId: card.id }, asideKeys, leftKeys)
-      );
-    });
+    const closed = (source?.waitingCards ?? []).filter((card) =>
+      doneKeys.has(cardKey(environmentId, threadId, card.id)),
+    );
     const newest = closed.at(-1);
     if (newest === undefined) return [];
     return [
@@ -383,8 +370,6 @@ export function buildCardStack(
   answeredKeys: ReadonlySet<string>,
   nowMs: number = Date.now(),
   delegatedUnderParent: ReadonlySet<string> = NONE,
-  /** Seen, and no more in front: a result needs nothing else from the reader. */
-  leftKeys: ReadonlySet<string> = NONE,
 ): CardStack {
   const threads = allThreads.filter((thread) => !speaksToParent(thread, delegatedUnderParent));
   const inbox = buildDecisionInbox(threads, NONE, answeredKeys, NONE, nowMs);
@@ -456,10 +441,9 @@ export function buildCardStack(
     )
       items.push(blocked);
   }
-  const open = items.filter((item) => !hasLeft(item, asideKeys, leftKeys));
   return {
-    waiting: groupByThread(open.filter((item) => !asideKeys.has(item.key))),
-    aside: groupByThread(open.filter((item) => asideKeys.has(item.key))),
+    waiting: groupByThread(items.filter((item) => !asideKeys.has(item.key))),
+    aside: groupByThread(items.filter((item) => asideKeys.has(item.key))),
     ...readWork(threads, delegatedUnderParent, nowMs),
     answers: quietThreads
       .filter(
@@ -634,7 +618,10 @@ export function successorOf(
 
 const CARD_MODE_KEY = "t3:oui-card-mode";
 const SEEN_KEY = "t3:oui-cards-seen";
+const DISMISSED_KEY = "t3:oui-cards-dismissed";
+const REOPENED_KEY = "t3:oui-cards-reopened";
 const SEEN_LIMIT = 300;
+const DISMISSED_LIMIT = 40;
 function readStored(key: string): string | null {
   try {
     return window.localStorage.getItem(key);
@@ -646,6 +633,219 @@ function store(key: string, value: string) {
   try {
     window.localStorage.setItem(key, value);
   } catch {}
+}
+
+/** A page card dismissed from Highlight, kept so the reader can inspect or bring it back. */
+export interface DismissedCardRecord {
+  readonly key: string;
+  readonly cardId: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly label: string;
+  readonly summary: string;
+  readonly kind: "urgent" | "decision" | "alert" | "result" | "current";
+  readonly name?: string | undefined;
+  readonly createdAt: string;
+  readonly dismissedAt: string;
+}
+
+const VALID_KINDS = new Set(["urgent", "decision", "alert", "result", "current"]);
+
+function readCardRecords(storageKey: string): readonly DismissedCardRecord[] {
+  const raw = readStored(storageKey);
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is DismissedCardRecord =>
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as Record<string, unknown>).key === "string" &&
+        typeof (entry as Record<string, unknown>).cardId === "string" &&
+        typeof (entry as Record<string, unknown>).environmentId === "string" &&
+        typeof (entry as Record<string, unknown>).threadId === "string" &&
+        typeof (entry as Record<string, unknown>).label === "string" &&
+        typeof (entry as Record<string, unknown>).summary === "string" &&
+        VALID_KINDS.has(String((entry as Record<string, unknown>).kind)) &&
+        typeof (entry as Record<string, unknown>).createdAt === "string" &&
+        typeof (entry as Record<string, unknown>).dismissedAt === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function storeCardRecords(storageKey: string, records: readonly DismissedCardRecord[]) {
+  store(storageKey, JSON.stringify(records.slice(0, DISMISSED_LIMIT)));
+}
+
+function recordFromItem(item: StackItem, dismissedAt: string): DismissedCardRecord | null {
+  if (item.cardId === null) return null;
+  return {
+    key: item.key,
+    cardId: item.cardId,
+    environmentId: item.environmentId,
+    threadId: item.threadId,
+    label: item.label,
+    summary: item.summary,
+    kind: item.kind,
+    ...(item.name === undefined ? {} : { name: item.name }),
+    createdAt: item.createdAt,
+    dismissedAt,
+  };
+}
+
+function itemFromRecord(
+  record: DismissedCardRecord,
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+): StackItem | null {
+  const thread = threads.find(
+    (candidate) =>
+      candidate.id === record.threadId &&
+      candidate.environmentId === record.environmentId &&
+      candidate.deletedAt == null,
+  );
+  if (thread === undefined) return null;
+  return {
+    key: record.key,
+    cardId: record.cardId,
+    environmentId: record.environmentId,
+    threadId: record.threadId,
+    label: roleBadgeFor(thread),
+    summary: record.summary,
+    ...(record.name === undefined ? {} : { name: record.name }),
+    createdAt: record.createdAt,
+    thread,
+    kind: record.kind,
+  };
+}
+
+/** Recently dismissed page cards (newest first), persisted across reloads. */
+export const recentDismissedRecordsAtom = Atom.make<readonly DismissedCardRecord[]>(
+  readCardRecords(DISMISSED_KEY),
+).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-recent-dismissed"));
+
+/** Recently dismissed non-page cards (permissions, plans, plain alerts) for this session. */
+export const sessionDismissedPlainAtom = Atom.make<readonly StackItem[]>([]).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("web-card-stack-recent-dismissed-plain"),
+);
+
+/** Dismissed cards the reader reopened, kept locally until the server lists them again. */
+export const reopenedCardRecordsAtom = Atom.make<readonly DismissedCardRecord[]>(
+  readCardRecords(REOPENED_KEY),
+).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-reopened"));
+
+/** Resolves recently dismissed records to live items, skipping cards that are already open again. */
+export function buildDismissedStackItems(
+  records: readonly DismissedCardRecord[],
+  plainItems: readonly StackItem[],
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  activeKeys: ReadonlySet<string>,
+): StackItem[] {
+  const seenKeys = new Set<string>();
+  const resolved: StackItem[] = [];
+  for (const record of records) {
+    if (activeKeys.has(record.key) || seenKeys.has(record.key)) continue;
+    const item = itemFromRecord(record, threads);
+    if (item === null) continue;
+    seenKeys.add(item.key);
+    resolved.push(item);
+  }
+  for (const plain of plainItems) {
+    if (activeKeys.has(plain.key) || seenKeys.has(plain.key)) continue;
+    const thread = threads.find(
+      (candidate) =>
+        candidate.id === plain.threadId &&
+        candidate.environmentId === plain.environmentId &&
+        candidate.deletedAt == null,
+    );
+    if (thread === undefined) continue;
+    seenKeys.add(plain.key);
+    resolved.push({ ...plain, thread });
+  }
+  return resolved;
+}
+
+/** Merges locally reopened cards back into the stack until the server includes them again. */
+export function withReopenedCards(
+  stack: CardStack,
+  records: readonly DismissedCardRecord[],
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  asideKeys: ReadonlySet<string>,
+  answeredKeys: ReadonlySet<string>,
+): CardStack {
+  if (records.length === 0) return stack;
+  const existing = new Set([...stack.waiting, ...stack.aside].map((item) => item.key));
+  const extraWaiting: StackItem[] = [];
+  const extraAside: StackItem[] = [];
+  for (const record of records) {
+    if (existing.has(record.key) || answeredKeys.has(record.key)) continue;
+    const item = itemFromRecord(record, threads);
+    if (item === null || item.thread.archivedAt != null) continue;
+    existing.add(item.key);
+    if (asideKeys.has(item.key)) extraAside.push(item);
+    else extraWaiting.push(item);
+  }
+  if (extraWaiting.length === 0 && extraAside.length === 0) return stack;
+  return {
+    ...stack,
+    waiting: groupByThread([...stack.waiting, ...extraWaiting]),
+    aside: groupByThread([...stack.aside, ...extraAside]),
+  };
+}
+
+export function recordDismissedCard(item: StackItem, dismissedAt = new Date().toISOString()) {
+  forgetReopenedCard(item.key);
+  const record = recordFromItem(item, dismissedAt);
+  if (record !== null) {
+    appAtomRegistry.update(recentDismissedRecordsAtom, (current) => {
+      const next = [record, ...current.filter((entry) => entry.key !== record.key)].slice(
+        0,
+        DISMISSED_LIMIT,
+      );
+      storeCardRecords(DISMISSED_KEY, next);
+      return next;
+    });
+    return;
+  }
+  appAtomRegistry.update(sessionDismissedPlainAtom, (current) =>
+    [item, ...current.filter((entry) => entry.key !== item.key)].slice(0, DISMISSED_LIMIT),
+  );
+}
+
+export function forgetReopenedCard(key: string) {
+  appAtomRegistry.update(reopenedCardRecordsAtom, (current) => {
+    if (!current.some((entry) => entry.key === key)) return current;
+    const next = current.filter((entry) => entry.key !== key);
+    storeCardRecords(REOPENED_KEY, next);
+    return next;
+  });
+}
+
+export function reopenDismissedCard(item: StackItem) {
+  unmarkCardDone(item.key);
+  appAtomRegistry.update(recentDismissedRecordsAtom, (current) => {
+    if (!current.some((entry) => entry.key === item.key)) return current;
+    const next = current.filter((entry) => entry.key !== item.key);
+    storeCardRecords(DISMISSED_KEY, next);
+    return next;
+  });
+  appAtomRegistry.update(sessionDismissedPlainAtom, (current) =>
+    current.filter((entry) => entry.key !== item.key),
+  );
+  const record = recordFromItem(item, new Date().toISOString());
+  if (record !== null) {
+    appAtomRegistry.update(reopenedCardRecordsAtom, (current) => {
+      const next = [record, ...current.filter((entry) => entry.key !== record.key)].slice(
+        0,
+        DISMISSED_LIMIT,
+      );
+      storeCardRecords(REOPENED_KEY, next);
+      return next;
+    });
+  }
 }
 
 /** While on, a thread with a waiting card opens the stack on it. Leaving the stack turns it off. */
@@ -677,20 +877,6 @@ export const unconfirmedCardKeysAtom = Atom.make<ReadonlySet<string>>(NONE).pipe
   Atom.withLabel("web-card-answers-unconfirmed"),
 );
 
-/**
- * The cards seen here, without the one in front: that one stays until the reader moves on. A card
- * with an answer on the way is not through yet, for the server can refuse the answer.
- */
-export const leftStackKeysAtom = Atom.make((get): ReadonlySet<string> => {
-  const seen = get(seenStackKeysAtom);
-  const front = get(decisionOverlayOpenAtom) ? get(shownStackKeyAtom) : null;
-  const unconfirmed = get(unconfirmedCardKeysAtom);
-  const failed = get(failedAnswersAtom);
-  return new Set(
-    [...seen].filter((key) => key !== front && !unconfirmed.has(key) && !failed.has(key)),
-  );
-}).pipe(Atom.withLabel("web-card-stack-left"));
-
 /** Promises fall due with time alone. */
 const nowMinuteAtom = Atom.make((get): number => {
   const read = () => Date.parse(`${minuteTick.getSnapshot()}Z`);
@@ -698,23 +884,36 @@ const nowMinuteAtom = Atom.make((get): number => {
   return read();
 });
 
-export const cardStackAtom = Atom.make((get): CardStack =>
-  buildCardStack(
-    get(environmentThreadShells.threadShellsAtom),
-    new Set([...get(ackedNoteIdsAtom), ...get(dismissedDecisionKeysAtom)]),
-    new Set([...get(dispatchedDecisionKeysAtom), ...get(doneCardKeysAtom)]),
+export const cardStackAtom = Atom.make((get): CardStack => {
+  const threads = get(environmentThreadShells.threadShellsAtom);
+  const asideKeys = new Set([...get(ackedNoteIdsAtom), ...get(dismissedDecisionKeysAtom)]);
+  const answeredKeys = new Set([...get(dispatchedDecisionKeysAtom), ...get(doneCardKeysAtom)]);
+  const listed = buildCardStack(
+    threads,
+    asideKeys,
+    answeredKeys,
     get(nowMinuteAtom),
     get(environmentThreadShells.delegatedUnderParentAtom),
-    get(leftStackKeysAtom),
-  ),
-).pipe(Atom.withLabel("web-card-stack"));
+  );
+  return withReopenedCards(listed, get(reopenedCardRecordsAtom), threads, asideKeys, answeredKeys);
+}).pipe(Atom.withLabel("web-card-stack"));
+
+export const recentDismissedCardsAtom = Atom.make((get): readonly StackItem[] => {
+  const stack = get(cardStackAtom);
+  const activeKeys = new Set([...stack.waiting, ...stack.aside].map((item) => item.key));
+  return buildDismissedStackItems(
+    get(recentDismissedRecordsAtom),
+    get(sessionDismissedPlainAtom),
+    get(environmentThreadShells.threadShellsAtom),
+    activeKeys,
+  );
+}).pipe(Atom.withLabel("web-card-stack-dismissed-items"));
 
 export const unreportedCardsAtom = Atom.make((get) =>
   findUnreportedCards(
     get(environmentThreadShells.threadShellsAtom),
     new Set([...get(ackedNoteIdsAtom), ...get(dismissedDecisionKeysAtom)]),
     get(doneCardKeysAtom),
-    get(leftStackKeysAtom),
   ),
 ).pipe(Atom.withLabel("web-card-stack-unreported"));
 
@@ -800,14 +999,15 @@ export function markCardSeen(threadRef: ScopedThreadRef, cardId: string) {
   markStackKeySeen(cardKey(threadRef.environmentId, threadRef.threadId, cardId));
 }
 
-/** A result that leaves the stack once the reader saw it in the chat. */
+/** A result that has not yet been marked seen (clears the unread dot once viewed). */
 export const isUnseenResult = (
   { waiting }: Pick<CardStack, "waiting">,
   threadRef: ScopedThreadRef,
   cardId: string,
+  seen: ReadonlySet<string> = NONE,
 ) => {
   const key = cardKey(threadRef.environmentId, threadRef.threadId, cardId);
-  return waiting.some((item) => item.key === key && item.kind === "result");
+  return !seen.has(key) && waiting.some((item) => item.key === key && item.kind === "result");
 };
 
 /** Whether a page of the chat still waits for the reader. */
@@ -863,6 +1063,16 @@ export type CardStackRequest =
   | { readonly type: "done" }
   /** `text`: typed words the page could not take; they go to the thread's composer. */
   | { readonly type: "open-thread"; readonly text?: string };
+/** Mod+1 to Mod+9 over a card: jump to that card in the stack, never a sidebar thread. */
+export const cardJumpIndex = (
+  key: Pick<KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+  mac = typeof navigator !== "undefined" && isMacPlatform(navigator.platform),
+): number | null => {
+  const mod = mac ? key.metaKey && !key.ctrlKey : key.ctrlKey && !key.metaKey;
+  if (!mod || key.shiftKey || key.altKey) return null;
+  const place = /^Digit([1-9])$/.exec(key.code)?.[1];
+  return place === undefined ? null : Number(place) - 1;
+};
 /** The settle keys of T3, Mod+W and Shift+Mod+S: over a card they mean only that card. */
 export const isCardDoneKey = (
   key: Pick<KeyboardEvent, "code" | "metaKey" | "altKey" | "shiftKey">,

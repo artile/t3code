@@ -5,6 +5,7 @@ import { planAdvanceToNextThread } from "../advanceToNextThread";
 import {
   askCardStack,
   CARD_SHOWN_EVENT,
+  cardJumpIndex,
   hasJustAdvanced,
   isCardDoneKey,
   isComposeKey,
@@ -314,6 +315,14 @@ export function OuiNavControl() {
         if (!event.repeat) askCardStack({ type: "done" });
         return;
       }
+      if (cardInFront()) {
+        const jumpIndex = cardJumpIndex(event);
+        if (jumpIndex !== null) {
+          consume();
+          if (!event.repeat) askCardStack({ type: "jump", index: jumpIndex });
+          return;
+        }
+      }
       if (event.key === "Enter" && cardInFront() && hasJustAdvanced()) {
         consume();
         return;
@@ -331,12 +340,6 @@ export function OuiNavControl() {
         const noOptions = front !== null && !event.shiftKey && optionCounts.get(front) === 0;
         if (scrollStack(event, noOptions)) {
           consume();
-          return;
-        }
-        const place = /^Digit([1-9])$/.exec(event.code)?.[1];
-        if (event.metaKey && !event.shiftKey && !event.altKey && place) {
-          consume();
-          askCardStack({ type: "jump", index: Number(place) - 1 });
           return;
         }
       }

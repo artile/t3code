@@ -37,13 +37,16 @@ import {
   failedAnswersAtom,
   failedMessagesAtom,
   findOptimusThread,
-  leftStackKeysAtom,
+  forgetReopenedCard,
   markStackKeySeen,
   newerVersionOf,
   OPTIMUS_KEY,
   optimusTextAtom,
   openCardStack,
   readStackMove,
+  recentDismissedCardsAtom,
+  recordDismissedCard,
+  reopenDismissedCard,
   sameThread,
   settlesThread,
   snoozesThread,
@@ -365,13 +368,14 @@ export function CardStackOverlay() {
   const shownKey = useAtomValue(shownStackKeyAtom);
   const composing = useAtomValue(composingAtom);
   const seen = useAtomValue(seenStackKeysAtom);
-  const leftKeys = useAtomValue(leftStackKeysAtom);
+  const dismissed = useAtomValue(recentDismissedCardsAtom);
   const now = useNowMinute();
   const navigate = useNavigate();
-  const { settleThread, snoozeThread, unsnoozeThread } = useThreadActions();
+  const { settleThread, snoozeThread, unsettleThread, unsnoozeThread } = useThreadActions();
   const failedAnswers = useAtomValue(failedAnswersAtom);
   const waitingAnswers = useAtomValue(waitingAnswersAtom);
   const [asideOpen, setAsideOpen] = useState(false);
+  const [dismissedOpen, setDismissedOpen] = useState(false);
   const [answersOpen, setAnswersOpen] = useState(false);
   const [workingOpen, setWorkingOpen] = useState(false);
   const [laterOpen, setLaterOpen] = useState(false);
@@ -398,7 +402,6 @@ export function CardStackOverlay() {
     (routeCard?.answered === true ||
       answeredKeys.has(current.key) ||
       doneKeys.has(current.key) ||
-      leftKeys.has(current.key) ||
       closedCards?.includes(current.cardId!) === true ||
       current.thread.settledOverride === "settled");
   const inStack = withCurrentCard(listed, current, currentAnswered, asideKeys);
@@ -436,7 +439,7 @@ export function CardStackOverlay() {
 
   // The stack as it was while the shown card was in it, for what comes after that card.
   const [order, setOrder] = useState<readonly string[]>([]);
-  const found = [...waiting, ...aside].find((item) => item.key === shownKey) ?? null;
+  const found = [...waiting, ...aside, ...dismissed].find((item) => item.key === shownKey) ?? null;
   const shown = composing
     ? null
     : (found ??
@@ -447,9 +450,15 @@ export function CardStackOverlay() {
   const newer =
     shown !== null && shown.key === heldKey ? newerVersionOf(shown, inStack.waiting) : null;
   const shownIndex = waiting.findIndex((item) => item.key === shown?.key);
-  const shownIsAside = shown !== null && shownIndex === -1;
+  const shownIsAside = shown !== null && aside.some((item) => item.key === shown.key);
+  const shownIsDismissed = shown !== null && dismissed.some((item) => item.key === shown.key);
   const waitingKeys = waiting.map((item) => item.key);
-  if (found !== null && !shownIsAside && order.join("\n") !== waitingKeys.join("\n"))
+  if (
+    found !== null &&
+    !shownIsAside &&
+    !shownIsDismissed &&
+    order.join("\n") !== waitingKeys.join("\n")
+  )
     setOrder(waitingKeys);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the global keybinding dispatcher
@@ -557,6 +566,7 @@ export function CardStackOverlay() {
 
   const answer = (item: StackItem, text: string) => {
     if (isCardAnswered(item.key)) return;
+    forgetReopenedCard(item.key);
     const { modelSelection, runtimeMode, interactionMode } = item.thread;
     const turn = { modelSelection, runtimeMode, interactionMode };
     if (item.key === heldKey && newer?.asksTheSame) {
@@ -616,8 +626,9 @@ export function CardStackOverlay() {
   };
   const jump = (index: number) => {
     const item = waiting[index];
-    if (item && item.key !== shown?.key)
-      showStackKey(item.key, index > shownIndex ? "next" : "previous");
+    if (!item) return;
+    if (composing) appAtomRegistry.set(composingAtom, false);
+    if (item.key !== shown?.key) showStackKey(item.key, index > shownIndex ? "next" : "previous");
   };
   const putAside = (item: StackItem) => {
     if (item.key === heldKey) {
@@ -645,11 +656,33 @@ export function CardStackOverlay() {
     if (isSettled && item.key !== heldKey) return;
     const settles = !isSettled && settlesThread(item, { waiting, aside });
     comeUpAfter(item);
+    recordDismissedCard(item);
     markCardDone(item.key);
     if (!settles) return;
     const result = await settleThread(refOf(item));
     if (result._tag === "Failure")
       toastManager.add({ type: "error", title: `Не вдалося закрити тред «${item.label}»` });
+  };
+
+  const reopenDismissed = async (item: StackItem) => {
+    reopenDismissedCard(item);
+    if (item.cardId !== null) reportedRef.current.delete(item.cardId);
+    showStackKey(item.key, "open");
+    if (item.cardId !== null) {
+      void visitThread({
+        environmentId: item.environmentId,
+        input: {
+          threadId: item.threadId,
+          visitedAt: item.createdAt,
+          reopenCards: [item.cardId],
+        },
+      });
+    }
+    if (item.thread.settledOverride === "settled") {
+      const result = await unsettleThread(refOf(item));
+      if (result._tag === "Failure")
+        toastManager.add({ type: "error", title: `Не вдалося повернути тред «${item.label}»` });
+    }
   };
 
   const leaveOptimus = () => {
@@ -673,9 +706,12 @@ export function CardStackOverlay() {
     else if (request.type === "step") step(request.step);
     else if (request.type === "jump") jump(request.index);
     else if (shown !== null) {
-      if (request.type === "aside") putAside(shown);
-      else if (request.type === "done") void markDone(shown);
-      else openThread(shown, request.text);
+      if (request.type === "aside") {
+        if (shownIsDismissed) void reopenDismissed(shown);
+        else putAside(shown);
+      } else if (request.type === "done") {
+        if (!shownIsDismissed) void markDone(shown);
+      } else openThread(shown, request.text);
     }
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window listeners for the shown page and for the keys in OuiNavControl, before a new thread focuses its composer
@@ -730,11 +766,13 @@ export function CardStackOverlay() {
   const loadedKeys = new Set([shown?.key, upcoming?.key, afterUpcoming?.key]);
   loadedKeys.delete(newer?.item.key);
   // A frame that moves in the DOM loads again, so the order here must not follow the stack.
-  const pages = [...waiting, ...aside]
+  const pages = [...waiting, ...aside, ...dismissed]
     .filter((item) => item.cardId !== null && loadedKeys.has(item.key))
     .toSorted((a, b) => (a.key < b.key ? -1 : 1));
   const shownSiblings =
-    shown === null || shownIsAside ? [] : waiting.filter((item) => sameThread(item, shown));
+    shown === null || shownIsAside || shownIsDismissed
+      ? []
+      : waiting.filter((item) => sameThread(item, shown));
   const failedAnswer = shown === null ? undefined : failedAnswers.get(shown.key);
   const hasFailedMessage = failedMessages.inField !== null || failedMessages.next.length > 0;
   const unseenCount = waiting.filter((item) => !seen.has(item.key)).length;
@@ -772,6 +810,10 @@ export function CardStackOverlay() {
           <span role="status" className="shrink-0 text-warning text-xs">
             {newer === null ? "Картку вже закрито" : "Агент оновив цю картку"}
           </span>
+        ) : shownIsDismissed ? (
+          <span role="status" className="shrink-0 text-muted-foreground text-xs">
+            Закрито
+          </span>
         ) : null}
         {newer === null ? null : (
           <Button variant="ghost" size="xs" onClick={() => showStackKey(newer.item.key, "next")}>
@@ -799,17 +841,25 @@ export function CardStackOverlay() {
         ) : null}
         {shown ? (
           <>
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={shown.thread.settledOverride === "settled" && shown.key !== heldKey}
-              onClick={() => void markDone(shown)}
-            >
-              <CheckIcon className="size-3.5" /> Виконано <Kbd>⌘W</Kbd>
-            </Button>
-            <Button variant="ghost" size="xs" onClick={() => putAside(shown)}>
-              {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
-            </Button>
+            {shownIsDismissed ? (
+              <Button variant="ghost" size="xs" onClick={() => void reopenDismissed(shown)}>
+                Повернути <Kbd>⌫</Kbd>
+              </Button>
+            ) : (
+              <>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={shown.thread.settledOverride === "settled" && shown.key !== heldKey}
+                  onClick={() => void markDone(shown)}
+                >
+                  <CheckIcon className="size-3.5" /> Виконано <Kbd>⌘W</Kbd>
+                </Button>
+                <Button variant="ghost" size="xs" onClick={() => putAside(shown)}>
+                  {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
+                </Button>
+              </>
+            )}
             <Button variant="ghost" size="xs" onClick={() => openThread(shown)}>
               Відкрити тред <ExternalLinkIcon className="size-3" /> <Kbd>⌘I</Kbd>
             </Button>
@@ -867,6 +917,30 @@ export function CardStackOverlay() {
           {asideOpen || shownIsAside ? (
             <StackRows
               items={aside}
+              shownKey={shown?.key}
+              isUnseen={() => false}
+              now={now}
+              places={false}
+            />
+          ) : null}
+          {dismissed.length > 0 ? (
+            <button
+              type="button"
+              aria-expanded={dismissedOpen || shownIsDismissed}
+              onClick={() => setDismissedOpen(!dismissedOpen)}
+              className="mt-2 flex items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground"
+            >
+              {dismissedOpen || shownIsDismissed ? (
+                <ChevronDownIcon className="size-3.5" />
+              ) : (
+                <ChevronRightIcon className="size-3.5" />
+              )}
+              Нещодавно закриті {dismissed.length}
+            </button>
+          ) : null}
+          {dismissedOpen || shownIsDismissed ? (
+            <StackRows
+              items={dismissed}
               shownKey={shown?.key}
               isUnseen={() => false}
               now={now}
@@ -964,7 +1038,9 @@ export function CardStackOverlay() {
                     : "invisible absolute inset-x-6 top-0 h-0 overflow-hidden",
                 )}
               >
-                {isShown && !shownIsAside ? <StackPeeks count={waiting.length} /> : null}
+                {isShown && !shownIsAside && !shownIsDismissed ? (
+                  <StackPeeks count={waiting.length} />
+                ) : null}
                 <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
                   <HtmlRenderFrame
                     environmentId={item.environmentId}
@@ -983,7 +1059,7 @@ export function CardStackOverlay() {
           })}
           {shown && shown.cardId === null ? (
             <div ref={cardRef} className="relative isolate mx-auto w-full max-w-240">
-              {shownIsAside ? null : <StackPeeks count={waiting.length} />}
+              {shownIsAside || shownIsDismissed ? null : <StackPeeks count={waiting.length} />}
               <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
                 <PlainStackItem
                   key={shown.key}
@@ -1003,7 +1079,7 @@ export function CardStackOverlay() {
               <Kbd>←</Kbd>
             </Button>
             <span className="min-w-10 text-center tabular-nums">
-              {shownIsAside ? "–" : shownIndex + 1} / {waiting.length}
+              {shownIsAside || shownIsDismissed ? "–" : shownIndex + 1} / {waiting.length}
             </span>
             <Button variant="ghost" size="xs" onClick={() => step(1)}>
               <Kbd>→</Kbd>

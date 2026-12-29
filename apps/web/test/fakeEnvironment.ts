@@ -277,6 +277,8 @@ export interface FakeThread {
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
   /** Fork: what a CosmOS T3 thread is a view of (Role, Chat Post, Runs). */
   readonly cosmos?: OrchestrationV2ThreadShell["cosmos"];
+  /** Fork: cards waiting for the reader on this thread. */
+  readonly waitingCards?: OrchestrationV2ThreadShell["waitingCards"];
   /** ISO time of the latest change; a finished run completes then. Defaults to the fixture time. */
   readonly updatedAt?: string;
   /** ISO time the user last opened the thread. Defaults to the fixture time. */
@@ -364,6 +366,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     deletedAt: null,
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
     ...(thread.cosmos === undefined ? {} : { cosmos: thread.cosmos }),
+    ...(thread.waitingCards === undefined ? {} : { waitingCards: thread.waitingCards }),
   };
 }
 
