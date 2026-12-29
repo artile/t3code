@@ -943,7 +943,8 @@ describe("BrowserDocumentFrame", () => {
   });
 
   it("toggles the green answered stamp on already-published OUI cards without reloading the frame", async () => {
-    const states: Array<{ stamp: string | null; answeredAttr: string | null }> = [];
+    const states: Array<{ stamp: string | null; answeredAttr: string | null; animated: boolean }> =
+      [];
     let loads = 0;
     const listener = new AbortController();
     using _listener = { [Symbol.dispose]: () => listener.abort() };
@@ -951,7 +952,11 @@ describe("BrowserDocumentFrame", () => {
       "message",
       ({ data }) => {
         if (data?.kind === "stamp-probe") {
-          states.push({ stamp: data.stamp, answeredAttr: data.answeredAttr });
+          states.push({
+            stamp: data.stamp,
+            answeredAttr: data.answeredAttr,
+            animated: data.animated,
+          });
         } else if (data?.kind === "stamp-load") {
           loads += 1;
         }
@@ -966,6 +971,7 @@ describe("BrowserDocumentFrame", () => {
           kind: "stamp-probe",
           stamp: el ? el.textContent : null,
           answeredAttr: document.documentElement.dataset.t3CardAnswered ?? null,
+          animated: el ? el.getAttribute("data-t3-stamp-animate") === "true" : false,
         }, "*");
       };
       new MutationObserver(report).observe(document.documentElement, {
@@ -993,7 +999,9 @@ describe("BrowserDocumentFrame", () => {
       </div>,
     );
     await vi.waitFor(() => expect(loads).toBe(1));
-    await vi.waitFor(() => expect(states.at(-1)).toEqual({ stamp: null, answeredAttr: null }));
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({ stamp: null, answeredAttr: null, animated: false }),
+    );
 
     await screen.rerender(
       <div style={{ width: 640, height: 240 }}>
@@ -1001,7 +1009,7 @@ describe("BrowserDocumentFrame", () => {
       </div>,
     );
     await vi.waitFor(() =>
-      expect(states.at(-1)).toEqual({ stamp: "Відповіли", answeredAttr: "true" }),
+      expect(states.at(-1)).toEqual({ stamp: "Відповіли", answeredAttr: "true", animated: true }),
     );
     expect(loads).toBe(1);
 
@@ -1015,19 +1023,26 @@ describe("BrowserDocumentFrame", () => {
         />
       </div>,
     );
-    await vi.waitFor(() => expect(states.at(-1)).toEqual({ stamp: null, answeredAttr: null }));
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({ stamp: null, answeredAttr: null, animated: false }),
+    );
     expect(loads).toBe(1);
   });
 
-  it("renders the green answered stamp immediately on newly bootstrapped cards mounted as answered", async () => {
-    const states: Array<{ stamp: string | null; answeredAttr: string | null }> = [];
+  it("renders the green answered stamp immediately on newly bootstrapped cards mounted as answered without replaying stamp-in animation", async () => {
+    const states: Array<{ stamp: string | null; answeredAttr: string | null; animated: boolean }> =
+      [];
     const listener = new AbortController();
     using _listener = { [Symbol.dispose]: () => listener.abort() };
     window.addEventListener(
       "message",
       ({ data }) => {
         if (data?.kind === "stamp-probe") {
-          states.push({ stamp: data.stamp, answeredAttr: data.answeredAttr });
+          states.push({
+            stamp: data.stamp,
+            answeredAttr: data.answeredAttr,
+            animated: data.animated,
+          });
         }
       },
       { signal: listener.signal },
@@ -1040,6 +1055,7 @@ describe("BrowserDocumentFrame", () => {
             kind: "stamp-probe",
             stamp: el ? el.textContent : null,
             answeredAttr: document.documentElement.dataset.t3CardAnswered ?? null,
+            animated: el ? el.getAttribute("data-t3-stamp-animate") === "true" : false,
           }, "*");
         });
       </script></body></html>`,
@@ -1053,7 +1069,7 @@ describe("BrowserDocumentFrame", () => {
       </div>,
     );
     await vi.waitFor(() =>
-      expect(states.at(-1)).toEqual({ stamp: "Відповіли", answeredAttr: "true" }),
+      expect(states.at(-1)).toEqual({ stamp: "Відповіли", answeredAttr: "true", animated: false }),
     );
   });
 });

@@ -129,6 +129,7 @@ function HtmlRenderFrame(props: {
   const [answeredLocally, setAnsweredLocally] = useState(false);
   const answered = props.answered === true || answeredLocally;
   const [initialAnswered] = useState(answered);
+  const prevAnswered = useRef(answered);
   const [generation, setGeneration] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [overflow, setOverflow] = useState(NO_OVERFLOW);
@@ -141,8 +142,10 @@ function HtmlRenderFrame(props: {
     post.current?.(htmlRenderThemeMessage(theme));
   }, [theme]);
   useEffect(() => {
+    const justAnswered = !prevAnswered.current && answered;
+    prevAnswered.current = answered;
     if (!loaded) return;
-    post.current?.(htmlRenderCardStatusMessage(answered));
+    post.current?.(htmlRenderCardStatusMessage(answered, justAnswered));
   }, [answered, loaded]);
   const restart = () => {
     crashes.current += 1;
@@ -225,7 +228,7 @@ function HtmlRenderFrame(props: {
           props.onLoad();
           shownTheme.current = theme;
           if (theme !== initialTheme) post.current?.(htmlRenderThemeMessage(theme));
-          post.current?.(htmlRenderCardStatusMessage(answered));
+          post.current?.(htmlRenderCardStatusMessage(answered, false));
         }}
         onLoadError={() => props.onLoadError?.()}
         onTerminate={restart}

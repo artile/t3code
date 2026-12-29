@@ -652,11 +652,11 @@ export const HTML_RENDER_HIGHLIGHT_CARD_FRAGMENT = `&${HIGHLIGHT_CARD_FRAGMENT_K
 /** For a card already answered when its frame loads, so the answered stamp paints immediately. */
 export const HTML_RENDER_ANSWERED_CARD_FRAGMENT = `&${ANSWERED_CARD_FRAGMENT_KEY}`;
 
-export function htmlRenderCardStatusMessage(answered: boolean) {
+export function htmlRenderCardStatusMessage(answered: boolean, animate = false) {
   return {
     jsonrpc: "2.0",
     method: CARD_STATUS_METHOD,
-    params: { answered },
+    params: animate ? { answered, animate: true } : { answered },
   } as const;
 }
 

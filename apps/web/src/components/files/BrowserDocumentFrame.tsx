@@ -517,18 +517,23 @@ export function HtmlRenderDocument(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the current theme to the sandboxed iframe's window
   useEffect(postTheme, [theme]);
   const answered = props.answered === true;
-  const postCardStatus = () => {
+  const prevAnswered = useRef(answered);
+  const postCardStatus = (animate = false) => {
     const frame = frameRef.current;
     const page = frame?.contentWindow;
     if (!frame || !page) return;
     postMessageFrom(
       frame.ownerDocument.defaultView ?? window,
       page,
-      htmlRenderCardStatusMessage(answered),
+      htmlRenderCardStatusMessage(answered, animate),
     );
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the answered status to the sandboxed iframe's window
-  useEffect(postCardStatus, [answered]);
+  useEffect(() => {
+    const justAnswered = !prevAnswered.current && answered;
+    prevAnswered.current = answered;
+    postCardStatus(justAnswered);
+  }, [answered]);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const environmentKeybindings = useAtomValue(
     serverEnvironment.configValueAtom(props.threadRef?.environmentId ?? null),
@@ -871,7 +876,7 @@ export function HtmlRenderDocument(props: {
           // Covers a theme change that landed while the page was loading.
           postTheme();
           postShortcuts();
-          postCardStatus();
+          postCardStatus(false);
           props.onLoad?.();
           if (props.selectionBridge) {
             frameRef.current?.setAttribute("data-html-selection-ready", "true");

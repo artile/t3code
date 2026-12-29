@@ -90,9 +90,9 @@ function postTheme(view: WebView<object> | null, theme: HtmlRenderTheme) {
   );
 }
 
-function postCardStatus(view: WebView<object> | null, answered: boolean) {
+function postCardStatus(view: WebView<object> | null, answered: boolean, animate = false) {
   view?.injectJavaScript(
-    `window.postMessage(${JSON.stringify(htmlRenderCardStatusMessage(answered))}, "*"); true;`,
+    `window.postMessage(${JSON.stringify(htmlRenderCardStatusMessage(answered, animate))}, "*"); true;`,
   );
 }
 
@@ -184,6 +184,7 @@ export function HtmlRenderWebView(props: {
   const [answeredLocally, setAnsweredLocally] = useState(false);
   const answered = props.answered === true || answeredLocally;
   const [initialAnswered] = useState(answered);
+  const prevAnswered = useRef(answered);
   const [generation, setGeneration] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [overflow, setOverflow] = useState(NO_OVERFLOW);
@@ -208,8 +209,10 @@ export function HtmlRenderWebView(props: {
   }, [theme]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts answered status into the already loaded WebView
   useEffect(() => {
+    const justAnswered = !prevAnswered.current && answered;
+    prevAnswered.current = answered;
     if (!loaded) return;
-    postCardStatus(webView.current, answered);
+    postCardStatus(webView.current, answered, justAnswered);
   }, [answered, loaded]);
   const restart = () => {
     crashes.current += 1;
@@ -319,7 +322,7 @@ export function HtmlRenderWebView(props: {
           setLoaded(true);
           shownTheme.current = theme;
           if (theme !== initialTheme) postTheme(webView.current, theme);
-          postCardStatus(webView.current, answered);
+          postCardStatus(webView.current, answered, false);
         }}
         onError={props.onLoadError}
         onHttpError={props.onLoadError}
