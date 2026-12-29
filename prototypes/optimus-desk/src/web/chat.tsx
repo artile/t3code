@@ -1,10 +1,16 @@
 // oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- a plain page, with no Effect runtime
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronRightIcon } from "lucide-react";
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+} from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 
 import type { ChatEntry, ChatPage } from "../shared/protocol.ts";
-import { Badge, KIND } from "./cards.tsx";
+import { Badge, KIND, WorkRow } from "./cards.tsx";
 import { cn } from "./cn.ts";
 import { t3ThreadHref } from "./deeplink.ts";
 import { chatStore, deskStateStore, loadOlder, olderProblemStore, onlineStore } from "./desk.ts";
@@ -503,6 +509,84 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
   );
 }
 
+function WorkTray() {
+  const state = useStore(deskStateStore);
+  const [open, setOpen] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!open) return;
+    setNow(Date.now());
+    const tick = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(tick);
+  }, [open]);
+  const work = state?.work ?? [];
+  if (work.length === 0) return null;
+  const working = work.filter((item) => item.state !== "later");
+  const later = work.filter((item) => item.state === "later");
+  const hasRunning = working.some((item) => item.state === "running");
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+  return (
+    <div className="shrink-0 border-border border-b bg-card/40">
+      <div className="mx-auto w-full max-w-(--chat-content-max-width)">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((was) => !was)}
+          className="flex h-10 w-full cursor-pointer items-center gap-3 px-3 text-left text-muted-foreground text-xs transition-colors hover:text-foreground md:px-6"
+        >
+          {working.length > 0 ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  hasRunning ? "bg-info" : "border border-muted-foreground",
+                )}
+              />
+              <span className={cn(hasRunning && "font-medium text-foreground")}>
+                У роботі {working.length}
+              </span>
+            </span>
+          ) : null}
+          {later.length > 0 ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-1.5 shrink-0 rounded-full border border-muted-foreground" />
+              <span>Повернуться пізніше {later.length}</span>
+            </span>
+          ) : null}
+          <span className="flex-1" />
+          <Chevron className="size-3.5 shrink-0" />
+        </button>
+        {open ? (
+          <div className="max-h-[40dvh] overflow-y-auto border-border/60 border-t px-2 pt-1.5 pb-2.5 md:px-4">
+            {working.length > 0 ? (
+              <div className="flex flex-col gap-0.5">
+                {later.length > 0 ? (
+                  <p className="px-2.5 pt-0.5 pb-0.5 font-medium text-2xs text-muted-foreground/80">
+                    У роботі
+                  </p>
+                ) : null}
+                {working.map((item) => (
+                  <WorkRow key={item.key} work={item} now={now} />
+                ))}
+              </div>
+            ) : null}
+            {later.length > 0 ? (
+              <div className={cn("flex flex-col gap-0.5", working.length > 0 && "mt-2")}>
+                <p className="px-2.5 pt-0.5 pb-0.5 font-medium text-2xs text-muted-foreground/80">
+                  Повернуться пізніше
+                </p>
+                {later.map((item) => (
+                  <WorkRow key={item.key} work={item} now={now} />
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 const END_PX = 48;
 const LOAD_PX = 900;
 
@@ -589,6 +673,7 @@ export function Chat({ visible }: { readonly visible: boolean }) {
     );
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
+      <WorkTray />
       <div
         ref={scrollerRef}
         data-chat-scroller

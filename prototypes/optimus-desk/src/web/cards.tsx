@@ -212,14 +212,15 @@ function StackRow(props: {
   );
 }
 
-function Fold(props: {
+export function Fold(props: {
   readonly title: string;
   readonly count: number;
   readonly open?: boolean;
+  readonly showWhenEmpty?: boolean;
   readonly children: ReactNode;
 }) {
   const [open, setOpen] = useState(props.open ?? false);
-  if (props.count === 0) return null;
+  if (props.count === 0 && !props.showWhenEmpty) return null;
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   return (
     <>
@@ -238,10 +239,12 @@ function Fold(props: {
 }
 
 /** Threads that need nothing from him: the agent runs (a solid dot) or waits (a ring). */
-function WorkRow({ work, now }: { readonly work: DeskWork; readonly now: number }) {
+export function WorkRow({ work, now }: { readonly work: DeskWork; readonly now: number }) {
   const running = work.state === "running";
-  return (
-    <div className="flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-muted-foreground text-xs">
+  const sep = work.key.indexOf(":");
+  const href = sep > 0 ? t3ThreadHref(work.key.slice(0, sep), work.key.slice(sep + 1)) : null;
+  const body = (
+    <>
       <span className="flex w-full items-center gap-1.5">
         <span
           className={cn(
@@ -256,7 +259,16 @@ function WorkRow({ work, now }: { readonly work: DeskWork; readonly now: number 
       </span>
       {work.text === null ? null : <span className="line-clamp-2 pl-3">{work.text}</span>}
       <EnvIcon label={work.environmentLabel} className="ml-3 size-3.5 opacity-80" />
-    </div>
+    </>
+  );
+  const cls =
+    "flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground text-xs transition-colors hover:bg-muted";
+  return href ? (
+    <a href={href} target="_top" rel="noreferrer" title="Відкрити в T3" className={cls}>
+      {body}
+    </a>
+  ) : (
+    <div className={cls}>{body}</div>
   );
 }
 
@@ -296,26 +308,6 @@ function ClosedRow({ card, now }: { readonly card: ClosedCard; readonly now: num
     </a>
   ) : (
     <div className={cls}>{body}</div>
-  );
-}
-
-function WorkLists(props: { readonly state: DeskState; readonly now: number; open?: boolean }) {
-  const { state, now, open = false } = props;
-  const later = state.work.filter((work) => work.state === "later");
-  const working = state.work.filter((work) => work.state !== "later");
-  return (
-    <>
-      <Fold title="У роботі" count={working.length} open={open}>
-        {working.map((work) => (
-          <WorkRow key={work.key} work={work} now={now} />
-        ))}
-      </Fold>
-      <Fold title="Повернуться пізніше" count={later.length}>
-        {later.map((work) => (
-          <WorkRow key={work.key} work={work} now={now} />
-        ))}
-      </Fold>
-    </>
   );
 }
 
@@ -902,11 +894,14 @@ export function Cards(props: { readonly visible: boolean }) {
           />
         ))}
       </Fold>
-      <WorkLists state={state} now={now} />
-      <Fold title="Закриті" count={closedList.length}>
-        {closedList.map((card) => (
-          <ClosedRow key={card.key} card={card} now={now} />
-        ))}
+      <Fold title="Розглянуті" count={closedList.length} showWhenEmpty>
+        {closedList.length === 0 ? (
+          <p className="px-2.5 py-1.5 text-muted-foreground/80 text-xs">
+            Ще немає розглянутих карток у цій сесії.
+          </p>
+        ) : (
+          closedList.map((card) => <ClosedRow key={card.key} card={card} now={now} />)
+        )}
       </Fold>
     </>
   );
@@ -1199,9 +1194,6 @@ function Empty(props: {
             Написати Optimus
           </Button>
         </div>
-      </div>
-      <div className="mx-auto mt-6 flex w-full max-w-md flex-col md:hidden">
-        <WorkLists state={state} now={props.now} open />
       </div>
     </Fragment>
   );
