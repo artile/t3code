@@ -102,6 +102,12 @@ export type HtmlRenderPairingItem =
 export interface HtmlRenderCardPairing {
   readonly answersByAttachmentId: ReadonlyMap<string, HtmlRenderCardAnswer>;
   readonly absorbedMessageIds: ReadonlySet<string>;
+  readonly absorbedMessageIdsByAttachmentId: ReadonlyMap<string, ReadonlyArray<string>>;
+}
+
+export interface PairHtmlRenderCardAnswersOptions {
+  /** Card attachment IDs whose answers must stay as standalone user bubbles (e.g. reopened/failed). */
+  readonly unmergeableAttachmentIds?: ReadonlySet<string> | undefined;
 }
 
 /** Strips `— зі сторінки <name>` footers and unwraps revised-decision boilerplate into clean text. */
@@ -168,7 +174,9 @@ export function singleCardAnswerFromText(
  */
 export function pairHtmlRenderCardAnswers(
   items: ReadonlyArray<HtmlRenderPairingItem>,
+  options?: PairHtmlRenderCardAnswersOptions,
 ): HtmlRenderCardPairing {
+  const unmergeable = options?.unmergeableAttachmentIds;
   const cardsByName = new Map<
     string,
     Array<{ readonly card: HtmlRenderPairingCard; readonly index: number }>
@@ -176,6 +184,7 @@ export function pairHtmlRenderCardAnswers(
   let latestUnnamed: { readonly card: HtmlRenderPairingCard; readonly index: number } | null = null;
   const entriesByAttachment = new Map<string, Array<HtmlRenderCardAnswerEntry>>();
   const absorbedMessageIds = new Set<string>();
+  const absorbedMessageIdsByAttachmentId = new Map<string, Array<string>>();
   const absorbedRunByIndex = new Map<number, string | null>();
 
   for (let index = 0; index < items.length; index += 1) {
@@ -228,40 +237,42 @@ export function pairHtmlRenderCardAnswers(
       if (earlier !== null) {
         const [, baseName = "", earlierTitle = ""] = earlier;
         const candidates = cardsByName.get(baseName);
-        if (candidates && candidates.length > 0) {
+        // Never bind an explicit earlier-version signature to the latest replacement card.
+        const earlierCandidates = candidates ? candidates.slice(0, -1) : [];
+        if (earlierCandidates.length > 0) {
           const normalizedTitle = earlierTitle.replace(/\s+/g, " ").trim();
           const target =
-            candidates.findLast(
+            earlierCandidates.findLast(
               (candidate) => candidate.card.title.replace(/\s+/g, " ").trim() === normalizedTitle,
-            ) ??
-            candidates.at(-2) ??
-            candidates.at(-1);
+            ) ?? earlierCandidates.at(-1);
           addMatch(target);
         } else {
           unmatchedSignatures += 1;
         }
         continue;
       }
-      addMatch(latestUnnamed);
+      // Do not bind an unknown card name to an unrelated unnamed visual.
+      unmatchedSignatures += 1;
     }
     if (hasUnnamedSignature) addMatch(latestUnnamed);
+
+    // Only single-card messages with no unmatched signatures may pass text into a card iframe.
+    if (matched.length !== 1 || unmatchedSignatures > 0) continue;
 
     const { body, explicitRevision } = extractCardAnswerBody(item.text);
     if (body.length === 0) continue;
 
-    for (const { card } of matched) {
-      const existing = entriesByAttachment.get(card.attachmentId) ?? [];
-      const revised = explicitRevision || existing.length > 0;
-      existing.push({
-        text: body,
-        createdAt: item.createdAt,
-        ...(revised ? { revised: true } : {}),
-      });
-      entriesByAttachment.set(card.attachmentId, existing);
-    }
-
-    if (!item.absorbable || matched.length !== 1 || unmatchedSignatures > 0) continue;
     const target = matched[0]!;
+    const existing = entriesByAttachment.get(target.card.attachmentId) ?? [];
+    const revised = explicitRevision || existing.length > 0;
+    existing.push({
+      text: body,
+      createdAt: item.createdAt,
+      ...(revised ? { revised: true } : {}),
+    });
+    entriesByAttachment.set(target.card.attachmentId, existing);
+
+    if (!item.absorbable || unmergeable?.has(target.card.attachmentId)) continue;
     const targetRunId = target.card.runId ?? null;
     let blocked = false;
     for (let cursor = target.index + 1; cursor < index; cursor += 1) {
@@ -293,6 +304,9 @@ export function pairHtmlRenderCardAnswers(
     if (!blocked) {
       absorbedMessageIds.add(item.id);
       absorbedRunByIndex.set(index, targetRunId);
+      const absorbedForCard = absorbedMessageIdsByAttachmentId.get(target.card.attachmentId);
+      if (absorbedForCard) absorbedForCard.push(item.id);
+      else absorbedMessageIdsByAttachmentId.set(target.card.attachmentId, [item.id]);
     }
   }
 
@@ -306,7 +320,7 @@ export function pairHtmlRenderCardAnswers(
     });
   }
 
-  return { answersByAttachmentId, absorbedMessageIds };
+  return { answersByAttachmentId, absorbedMessageIds, absorbedMessageIdsByAttachmentId };
 }
 
 const EMPTY_ANSWERS_RECORD: Readonly<Record<string, HtmlRenderCardAnswer>> = Object.freeze({});
@@ -401,14 +415,13 @@ export function answeredHtmlRenderIds(
       if (earlier !== null) {
         const [, baseName = "", earlierTitle = ""] = earlier;
         const candidates = cardsByName.get(baseName);
-        if (candidates && candidates.length > 0) {
+        const earlierCandidates = candidates ? candidates.slice(0, -1) : [];
+        if (earlierCandidates.length > 0) {
           const normalizedTitle = earlierTitle.replace(/\s+/g, " ").trim();
           const matched =
-            candidates.findLast(
+            earlierCandidates.findLast(
               (candidate) => candidate.title.replace(/\s+/g, " ").trim() === normalizedTitle,
-            ) ??
-            candidates.at(-2) ??
-            candidates.at(-1);
+            ) ?? earlierCandidates.at(-1);
           if (matched !== undefined) answered.add(matched.id);
         }
         continue;

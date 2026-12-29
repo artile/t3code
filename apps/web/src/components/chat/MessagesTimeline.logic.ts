@@ -796,6 +796,8 @@ type MessagesTimelineRowContent =
       folded?: true;
       /** Reader answer merged into the card's collapsed/expanded `✓ ФАЙНО` view. */
       cardAnswer?: HtmlRenderCardAnswer | undefined;
+      /** Timeline entry IDs of user messages absorbed into this card row (for chat.find). */
+      absorbedMessageIds?: ReadonlyArray<string> | undefined;
     }
   | {
       kind: "sent-message";
@@ -2096,6 +2098,10 @@ export function deriveMessagesTimelineRows(
     revealedMessageId?: MessageId | null;
     /** Fork: collapse live working activity into a single expandable AI-status row. */
     collapseActiveWorking?: boolean;
+    /** Disable merging card-answer user bubbles when a custom html-render renderer is used (guest/read-only). */
+    mergeCardAnswers?: boolean;
+    /** Attachment IDs of cards whose answers must stay as standalone user bubbles (reopened / failed). */
+    unmergeableCardIds?: ReadonlySet<string> | undefined;
   },
   resolve: MessageResolver = mSource,
 ): MessagesTimelineRow[] {
@@ -2139,8 +2145,15 @@ export function deriveMessagesTimelineRows(
       });
       continue;
     }
-    if (entry.kind === "proposed-plan") {
-      cardPairingItems.push({ kind: "barrier", runId: entry.proposedPlan.runId });
+    if (
+      entry.kind === "proposed-plan" ||
+      entry.kind === "sent-message" ||
+      entry.kind === "mcp-app" ||
+      entry.kind === "home-widget" ||
+      entry.kind === "work" ||
+      entry.kind === "event"
+    ) {
+      cardPairingItems.push({ kind: "barrier", runId: timelineEntryRunId(entry) });
       continue;
     }
     if (entry.kind !== "message") continue;
@@ -2148,6 +2161,7 @@ export function deriveMessagesTimelineRows(
       const projectedUserItem =
         entry.projectedItem?.item.type === "user_message" ? entry.projectedItem.item : undefined;
       const absorbable =
+        input.mergeCardAnswers !== false &&
         (entry.message.attachments?.length ?? 0) === 0 &&
         (entry.message.context?.records.length ?? 0) === 0 &&
         entry.message.context?.guest === undefined &&
@@ -2187,7 +2201,9 @@ export function deriveMessagesTimelineRows(
       }
     }
   }
-  const cardPairing = pairHtmlRenderCardAnswers(cardPairingItems);
+  const cardPairing = pairHtmlRenderCardAnswers(cardPairingItems, {
+    unmergeableAttachmentIds: input.unmergeableCardIds,
+  });
   const isPendingApproval = (entry: WorkLogEntry) => {
     const item = entry.projectedItem?.item;
     return (
@@ -2977,6 +2993,9 @@ export function deriveMessagesTimelineRows(
       const cardAnswer = cardPairing.answersByAttachmentId.get(
         timelineEntry.htmlRender.attachmentId,
       );
+      const absorbedMessageIds = cardPairing.absorbedMessageIdsByAttachmentId.get(
+        timelineEntry.htmlRender.attachmentId,
+      );
       nextRows.push({
         kind: "html-render",
         id: timelineEntry.id,
@@ -2986,6 +3005,7 @@ export function deriveMessagesTimelineRows(
         htmlRender: timelineEntry.htmlRender,
         ...(foldedCardIds.has(timelineEntry.id) ? { folded: true as const } : {}),
         ...(cardAnswer === undefined ? {} : { cardAnswer }),
+        ...(absorbedMessageIds === undefined ? {} : { absorbedMessageIds }),
       });
       continue;
     }
@@ -3717,7 +3737,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.runId === bh.runId &&
         a.folded === bh.folded &&
         htmlRenderReferencesEqual(a.htmlRender, bh.htmlRender) &&
-        htmlRenderCardAnswersEqual(a.cardAnswer, bh.cardAnswer)
+        htmlRenderCardAnswersEqual(a.cardAnswer, bh.cardAnswer) &&
+        shallow(a.absorbedMessageIds, bh.absorbedMessageIds)
       );
     }
 

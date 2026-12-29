@@ -87,16 +87,20 @@ function replyStartRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
   let start = end;
   while (
     start > 0 &&
-    (rows[start - 1]!.kind === "html-render" || rows[start - 1]!.kind === "mcp-app")
+    (rows[start - 1]!.kind === "html-render" || rows[start - 1]!.kind === "mcp-app") &&
+    replyRowRunId(rows[start - 1] as ReplyRow) === runId
   )
     start -= 1;
   if (start < end || rows[start]!.kind === "html-render" || rows[start]!.kind === "mcp-app") {
     return rows[start];
   }
-  const user = rows.findLastIndex(
-    (row, index) => index < end && row.kind === "message" && row.message.role === "user",
+  const boundary = rows.findLastIndex(
+    (row, index) =>
+      index < end &&
+      ((row.kind === "message" && row.message.role === "user") ||
+        (row.kind === "html-render" && row.cardAnswer !== undefined)),
   );
-  return user >= 0 ? rows[user + 1] : undefined;
+  return boundary >= 0 ? rows[boundary + 1] : undefined;
 }
 
 /**

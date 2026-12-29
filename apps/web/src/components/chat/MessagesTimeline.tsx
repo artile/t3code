@@ -199,6 +199,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { foldQuietTurns, withQuietGroups } from "../../cosmos/quietTurns";
+import { failedAnswersAtom, reopenedCardRecordsAtom } from "../../cosmos/cardStack";
 import { useThreadStructureValue } from "../../state/entities";
 
 function timelineListStateFor(identity: string): {
@@ -828,6 +829,25 @@ const ConversationTimeline = memo(function ConversationTimeline({
     expandedRunIds,
     citedMessageId: citationRequest?.citation.messageId ?? null,
   });
+  const reopenedCards = useAtomValue(reopenedCardRecordsAtom);
+  const failedCardAnswers = useAtomValue(failedAnswersAtom);
+  const unmergeableCardIds = (() => {
+    if (!citationThreadRef) return undefined;
+    const ids = new Set<string>();
+    for (const record of reopenedCards) {
+      if (
+        record.environmentId === citationThreadRef.environmentId &&
+        record.threadId === citationThreadRef.threadId
+      ) {
+        ids.add(record.cardId);
+      }
+    }
+    const prefix = `${citationThreadRef.environmentId}:${citationThreadRef.threadId}:`;
+    for (const key of failedCardAnswers.keys()) {
+      if (key.startsWith(prefix)) ids.add(key.slice(prefix.length));
+    }
+    return ids.size > 0 ? ids : undefined;
+  })();
   const loudRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries: quiet.entries,
     pendingApprovalRequestIds,
@@ -851,6 +871,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     foldBackgroundUpdates,
     revealedMessageId,
     collapseActiveWorking: true,
+    mergeCardAnswers: renderHtmlRender === undefined,
+    unmergeableCardIds,
   });
   const rawRows = withQuietGroups(loudRows, quiet.groups);
   const rows = useStableRows(rawRows, listIdentityKey);
@@ -1886,7 +1908,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
     query: normalizedFindQuery,
     match: activeFindMatch,
     navigationId: findNavigationId,
-    rowIndex: activeFindMatch ? rows.findIndex((row) => row.id === activeFindMatch.entryId) : -1,
+    rowIndex: activeFindMatch
+      ? rows.findIndex(
+          (row) =>
+            row.id === activeFindMatch.entryId ||
+            (row.kind === "html-render" &&
+              row.absorbedMessageIds?.includes(activeFindMatch.entryId) === true),
+        )
+      : -1,
     listRef,
     contentInsetEndAdjustment,
   });

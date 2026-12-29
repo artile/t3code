@@ -495,7 +495,11 @@ export function HtmlRenderTimelineRow({
 
 function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }) {
   const ctx = use(TimelineRowCtx);
-  const active = use(ThreadFindTimelineContext)?.activeFindMatch?.entryId === row.id;
+  const activeFindEntryId = use(ThreadFindTimelineContext)?.activeFindMatch?.entryId;
+  const active =
+    activeFindEntryId === row.id ||
+    (activeFindEntryId !== undefined &&
+      row.absorbedMessageIds?.includes(activeFindEntryId) === true);
   const { onAppFullscreenChange } = ctx;
   const onFullscreenChange = (fullscreen: boolean) => onAppFullscreenChange(row.id, fullscreen);
   // The card in front is the live one. This row mounts again after it and reads its saved draft.

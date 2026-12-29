@@ -2625,6 +2625,15 @@ export function deriveThreadFeedPresentation(
       });
       continue;
     }
+    if (
+      entry.type === "sent-message" ||
+      entry.type === "mcp-app" ||
+      entry.type === "home-widget" ||
+      entry.type === "activity-group"
+    ) {
+      cardPairingItems.push({ kind: "barrier", runId: feedEntryRunId(entry) });
+      continue;
+    }
     if (entry.type !== "message") continue;
     if (entry.message.role === "user") {
       const projectedUserItem =
