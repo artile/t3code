@@ -78,7 +78,15 @@ function makeSnapshot(waitingCards: readonly CosmosWaitingCard[]): Orchestration
   };
 }
 
-function makeFakeHost(snapshot: OrchestrationV2ShellSnapshot) {
+function makeFakeHost(
+  snapshot: OrchestrationV2ShellSnapshot,
+  options?: {
+    readonly onSyncCardState?: (input: unknown) => Effect.Effect<boolean>;
+    readonly onDispatchCommand?: (
+      command: OrchestrationV2Command,
+    ) => Effect.Effect<{ readonly sequence: number }, Error>;
+  },
+) {
   const mutations: unknown[] = [];
   const dispatched: OrchestrationV2Command[] = [];
   const target = new BearerConnectionTarget({
@@ -90,7 +98,7 @@ function makeFakeHost(snapshot: OrchestrationV2ShellSnapshot) {
     client: {
       [WS_METHODS.syncCardState]: (input: unknown) => {
         mutations.push(input);
-        return Effect.succeed(true);
+        return options?.onSyncCardState ? options.onSyncCardState(input) : Effect.succeed(true);
       },
       [WS_METHODS.setCardTierOverride]: (input: unknown) => {
         mutations.push(input);
@@ -98,7 +106,9 @@ function makeFakeHost(snapshot: OrchestrationV2ShellSnapshot) {
       },
       [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) => {
         dispatched.push(command);
-        return Effect.succeed({ sequence: dispatched.length });
+        return options?.onDispatchCommand
+          ? options.onDispatchCommand(command)
+          : Effect.succeed({ sequence: dispatched.length });
       },
       [WS_METHODS.assetsPersistChatAttachments]: (input: {
         readonly attachments: ReadonlyArray<{
@@ -164,8 +174,12 @@ function makeFakeHost(snapshot: OrchestrationV2ShellSnapshot) {
       throw new Error("not used");
     },
     operate: async (_h, command) => {
-      await run(_h, command);
-      return { ok: true };
+      try {
+        await run(_h, command);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, reason: "offline", message: String(error) };
+      }
     },
   };
   listMachines([machine as never]);
@@ -348,5 +362,305 @@ NodeTest.it(
       dispatched.map((c) => c.type === "thread.visit" && (c.closeCards ?? c.reopenCards)),
       [["5-html"], ["5-html"]],
     );
+  },
+);
+
+NodeTest.it(
+  "done settles the thread immediately without waiting on a stalled hub sync",
+  async () => {
+    const snap = makeSnapshot([
+      {
+        id: "solo-html",
+        cardId: "CRD-88",
+        kind: "result",
+        tier: "internal",
+        title: "Solo report",
+        createdAt: "2026-12-29T16:00:00.000Z",
+        status: "open",
+      },
+    ]);
+    let releaseSync: (() => void) | undefined;
+    let markSyncStarted: (() => void) | undefined;
+    const syncStarted = new Promise<void>((resolve) => {
+      markSyncStarted = resolve;
+    });
+    const { host, machine, reach, dispatched } = makeFakeHost(snap, {
+      onSyncCardState: () =>
+        Effect.callback<boolean>((resume) => {
+          markSyncStarted?.();
+          releaseSync = () => resume(Effect.succeed(true));
+        }),
+    });
+    const actions = makeActions({
+      hosts: new Map([[ENV_ID, host]]),
+      reach,
+      optimus: { environmentId: ENV_ID, threadId: ThreadId.make("other-optimus") },
+      refresh: () => {},
+      onChange: () => {},
+      optimusThread: () => snap.threads[0],
+    });
+    const key = `${ENV_ID}:${THREAD_ID}:solo-html`;
+    const donePromise = actions.done(key);
+
+    await syncStarted;
+    // Settle is already dispatched while Cosmohub sync is still in flight.
+    NodeAssert.deepEqual(
+      dispatched.map((c) => c.type),
+      ["thread.visit", "thread.settle"],
+    );
+    releaseSync?.();
+    const result = await donePromise;
+    NodeAssert.equal(result.ok, true);
+    putShells(machine as never, makeSnapshot([]), true);
+    pruneConfirmedKeys();
+  },
+);
+
+NodeTest.it(
+  "does not settle the thread when closing an earlier card fails while closing a sibling card succeeds",
+  async () => {
+    const cardA: CosmosWaitingCard = {
+      id: "race-a-html",
+      cardId: "CRD-91",
+      kind: "result",
+      tier: "internal",
+      title: "Card A",
+      createdAt: "2026-12-29T16:00:00.000Z",
+      status: "open",
+    };
+    const cardB: CosmosWaitingCard = {
+      id: "race-b-html",
+      cardId: "CRD-92",
+      kind: "result",
+      tier: "internal",
+      title: "Card B",
+      createdAt: "2026-12-29T16:01:00.000Z",
+      status: "open",
+    };
+    const snap = makeSnapshot([cardA, cardB]);
+    let releaseCardA: (() => void) | undefined;
+    let markCardAStarted: (() => void) | undefined;
+    const cardAStarted = new Promise<void>((resolve) => {
+      markCardAStarted = resolve;
+    });
+    const { host, machine, reach, dispatched } = makeFakeHost(snap, {
+      onDispatchCommand: (command) => {
+        if (command.type === "thread.visit" && command.closeCards?.includes("race-a-html")) {
+          return Effect.callback<{ readonly sequence: number }, Error>((resume) => {
+            markCardAStarted?.();
+            releaseCardA = () => resume(Effect.fail(new Error("card A failed")));
+          });
+        }
+        if (command.type === "thread.visit" && command.closeCards?.includes("race-b-html")) {
+          putShells(machine as never, makeSnapshot([cardA]), true);
+        }
+        return Effect.succeed({ sequence: dispatched.length });
+      },
+    });
+    const actions = makeActions({
+      hosts: new Map([[ENV_ID, host]]),
+      reach,
+      optimus: { environmentId: ENV_ID, threadId: ThreadId.make("other-optimus") },
+      refresh: () => {},
+      onChange: () => {},
+      optimusThread: () => snap.threads[0],
+    });
+    const keyA = `${ENV_ID}:${THREAD_ID}:race-a-html`;
+    const keyB = `${ENV_ID}:${THREAD_ID}:race-b-html`;
+
+    const doneA = actions.done(keyA);
+    await cardAStarted;
+    const doneB = actions.done(keyB);
+    releaseCardA?.();
+
+    const [resA, resB] = await Promise.all([doneA, doneB]);
+    NodeAssert.equal(resA.ok, false);
+    NodeAssert.equal(resB.ok, true);
+    NodeAssert.equal(
+      dispatched.some((cmd) => cmd.type === "thread.settle"),
+      false,
+    );
+    NodeAssert.ok(readStack().waiting.some((item) => item.key === keyA));
+
+    putShells(machine as never, makeSnapshot([]), true);
+    pruneConfirmedKeys();
+  },
+);
+
+NodeTest.it(
+  "does not settle the thread when close fails and a queued reopen runs while the card is still open",
+  async () => {
+    const card: CosmosWaitingCard = {
+      id: "fail-reopen-html",
+      cardId: "CRD-93",
+      kind: "result",
+      tier: "internal",
+      title: "Solo card",
+      createdAt: "2026-12-29T16:00:00.000Z",
+      status: "open",
+    };
+    const snap = makeSnapshot([card]);
+    let releaseClose: (() => void) | undefined;
+    let markCloseStarted: (() => void) | undefined;
+    const closeStarted = new Promise<void>((resolve) => {
+      markCloseStarted = resolve;
+    });
+    const { host, machine, reach, dispatched } = makeFakeHost(snap, {
+      onDispatchCommand: (command) => {
+        if (command.type === "thread.visit" && command.closeCards?.includes("fail-reopen-html")) {
+          return Effect.callback<{ readonly sequence: number }, Error>((resume) => {
+            markCloseStarted?.();
+            releaseClose = () => resume(Effect.fail(new Error("close failed")));
+          });
+        }
+        if (command.type === "thread.visit" && command.reopenCards?.includes("fail-reopen-html")) {
+          return Effect.fail(new Error("reopen would fail if called"));
+        }
+        return Effect.succeed({ sequence: dispatched.length });
+      },
+    });
+    const actions = makeActions({
+      hosts: new Map([[ENV_ID, host]]),
+      reach,
+      optimus: { environmentId: ENV_ID, threadId: ThreadId.make("other-optimus") },
+      refresh: () => {},
+      onChange: () => {},
+      optimusThread: () => snap.threads[0],
+    });
+    const key = `${ENV_ID}:${THREAD_ID}:fail-reopen-html`;
+
+    const donePromise = actions.done(key);
+    await closeStarted;
+    const reopenPromise = actions.updateCard(key, { action: "reopened" });
+    releaseClose?.();
+
+    const [doneRes, reopenRes] = await Promise.all([donePromise, reopenPromise]);
+    NodeAssert.equal(doneRes.ok, false);
+    NodeAssert.equal(reopenRes.ok, true);
+    NodeAssert.equal(
+      dispatched.some((cmd) => cmd.type === "thread.settle"),
+      false,
+    );
+    NodeAssert.ok(readStack().waiting.some((item) => item.key === key));
+
+    putShells(machine as never, makeSnapshot([]), true);
+    pruneConfirmedKeys();
+  },
+);
+
+NodeTest.it(
+  "does not settle when a reopened sibling card is confirmed open before the next snapshot arrives",
+  async () => {
+    const cardA: CosmosWaitingCard = {
+      id: "reopen-a-html",
+      cardId: "CRD-94",
+      kind: "result",
+      tier: "internal",
+      title: "Card A",
+      createdAt: "2026-12-29T16:00:00.000Z",
+      status: "open",
+    };
+    const cardB: CosmosWaitingCard = {
+      id: "reopen-b-html",
+      cardId: "CRD-95",
+      kind: "result",
+      tier: "internal",
+      title: "Card B",
+      createdAt: "2026-12-29T16:01:00.000Z",
+      status: "open",
+    };
+    const snap = makeSnapshot([cardA, cardB]);
+    const { host, machine, reach, dispatched } = makeFakeHost(snap);
+    const actions = makeActions({
+      hosts: new Map([[ENV_ID, host]]),
+      reach,
+      optimus: { environmentId: ENV_ID, threadId: ThreadId.make("other-optimus") },
+      refresh: () => {},
+      onChange: () => {},
+      optimusThread: () => snap.threads[0],
+    });
+    const keyA = `${ENV_ID}:${THREAD_ID}:reopen-a-html`;
+    const keyB = `${ENV_ID}:${THREAD_ID}:reopen-b-html`;
+
+    // Close A and let the server drop A from waitingCards.
+    NodeAssert.equal((await actions.done(keyA)).ok, true);
+    putShells(machine as never, makeSnapshot([cardB]), true);
+    pruneConfirmedKeys();
+
+    // Reopen A, then deliver a stale snapshot without A before closing B -> must NOT settle.
+    const reopenA = await actions.updateCard(keyA, { action: "reopened" });
+    NodeAssert.equal(reopenA.ok, true);
+    putShells(machine as never, makeSnapshot([cardB]), true);
+    const doneB = await actions.done(keyB);
+    NodeAssert.equal(doneB.ok, true);
+    NodeAssert.equal(
+      dispatched.some((cmd) => cmd.type === "thread.settle"),
+      false,
+    );
+
+    putShells(machine as never, makeSnapshot([]), true);
+    pruneConfirmedKeys();
+  },
+);
+
+NodeTest.it(
+  "does not settle when the thread transitions to running while closing the last card",
+  async () => {
+    const card: CosmosWaitingCard = {
+      id: "running-last-html",
+      cardId: "CRD-96",
+      kind: "result",
+      tier: "internal",
+      title: "Last card",
+      createdAt: "2026-12-29T16:00:00.000Z",
+      status: "open",
+    };
+    const snap = makeSnapshot([card]);
+    let releaseClose: (() => void) | undefined;
+    let markCloseStarted: (() => void) | undefined;
+    const closeStarted = new Promise<void>((resolve) => {
+      markCloseStarted = resolve;
+    });
+    const { host, machine, reach, dispatched } = makeFakeHost(snap, {
+      onDispatchCommand: (command) => {
+        if (command.type === "thread.visit" && command.closeCards?.includes("running-last-html")) {
+          return Effect.callback<{ readonly sequence: number }, Error>((resume) => {
+            markCloseStarted?.();
+            releaseClose = () => resume(Effect.succeed({ sequence: dispatched.length }));
+          });
+        }
+        return Effect.succeed({ sequence: dispatched.length });
+      },
+    });
+    const actions = makeActions({
+      hosts: new Map([[ENV_ID, host]]),
+      reach,
+      optimus: { environmentId: ENV_ID, threadId: ThreadId.make("other-optimus") },
+      refresh: () => {},
+      onChange: () => {},
+      optimusThread: () => snap.threads[0],
+    });
+    const key = `${ENV_ID}:${THREAD_ID}:running-last-html`;
+
+    const donePromise = actions.done(key);
+    await closeStarted;
+    // Thread begins running before visitThread finishes.
+    const runningSnap: OrchestrationV2ShellSnapshot = {
+      ...snap,
+      threads: snap.threads.map((t) => ({ ...t, status: "running", waitingCards: [] })),
+    };
+    host.shells = runningSnap;
+    putShells(machine as never, runningSnap, true);
+    releaseClose?.();
+
+    const result = await donePromise;
+    NodeAssert.equal(result.ok, true);
+    NodeAssert.equal(
+      dispatched.some((cmd) => cmd.type === "thread.settle"),
+      false,
+    );
+
+    putShells(machine as never, makeSnapshot([]), true);
+    pruneConfirmedKeys();
   },
 );

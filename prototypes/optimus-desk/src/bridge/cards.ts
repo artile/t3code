@@ -76,6 +76,13 @@ export function putShells(
 }
 
 export const readStack = (): CardStack => appAtomRegistry.get(cardStackAtom);
+export const readThreadShell = (
+  environmentId: Machine["environmentId"],
+  threadId: StackItem["threadId"],
+) =>
+  appAtomRegistry
+    .get(environmentThreadShells.threadShellsAtom)
+    .find((candidate) => candidate.environmentId === environmentId && candidate.id === threadId);
 export const pruneConfirmedKeys = () =>
   pruneConfirmedLocalKeys(appAtomRegistry.get(environmentThreadShells.threadShellsAtom));
 export const watchStack = (listener: () => void) =>

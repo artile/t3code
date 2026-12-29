@@ -14788,8 +14788,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           Option.isSome(optionalServerConfig) &&
           Option.isSome(optionalFileSystem) &&
           row.latest_run_id !== null &&
-          row.active_run_id === null &&
-          row.latest_run_background_wake !== 1
+          row.active_run_id === null
         ) {
           htmlRenderEligibleRunIds.push(row.latest_run_id);
         }
@@ -14855,10 +14854,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
                 AND i.updated_at > json_extract(wanted.value, '$.after')
                 AND i.payload_json LIKE '%htmlRender%'
-                AND NOT EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_runs run
-                  WHERE run.run_id = i.run_id AND (${isBackgroundWakeShellRun("run")})
-                )
               ORDER BY i.ordinal DESC
             `;
       const isOnReadersDesk = sql`
@@ -14903,10 +14898,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           WHERE ${isOnReadersDesk}
             AND i.payload_json LIKE '%htmlRender%'
             AND (i.run_id IS NULL OR json_extract(t.payload_json, '$.quietRunId') IS NOT i.run_id)
-            AND NOT EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_runs run
-              WHERE run.run_id = i.run_id AND (${isBackgroundWakeShellRun("run")})
-            )
           ORDER BY i.ordinal DESC
         `;
       const allThreads = encodeThreadsFrom(threadIds.map((id) => ({ id, from: 0 })));
@@ -15324,10 +15315,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
           // 1. Live OpenUI `html_render` attachment (`@questions`, `@turn ?`, or High-Signal Note)
           const latestRunPage =
-            state.latestRunId !== null &&
-            !state.latestRunQuiet &&
-            !state.latestRunBackgroundWake &&
-            !repliedAfterMs(runAtMs)
+            state.latestRunId !== null && !state.latestRunQuiet && !repliedAfterMs(runAtMs)
               ? latestHtmlRenderByThreadRun.get(`${row.thread_id}:${state.latestRunId}`)
               : undefined;
           const hr =

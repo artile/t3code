@@ -665,3 +665,87 @@ it.layer(layerTest)("a thread that promised to come back", (it) => {
     }),
   );
 });
+
+it.layer(layerTest)("a card shown during a background-task wake run", (it) => {
+  it.effect("stays visible in waitingCards while keeping latestRunBackgroundWake true", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const threadId = ThreadId.make("bg-wake-card");
+      const runId = RunId.make("bg-wake-card:run:2");
+      const wakeMessageId = MessageId.make("bg-wake-card:wake:2");
+      const attachmentId = `${threadId}-00000000-0000-4000-8000-000000000002-html`;
+      const cfg = {
+        parts: [
+          {
+            type: "questions",
+            questions: [{ title: "Злити гілку в omp-nightly?", opts: [{ label: "Злити" }] }],
+          },
+        ],
+        reply: "merge-card",
+      };
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(config.attachmentsDir, `${attachmentId}.html`),
+        `<script>const CFG = ${JSON.stringify(cfg)};\nconst OUI_SEVERAL_CARDS = true;</script>`,
+      );
+      yield* store.apply(threadCreatedEvent(`${threadId}:created`, makeThread(threadId, at(0))));
+      yield* store.apply(
+        messageUpdatedEvent(
+          `${wakeMessageId}:updated`,
+          makeMessage(threadId, wakeMessageId, at(2), {
+            role: "user",
+            createdBy: "agent",
+            creationSource: "provider",
+            runId,
+            text: "Background task completed.",
+            notification: {
+              source: { kind: "background_task" },
+              outcome: "updated",
+              summary: "Background activity updated",
+            },
+          }),
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          `${runId}:created`,
+          "run.created",
+          makeRun(threadId, runId, at(2), {
+            ordinal: 2,
+            userMessageId: wakeMessageId,
+            completedAt: at(3),
+          }),
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          `${attachmentId}:shown`,
+          makeDynamicToolItem(threadId, TurnItemId.make(attachmentId), at(3), {
+            ordinal: 2_000_042,
+            runId,
+            toolName: "t3-code.html_render",
+            output: {
+              htmlRender: {
+                attachmentId,
+                title: "Згортання закритих карток у чаті",
+                height: 2000,
+                card: { name: "merge-card", asks: "decision" },
+              },
+            },
+          }),
+        ),
+      );
+
+      const shell = yield* store.getThreadShell(threadId);
+      assert.strictEqual(shell?.latestRunBackgroundWake, true);
+      assert.deepStrictEqual(
+        (shell?.waitingCards ?? []).map(({ id, name, kind }) => ({ id, name, kind })),
+        [{ id: attachmentId, name: "merge-card", kind: "decision" }],
+      );
+      assert.strictEqual(shell?.pendingDecision?.id, attachmentId);
+    }),
+  );
+});

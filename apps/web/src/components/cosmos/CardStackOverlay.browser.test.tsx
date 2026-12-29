@@ -1,4 +1,8 @@
 import "~/index.css";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import type * as Context from "effect/Context";
@@ -31,6 +35,7 @@ import {
   dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
+  rejectPendingCommand,
   replaceFakeThreads,
   threadWithHistory,
   type FakeDriver,
@@ -1021,5 +1026,468 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     await expect.element(page.getByText("Картку вже закрито")).not.toBeInTheDocument();
     await expect.element(nav.getByRole("tab", { name: /Черга 0/ })).toBeVisible();
     await expect.element(nav.getByRole("tab", { name: /Закриті 1/ })).toBeVisible();
+  });
+
+  it("persists closeCards before hub dismissal and settles the thread on the last card", async () => {
+    resetCardState();
+    const lastCardThread: FakeThread = {
+      ...threadWithHistory("thread-last-card-settle", 1),
+      title: "Worker task",
+      waitingCards: [
+        {
+          id: "last-card-html",
+          cardId: "CRD-99",
+          name: "reply-last",
+          kind: "result",
+          tier: "internal",
+          title: "Фінальний звіт",
+          createdAt: "2026-12-29T10:00:00.000Z",
+          status: "open",
+        },
+      ],
+    };
+
+    const order: string[] = [];
+    using _sync = answerRpc(WS_METHODS.syncCardState, (input: unknown) => {
+      if (
+        typeof input === "object" &&
+        input !== null &&
+        "action" in input &&
+        input.action === "dismissed"
+      ) {
+        order.push("hub:dismissed");
+        // Simulate Cosmohub SSE dropping waitingCards immediately on dismissal
+        replaceFakeThreads((current) =>
+          current.map((thread) =>
+            thread.id === lastCardThread.id ? { ...thread, waitingCards: [] } : thread,
+          ),
+        );
+      }
+      return Effect.succeed(true);
+    });
+    using _env = installFakeEnvironment([lastCardThread], {
+      acceptCommands: true,
+      applyCommand: (command, current) => {
+        if (command.type === "thread.visit" && command.closeCards?.includes("last-card-html")) {
+          order.push("t3:closeCards");
+          return {
+            threads: current.map((thread) =>
+              thread.id === command.threadId ? { ...thread, waitingCards: [] } : thread,
+            ),
+          };
+        }
+        if (command.type === "thread.settle" && command.threadId === lastCardThread.id) {
+          order.push("t3:settle");
+          return {
+            threads: current.map((thread) =>
+              thread.id === command.threadId
+                ? { ...thread, settledOverride: "settled", settledAt: "2026-12-29T10:01:00.000Z" }
+                : thread,
+            ),
+          };
+        }
+        return undefined;
+      },
+    });
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${lastCardThread.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    await expect.element(nav.getByText("Фінальний звіт")).toBeVisible();
+
+    await userEvent.keyboard("{Meta>}w{/Meta}");
+
+    await vi.waitFor(() => {
+      expect(order).toEqual(["t3:closeCards", "hub:dismissed", "t3:settle"]);
+    });
+    await expect.element(nav.getByRole("tab", { name: /Черга 0/ })).toBeVisible();
+  });
+
+  it("does not settle the thread when closing an earlier card fails while closing the next card succeeds", async () => {
+    resetCardState();
+    const twoCardThread: FakeThread = {
+      ...threadWithHistory("thread-two-cards-race", 1),
+      title: "Two card worker",
+      waitingCards: [
+        {
+          id: "card-a-html",
+          name: "card-a",
+          kind: "result",
+          title: "Картка А",
+          createdAt: "2026-12-29T10:00:00.000Z",
+        },
+        {
+          id: "card-b-html",
+          name: "card-b",
+          kind: "result",
+          title: "Картка Б",
+          createdAt: "2026-12-29T10:01:00.000Z",
+        },
+      ],
+    };
+
+    let failCardA = true;
+    using _env = installFakeEnvironment([twoCardThread], {
+      acceptCommands: true,
+      applyCommand: (command, current) => {
+        if (command.type === "thread.visit" && command.closeCards?.includes("card-a-html")) {
+          if (failCardA) {
+            failCardA = false;
+            throw new Error("transient visit failure for card A");
+          }
+        }
+        if (command.type === "thread.visit" && command.closeCards?.length) {
+          const closed = new Set(command.closeCards);
+          return {
+            threads: current.map((thread) =>
+              thread.id === command.threadId
+                ? {
+                    ...thread,
+                    waitingCards: (thread.waitingCards ?? []).filter((c) => !closed.has(c.id)),
+                  }
+                : thread,
+            ),
+          };
+        }
+        return undefined;
+      },
+    });
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${twoCardThread.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    await expect.element(nav.getByText("Картка А")).toBeVisible();
+    await expect.element(nav.getByText("Картка Б")).toBeVisible();
+
+    // Dismiss A (will fail and roll back) then immediately dismiss B (succeeds).
+    await userEvent.keyboard("{Meta>}w{/Meta}");
+    await userEvent.keyboard("{Meta>}w{/Meta}");
+
+    await vi.waitFor(() => {
+      expect(
+        dispatchedCommands().some(
+          (cmd) => cmd.type === "thread.visit" && cmd.closeCards?.includes("card-b-html"),
+        ),
+      ).toBe(true);
+    });
+    // Card A rolled back to open, so the thread must NOT settle.
+    await expect.element(nav.getByText("Картка А")).toBeVisible();
+    await expect.element(nav.getByText("Картка Б")).not.toBeInTheDocument();
+    expect(
+      dispatchedCommands().some(
+        (cmd) => cmd.type === "thread.settle" && cmd.threadId === twoCardThread.id,
+      ),
+    ).toBe(false);
+  });
+
+  it("still settles the thread when a queued reopen fails after closing the last card", async () => {
+    resetCardState();
+    const soloThread: FakeThread = {
+      ...threadWithHistory("thread-reopen-fail-settle", 1),
+      title: "Solo worker",
+      waitingCards: [
+        {
+          id: "solo-reopen-html",
+          name: "solo-reopen",
+          kind: "result",
+          title: "Єдина картка",
+          createdAt: "2026-12-29T10:00:00.000Z",
+        },
+      ],
+    };
+
+    const order: string[] = [];
+    let releaseClose: (() => void) | undefined;
+    let markCloseStarted: (() => void) | undefined;
+    const closeStarted = new Promise<void>((resolve) => {
+      markCloseStarted = resolve;
+    });
+    using _env = installFakeEnvironment([soloThread], { acceptCommands: true });
+    using _rpc = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      (command: OrchestrationV2Command) => {
+        if (command.type === "thread.visit" && command.closeCards?.includes("solo-reopen-html")) {
+          order.push("close");
+          return Effect.callback<{ readonly sequence: number }>((resume) => {
+            markCloseStarted?.();
+            releaseClose = () => {
+              replaceFakeThreads((current) =>
+                current.map((thread) =>
+                  thread.id === soloThread.id ? { ...thread, waitingCards: [] } : thread,
+                ),
+              );
+              resume(Effect.succeed({ sequence: 1 }));
+            };
+          });
+        }
+        if (command.type === "thread.visit" && command.reopenCards?.includes("solo-reopen-html")) {
+          order.push("reopen:fail");
+          return Effect.fail(new Error("reopen failed"));
+        }
+        if (command.type === "thread.settle" && command.threadId === soloThread.id) {
+          order.push("settle");
+          replaceFakeThreads((current) =>
+            current.map((thread) =>
+              thread.id === soloThread.id
+                ? { ...thread, settledOverride: "settled", settledAt: "2026-12-29T10:01:00.000Z" }
+                : thread,
+            ),
+          );
+          return Effect.succeed({ sequence: 2 });
+        }
+        return Effect.succeed({ sequence: 3 });
+      },
+    );
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${soloThread.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    await expect.element(nav.getByText("Єдина картка")).toBeVisible();
+
+    // Hold close in flight while reopen is queued behind it so close skips settle (!isTail()),
+    // then let close finish and reopen fail: reopen rollback must settle the thread.
+    await userEvent.keyboard("{Meta>}w{/Meta}");
+    await closeStarted;
+    await userEvent.click(nav.getByRole("tab", { name: /Закриті 1/ }));
+    await userEvent.click(page.getByRole("button", { name: /Повернути в чергу/ }));
+    releaseClose?.();
+
+    await vi.waitFor(() => {
+      expect(order).toEqual(["close", "reopen:fail", "settle"]);
+    });
+    await expect.element(nav.getByRole("tab", { name: /Черга 0/ })).toBeVisible();
+  });
+
+  it("still closes and settles after close -> reopen -> close even when the first close fails", async () => {
+    resetCardState();
+    const flipThread: FakeThread = {
+      ...threadWithHistory("thread-close-reopen-close", 1),
+      title: "Flip worker",
+      waitingCards: [
+        {
+          id: "flip-card-html",
+          name: "flip-card",
+          kind: "result",
+          title: "Картка фліп",
+          createdAt: "2026-12-29T10:00:00.000Z",
+        },
+      ],
+    };
+
+    let heldCommandId: string | null = null;
+    using _env = installFakeEnvironment([flipThread], {
+      acceptCommands: true,
+      holdCommand: (command) => {
+        if (command.type === "thread.visit" && command.closeCards?.includes("flip-card-html")) {
+          if (heldCommandId === null) heldCommandId = command.commandId;
+          return command.commandId === heldCommandId;
+        }
+        return false;
+      },
+      applyCommand: (command, current) => {
+        if (command.type === "thread.visit" && command.closeCards?.includes("flip-card-html")) {
+          return {
+            threads: current.map((thread) =>
+              thread.id === command.threadId ? { ...thread, waitingCards: [] } : thread,
+            ),
+          };
+        }
+        if (command.type === "thread.settle" && command.threadId === flipThread.id) {
+          return {
+            threads: current.map((thread) =>
+              thread.id === command.threadId
+                ? { ...thread, settledOverride: "settled", settledAt: "2026-12-29T10:01:00.000Z" }
+                : thread,
+            ),
+          };
+        }
+        return undefined;
+      },
+    });
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${flipThread.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    await expect.element(nav.getByText("Картка фліп")).toBeVisible();
+
+    // Close #1 stays in flight while user clicks reopen #2 and close #3, then close #1 rejects.
+    await userEvent.keyboard("{Meta>}w{/Meta}");
+    await vi.waitFor(() => {
+      expect(heldCommandId).not.toBeNull();
+    });
+    await userEvent.click(nav.getByRole("tab", { name: /Закриті 1/ }));
+    await userEvent.click(page.getByRole("button", { name: /Повернути в чергу/ }));
+    await expect.element(nav.getByText("Картка фліп")).toBeVisible();
+    await userEvent.keyboard("{Meta>}w{/Meta}");
+    await rejectPendingCommand("first close failed");
+
+    await vi.waitFor(() => {
+      expect(
+        dispatchedCommands().some(
+          (cmd) => cmd.type === "thread.settle" && cmd.threadId === flipThread.id,
+        ),
+      ).toBe(true);
+    });
+    await expect.element(nav.getByRole("tab", { name: /Черга 0/ })).toBeVisible();
+  });
+
+  it("does not settle when close fails and a queued reopen keeps the card open", async () => {
+    resetCardState();
+    const soloThread: FakeThread = {
+      ...threadWithHistory("thread-close-fail-reopen-open", 1),
+      title: "Close fail reopen worker",
+      waitingCards: [
+        {
+          id: "close-fail-reopen-html",
+          name: "close-fail-reopen",
+          kind: "result",
+          title: "Картка лишається відкритою",
+          createdAt: "2026-12-29T10:00:00.000Z",
+        },
+      ],
+    };
+
+    const seenCommands: string[] = [];
+    let releaseClose: (() => void) | undefined;
+    let markCloseStarted: (() => void) | undefined;
+    const closeStarted = new Promise<void>((resolve) => {
+      markCloseStarted = resolve;
+    });
+    using _env = installFakeEnvironment([soloThread], { acceptCommands: true });
+    using _rpc = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      (command: OrchestrationV2Command) => {
+        if (
+          command.type === "thread.visit" &&
+          command.closeCards?.includes("close-fail-reopen-html")
+        ) {
+          seenCommands.push("close:fail");
+          return Effect.callback<{ readonly sequence: number }, Error>((resume) => {
+            markCloseStarted?.();
+            releaseClose = () => resume(Effect.fail(new Error("close failed")));
+          });
+        }
+        if (
+          command.type === "thread.visit" &&
+          command.reopenCards?.includes("close-fail-reopen-html")
+        ) {
+          seenCommands.push("reopen:unexpected");
+          return Effect.fail(new Error("reopen should not run when close failed"));
+        }
+        if (command.type === "thread.settle" && command.threadId === soloThread.id) {
+          seenCommands.push("settle:unexpected");
+        }
+        return Effect.succeed({ sequence: 1 });
+      },
+    );
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${soloThread.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    await expect.element(nav.getByText("Картка лишається відкритою")).toBeVisible();
+
+    await userEvent.keyboard("{Meta>}w{/Meta}");
+    await closeStarted;
+    await userEvent.click(nav.getByRole("tab", { name: /Закриті 1/ }));
+    await userEvent.click(page.getByRole("button", { name: /Повернути в чергу/ }));
+    releaseClose?.();
+
+    await expect.element(nav.getByText("Картка лишається відкритою")).toBeVisible();
+    expect(seenCommands).toEqual(["close:fail"]);
+  });
+
+  it("still settles when close #1 succeeds, reopen #2 is skipped by epoch, and a second close would fail", async () => {
+    resetCardState();
+    const flipThread: FakeThread = {
+      ...threadWithHistory("thread-close-ok-reopen-skip-close", 1),
+      title: "Confirmed closed worker",
+      waitingCards: [
+        {
+          id: "confirmed-closed-html",
+          name: "confirmed-closed",
+          kind: "result",
+          title: "Картка вже закрита на сервері",
+          createdAt: "2026-12-29T10:00:00.000Z",
+        },
+      ],
+    };
+
+    const order: string[] = [];
+    let closeCalls = 0;
+    let releaseFirstClose: (() => void) | undefined;
+    let markFirstCloseStarted: (() => void) | undefined;
+    const firstCloseStarted = new Promise<void>((resolve) => {
+      markFirstCloseStarted = resolve;
+    });
+    using _env = installFakeEnvironment([flipThread], { acceptCommands: true });
+    using _rpc = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      (command: OrchestrationV2Command) => {
+        if (
+          command.type === "thread.visit" &&
+          command.closeCards?.includes("confirmed-closed-html")
+        ) {
+          closeCalls += 1;
+          if (closeCalls === 1) {
+            order.push("close1:ok");
+            return Effect.callback<{ readonly sequence: number }>((resume) => {
+              markFirstCloseStarted?.();
+              releaseFirstClose = () => {
+                replaceFakeThreads((current) =>
+                  current.map((thread) =>
+                    thread.id === flipThread.id ? { ...thread, waitingCards: [] } : thread,
+                  ),
+                );
+                resume(Effect.succeed({ sequence: 1 }));
+              };
+            });
+          }
+          order.push("close2:unexpected");
+          return Effect.fail(new Error("second close would fail"));
+        }
+        if (command.type === "thread.settle" && command.threadId === flipThread.id) {
+          order.push("settle");
+          replaceFakeThreads((current) =>
+            current.map((thread) =>
+              thread.id === flipThread.id
+                ? { ...thread, settledOverride: "settled", settledAt: "2026-12-29T10:01:00.000Z" }
+                : thread,
+            ),
+          );
+          return Effect.succeed({ sequence: 2 });
+        }
+        return Effect.succeed({ sequence: 3 });
+      },
+    );
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${flipThread.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    await expect.element(nav.getByText("Картка вже закрита на сервері")).toBeVisible();
+
+    await userEvent.keyboard("{Meta>}w{/Meta}");
+    await firstCloseStarted;
+    await userEvent.click(nav.getByRole("tab", { name: /Закриті 1/ }));
+    await userEvent.click(page.getByRole("button", { name: /Повернути в чергу/ }));
+    await expect.element(nav.getByText("Картка вже закрита на сервері")).toBeVisible();
+    await userEvent.keyboard("{Meta>}w{/Meta}");
+    releaseFirstClose?.();
+
+    await vi.waitFor(() => {
+      expect(order).toEqual(["close1:ok", "settle"]);
+    });
+    await expect.element(nav.getByRole("tab", { name: /Черга 0/ })).toBeVisible();
   });
 });

@@ -103,6 +103,7 @@ import {
   doneCardKeysAtom,
   isDraftReady,
   markCardDone,
+  unmarkCardDone,
 } from "../../cosmos/cosmosDecisions";
 import {
   addCardImages,
@@ -974,6 +975,51 @@ export function CardStackOverlay() {
   const unreported = useAtomValue(unreportedCardsAtom);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const reportedRef = useRef(new Set<string>());
+  const threadOpQueueRef = useRef(new Map<string, Promise<void>>());
+  const threadConfirmedRef = useRef(new Map<string, Map<string, "open" | "closed">>());
+  const cardOpEpochRef = useRef(new Map<string, number>());
+  const recentlySettledThreadsRef = useRef(new Set<string>());
+  const nextCardOpEpoch = (key: string) => {
+    const epoch = (cardOpEpochRef.current.get(key) ?? 0) + 1;
+    cardOpEpochRef.current.set(key, epoch);
+    return epoch;
+  };
+  const isCurrentCardOp = (key: string, epoch: number) => cardOpEpochRef.current.get(key) === epoch;
+  const seedConfirmedState = (groupKey: string, cardKey: string, initial: "open" | "closed") => {
+    let confirmed = threadConfirmedRef.current.get(groupKey);
+    if (confirmed === undefined) {
+      confirmed = new Map();
+      threadConfirmedRef.current.set(groupKey, confirmed);
+    }
+    if (!confirmed.has(cardKey)) confirmed.set(cardKey, initial);
+    return confirmed;
+  };
+  const enqueueThreadOp = (
+    groupKey: string,
+    task: (ctx: {
+      readonly isTail: () => boolean;
+      readonly confirmed: Map<string, "open" | "closed">;
+    }) => Promise<void>,
+  ) => {
+    const queue = threadOpQueueRef.current;
+    const confirmed =
+      threadConfirmedRef.current.get(groupKey) ?? new Map<string, "open" | "closed">();
+    threadConfirmedRef.current.set(groupKey, confirmed);
+    const prev = queue.get(groupKey) ?? Promise.resolve();
+    const next: Promise<void> = prev
+      .then(
+        () => task({ isTail: () => queue.get(groupKey) === next, confirmed }),
+        () => task({ isTail: () => queue.get(groupKey) === next, confirmed }),
+      )
+      .finally(() => {
+        if (queue.get(groupKey) === next) {
+          queue.delete(groupKey);
+          threadConfirmedRef.current.delete(groupKey);
+        }
+      });
+    queue.set(groupKey, next);
+    return next;
+  };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells each server which of its cards the reader is through with
   useEffect(() => {
     const reported = reportedRef.current;
@@ -1204,11 +1250,33 @@ export function CardStackOverlay() {
     });
   };
 
+  const maybeSettleIfTail = async (
+    item: StackItem,
+    groupKey: string,
+    isTail: () => boolean,
+    confirmed: ReadonlyMap<string, "open" | "closed">,
+  ) => {
+    if (!isTail()) return;
+    for (const state of confirmed.values()) {
+      if (state === "open") return;
+    }
+    const liveThread =
+      appAtomRegistry
+        .get(environmentThreadShells.threadShellsAtom)
+        .find((candidate) => sameThread(refOf(item), refOfThread(candidate))) ?? item.thread;
+    if (liveThread.settledOverride === "settled") return;
+    const liveStack = appAtomRegistry.get(cardStackAtom);
+    if (!settlesThread({ ...item, thread: liveThread }, liveStack)) return;
+    const result = await settleThread(refOf(item));
+    if (result._tag === "Failure")
+      toastManager.add({ type: "error", title: `Не вдалося закрити тред «${item.label}»` });
+    else recentlySettledThreadsRef.current.add(groupKey);
+  };
+
   const markDone = async (item: StackItem) => {
     const isSettled = item.thread.settledOverride === "settled";
     if (isSettled && item.key !== heldKey) return;
     clearPickedKey(item.key);
-    const settles = !isSettled && settlesThread(item, { waiting, aside });
     if (item.key === shown?.key) comeUpAfter(item);
     if (
       item.key !== heldKey ||
@@ -1216,12 +1284,40 @@ export function CardStackOverlay() {
     ) {
       recordClosedCard(item, { reason: "dismissed" });
     }
+    if (item.cardId !== null) reportedRef.current.add(item.cardId);
     markCardDone(item.key);
-    syncCardState(item, "dismissed");
-    if (!settles) return;
-    const result = await settleThread(refOf(item));
-    if (result._tag === "Failure")
-      toastManager.add({ type: "error", title: `Не вдалося закрити тред «${item.label}»` });
+    const epoch = nextCardOpEpoch(item.key);
+    const groupKey = threadGroupKey(item);
+    seedConfirmedState(groupKey, item.key, "open");
+    await enqueueThreadOp(groupKey, async ({ isTail, confirmed }) => {
+      if (!isCurrentCardOp(item.key, epoch)) return;
+      if (item.cardId !== null && confirmed.get(item.key) !== "closed") {
+        const visitResult = await visitThread({
+          environmentId: item.environmentId,
+          input: {
+            threadId: item.threadId,
+            visitedAt: item.createdAt,
+            closeCards: [item.cardId],
+          },
+        });
+        if (visitResult._tag !== "Failure") confirmed.set(item.key, "closed");
+        if (!isCurrentCardOp(item.key, epoch)) return;
+        if (visitResult._tag === "Failure") {
+          reportedRef.current.delete(item.cardId);
+          unmarkCardDone(item.key);
+          toastManager.add({
+            type: "error",
+            title: `Не вдалося закрити картку «${item.label}»`,
+          });
+          return;
+        }
+      } else {
+        confirmed.set(item.key, "closed");
+      }
+      if (!isCurrentCardOp(item.key, epoch)) return;
+      syncCardState(item, "dismissed");
+      await maybeSettleIfTail(item, groupKey, isTail, confirmed);
+    });
   };
 
   const reopenClosed = async (item: StackItem, closedEntry?: ClosedStackItem | null) => {
@@ -1230,37 +1326,56 @@ export function CardStackOverlay() {
     if (item.cardId !== null) reportedRef.current.delete(item.cardId);
     setStackTab("waiting");
     showStackKey(item.key, "open");
-    if (item.cardId !== null) {
-      const visitResult = await visitThread({
-        environmentId: item.environmentId,
-        input: {
-          threadId: item.threadId,
-          visitedAt: item.createdAt,
-          reopenCards: [item.cardId],
-        },
-      });
-      if (visitResult._tag === "Failure") {
-        forgetReopenedCard(item.key);
-        recordClosedCard(item, {
-          reason: closedEntry?.reason ?? "dismissed",
-          closedAt: closedEntry?.closedAt,
-          answerText: closedEntry?.answerText,
-          signature: closedEntry?.signature,
+    const epoch = nextCardOpEpoch(item.key);
+    const groupKey = threadGroupKey(item);
+    seedConfirmedState(groupKey, item.key, "closed");
+    await enqueueThreadOp(groupKey, async ({ isTail, confirmed }) => {
+      if (!isCurrentCardOp(item.key, epoch)) return;
+      if (item.cardId !== null && confirmed.get(item.key) !== "open") {
+        const visitResult = await visitThread({
+          environmentId: item.environmentId,
+          input: {
+            threadId: item.threadId,
+            visitedAt: item.createdAt,
+            reopenCards: [item.cardId],
+          },
         });
-        markCardDone(item.key);
-        toastManager.add({
-          type: "error",
-          title: `Не вдалося повернути картку «${item.label}» у чергу`,
-        });
-        return;
+        if (visitResult._tag !== "Failure") confirmed.set(item.key, "open");
+        if (!isCurrentCardOp(item.key, epoch)) return;
+        if (visitResult._tag === "Failure") {
+          forgetReopenedCard(item.key);
+          recordClosedCard(item, {
+            reason: closedEntry?.reason ?? "dismissed",
+            closedAt: closedEntry?.closedAt,
+            answerText: closedEntry?.answerText,
+            signature: closedEntry?.signature,
+          });
+          if (item.cardId !== null) reportedRef.current.add(item.cardId);
+          markCardDone(item.key);
+          toastManager.add({
+            type: "error",
+            title: `Не вдалося повернути картку «${item.label}» у чергу`,
+          });
+          syncCardState(item, "dismissed");
+          await maybeSettleIfTail(item, groupKey, isTail, confirmed);
+          return;
+        }
+      } else {
+        confirmed.set(item.key, "open");
       }
-    }
-    syncCardState(item, "reopened");
-    if (item.thread.settledOverride === "settled") {
-      const result = await unsettleThread(refOf(item));
-      if (result._tag === "Failure")
-        toastManager.add({ type: "error", title: `Не вдалося повернути тред «${item.label}»` });
-    }
+      if (!isCurrentCardOp(item.key, epoch)) return;
+      syncCardState(item, "reopened");
+      const liveThread =
+        appAtomRegistry
+          .get(environmentThreadShells.threadShellsAtom)
+          .find((candidate) => sameThread(refOf(item), refOfThread(candidate))) ?? item.thread;
+      const wasRecentlySettled = recentlySettledThreadsRef.current.delete(groupKey);
+      if (liveThread.settledOverride === "settled" || wasRecentlySettled) {
+        const result = await unsettleThread(refOf(item));
+        if (result._tag === "Failure")
+          toastManager.add({ type: "error", title: `Не вдалося повернути тред «${item.label}»` });
+      }
+    });
   };
 
   const leaveOptimus = () => {

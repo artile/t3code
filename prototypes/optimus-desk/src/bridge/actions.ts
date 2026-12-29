@@ -40,6 +40,7 @@ import {
   plainAnswer,
   readRequest,
   readStack,
+  readThreadShell,
   requestIdOf,
 } from "./cards.ts";
 import { type Host, type Hosts, offline, type Reach } from "./host.ts";
@@ -236,6 +237,7 @@ export function makeActions(input: {
       onChange();
       const result = await reach.operate(host, command);
       if (result.ok) {
+        pendingReopened.get(threadKeyOf(host, item.threadId))?.delete(key);
         await sync(host, item, { action: "answered" });
         return result;
       }
@@ -247,6 +249,84 @@ export function makeActions(input: {
     };
   }
 
+  const threadOps = new Map<string, Promise<unknown>>();
+  const threadConfirmed = new Map<string, Map<string, "open" | "closed">>();
+  const pendingReopened = new Map<string, Map<string, string>>();
+  const recentlySettledThreads = new Set<string>();
+  const threadKeyOf = (host: Host, threadId: ThreadId) =>
+    `${host.machine.environmentId}:${threadId}`;
+
+  function hasPendingReopened(threadKey: string, liveThread: StackItem["thread"]): boolean {
+    const entries = pendingReopened.get(threadKey);
+    if (entries === undefined) return false;
+    const waitingCards = liveThread.source?.waitingCards;
+    for (const [cardKey, cardId] of entries) {
+      if (waitingCards?.some((card) => card.id === cardId)) entries.delete(cardKey);
+    }
+    if (entries.size === 0) {
+      pendingReopened.delete(threadKey);
+      return false;
+    }
+    return true;
+  }
+
+  function seedConfirmedState(threadKey: string, cardKey: string, initial: "open" | "closed") {
+    let confirmed = threadConfirmed.get(threadKey);
+    if (confirmed === undefined) {
+      confirmed = new Map();
+      threadConfirmed.set(threadKey, confirmed);
+    }
+    if (!confirmed.has(cardKey)) confirmed.set(cardKey, initial);
+    return confirmed;
+  }
+
+  function enqueueThreadOp<T>(
+    threadKey: string,
+    task: (ctx: {
+      readonly isTail: () => boolean;
+      readonly confirmed: Map<string, "open" | "closed">;
+    }) => Promise<T>,
+  ): Promise<T> {
+    const confirmed = threadConfirmed.get(threadKey) ?? new Map<string, "open" | "closed">();
+    threadConfirmed.set(threadKey, confirmed);
+    const prev = threadOps.get(threadKey) ?? Promise.resolve();
+    const next = prev
+      .then(
+        () => task({ isTail: () => threadOps.get(threadKey) === next, confirmed }),
+        () => task({ isTail: () => threadOps.get(threadKey) === next, confirmed }),
+      )
+      .finally(() => {
+        if (threadOps.get(threadKey) === next) {
+          threadOps.delete(threadKey);
+          threadConfirmed.delete(threadKey);
+        }
+      });
+    threadOps.set(threadKey, next);
+    return next;
+  }
+
+  async function maybeSettleThread(
+    host: Host,
+    item: StackItem,
+    threadKey: string,
+    isTail: () => boolean,
+    confirmed: ReadonlyMap<string, "open" | "closed">,
+  ): Promise<ActionResult> {
+    if (!isTail()) return { ok: true };
+    for (const state of confirmed.values()) {
+      if (state === "open") return { ok: true };
+    }
+    refresh();
+    const liveThread = readThreadShell(host.machine.environmentId, item.threadId) ?? item.thread;
+    if (hasPendingReopened(threadKey, liveThread)) return { ok: true };
+    if (isThreadSettled(liveThread)) return { ok: true };
+    const { waiting, aside } = readStack();
+    if (!settlesThread({ ...item, thread: liveThread }, { waiting, aside })) return { ok: true };
+    const settled = await reach.operate(host, settleThread({ threadId: item.threadId }));
+    if (settled.ok) recentlySettledThreads.add(threadKey);
+    return settled;
+  }
+
   async function done(key: string): Promise<ActionResult> {
     const host = hostOf(key);
     if (host === undefined) return GONE;
@@ -256,34 +336,47 @@ export function makeActions(input: {
     const item = [...waiting, ...aside].find((candidate) => candidate.key === key);
     if (item === undefined || isThreadSettled(item.thread)) return GONE;
     const { threadId, cardId } = item;
-    const settles = settlesThread(item, { waiting, aside });
+    const threadKey = threadKeyOf(host, threadId);
     rememberPage(item);
     markCardDone(key);
     onChange();
-    if (cardId !== null) {
-      const closed = await reach.operate(
-        host,
-        visitThread({ threadId, visitedAt: item.createdAt, closeCards: [cardId] }),
-      );
-      if (!closed.ok) {
-        unmarkCardDone(key);
-        onChange();
-        return closed;
+    seedConfirmedState(threadKey, key, "open");
+    return enqueueThreadOp(threadKey, async ({ isTail, confirmed }) => {
+      if (cardId !== null && confirmed.get(key) !== "closed") {
+        const closed = await reach.operate(
+          host,
+          visitThread({ threadId, visitedAt: item.createdAt, closeCards: [cardId] }),
+        );
+        if (!closed.ok) {
+          unmarkCardDone(key);
+          onChange();
+          return closed;
+        }
       }
-    }
-    await sync(host, item, { action: "dismissed" });
-    if (!settles) return { ok: true };
-    const settled = await reach.operate(host, settleThread({ threadId }));
-    return settled.ok
-      ? settled
-      : { ...settled, message: `Картку закрито, а тред «${item.label}» ні. ${settled.message}` };
+      confirmed.set(key, "closed");
+      pendingReopened.get(threadKey)?.delete(key);
+      const [settled] = await Promise.all([
+        maybeSettleThread(host, item, threadKey, isTail, confirmed),
+        sync(host, item, { action: "dismissed" }),
+      ]);
+      return settled.ok
+        ? settled
+        : {
+            ...settled,
+            message: `Картку закрито, а тред «${item.label}» ні. ${settled.message}`,
+          };
+    });
   }
 
-  type Page = Pick<StackItem, "threadId" | "createdAt" | "hubCardId"> & { cardId: string };
+  type Page = Pick<StackItem, "threadId" | "createdAt" | "hubCardId"> & {
+    cardId: string;
+    item: StackItem;
+  };
   const recent = new Map<string, Page>();
-  function rememberPage({ key, cardId, hubCardId, threadId, createdAt }: StackItem) {
+  function rememberPage(item: StackItem) {
+    const { key, cardId, hubCardId, threadId, createdAt } = item;
     if (!cardId) return;
-    recent.set(key, { cardId, hubCardId, threadId, createdAt });
+    recent.set(key, { cardId, hubCardId, threadId, createdAt, item });
     if (recent.size > 512) recent.delete(recent.keys().next().value!);
   }
 
@@ -320,17 +413,38 @@ export function makeActions(input: {
       const page = recent.get(key);
       if (!page) return GONE;
       const { threadId, cardId, createdAt } = page;
-      const result = await reach.operate(
-        host,
-        visitThread({ threadId, visitedAt: createdAt, reopenCards: [cardId] }),
-      );
-      if (!result.ok) return result;
-      unmarkCardDone(key);
-      await sync(host, page, update);
-      onChange();
-      return host.shells?.threads.find((t) => t.id === threadId)?.settledOverride === "settled"
-        ? reach.operate(host, unsettleThread({ threadId, reason: "user" }))
-        : result;
+      const threadKey = threadKeyOf(host, threadId);
+      seedConfirmedState(threadKey, key, "closed");
+      return enqueueThreadOp(threadKey, async ({ isTail, confirmed }) => {
+        if (confirmed.get(key) === "open") {
+          unmarkCardDone(key);
+          onChange();
+          return { ok: true };
+        }
+        const result = await reach.operate(
+          host,
+          visitThread({ threadId, visitedAt: createdAt, reopenCards: [cardId] }),
+        );
+        if (!result.ok) {
+          await maybeSettleThread(host, page.item, threadKey, isTail, confirmed);
+          return result;
+        }
+        confirmed.set(key, "open");
+        let reopenedForThread = pendingReopened.get(threadKey);
+        if (reopenedForThread === undefined) {
+          reopenedForThread = new Map();
+          pendingReopened.set(threadKey, reopenedForThread);
+        }
+        reopenedForThread.set(key, cardId);
+        unmarkCardDone(key);
+        await sync(host, page, update);
+        onChange();
+        const wasRecentlySettled = recentlySettledThreads.delete(threadKey);
+        return host.shells?.threads.find((t) => t.id === threadId)?.settledOverride === "settled" ||
+          wasRecentlySettled
+          ? reach.operate(host, unsettleThread({ threadId, reason: "user" }))
+          : result;
+      });
     }
     if (!item) return GONE;
     return sync(host, item, update);
