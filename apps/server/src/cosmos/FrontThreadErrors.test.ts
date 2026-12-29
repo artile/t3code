@@ -390,6 +390,8 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "front-thread-errors" })
           const removedRouter = yield* removedFront.start;
           yield* removedRouter.observe(removedFront.worker);
           yield* fs.remove(frontFile).pipe(Effect.ignore);
+          // Re-observing after front-thread removal must preserve the pending entry until sweep falls back.
+          yield* removedRouter.observe(removedFront.worker);
           yield* TestClock.adjust("35 seconds");
           yield* removedRouter.sweep();
           const { thread: removedRecord } = yield* removedFront.threads.getThreadRecords(

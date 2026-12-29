@@ -350,8 +350,7 @@ export const makeRouter = Effect.gen(function* () {
       shell === null ||
       shell.status !== "failed" ||
       shell.latestRunId === null ||
-      shell.activeRunId !== null ||
-      shell.errorRoutedToFront !== true
+      shell.activeRunId !== null
     ) {
       pending.delete(threadId);
       return;
@@ -367,6 +366,10 @@ export const makeRouter = Effect.gen(function* () {
       return;
     }
     if (pending.get(threadId)?.runId === runId) return;
+    if (shell.errorRoutedToFront !== true) {
+      pending.delete(threadId);
+      return;
+    }
     const nowMs = yield* Clock.currentTimeMillis;
     const failedAtMs = millis(shell.latestRunCompletedAt) ?? millis(shell.updatedAt) ?? nowMs;
     pending.set(threadId, {
