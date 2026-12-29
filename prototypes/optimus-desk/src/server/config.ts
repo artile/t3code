@@ -9,6 +9,8 @@ import type { BridgeConfig } from "../shared/protocol.ts";
 export interface DeskConfig extends BridgeConfig {
   readonly origins: readonly string[];
   readonly listen: readonly (readonly [host: string, port: number])[];
+  /** Tailnet addresses of his own devices. Anybody else is refused before the sign-in page. */
+  readonly peers: readonly string[];
 }
 
 export const FAKE = process.env.OPTIMUS_DESK_FAKE === "1";
@@ -39,6 +41,7 @@ export function readConfig(): DeskConfig {
     return {
       origins: [`http://localhost:${own}`, `http://127.0.0.1:${own}`, ...more],
       listen: [["127.0.0.1", own]],
+      peers: [],
       environments: [],
       optimus: { environmentId: "", threadId: "" },
     };
@@ -49,6 +52,8 @@ export function readConfig(): DeskConfig {
   if (wrong) throw new Error(`config.json: the desk may not listen on ${wrong[0]}`);
   if (listen.length === 0 || config.origins.length === 0)
     throw new Error("config.json: listen and origins must not be empty");
+  if (!Array.isArray(config.peers) || !config.peers.every((peer) => NodeNet.isIP(peer) !== 0))
+    throw new Error("config.json: peers must list the addresses of his devices");
   for (const origin of config.origins)
     if (new URL(origin).origin !== origin || !origin.startsWith("https://"))
       throw new Error(`config.json: ${origin} is not a plain https origin`);

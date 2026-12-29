@@ -2,13 +2,13 @@
 
 Tao's own page on the tailnet: the cards that wait for him, the talk with Optimus, and a call to him. T3 stays the only store; this app keeps no copy.
 
-- `src/server`: HTTP, sign-in, live events. The only process that listens on the network, on `100.111.0.1:4470` and `127.0.0.1:4470`.
+- `src/server`: HTTP, sign-in, live events. The only process that listens on the network, on `100.111.0.1:4470` and `127.0.0.1:4470`. Tailscale Serve puts it at `https://macmax.airplane-searobin.ts.net:4471`.
 - `src/bridge`: two T3 servers over their own WebSocket API, with one bearer token each.
 - `src/web`: the page.
 - `voice/`: the call, over a unix socket, with the ElevenLabs key.
 - State, tokens and sign-in secrets: `~/.local/state/optimus-desk/` (0700, files 0600).
 
-Every other host on the tailnet is a stranger here: no address and no proxy header signs anybody in.
+Every other host on the tailnet is a stranger here. Two locks, and both must open: the request comes from one of Tao's own devices (`peers` in config.json), and it carries the cookie of a sign-in. TLS ends on this Mac, at Tailscale Serve, so no other machine ever sees that cookie.
 
 ## Routes
 

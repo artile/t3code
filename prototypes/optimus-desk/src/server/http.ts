@@ -50,6 +50,14 @@ const tokenOf = (req: NodeHttp.IncomingMessage) =>
     .find((pair) => pair.startsWith(`${COOKIE}=`))
     ?.slice(COOKIE.length + 1);
 
+/** Tailscale Serve comes from loopback and writes the peer itself, over what a client sent. */
+function peerOf(req: NodeHttp.IncomingMessage): string {
+  const near = (req.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+  if (near !== "127.0.0.1") return near;
+  const via = req.headers["x-forwarded-for"];
+  return via === undefined ? near : String(via);
+}
+
 /** Every file by its exact URL path, so that no request path ever reaches the disk. */
 function filesOf(dir: string): ReadonlyMap<string, string> {
   try {
@@ -144,6 +152,7 @@ const sendOf = (body: Record<string, unknown>): SendInput => ({
 
 export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, events: Events) {
   const originOf = new Map(config.origins.map((origin) => [new URL(origin).host, origin]));
+  const peers = new Set(["127.0.0.1", ...config.peers]);
   let web = filesOf(WEB);
   let open = filesOfLogin(web);
   /** What stays open for a session: event streams and calls to the voice. */
@@ -236,6 +245,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       res.writeHead(200, { ...API_HEADERS, "Content-Type": "text/plain" });
       return res.end("ok");
     }
+    if (!peers.has(peerOf(req))) return refuse(res, 403);
     const hosts = req.rawHeaders.filter((name, at) => at % 2 === 0 && /^host$/i.test(name));
     const origin = hosts.length === 1 ? originOf.get(req.headers.host ?? "") : undefined;
     if (origin === undefined) return refuse(res, 421);
