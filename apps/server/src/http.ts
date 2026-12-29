@@ -14,6 +14,8 @@ import {
 } from "@t3tools/shared/mcpApp";
 import {
   FILE_PREVIEW_SCROLL_SCRIPT,
+  HTML_RENDER_CARD_STATUS_PARAM,
+  HTML_RENDER_CARD_STATUS_SCRIPT,
   HTML_RENDER_ESCAPE_SCRIPT,
   HTML_RENDER_FULLSCREEN_PARAM,
   HTML_RENDER_HIGHLIGHT_PARAM,
@@ -946,6 +948,9 @@ export const layerAssetRoute = HttpRouter.add(
             : "") +
           (url.value.searchParams.has(HTML_RENDER_HIGHLIGHT_PARAM)
             ? HTML_RENDER_HIGHLIGHT_STYLE
+            : "") +
+          (url.value.searchParams.has(HTML_RENDER_CARD_STATUS_PARAM)
+            ? HTML_RENDER_CARD_STATUS_SCRIPT
             : ""),
       },
       request.method === "GET" ? request.headers.range : undefined,

@@ -2,6 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   clampHtmlRenderFitHeight,
+  HTML_RENDER_CARD_STATUS_PARAM,
   HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_HIGHLIGHT_PARAM,
   HTML_RENDER_MAX_FIT_HEIGHT,
@@ -31,6 +32,7 @@ const MIN_URL_LIFE_MS = 5 * 60_000;
 function previewSrc(url: string, highlightCard?: boolean) {
   const src = new URL(url, window.location.href);
   src.searchParams.set(HTML_RENDER_SELECTION_PARAM, "");
+  src.searchParams.set(HTML_RENDER_CARD_STATUS_PARAM, "");
   if (highlightCard) src.searchParams.set(HTML_RENDER_HIGHLIGHT_PARAM, "");
   return src.href;
 }
@@ -50,6 +52,8 @@ export function HtmlRenderFrame(props: {
   readonly suspended?: boolean;
   /** Removes outer html padding and OUI's blue armed border when shown in Highlight mode. */
   readonly highlightCard?: boolean;
+  /** Shows the green answered status stamp in the top-right corner of the card. */
+  readonly answered?: boolean;
 }) {
   const { attachmentId, title } = props.htmlRender;
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
@@ -164,6 +168,7 @@ export function HtmlRenderFrame(props: {
           className="block size-full"
           containScroll
           highlightCard={props.highlightCard}
+          answered={props.answered}
           awaitingHeight={knownHeight === undefined && !hasServerHeights}
           onContentHeight={(displayHeight, measured) => {
             const alreadyRendered = trace.phase() === "rendered";

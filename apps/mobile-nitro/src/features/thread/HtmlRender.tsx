@@ -3,7 +3,7 @@ import {
   htmlRenderCitation,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
-import { shownCards } from "@t3tools/client-runtime/html-render-cards";
+import { answeredHtmlRenderIds, shownCards } from "@t3tools/client-runtime/html-render-cards";
 import {
   HTML_RENDER_NATIVE_BRIDGE_SCRIPT,
   receiveHtmlRenderPageRequest,
@@ -14,8 +14,11 @@ import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts/assistant
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
+  HTML_RENDER_ANSWERED_CARD_FRAGMENT,
+  HTML_RENDER_NATIVE_CARD_STATUS_SCRIPT,
   HTML_RENDER_NATIVE_SELECTION_SCRIPT,
   HTML_RENDER_THREAD_MESSAGE_ERRORS,
+  htmlRenderCardStatusMessage,
   readHtmlRenderSelection,
   htmlRenderFileName,
   htmlRenderFrameHeight,
@@ -24,6 +27,7 @@ import {
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
+import { useAtomValue } from "@effect/atom-react";
 import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { msg } from "gt-i18n";
 import { useEffect, useRef, useState } from "react";
@@ -106,6 +110,7 @@ function HtmlRenderFrame(props: {
   readonly threadId: ThreadId;
   readonly attachmentId: string;
   readonly cardName?: string | undefined;
+  readonly answered?: boolean | undefined;
   readonly uri: string;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly nested: boolean;
@@ -121,6 +126,9 @@ function HtmlRenderFrame(props: {
   const root = useRootContext();
   const theme = useHtmlRenderTheme();
   const [initialTheme] = useState(theme);
+  const [answeredLocally, setAnsweredLocally] = useState(false);
+  const answered = props.answered === true || answeredLocally;
+  const [initialAnswered] = useState(answered);
   const [generation, setGeneration] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [overflow, setOverflow] = useState(NO_OVERFLOW);
@@ -132,6 +140,10 @@ function HtmlRenderFrame(props: {
     shownTheme.current = theme;
     post.current?.(htmlRenderThemeMessage(theme));
   }, [theme]);
+  useEffect(() => {
+    if (!loaded) return;
+    post.current?.(htmlRenderCardStatusMessage(answered));
+  }, [answered, loaded]);
   const restart = () => {
     crashes.current += 1;
     if (crashes.current > 1) {
@@ -168,6 +180,7 @@ function HtmlRenderFrame(props: {
         });
         if (result === null) throw new Error(HTML_RENDER_THREAD_MESSAGE_ERRORS.threadNotOpen);
         if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+        setAnsweredLocally(true);
       },
       compose: props.onCite,
       openLink: (url) => void t3Platform().openURL(url),
@@ -185,7 +198,12 @@ function HtmlRenderFrame(props: {
     >
       <WebView
         key={generation}
-        source={{ url: props.uri + htmlRenderThemeFragment(initialTheme) }}
+        source={{
+          url:
+            props.uri +
+            htmlRenderThemeFragment(initialTheme) +
+            (initialAnswered ? HTML_RENDER_ANSWERED_CARD_FRAGMENT : ""),
+        }}
         layout={{ flex: 1 }}
         opensLinksExternally
         nested={props.nested}
@@ -193,7 +211,8 @@ function HtmlRenderFrame(props: {
         injectedScript={
           HTML_RENDER_NATIVE_BRIDGE_SCRIPT +
           (props.nested ? OVERFLOW_SCRIPT : "") +
-          HTML_RENDER_NATIVE_SELECTION_SCRIPT
+          HTML_RENDER_NATIVE_SELECTION_SCRIPT +
+          HTML_RENDER_NATIVE_CARD_STATUS_SCRIPT
         }
         onAttach={(send) => {
           post.current = send;
@@ -206,6 +225,7 @@ function HtmlRenderFrame(props: {
           props.onLoad();
           shownTheme.current = theme;
           if (theme !== initialTheme) post.current?.(htmlRenderThemeMessage(theme));
+          post.current?.(htmlRenderCardStatusMessage(answered));
         }}
         onLoadError={() => props.onLoadError?.()}
         onTerminate={restart}
@@ -366,6 +386,9 @@ export function TimelineHtmlRender(props: {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const width = useTimelineEmbedWidth();
   const { attachmentId, title } = props.render;
+  const answered = useAtomValue(
+    environmentThreadDetails.quietVisibleTurnItemsValueAtom(props, answeredHtmlRenderIds),
+  ).has(attachmentId);
   const height = htmlRenderFrameHeight(props.render, width);
   const resource = htmlRenderResource(attachmentId, title);
   const page = useHtmlRenderPage(props.environmentId, resource);
@@ -416,6 +439,7 @@ export function TimelineHtmlRender(props: {
             threadId={props.threadId}
             attachmentId={attachmentId}
             cardName={props.render.card?.name}
+            answered={answered}
             uri={page.uri}
             onCite={
               props.citeItemId && props.canQuote

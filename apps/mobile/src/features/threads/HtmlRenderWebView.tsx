@@ -3,7 +3,7 @@ import {
   HTML_RENDER_CITE_HEIGHT,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
-import { shownCards } from "@t3tools/client-runtime/html-render-cards";
+import { answeredHtmlRenderIds, shownCards } from "@t3tools/client-runtime/html-render-cards";
 import {
   HTML_RENDER_NATIVE_BRIDGE_SCRIPT,
   receiveHtmlRenderPageRequest,
@@ -17,8 +17,11 @@ import {
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  HTML_RENDER_ANSWERED_CARD_FRAGMENT,
+  HTML_RENDER_NATIVE_CARD_STATUS_SCRIPT,
   HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
   HTML_RENDER_NATIVE_SELECTION_SCRIPT,
+  htmlRenderCardStatusMessage,
   readHtmlRenderSelection,
   htmlRenderFileName,
   htmlRenderFrameHeight,
@@ -51,6 +54,7 @@ import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../../lib/followUpBehavior";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { readThreadShell, readThreadTurnItems } from "../../state/entities";
+import { useQuietVisibleTurnItemsValue } from "../../state/use-thread-detail";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useCutWebViewLoad } from "../../lib/useCutWebViewLoad";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -83,6 +87,12 @@ export function useHtmlRenderTheme() {
 function postTheme(view: WebView<object> | null, theme: HtmlRenderTheme) {
   view?.injectJavaScript(
     `window.postMessage(${JSON.stringify(htmlRenderThemeMessage(theme))}, "*"); true;`,
+  );
+}
+
+function postCardStatus(view: WebView<object> | null, answered: boolean) {
+  view?.injectJavaScript(
+    `window.postMessage(${JSON.stringify(htmlRenderCardStatusMessage(answered))}, "*"); true;`,
   );
 }
 
@@ -155,6 +165,7 @@ export function HtmlRenderWebView(props: {
   readonly threadId?: ThreadId | undefined;
   readonly attachmentId?: string | undefined;
   readonly cardName?: string | undefined;
+  readonly answered?: boolean | undefined;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly onContentHeight?: ((height: number) => void) | undefined;
   readonly nested: boolean;
@@ -170,6 +181,9 @@ export function HtmlRenderWebView(props: {
   const theme = useHtmlRenderTheme();
   const openLink = useOpenPullRequest();
   const [initialTheme] = useState(theme);
+  const [answeredLocally, setAnsweredLocally] = useState(false);
+  const answered = props.answered === true || answeredLocally;
+  const [initialAnswered] = useState(answered);
   const [generation, setGeneration] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [overflow, setOverflow] = useState(NO_OVERFLOW);
@@ -178,8 +192,13 @@ export function HtmlRenderWebView(props: {
   const crashes = useRef(0);
   const shownTheme = useRef<HtmlRenderTheme | null>(null);
   const source = useMemo(
-    () => ({ uri: props.uri + htmlRenderThemeFragment(initialTheme) }),
-    [props.uri, initialTheme],
+    () => ({
+      uri:
+        props.uri +
+        htmlRenderThemeFragment(initialTheme) +
+        (initialAnswered ? HTML_RENDER_ANSWERED_CARD_FRAGMENT : ""),
+    }),
+    [props.uri, initialTheme, initialAnswered],
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts theme changes into the already loaded WebView
   useEffect(() => {
@@ -187,6 +206,11 @@ export function HtmlRenderWebView(props: {
     shownTheme.current = theme;
     postTheme(webView.current, theme);
   }, [theme]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts answered status into the already loaded WebView
+  useEffect(() => {
+    if (!loaded) return;
+    postCardStatus(webView.current, answered);
+  }, [answered, loaded]);
   const restart = () => {
     crashes.current += 1;
     if (crashes.current > 1) {
@@ -218,9 +242,9 @@ export function HtmlRenderWebView(props: {
       now: Date.now(),
       send:
         thread &&
-        ((text) => {
+        (async (text) => {
           const preferences = appAtomRegistry.get(mobilePreferencesAtom);
-          return enqueueThreadOutboxMessage({
+          await enqueueThreadOutboxMessage({
             ...thread,
             messageId: MessageId.make(uuidv4()),
             commandId: CommandId.make(uuidv4()),
@@ -233,6 +257,7 @@ export function HtmlRenderWebView(props: {
                 : undefined) ?? DEFAULT_FOLLOW_UP_BEHAVIOR,
             createdAt: new Date().toISOString(),
           });
+          setAnsweredLocally(true);
         }),
       compose: props.onCite,
       openLink: (url) => void openLink(url),
@@ -294,6 +319,7 @@ export function HtmlRenderWebView(props: {
           setLoaded(true);
           shownTheme.current = theme;
           if (theme !== initialTheme) postTheme(webView.current, theme);
+          postCardStatus(webView.current, answered);
         }}
         onError={props.onLoadError}
         onHttpError={props.onLoadError}
@@ -304,7 +330,8 @@ export function HtmlRenderWebView(props: {
           HTML_RENDER_NATIVE_BRIDGE_SCRIPT +
           (props.nested ? OVERFLOW_SCRIPT : "") +
           HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT +
-          HTML_RENDER_NATIVE_SELECTION_SCRIPT
+          HTML_RENDER_NATIVE_SELECTION_SCRIPT +
+          HTML_RENDER_NATIVE_CARD_STATUS_SCRIPT
         }
         onMessage={(event: WebViewMessageEvent) => {
           const message = parseMessage(event.nativeEvent.data);
@@ -392,6 +419,10 @@ export function ThreadHtmlRender(props: {
   const gt = useGT();
   const navigation = useNavigation();
   const { attachmentId, title } = props.render;
+  const answered = useQuietVisibleTurnItemsValue(
+    { environmentId: props.environmentId, threadId: props.threadId },
+    answeredHtmlRenderIds,
+  ).has(attachmentId);
   const height = props.measuredHeight ?? htmlRenderFrameHeight(props.render, props.frameWidth);
   const fileName = htmlRenderFileName(title);
   const resource = {
@@ -469,6 +500,7 @@ export function ThreadHtmlRender(props: {
             threadId={props.threadId}
             attachmentId={attachmentId}
             cardName={props.render.card?.name}
+            answered={answered}
             onCite={props.onCite}
             onContentHeight={props.onContentHeight}
             nested

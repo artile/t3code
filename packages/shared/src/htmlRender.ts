@@ -14,10 +14,12 @@ import {
   KEY_DOWN_METHOD,
   OPEN_IMAGE_METHOD,
   SELECTION_METHOD,
+  CARD_STATUS_METHOD,
   THEME_FRAGMENT_KEY,
   CONTAIN_SCROLL_FRAGMENT_KEY,
   INERT_LINKS_FRAGMENT_KEY,
   HIGHLIGHT_CARD_FRAGMENT_KEY,
+  ANSWERED_CARD_FRAGMENT_KEY,
   FILE_PREVIEW_SCROLL_METHOD,
   FILE_PREVIEW_RESTORE_SCROLL_METHOD,
   FILE_PREVIEW_SCROLL_RESTORED_METHOD,
@@ -25,6 +27,7 @@ import {
 import {
   base as baseCss,
   bootstrap,
+  cardStatus,
   escape,
   nativeOpenImage,
   selection,
@@ -328,6 +331,12 @@ export const HTML_RENDER_HIGHLIGHT_PARAM = "t3-highlight";
 // Served with Highlight-mode cards so previously published OUI pages drop outer gutter and blue armed outline.
 export const HTML_RENDER_HIGHLIGHT_STYLE =
   "<style>html{padding:0!important}#oui-shell,body.oui-kbd-armed #oui-shell,body.oui-kbd-active #oui-shell{border-color:var(--border)!important;box-shadow:none!important}</style>";
+
+export const HTML_RENDER_CARD_STATUS_PARAM = "t3-card-status";
+
+// Served with card frames so previously published pages receive answered status updates too.
+export const HTML_RENDER_CARD_STATUS_SCRIPT = `<script>${cardStatus}</script>`;
+export const HTML_RENDER_NATIVE_CARD_STATUS_SCRIPT = `${cardStatus}true;`;
 
 export function readHtmlRenderContentSize(data: unknown) {
   if (typeof data !== "object" || data === null) return undefined;
@@ -639,6 +648,17 @@ export const HTML_RENDER_INERT_LINKS_FRAGMENT = `&${INERT_LINKS_FRAGMENT_KEY}`;
 
 /** For a card shown inside Highlight mode: removes outer html gutter and OUI's blue armed border. */
 export const HTML_RENDER_HIGHLIGHT_CARD_FRAGMENT = `&${HIGHLIGHT_CARD_FRAGMENT_KEY}`;
+
+/** For a card already answered when its frame loads, so the answered stamp paints immediately. */
+export const HTML_RENDER_ANSWERED_CARD_FRAGMENT = `&${ANSWERED_CARD_FRAGMENT_KEY}`;
+
+export function htmlRenderCardStatusMessage(answered: boolean) {
+  return {
+    jsonrpc: "2.0",
+    method: CARD_STATUS_METHOD,
+    params: { answered },
+  } as const;
+}
 
 export function htmlRenderThemeMessage(theme: HtmlRenderTheme) {
   return {

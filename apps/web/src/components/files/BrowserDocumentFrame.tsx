@@ -20,7 +20,9 @@ import {
   isHtmlRenderSelectionScrolled,
   readFilePreviewScroll,
   type HtmlRenderShortcut,
+  htmlRenderCardStatusMessage,
   htmlRenderShortcutsMessage,
+  HTML_RENDER_ANSWERED_CARD_FRAGMENT,
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   HTML_RENDER_HIGHLIGHT_CARD_FRAGMENT,
   HTML_RENDER_INERT_LINKS_FRAGMENT,
@@ -457,6 +459,8 @@ export function HtmlRenderDocument(props: {
   readonly containScroll?: boolean | undefined;
   /** Removes outer html padding and OUI's blue armed border when shown in Highlight mode. */
   readonly highlightCard?: boolean | undefined;
+  /** Shows the green answered status stamp in the top-right corner of the card. */
+  readonly answered?: boolean | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
   /** Called when the page has loaded. */
@@ -495,7 +499,7 @@ export function HtmlRenderDocument(props: {
         base = url.href;
       }
     }
-    return `${base.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}${HTML_RENDER_INERT_LINKS_FRAGMENT}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}${props.highlightCard ? HTML_RENDER_HIGHLIGHT_CARD_FRAGMENT : ""}`;
+    return `${base.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}${HTML_RENDER_INERT_LINKS_FRAGMENT}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}${props.highlightCard ? HTML_RENDER_HIGHLIGHT_CARD_FRAGMENT : ""}${props.answered ? HTML_RENDER_ANSWERED_CARD_FRAGMENT : ""}`;
   });
   const [loaded, setLoaded] = useState(false);
   const reveal = useHtmlRenderReveal(frameRef, props.awaitingHeight !== true || loaded);
@@ -512,6 +516,19 @@ export function HtmlRenderDocument(props: {
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the current theme to the sandboxed iframe's window
   useEffect(postTheme, [theme]);
+  const answered = props.answered === true;
+  const postCardStatus = () => {
+    const frame = frameRef.current;
+    const page = frame?.contentWindow;
+    if (!frame || !page) return;
+    postMessageFrom(
+      frame.ownerDocument.defaultView ?? window,
+      page,
+      htmlRenderCardStatusMessage(answered),
+    );
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the answered status to the sandboxed iframe's window
+  useEffect(postCardStatus, [answered]);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const environmentKeybindings = useAtomValue(
     serverEnvironment.configValueAtom(props.threadRef?.environmentId ?? null),
@@ -854,6 +871,7 @@ export function HtmlRenderDocument(props: {
           // Covers a theme change that landed while the page was loading.
           postTheme();
           postShortcuts();
+          postCardStatus();
           props.onLoad?.();
           if (props.selectionBridge) {
             frameRef.current?.setAttribute("data-html-selection-ready", "true");

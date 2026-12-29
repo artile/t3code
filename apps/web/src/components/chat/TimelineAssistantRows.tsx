@@ -1,3 +1,4 @@
+import { answeredHtmlRenderIds } from "@t3tools/client-runtime/html-render-cards";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
@@ -27,18 +28,27 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  cardKey,
   cardStackAtom,
+  failedAnswersAtom,
   isUnseenResult,
   markCardSeen,
+  recentClosedRecordsAtom,
+  reopenedCardRecordsAtom,
   seenStackKeysAtom,
   shownStackCardIdAtom,
 } from "../../cosmos/cardStack";
+import { dispatchedDecisionKeysAtom } from "../../cosmos/cosmosDecisions";
 import { isMostlyInView, whenRead } from "../../cosmos/whenRead";
 import { CardImageStrip } from "../cosmos/CardImageStrip";
 import { FoldedCardRow } from "./FoldedCardRow";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
-import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
+import {
+  readResponseSubagents,
+  useAssistantMessageText,
+  useQuietThreadVisibleTurnItemsValue,
+} from "../../state/entities";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import {
@@ -485,11 +495,32 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
   const { threadRef } = ctx;
   const laneRef = useRef<HTMLDivElement>(null);
   const cardId = row.htmlRender.attachmentId;
+  const key = threadRef ? cardKey(threadRef.environmentId, threadRef.threadId, cardId) : null;
   const seen = useAtomValue(seenStackKeysAtom);
   const unseen = useAtomValue(
     cardStackAtom,
     (stack) => threadRef != null && !inFront && isUnseenResult(stack, threadRef, cardId, seen),
   );
+  const answeredInHistory = useQuietThreadVisibleTurnItemsValue(
+    threadRef,
+    answeredHtmlRenderIds,
+  ).has(cardId);
+  const answeredOptimistically = useAtomValue(
+    dispatchedDecisionKeysAtom,
+    (keys) => key !== null && keys.has(key),
+  );
+  const answeredLocally = useAtomValue(
+    recentClosedRecordsAtom,
+    (records) =>
+      key !== null && records.some((record) => record.key === key && record.reason === "answered"),
+  );
+  const failedAnswer = useAtomValue(failedAnswersAtom, (failed) => key !== null && failed.has(key));
+  const reopened = useAtomValue(
+    reopenedCardRecordsAtom,
+    (records) => key !== null && records.some((record) => record.key === key),
+  );
+  const answered =
+    !failedAnswer && !reopened && (answeredInHistory || answeredOptimistically || answeredLocally);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the scroll place and the window's focus while the result is new
   useEffect(() => {
     if (!unseen || threadRef == null) return;
@@ -522,6 +553,7 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
           onAskInSideChat={selectionAction(ctx.onAskAssistantTextInSideChat)}
           key={row.htmlRender.attachmentId}
           suspended={inFront}
+          answered={answered}
           environmentId={ctx.activeThreadEnvironmentId}
           htmlRender={row.htmlRender}
           threadRef={ctx.threadRef ?? undefined}

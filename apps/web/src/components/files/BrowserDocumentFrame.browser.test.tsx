@@ -1,5 +1,6 @@
 import {
   FILE_PREVIEW_SCROLL_SCRIPT,
+  HTML_RENDER_CARD_STATUS_SCRIPT,
   HTML_RENDER_ESCAPE_SCRIPT,
   HTML_RENDER_SELECTION_SCRIPT,
   injectHtmlRenderBootstrap,
@@ -939,5 +940,120 @@ describe("BrowserDocumentFrame", () => {
       }),
     );
     expect(received).toEqual([`✓ Ні, скасувати\n\n— зі сторінки ${gate}`]);
+  });
+
+  it("toggles the green answered stamp on already-published OUI cards without reloading the frame", async () => {
+    const states: Array<{ stamp: string | null; answeredAttr: string | null }> = [];
+    let loads = 0;
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener(
+      "message",
+      ({ data }) => {
+        if (data?.kind === "stamp-probe") {
+          states.push({ stamp: data.stamp, answeredAttr: data.answeredAttr });
+        } else if (data?.kind === "stamp-load") {
+          loads += 1;
+        }
+      },
+      { signal: listener.signal },
+    );
+    const probeScript = `<script>
+      parent.postMessage({ kind: "stamp-load" }, "*");
+      const report = () => {
+        const el = document.querySelector("[data-t3-answered-stamp]");
+        parent.postMessage({
+          kind: "stamp-probe",
+          stamp: el ? el.textContent : null,
+          answeredAttr: document.documentElement.dataset.t3CardAnswered ?? null,
+        }, "*");
+      };
+      new MutationObserver(report).observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-t3-card-answered"],
+      });
+      window.addEventListener("load", report);
+    </script>`;
+    const legacyHtml =
+      `<!doctype html><html><head><meta charset="utf-8"></head><body><div id="oui-shell"><div id="root"><div class="openui-header"><div class="openui-header-top"><div class="openui-header-top-left">Картка рішення</div></div></div></div></div>${probeScript}</body></html>` +
+      HTML_RENDER_CARD_STATUS_SCRIPT;
+    const src = URL.createObjectURL(new Blob([legacyHtml], { type: "text/html;charset=utf-8" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+
+    await using screen = await render(
+      <div style={{ width: 640, height: 240 }}>
+        <HtmlRenderDocument
+          src={src}
+          title="Legacy card"
+          answered={false}
+          className="block size-full"
+        />
+      </div>,
+    );
+    await vi.waitFor(() => expect(loads).toBe(1));
+    await vi.waitFor(() => expect(states.at(-1)).toEqual({ stamp: null, answeredAttr: null }));
+
+    await screen.rerender(
+      <div style={{ width: 640, height: 240 }}>
+        <HtmlRenderDocument src={src} title="Legacy card" answered className="block size-full" />
+      </div>,
+    );
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({ stamp: "Відповіли", answeredAttr: "true" }),
+    );
+    expect(loads).toBe(1);
+
+    await screen.rerender(
+      <div style={{ width: 640, height: 240 }}>
+        <HtmlRenderDocument
+          src={src}
+          title="Legacy card"
+          answered={false}
+          className="block size-full"
+        />
+      </div>,
+    );
+    await vi.waitFor(() => expect(states.at(-1)).toEqual({ stamp: null, answeredAttr: null }));
+    expect(loads).toBe(1);
+  });
+
+  it("renders the green answered stamp immediately on newly bootstrapped cards mounted as answered", async () => {
+    const states: Array<{ stamp: string | null; answeredAttr: string | null }> = [];
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener(
+      "message",
+      ({ data }) => {
+        if (data?.kind === "stamp-probe") {
+          states.push({ stamp: data.stamp, answeredAttr: data.answeredAttr });
+        }
+      },
+      { signal: listener.signal },
+    );
+    const html = injectHtmlRenderBootstrap(
+      `<!doctype html><html><body><div id="oui-shell"><div id="root"><div class="openui-header"><div class="openui-header-top"><div class="openui-header-top-left">Нова картка</div></div></div></div></div><script>
+        window.addEventListener("load", () => {
+          const el = document.querySelector("[data-t3-answered-stamp]");
+          parent.postMessage({
+            kind: "stamp-probe",
+            stamp: el ? el.textContent : null,
+            answeredAttr: document.documentElement.dataset.t3CardAnswered ?? null,
+          }, "*");
+        });
+      </script></body></html>`,
+    );
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+
+    await using _screen = await render(
+      <div style={{ width: 640, height: 240 }}>
+        <HtmlRenderDocument src={src} title="New card" answered className="block size-full" />
+      </div>,
+    );
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({ stamp: "Відповіли", answeredAttr: "true" }),
+    );
   });
 });
