@@ -60,3 +60,12 @@ export function refuse(res: NodeHttp.ServerResponse, status: number, error?: str
   res.writeHead(status, { ...API_HEADERS, "Content-Length": 0 });
   res.end();
 }
+
+/** For the log: what failed, without the request or the texts that a whole error may carry. */
+export function brief(error: unknown): string {
+  const { _tag, name, reason, message } = (error ?? {}) as Record<string, unknown>;
+  return [_tag ?? name, reason, message]
+    .filter((part) => typeof part === "string" && part !== "")
+    .join(": ")
+    .slice(0, 300);
+}

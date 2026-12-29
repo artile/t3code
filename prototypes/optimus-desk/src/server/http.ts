@@ -7,7 +7,15 @@ import type { ActionResult, AnswerInput, Bridge, SendInput } from "../shared/pro
 import { FAKE, OPEN, type DeskConfig } from "./config.ts";
 import type { Events } from "./events.ts";
 import { WEB } from "./paths.ts";
-import { API_HEADERS, CARD_HEADERS, json, LOGIN_HEADERS, PAGE_HEADERS, refuse } from "./replies.ts";
+import {
+  API_HEADERS,
+  brief,
+  CARD_HEADERS,
+  json,
+  LOGIN_HEADERS,
+  PAGE_HEADERS,
+  refuse,
+} from "./replies.ts";
 import { SESSION_LIFE, type SignIn } from "./signIn.ts";
 import { toVoice } from "./voice.ts";
 
@@ -212,7 +220,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       json(res, 200, await run());
     } catch (error) {
       if (error instanceof Refusal) throw error;
-      console.error("the bridge failed", error);
+      console.error("the bridge failed:", brief(error));
       json(res, 500, {
         ok: false,
         reason: "offline",
@@ -349,7 +357,8 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
   return {
     handle(req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) {
       handle(req, res).catch((error: unknown) => {
-        if (!(error instanceof Refusal) && !req.destroyed) console.error("a request failed", error);
+        if (!(error instanceof Refusal) && !req.destroyed)
+          console.error("a request failed:", brief(error));
         if (res.headersSent) return void res.destroy();
         refuse(res, error instanceof Refusal ? error.status : 500);
       });

@@ -4,7 +4,7 @@ import * as NodeHttp from "node:http";
 
 import type { Bridge } from "../shared/protocol.ts";
 import { BRIDGE_SOCKET } from "./config.ts";
-import { json, refuse } from "./replies.ts";
+import { brief, json, refuse } from "./replies.ts";
 
 /** Two reads of the linked machine for the voice process, on a socket only this user can open. */
 export function openBridgeSocket(bridge: Bridge) {
@@ -28,7 +28,7 @@ export function openBridgeSocket(bridge: Bridge) {
       return refuse(res, 404);
     };
     read().catch((error: unknown) => {
-      console.error("a read for the voice failed", error);
+      console.error("a read for the voice failed:", brief(error));
       if (!res.headersSent) refuse(res, 502);
     });
   });
