@@ -1,5 +1,5 @@
-import { LayersIcon, PhoneIcon } from "lucide-react";
-import { Component, lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { BellIcon, BellOffIcon, BellRingIcon, LayersIcon, PhoneIcon } from "lucide-react";
+import { Component, lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 
 import { CallBar } from "./call/bar.tsx";
 import { Cards } from "./cards.tsx";
@@ -17,8 +17,17 @@ import {
 import { Help } from "./help.tsx";
 import { Lightbox } from "./lightbox.tsx";
 import { leftKeys, parcelsStore, slowStore } from "./outbox.ts";
+import {
+  disablePush,
+  enablePush,
+  ensureServiceWorker,
+  pushStateStore,
+  refreshPushState,
+  sendTestPush,
+  syncAppBadge,
+} from "./push.ts";
 import { useLate, useStore, wideStore } from "./store.ts";
-import { Toaster } from "./toast.tsx";
+import { say, Toaster } from "./toast.tsx";
 
 const CallView = lazy(() => import("./call/view.tsx"));
 
@@ -109,6 +118,127 @@ function Panel(props: {
   );
 }
 
+function PushButton() {
+  const pushState = useStore(pushStateStore);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!wrapRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
+  if (pushState === "unsupported" || pushState === "loading") return null;
+
+  const onClick = async () => {
+    if (pushState === "busy") return;
+    if (pushState === "on") {
+      setMenuOpen((was) => !was);
+      return;
+    }
+    if (pushState === "denied") {
+      say("Сповіщення заблоковано в браузері.", {
+        detail: "Дозволь сповіщення для optimus.warmdevs.com у налаштуваннях сайту.",
+        tone: "error",
+      });
+      return;
+    }
+    const result = await enablePush();
+    if (result.ok) {
+      say("Сповіщення увімкнено", {
+        action: {
+          label: "Надіслати тест",
+          run: () => {
+            void sendTestPush().then((res) => {
+              if (!res.ok) say(res.message, { tone: "error" });
+            });
+          },
+        },
+      });
+    } else {
+      say(result.message, { tone: "error" });
+    }
+  };
+
+  const Icon = pushState === "on" ? BellRingIcon : pushState === "denied" ? BellOffIcon : BellIcon;
+  const label =
+    pushState === "on"
+      ? "Сповіщення увімкнено"
+      : pushState === "denied"
+        ? "Сповіщення заблоковано"
+        : "Увімкнути сповіщення";
+
+  return (
+    <div ref={wrapRef} className="relative shrink-0">
+      <button
+        type="button"
+        aria-label={label}
+        title={label}
+        aria-expanded={pushState === "on" ? menuOpen : undefined}
+        disabled={pushState === "busy"}
+        onClick={() => void onClick()}
+        className={cn(
+          "relative flex size-10 cursor-pointer items-center justify-center rounded-lg transition-colors disabled:opacity-40 md:size-8",
+          pushState === "on"
+            ? "text-foreground hover:bg-foreground/10"
+            : "text-muted-foreground hover:bg-foreground/8 hover:text-foreground",
+        )}
+      >
+        <Icon className="size-4.5 md:size-4" />
+        {pushState === "on" ? (
+          <span className="absolute top-2 right-2 size-1.5 rounded-full bg-success md:top-1.5 md:right-1.5" />
+        ) : null}
+      </button>
+      {menuOpen && pushState === "on" ? (
+        <div
+          role="menu"
+          className="absolute top-full right-0 z-50 mt-1.5 flex w-48 flex-col gap-0.5 rounded-xl border border-border bg-popover p-1 text-sm shadow-lg"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              void sendTestPush().then((res) => {
+                if (res.ok) say("Тестове сповіщення надіслано");
+                else say(res.message, { tone: "error" });
+              });
+            }}
+            className="flex h-10 w-full cursor-pointer items-center rounded-lg px-3 text-left hover:bg-accent"
+          >
+            Тестове сповіщення
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              void disablePush().then((res) => {
+                if (res.ok) say("Сповіщення вимкнено");
+                else say(res.message, { tone: "error" });
+              });
+            }}
+            className="flex h-10 w-full cursor-pointer items-center rounded-lg px-3 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            Вимкнути сповіщення
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function App() {
   const view = useStore(viewStore);
   const count = useCount();
@@ -116,9 +246,12 @@ export function App() {
   const news = useNews();
   const wide = useStore(wideStore);
   useEffect(() => {
+    void ensureServiceWorker();
+    void refreshPushState();
+  }, []);
+  useEffect(() => {
     document.title = count > 0 ? `(${count}) Optimus` : "Optimus";
-    const badge = count > 0 ? navigator.setAppBadge?.(count) : navigator.clearAppBadge?.();
-    badge?.catch(() => {});
+    syncAppBadge(count);
   }, [count]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -176,7 +309,10 @@ export function App() {
           >
             {news}
           </p>
+        ) : wide ? (
+          <span className="flex-1" />
         ) : null}
+        <PushButton />
       </header>
       {news && !wide ? (
         <p

@@ -7,6 +7,7 @@ import { openBridgeSocket } from "./bridgeSocket.ts";
 import { FAKE, OPEN, readConfig, STATE, type DeskConfig } from "./config.ts";
 import { openEvents } from "./events.ts";
 import { openDesk } from "./http.ts";
+import { openPush } from "./push.ts";
 import { openSignIn } from "./signIn.ts";
 import { keepVoice } from "./voice.ts";
 
@@ -59,7 +60,8 @@ await Promise.all(config.listen.map(([host, port]) => listen(host, port)));
 const bridge = await openBridge(config);
 const signIn = openSignIn(STATE);
 const events = openEvents(bridge);
-const desk = openDesk(config, bridge, signIn, events);
+const push = openPush(STATE, bridge);
+const desk = openDesk(config, bridge, signIn, events, { push });
 const remote = openBridgeSocket(bridge);
 const voice = keepVoice(!FAKE || (key !== undefined && !OPEN), key);
 answer = desk.handle;
@@ -71,6 +73,7 @@ const stop = () => {
   stopping = true;
   setTimeout(() => process.exit(0), 3000).unref();
   desk.close();
+  push.close();
   events.close();
   voice.stop();
   remote.close();

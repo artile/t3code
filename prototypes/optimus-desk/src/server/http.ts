@@ -20,6 +20,7 @@ import {
   parseAttachments,
 } from "./images.ts";
 import { WEB } from "./paths.ts";
+import type { PushService } from "./push.ts";
 import {
   API_HEADERS,
   brief,
@@ -185,6 +186,7 @@ function sendOf(body: Record<string, unknown>): SendInput {
 export interface DeskOptions {
   readonly cfAccess?: CfAccessVerifier;
   readonly now?: () => number;
+  readonly push?: PushService;
 }
 
 interface HeldConnection {
@@ -215,6 +217,7 @@ export function openDesk(
     options?.cfAccess ??
     (config.cloudflareAccess ? createCfAccessVerifier(config.cloudflareAccess) : null);
   const now = options?.now ?? (() => Date.now());
+  const push = options?.push ?? null;
   let web = filesOf(WEB);
   let open = filesOfLogin(web);
   /** What stays open for a session: event streams and calls to the voice. */
@@ -273,6 +276,7 @@ export function openDesk(
   const asset = (res: NodeHttp.ServerResponse, path: string) =>
     file(res, path.endsWith(".html") ? undefined : web.get(path), {
       ...PAGE_HEADERS,
+      ...(path === "/sw.js" ? { "Service-Worker-Allowed": "/" } : {}),
       ...(path.startsWith("/assets/") && web.has(path)
         ? { "Cache-Control": "private, max-age=31536000, immutable" }
         : {}),
@@ -410,6 +414,20 @@ export function openDesk(
         if (path === "/api/cards/seen")
           return await act(res, () => bridge.seen(text(body.key, 500)));
         if (path === "/api/chat/send") return await act(res, () => bridge.send(sendOf(body)));
+        if (path === "/api/push/subscribe") {
+          if (!push) return refuse(res, 503);
+          const result = push.subscribe(body, req.headers["user-agent"] ?? "");
+          if (!result.ok) return refuse(res, 400, "Некоректна push-підписка.");
+          return json(res, 200, result);
+        }
+        if (path === "/api/push/unsubscribe") {
+          if (!push) return refuse(res, 503);
+          return json(res, 200, push.unsubscribe(body.endpoint));
+        }
+        if (path === "/api/push/test") {
+          if (!push) return refuse(res, 503);
+          return json(res, 200, await push.sendTest(body.endpoint));
+        }
         if (path === "/api/logout") {
           signIn.revoke(session.id);
           res.writeHead(204, { ...API_HEADERS, "Set-Cookie": cookieOf("", 0) });
@@ -438,6 +456,15 @@ export function openDesk(
         const before = new URLSearchParams(query).get("before");
         if (before !== null && before.length > 1000) return refuse(res, 400);
         return json(res, 200, await (before ? bridge.chatBefore(before) : bridge.chat()));
+      }
+      if (path === "/api/push/config") {
+        if (!push) return refuse(res, 503);
+        const endpoint = new URLSearchParams(query).get("endpoint");
+        return json(res, 200, {
+          publicKey: push.publicKey(),
+          count: push.count(),
+          ...(endpoint ? { hasEndpoint: push.hasEndpoint(endpoint) } : {}),
+        });
       }
       if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
       return refuse(res, 404);
