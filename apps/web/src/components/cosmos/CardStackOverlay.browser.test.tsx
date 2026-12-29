@@ -1,3 +1,4 @@
+import "~/index.css";
 import type * as Context from "effect/Context";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -8,6 +9,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   cardKey,
   closeCardStack,
+  collapsedStackGroupsAtom,
   markStackKeySeen,
   openCardStack,
   openOptimus,
@@ -62,6 +64,7 @@ function resetCardState() {
   localStorage.clear();
   closeCardStack();
   appAtomRegistry.set(seenStackKeysAtom, new Set());
+  appAtomRegistry.set(collapsedStackGroupsAtom, new Set());
   appAtomRegistry.set(ackedNoteIdsAtom, new Set());
   appAtomRegistry.set(dismissedDecisionKeysAtom, new Set());
   appAtomRegistry.set(dispatchedDecisionKeysAtom, new Set());
@@ -499,5 +502,171 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     await vi.waitFor(() =>
       expect(app.router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${threadB.id}`),
     );
+  });
+
+  it("collapses and persists multi-card groups in Черга and Закриті, aligns Cmd+1..9 and arrows with visible cards, and hides the queue scrollbar", async () => {
+    resetCardState();
+    const malThread: FakeThread = {
+      ...threadWithHistory("thread-mal", 1),
+      title: "coop MAL",
+      waitingCards: [
+        {
+          id: "mal-1-html",
+          kind: "urgent",
+          title: "MAL urgent question",
+          createdAt: "2026-12-29T00:01:00.000Z",
+        },
+        {
+          id: "mal-2-html",
+          kind: "decision",
+          title: "MAL second question",
+          createdAt: "2026-12-29T00:02:00.000Z",
+        },
+      ],
+    };
+    const optimusThread: FakeThread = {
+      ...threadWithHistory("thread-optimus", 1),
+      title: "Optimus",
+      waitingCards: [
+        {
+          id: "opt-1-html",
+          kind: "decision",
+          title: "Optimus first card",
+          createdAt: "2026-12-29T00:03:00.000Z",
+        },
+        {
+          id: "opt-2-html",
+          kind: "result",
+          title: "Optimus second card",
+          createdAt: "2026-12-29T00:04:00.000Z",
+        },
+      ],
+    };
+    appAtomRegistry.set(recentClosedRecordsAtom, [
+      {
+        key: `${ENVIRONMENT_ID}:${malThread.id}:mal-closed-1-html`,
+        cardId: "mal-closed-1-html",
+        environmentId: ENVIRONMENT_ID,
+        threadId: malThread.id,
+        label: "coop MAL",
+        summary: "Closed MAL one",
+        kind: "decision",
+        createdAt: "2026-12-28T20:00:00.000Z",
+        closedAt: "2026-12-28T20:05:00.000Z",
+        reason: "answered",
+        answerText: "✓ Так",
+      },
+      {
+        key: `${ENVIRONMENT_ID}:${malThread.id}:mal-closed-2-html`,
+        cardId: "mal-closed-2-html",
+        environmentId: ENVIRONMENT_ID,
+        threadId: malThread.id,
+        label: "coop MAL",
+        summary: "Closed MAL two",
+        kind: "result",
+        createdAt: "2026-12-28T21:00:00.000Z",
+        closedAt: "2026-12-28T21:05:00.000Z",
+        reason: "dismissed",
+      },
+    ]);
+
+    using _env = installFakeEnvironment([malThread, optimusThread]);
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${malThread.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    const malToggle = nav.getByRole("button", { name: /coop MAL/ });
+    const optimusToggle = nav.getByRole("button", { name: /^Optimus\s*2$/ });
+    await expect.element(malToggle).toBeVisible();
+    await expect.element(optimusToggle).toBeVisible();
+    expect(malToggle.element().getAttribute("aria-expanded")).toBe("true");
+    expect(getComputedStyle(nav.element()).scrollbarWidth).toBe("none");
+
+    // Collapse coop MAL: cards hide, collapsed header surfaces unread dot + urgent pill, active card advances to Optimus
+    await userEvent.click(malToggle);
+    expect(malToggle.element().getAttribute("aria-expanded")).toBe("false");
+    await expect.element(nav.getByText("MAL urgent question")).not.toBeInTheDocument();
+    await expect.element(malToggle.getByText("Терміново")).toBeVisible();
+    await expect.element(malToggle.getByLabelText("Є непрочитані")).toBeVisible();
+    await vi.waitFor(() =>
+      expect(
+        nav
+          .getByRole("button", { name: /Optimus first card/ })
+          .element()
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+
+    // Cmd+2 jumps to Optimus second card (visible #2), never into collapsed coop MAL
+    await expect.element(nav.getByRole("button", { name: /Optimus first card.*⌘1/ })).toBeVisible();
+    await expect
+      .element(nav.getByRole("button", { name: /Optimus second card.*⌘2/ }))
+      .toBeVisible();
+    await userEvent.keyboard("{Meta>}2{/Meta}");
+    await vi.waitFor(() =>
+      expect(
+        nav
+          .getByRole("button", { name: /Optimus second card/ })
+          .element()
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+
+    // Footer next-card navigation wraps across visible Optimus cards and skips collapsed coop MAL
+    const footer = page.getByRole("contentinfo");
+    await expect.element(footer.getByText("2 / 2")).toBeVisible();
+    await userEvent.click(footer.getByRole("button", { name: "→" }));
+    await vi.waitFor(() =>
+      expect(
+        nav
+          .getByRole("button", { name: /Optimus first card/ })
+          .element()
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+
+    // Closing and reopening Highlight keeps coop MAL collapsed (persisted in localStorage)
+    expect(localStorage.getItem("t3:oui-collapsed-groups")).toContain(
+      `waiting:${ENVIRONMENT_ID}:${malThread.id}`,
+    );
+    closeCardStack();
+    openCardStack();
+    await expect.element(malToggle).toBeVisible();
+    expect(malToggle.element().getAttribute("aria-expanded")).toBe("false");
+    await expect.element(nav.getByText("MAL urgent question")).not.toBeInTheDocument();
+
+    // Direct jump to a card inside a collapsed group auto-expands that group
+    openCardStack(cardKey(ENVIRONMENT_ID, malThread.id, "mal-2-html"));
+    await vi.waitFor(() => expect(malToggle.element().getAttribute("aria-expanded")).toBe("true"));
+    await vi.waitFor(() =>
+      expect(
+        nav
+          .getByRole("button", { name: /MAL second question/ })
+          .element()
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+
+    // Collapse both groups -> clear hint + expand-all button
+    await userEvent.click(malToggle);
+    await userEvent.click(optimusToggle);
+    await expect.element(page.getByText("Усі групи в черзі згорнуто")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Розгорнути всі" }));
+    await expect.element(nav.getByText("MAL urgent question")).toBeVisible();
+    expect(malToggle.element().getAttribute("aria-expanded")).toBe("true");
+    expect(optimusToggle.element().getAttribute("aria-expanded")).toBe("true");
+
+    // Закриті groups are collapsible independently from Черга
+    await userEvent.click(nav.getByRole("tab", { name: /Закриті 2/ }));
+    const closedMalToggle = nav.getByRole("button", { name: /coop MAL/ });
+    await expect.element(closedMalToggle).toBeVisible();
+    expect(closedMalToggle.element().getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(closedMalToggle);
+    expect(closedMalToggle.element().getAttribute("aria-expanded")).toBe("false");
+    await expect.element(page.getByText("Усі групи в «Закриті» згорнуто")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Розгорнути всі" }));
+    await expect.element(nav.getByText("Closed MAL two")).toBeVisible();
   });
 });

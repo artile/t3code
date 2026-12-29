@@ -108,6 +108,47 @@ export const sameThread = (
   b: Pick<StackItem, "environmentId" | "threadId">,
 ) => a.threadId === b.threadId && a.environmentId === b.environmentId;
 
+export type StackGroupScope = "waiting" | "aside" | "closed";
+
+export const stackGroupKey = (item: Pick<StackItem, "environmentId" | "threadId">) =>
+  `${item.environmentId}:${item.threadId}`;
+
+export const collapsedGroupId = (scope: StackGroupScope, groupKey: string) =>
+  `${scope}:${groupKey}`;
+
+export interface StackGroup<T> {
+  readonly groupKey: string;
+  readonly items: readonly T[];
+}
+
+/** Groups items by key while preserving the order of each group's first appearance. */
+export function groupStackItems<T>(
+  items: readonly T[],
+  keyOf: (item: T) => string,
+): StackGroup<T>[] {
+  const groups = Map.groupBy(items, keyOf);
+  return [...groups.entries()].map(([groupKey, grouped]) => ({ groupKey, items: grouped }));
+}
+
+/** Only multi-card groups have a collapsible header; a single card always stays visible. */
+export function isStackGroupCollapsed(
+  scope: StackGroupScope,
+  group: Pick<StackGroup<unknown>, "groupKey" | "items">,
+  collapsed: ReadonlySet<string>,
+): boolean {
+  return group.items.length > 1 && collapsed.has(collapsedGroupId(scope, group.groupKey));
+}
+
+export function visibleGroupItems<T>(
+  groups: readonly StackGroup<T>[],
+  scope: StackGroupScope,
+  collapsed: ReadonlySet<string>,
+): T[] {
+  return groups.flatMap((group) =>
+    isStackGroupCollapsed(scope, group, collapsed) ? [] : group.items,
+  );
+}
+
 /**
  * Whether closing this card also settles its thread: only the thread's last card does, and not while
  * the agent works. T3 refuses to settle a working thread, and its next cards are still to come.
@@ -772,8 +813,10 @@ const SEEN_KEY = "t3:oui-cards-seen";
 const CLOSED_KEY = "t3:oui-cards-closed";
 const LEGACY_DISMISSED_KEY = "t3:oui-cards-dismissed";
 const REOPENED_KEY = "t3:oui-cards-reopened";
+const COLLAPSED_GROUPS_KEY = "t3:oui-collapsed-groups";
 const SEEN_LIMIT = 300;
 const CLOSED_LIMIT = 80;
+const COLLAPSED_GROUPS_LIMIT = 200;
 function readStored(key: string): string | null {
   try {
     return window.localStorage.getItem(key);
@@ -1196,6 +1239,9 @@ export const shownStackCardIdAtom = Atom.make<string | null>(null).pipe(
 export const seenStackKeysAtom = Atom.make<ReadonlySet<string>>(
   new Set((readStored(SEEN_KEY) ?? "").split("\n").filter(Boolean)),
 ).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-seen"));
+export const collapsedStackGroupsAtom = Atom.make<ReadonlySet<string>>(
+  new Set((readStored(COLLAPSED_GROUPS_KEY) ?? "").split("\n").filter(Boolean)),
+).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-collapsed-groups"));
 
 /** Answers that did not arrive, by the key of their card, which waits again. */
 export const failedAnswersAtom = Atom.make<ReadonlyMap<string, CardAnswer>>(new Map()).pipe(
@@ -1321,6 +1367,49 @@ export function markStackKeySeen(key: string) {
     if (current.has(key)) return current;
     const next = new Set([...[...current].slice(1 - SEEN_LIMIT), key]);
     store(SEEN_KEY, [...next].join("\n"));
+    return next;
+  });
+}
+
+export function toggleCollapsedStackGroup(groupId: string): ReadonlySet<string> {
+  let result: ReadonlySet<string> = NONE;
+  appAtomRegistry.update(collapsedStackGroupsAtom, (current) => {
+    const next = new Set(current);
+    if (next.has(groupId)) next.delete(groupId);
+    else {
+      const kept = [...next].slice(1 - COLLAPSED_GROUPS_LIMIT);
+      next.clear();
+      for (const id of kept) next.add(id);
+      next.add(groupId);
+    }
+    store(COLLAPSED_GROUPS_KEY, [...next].join("\n"));
+    result = next;
+    return next;
+  });
+  return result;
+}
+
+export function expandCollapsedStackGroup(groupId: string) {
+  appAtomRegistry.update(collapsedStackGroupsAtom, (current) => {
+    if (!current.has(groupId)) return current;
+    const next = new Set(current);
+    next.delete(groupId);
+    store(COLLAPSED_GROUPS_KEY, [...next].join("\n"));
+    return next;
+  });
+}
+
+export function expandCollapsedStackScope(scope: StackGroupScope) {
+  const prefix = `${scope}:`;
+  appAtomRegistry.update(collapsedStackGroupsAtom, (current) => {
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of current) {
+      if (id.startsWith(prefix)) changed = true;
+      else next.add(id);
+    }
+    if (!changed) return current;
+    store(COLLAPSED_GROUPS_KEY, [...next].join("\n"));
     return next;
   });
 }

@@ -11,21 +11,30 @@ import {
   buildCardStack,
   buildClosedStackItems,
   cardJumpIndex,
+  collapsedGroupId,
+  collapsedStackGroupsAtom,
   currentCardItem,
+  expandCollapsedStackGroup,
+  expandCollapsedStackScope,
   extractCardSignature,
   findOptimusThread,
   findUnreportedCards,
   formatRevisedDecisionMessage,
+  groupStackItems,
+  isStackGroupCollapsed,
   newerVersionOf,
   recentClosedRecordsAtom,
   recordClosedCard,
   selectClosedThreadCards,
   selectThreadCard,
   type StackItem,
+  stackGroupKey,
   settlesThread,
   snoozesThread,
   successorOf,
+  toggleCollapsedStackGroup,
   verifiedClosedCardsForThread,
+  visibleGroupItems,
   withCurrentCard,
   withHeldCard,
   withReopenedCards,
@@ -903,5 +912,55 @@ describe("verifiedClosedCardsForThread", () => {
         { waiting: [], shown: [], closed: verifiedAfterReal },
       ),
     ).toBe(true);
+  });
+});
+
+describe("collapsible stack groups", () => {
+  it("groups multi-card threads, hides only collapsed multi-card groups, and scopes expand-all per tab", () => {
+    appAtomRegistry.set(collapsedStackGroupsAtom, new Set());
+    using _cleanup = {
+      [Symbol.dispose]: () => appAtomRegistry.set(collapsedStackGroupsAtom, new Set()),
+    };
+
+    const mal = shell("mal", {
+      waitingCards: [
+        { id: "m1-html", kind: "urgent", title: "MAL 1", createdAt: "2026-12-28T09:00:00.000Z" },
+        { id: "m2-html", kind: "decision", title: "MAL 2", createdAt: "2026-12-28T09:01:00.000Z" },
+      ],
+    });
+    const solo = shell("solo", {
+      waitingCards: [
+        { id: "s1-html", kind: "decision", title: "Solo 1", createdAt: "2026-12-28T09:02:00.000Z" },
+      ],
+    });
+    const { waiting } = buildCardStack([mal, solo], NONE, NONE, NOW);
+    const groups = groupStackItems(waiting, stackGroupKey);
+    expect(groups.map((g) => [g.groupKey, g.items.length])).toEqual([
+      ["local:mal", 2],
+      ["local:solo", 1],
+    ]);
+
+    const malWaitingId = collapsedGroupId("waiting", "local:mal");
+    const soloWaitingId = collapsedGroupId("waiting", "local:solo");
+    const malClosedId = collapsedGroupId("closed", "local:mal");
+
+    toggleCollapsedStackGroup(malWaitingId);
+    toggleCollapsedStackGroup(soloWaitingId);
+    toggleCollapsedStackGroup(malClosedId);
+
+    const collapsed = appAtomRegistry.get(collapsedStackGroupsAtom);
+    expect(isStackGroupCollapsed("waiting", groups[0]!, collapsed)).toBe(true);
+    // Single-card threads have no collapsible header and stay visible even if previously collapsed.
+    expect(isStackGroupCollapsed("waiting", groups[1]!, collapsed)).toBe(false);
+    expect(visibleGroupItems(groups, "waiting", collapsed).map((i) => i.summary)).toEqual([
+      "Solo 1",
+    ]);
+
+    expandCollapsedStackScope("waiting");
+    expect(appAtomRegistry.get(collapsedStackGroupsAtom).has(malWaitingId)).toBe(false);
+    expect(appAtomRegistry.get(collapsedStackGroupsAtom).has(malClosedId)).toBe(true);
+
+    expandCollapsedStackGroup(malClosedId);
+    expect(appAtomRegistry.get(collapsedStackGroupsAtom).has(malClosedId)).toBe(false);
   });
 });

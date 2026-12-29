@@ -40,13 +40,19 @@ import {
   type CardStackRequest,
   closeCardStack,
   type ClosedStackItem,
+  collapsedGroupId,
+  collapsedStackGroupsAtom,
   composingAtom,
+  expandCollapsedStackGroup,
+  expandCollapsedStackScope,
   extractCardSignature,
   failedAnswersAtom,
   failedMessagesAtom,
   findOptimusThread,
   forgetReopenedCard,
   formatRevisedDecisionMessage,
+  groupStackItems,
+  isStackGroupCollapsed,
   markStackKeySeen,
   newerVersionOf,
   OPTIMUS_KEY,
@@ -65,12 +71,17 @@ import {
   showStackKey,
   shownStackCardIdAtom,
   shownStackKeyAtom,
+  type StackGroup,
+  stackGroupKey,
+  type StackGroupScope,
   type StackItem,
   successorOf,
   toggleCardStack,
+  toggleCollapsedStackGroup,
   toggleComposing,
   toggleStackItemAside,
   unreportedCardsAtom,
+  visibleGroupItems,
   withCurrentCard,
   withHeldCard,
   type WorkingThread,
@@ -159,6 +170,17 @@ const readClosedCards = (structure: ThreadStructure | null) => structure?.thread
 const readVisibleRows = (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) => rows;
 let openedAtStart = false;
 
+function findCollapsedGroupIdFor<T>(
+  groups: readonly StackGroup<T>[],
+  scope: StackGroupScope,
+  groupKey: string,
+  collapsed: ReadonlySet<string>,
+): string | null {
+  const group = groups.find((candidate) => candidate.groupKey === groupKey);
+  if (!group || !isStackGroupCollapsed(scope, group, collapsed)) return null;
+  return collapsedGroupId(scope, groupKey);
+}
+
 function formatClockTime(iso: string): string {
   const parsed = Date.parse(iso);
   if (!Number.isFinite(parsed)) return "";
@@ -231,34 +253,82 @@ function StackRow(props: {
   );
 }
 
-/** The cards of the list. A thread with several shows its name once, above them. */
+/** The cards of the list. A thread with several shows a collapsible header above them. */
 function StackRows(props: {
-  readonly items: readonly StackItem[];
+  readonly groups: readonly StackGroup<StackItem>[];
+  readonly scope: "waiting" | "aside";
+  readonly collapsedGroups: ReadonlySet<string>;
+  readonly onToggleGroup: (groupKey: string) => void;
   readonly shownKey: string | undefined;
   readonly isUnseen: (item: StackItem) => boolean;
   readonly now: string | number;
   readonly places: boolean;
 }) {
-  const { items } = props;
-  return items.map((item, index) => {
-    const siblings = items.filter((other) => sameThread(other, item)).length;
-    const first = index === 0 || !sameThread(items[index - 1]!, item);
+  const failedAnswers = useAtomValue(failedAnswersAtom);
+  const placeByKey = props.places
+    ? new Map(
+        visibleGroupItems(props.groups, props.scope, props.collapsedGroups).map(
+          (item, index) => [item.key, index + 1] as const,
+        ),
+      )
+    : null;
+  return props.groups.map((group) => {
+    const grouped = group.items.length > 1;
+    const collapsed = isStackGroupCollapsed(props.scope, group, props.collapsedGroups);
+    const firstItem = group.items[0]!;
+    const hasUnseen = collapsed && group.items.some((item) => props.isUnseen(item));
+    const hasUrgent = collapsed && group.items.some((item) => item.kind === "urgent");
+    const hasFailed = collapsed && group.items.some((item) => failedAnswers.has(item.key));
+    const Chevron = collapsed ? ChevronRightIcon : ChevronDownIcon;
     return (
-      <Fragment key={item.key}>
-        {siblings > 1 && first ? (
-          <h3 className="mt-2 flex items-center gap-1.5 px-2.5 text-xs">
-            <span className="min-w-0 truncate font-semibold">{item.label}</span>
-            <span className="shrink-0 text-muted-foreground tabular-nums">{siblings}</span>
-          </h3>
+      <Fragment key={group.groupKey}>
+        {grouped ? (
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            data-stack-group={collapsedGroupId(props.scope, group.groupKey)}
+            onClick={() => props.onToggleGroup(group.groupKey)}
+            className={cn(
+              "mt-2 flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors",
+              collapsed ? "bg-muted/40 hover:bg-muted/80" : "hover:bg-muted/60",
+            )}
+          >
+            <Chevron className="size-3.5 shrink-0 text-muted-foreground" />
+            {hasUnseen ? (
+              <span
+                aria-label="Є непрочитані"
+                className="size-1.5 shrink-0 rounded-full bg-primary"
+              />
+            ) : null}
+            <span className="min-w-0 flex-1 truncate font-semibold text-foreground">
+              {firstItem.label}
+            </span>
+            {hasUrgent || hasFailed ? (
+              <span className="shrink-0 rounded bg-destructive/15 px-1.5 py-0.5 text-2xs font-medium text-destructive">
+                {hasUrgent ? KIND.urgent.label : NOT_SENT.label}
+              </span>
+            ) : null}
+            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+              {group.items.length}
+            </span>
+          </button>
         ) : null}
-        <StackRow
-          item={item}
-          shown={item.key === props.shownKey}
-          unseen={props.isUnseen(item)}
-          now={props.now}
-          grouped={siblings > 1}
-          {...(props.places ? { place: index + 1 } : {})}
-        />
+        {collapsed
+          ? null
+          : group.items.map((item) => {
+              const place = placeByKey?.get(item.key);
+              return (
+                <StackRow
+                  key={item.key}
+                  item={item}
+                  shown={item.key === props.shownKey}
+                  unseen={props.isUnseen(item)}
+                  now={props.now}
+                  grouped={grouped}
+                  {...(place === undefined ? {} : { place })}
+                />
+              );
+            })}
       </Fragment>
     );
   });
@@ -352,6 +422,7 @@ function ClosedStackRow(props: {
   readonly shown: boolean;
   readonly now: string | number;
   readonly environmentLabel: string | null;
+  readonly grouped: boolean;
 }) {
   const { entry } = props;
   const { item } = entry;
@@ -379,12 +450,27 @@ function ClosedStackRow(props: {
       )}
     >
       <span className="flex w-full items-center gap-1.5 text-xs">
-        <span className="min-w-0 truncate font-semibold">{item.label}</span>
-        {props.environmentLabel ? (
-          <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-2xs text-muted-foreground">
-            {props.environmentLabel}
+        {props.grouped ? (
+          <span
+            className={cn(
+              "rounded px-1.5 py-0.5 text-2xs font-medium",
+              entry.reason === "answered"
+                ? "bg-success/15 text-success"
+                : "bg-muted text-muted-foreground",
+            )}
+          >
+            {entry.reason === "answered" ? "Вирішено" : "Закрито"}
           </span>
-        ) : null}
+        ) : (
+          <>
+            <span className="min-w-0 truncate font-semibold">{item.label}</span>
+            {props.environmentLabel ? (
+              <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-2xs text-muted-foreground">
+                {props.environmentLabel}
+              </span>
+            ) : null}
+          </>
+        )}
         <span className="flex-1" />
         <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
           {clock ? `${clock} · ${age}` : age}
@@ -397,16 +483,18 @@ function ClosedStackRow(props: {
         </span>
       ) : null}
       <span className="flex w-full items-center gap-1.5">
-        <span
-          className={cn(
-            "rounded px-1.5 py-0.5 text-2xs font-medium",
-            entry.reason === "answered"
-              ? "bg-success/15 text-success"
-              : "bg-muted text-muted-foreground",
-          )}
-        >
-          {entry.reason === "answered" ? "Вирішено" : "Закрито"}
-        </span>
+        {props.grouped ? null : (
+          <span
+            className={cn(
+              "rounded px-1.5 py-0.5 text-2xs font-medium",
+              entry.reason === "answered"
+                ? "bg-success/15 text-success"
+                : "bg-muted text-muted-foreground",
+            )}
+          >
+            {entry.reason === "answered" ? "Вирішено" : "Закрито"}
+          </span>
+        )}
         <span
           className={cn("rounded px-1.5 py-0.5 text-2xs font-medium", KIND[item.kind].className)}
         >
@@ -414,6 +502,90 @@ function ClosedStackRow(props: {
         </span>
       </span>
     </button>
+  );
+}
+
+/** Closed cards grouped by thread with collapsible headers when a thread has several. */
+function ClosedStackRows(props: {
+  readonly groups: readonly StackGroup<ClosedStackItem>[];
+  readonly collapsedGroups: ReadonlySet<string>;
+  readonly onToggleGroup: (groupKey: string) => void;
+  readonly shownKey: string | undefined;
+  readonly now: string | number;
+  readonly envLabelFor: (environmentId: StackItem["environmentId"]) => string | null;
+}) {
+  return props.groups.map((group) => {
+    const grouped = group.items.length > 1;
+    const collapsed = isStackGroupCollapsed("closed", group, props.collapsedGroups);
+    const first = group.items[0]!;
+    const envLabel = props.envLabelFor(first.item.environmentId);
+    const Chevron = collapsed ? ChevronRightIcon : ChevronDownIcon;
+    return (
+      <Fragment key={group.groupKey}>
+        {grouped ? (
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            data-stack-group={collapsedGroupId("closed", group.groupKey)}
+            onClick={() => props.onToggleGroup(group.groupKey)}
+            className={cn(
+              "mt-2 flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors",
+              collapsed ? "bg-muted/40 hover:bg-muted/80" : "hover:bg-muted/60",
+            )}
+          >
+            <Chevron className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate font-semibold text-foreground">
+              {first.item.label}
+            </span>
+            {envLabel ? (
+              <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-2xs text-muted-foreground">
+                {envLabel}
+              </span>
+            ) : null}
+            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+              {group.items.length}
+            </span>
+          </button>
+        ) : null}
+        {collapsed
+          ? null
+          : group.items.map((entry) => (
+              <ClosedStackRow
+                key={entry.item.key}
+                entry={entry}
+                shown={entry.item.key === props.shownKey}
+                now={props.now}
+                environmentLabel={envLabel}
+                grouped={grouped}
+              />
+            ))}
+      </Fragment>
+    );
+  });
+}
+
+function CollapsedQueueHint(props: {
+  readonly scope: "waiting" | "closed";
+  readonly cardCount: number;
+  readonly groupCount: number;
+  readonly onExpandAll: () => void;
+}) {
+  return (
+    <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
+      <p className="text-base font-medium text-foreground">
+        {props.scope === "waiting"
+          ? "Усі групи в черзі згорнуто"
+          : "Усі групи в «Закриті» згорнуто"}
+      </p>
+      <p className="text-sm text-muted-foreground">
+        Згорнуто карток: <span className="tabular-nums">{props.cardCount}</span> (груп:{" "}
+        <span className="tabular-nums">{props.groupCount}</span>). Розгорни потрібну групу зліва або
+        відкрий усі одразу.
+      </p>
+      <Button variant="outline" size="sm" onClick={props.onExpandAll}>
+        Розгорнути всі
+      </Button>
+    </div>
   );
 }
 
@@ -447,6 +619,7 @@ export function CardStackOverlay() {
   const shownKey = useAtomValue(shownStackKeyAtom);
   const composing = useAtomValue(composingAtom);
   const seen = useAtomValue(seenStackKeysAtom);
+  const collapsedGroups = useAtomValue(collapsedStackGroupsAtom);
   const storedClosedRecords = useAtomValue(recentClosedRecordsAtom);
   const reopenedRecords = useAtomValue(reopenedCardRecordsAtom);
   const sessionClosedPlain = useAtomValue(sessionClosedPlainAtom);
@@ -533,20 +706,31 @@ export function CardStackOverlay() {
     threads,
     activeKeys,
   );
+  const waitingGroups = groupStackItems(waiting, stackGroupKey);
+  const visibleWaiting = visibleGroupItems(waitingGroups, "waiting", collapsedGroups);
+  const asideGroups = groupStackItems(aside, stackGroupKey);
+  const closedGroups = groupStackItems(closedItems, (entry) => stackGroupKey(entry.item));
+  const visibleClosed = visibleGroupItems(closedGroups, "closed", collapsedGroups);
+  const visibleWaitingKeys = new Set(visibleWaiting.map((item) => item.key));
   const closedByKey = new Map(closedItems.map((entry) => [entry.item.key, entry] as const));
   const found =
     [...waiting, ...aside].find((item) => item.key === shownKey) ??
     (shownKey !== null ? (closedByKey.get(shownKey)?.item ?? null) : null);
+  const foundIsClosed = found !== null && closedByKey.has(found.key);
   const shown = composing
     ? null
-    : (found ??
-      (shownKey === null
-        ? (routeItem ?? [...waiting, ...aside].find((item) => item.key === current?.key))
-        : null) ??
-      successorOf(waiting, order, shownKey, seen));
+    : stackTab === "closed" && closedItems.length > 0 && !foundIsClosed && found === null
+      ? (visibleClosed[0]?.item ?? null)
+      : (found ??
+        (shownKey === null
+          ? ((routeItem && visibleWaitingKeys.has(routeItem.key) ? routeItem : null) ??
+            [...visibleWaiting, ...aside].find((item) => item.key === current?.key))
+          : null) ??
+        successorOf(visibleWaiting, order, shownKey, seen));
   const newer =
     shown !== null && shown.key === heldKey ? newerVersionOf(shown, inStack.waiting) : null;
-  const shownIndex = waiting.findIndex((item) => item.key === shown?.key);
+  const visibleShownIndex = visibleWaiting.findIndex((item) => item.key === shown?.key);
+  const visibleClosedIndex = visibleClosed.findIndex((entry) => entry.item.key === shown?.key);
   const shownIsAside = shown !== null && aside.some((item) => item.key === shown.key);
   const shownClosed = shown !== null ? (closedByKey.get(shown.key) ?? null) : null;
   const shownIsClosed = shownClosed !== null;
@@ -561,6 +745,14 @@ export function CardStackOverlay() {
   const showEnvBadge = environmentLabelById.size > 1;
   const envLabelFor = (environmentId: StackItem["environmentId"]) =>
     showEnvBadge ? (environmentLabelById.get(environmentId) ?? null) : null;
+  const collapsedActiveGroupId =
+    open && !composing && found !== null
+      ? shownIsClosed
+        ? findCollapsedGroupIdFor(closedGroups, "closed", stackGroupKey(found), collapsedGroups)
+        : !shownIsAside
+          ? findCollapsedGroupIdFor(waitingGroups, "waiting", stackGroupKey(found), collapsedGroups)
+          : null
+      : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the global keybinding dispatcher
   useEffect(
@@ -609,6 +801,11 @@ export function CardStackOverlay() {
     }
     if (shown.key !== shownKey) showStackKey(shown.key, shownKey === null ? "open" : "advance");
   }, [open, composing, shown, shownKey]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands the group when an explicit jump targets a card inside a collapsed group
+  useLayoutEffect(() => {
+    if (collapsedActiveGroupId !== null) expandCollapsedStackGroup(collapsedActiveGroupId);
+  }, [collapsedActiveGroupId]);
 
   const unseenInFront = open && shown !== null && !seen.has(shown.key) ? shown.key : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the window's focus while a new card is in front
@@ -736,13 +933,54 @@ export function CardStackOverlay() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends what the app had on the way when it closed
   useEffect(resumeAnswers, []);
   const comeUpAfter = (item: StackItem, alsoAnswered?: StackItem) => {
-    const rest = waiting.filter((other) => other.key !== alsoAnswered?.key);
+    const rest = visibleWaiting.filter((other) => other.key !== alsoAnswered?.key);
     const next = successorOf(rest, waitingKeys, item.key, seen);
     if (next) {
       showStackKey(next.key, "advance");
       return;
     }
     showStackKey(null, "advance");
+  };
+
+  const handleToggleGroup = (scope: StackGroupScope, groupKey: string) => {
+    const groupId = collapsedGroupId(scope, groupKey);
+    const nextCollapsed = toggleCollapsedStackGroup(groupId);
+    const nowCollapsed = nextCollapsed.has(groupId);
+    if (scope === "waiting") {
+      if (
+        nowCollapsed &&
+        shown !== null &&
+        !shownIsAside &&
+        !shownIsClosed &&
+        stackGroupKey(shown) === groupKey
+      ) {
+        const nextVisible = visibleGroupItems(waitingGroups, "waiting", nextCollapsed);
+        const next = successorOf(nextVisible, waitingKeys, shown.key, seen);
+        showStackKey(next?.key ?? null, "advance");
+      } else if (!nowCollapsed && shown === null && !composing && stackTab === "waiting") {
+        const first = waitingGroups.find((group) => group.groupKey === groupKey)?.items[0];
+        if (first) showStackKey(first.key, "open");
+      }
+      return;
+    }
+    if (scope === "closed") {
+      if (nowCollapsed && shownClosed !== null && stackGroupKey(shownClosed.item) === groupKey) {
+        const nextVisible = visibleGroupItems(closedGroups, "closed", nextCollapsed);
+        showStackKey(nextVisible[0]?.item.key ?? null, "advance");
+      } else if (!nowCollapsed && shown === null && !composing && stackTab === "closed") {
+        const first = closedGroups.find((group) => group.groupKey === groupKey)?.items[0];
+        if (first) showStackKey(first.item.key, "open");
+      }
+    }
+  };
+
+  const handleExpandAll = (scope: "waiting" | "closed") => {
+    expandCollapsedStackScope(scope);
+    if (scope === "waiting") {
+      if (waiting[0]) showStackKey(waiting[0].key, "open");
+    } else if (closedItems[0]) {
+      showStackKey(closedItems[0].item.key, "open");
+    }
   };
 
   const optimus = findOptimusThread(threads, projects);
@@ -771,32 +1009,33 @@ export function CardStackOverlay() {
     goToThread(threadRef);
   };
   const step = (by: -1 | 1) => {
-    if (shownIsClosed && closedItems.length > 0) {
-      const at = closedItems.findIndex((entry) => entry.item.key === shown?.key);
-      const from = at === -1 ? (by === 1 ? -1 : 0) : at;
-      const next = closedItems[(from + by + closedItems.length) % closedItems.length]!;
+    if (shownIsClosed && visibleClosed.length > 0) {
+      const from = visibleClosedIndex === -1 ? (by === 1 ? -1 : 0) : visibleClosedIndex;
+      const next = visibleClosed[(from + by + visibleClosed.length) % visibleClosed.length]!;
       showStackKey(next.item.key, by === 1 ? "next" : "previous");
       return;
     }
-    if (waiting.length === 0) return;
-    const from = shownIndex === -1 ? (by === 1 ? -1 : 0) : shownIndex;
-    const next = waiting[(from + by + waiting.length) % waiting.length]!;
+    if (visibleWaiting.length === 0) return;
+    const from = visibleShownIndex === -1 ? (by === 1 ? -1 : 0) : visibleShownIndex;
+    const next = visibleWaiting[(from + by + visibleWaiting.length) % visibleWaiting.length]!;
     showStackKey(next.key, by === 1 ? "next" : "previous");
   };
   const jump = (index: number) => {
-    const item = waiting[index];
+    const item = visibleWaiting[index];
     if (!item) return;
     if (stackTab !== "waiting") setStackTab("waiting");
     if (composing) appAtomRegistry.set(composingAtom, false);
-    if (item.key !== shown?.key) showStackKey(item.key, index > shownIndex ? "next" : "previous");
+    if (item.key !== shown?.key)
+      showStackKey(item.key, index > visibleShownIndex ? "next" : "previous");
   };
   const putAside = (item: StackItem) => {
     if (item.key === heldKey) {
       comeUpAfter(item);
       return;
     }
-    const next = shownIsAside ? item : successorOf(waiting, waitingKeys, item.key, seen);
+    const next = shownIsAside ? item : successorOf(visibleWaiting, waitingKeys, item.key, seen);
     if (next) showStackKey(next.key, shownIsAside ? "open" : "advance");
+    else if (!shownIsAside) showStackKey(null, "advance");
     toggleStackItemAside(item, shownIsAside);
     const change = shownIsAside
       ? item.thread.source?.snoozedUntil != null && unsnoozeThread(refOf(item))
@@ -826,6 +1065,7 @@ export function CardStackOverlay() {
 
   const reopenClosed = async (item: StackItem, closedEntry?: ClosedStackItem | null) => {
     reopenClosedCard(item);
+    expandCollapsedStackGroup(collapsedGroupId("waiting", stackGroupKey(item)));
     if (item.cardId !== null) reportedRef.current.delete(item.cardId);
     setStackTab("waiting");
     showStackKey(item.key, "open");
@@ -929,10 +1169,10 @@ export function CardStackOverlay() {
     void addCardImages(shown === null ? OPTIMUS_KEY : (shown.cardId ?? shown.key), files);
   };
 
-  const upcoming = shown ? successorOf(waiting, waitingKeys, shown.key, seen) : null;
+  const upcoming = shown ? successorOf(visibleWaiting, waitingKeys, shown.key, seen) : null;
   const afterUpcoming = upcoming
     ? successorOf(
-        waiting.filter((item) => item.key !== shown?.key),
+        visibleWaiting.filter((item) => item.key !== shown?.key),
         waitingKeys,
         upcoming.key,
         seen,
@@ -952,6 +1192,10 @@ export function CardStackOverlay() {
       ? []
       : waiting.filter((item) => sameThread(item, shown));
   const activeTab = shownIsClosed ? "closed" : stackTab;
+  const allWaitingCollapsed =
+    !composing && activeTab === "waiting" && waiting.length > 0 && visibleWaiting.length === 0;
+  const allClosedCollapsed =
+    !composing && activeTab === "closed" && closedItems.length > 0 && visibleClosed.length === 0;
   const shownEnvLabel = shown !== null ? envLabelFor(shown.environmentId) : null;
   const failedAnswer = shown === null ? undefined : failedAnswers.get(shown.key);
   const hasFailedMessage = failedMessages.inField !== null || failedMessages.next.length > 0;
@@ -1067,16 +1311,16 @@ export function CardStackOverlay() {
             </Button>
           </>
         ) : null}
-        {shown === null && waiting.length === 0 ? null : (
+        {!composing && shown === null && waiting.length === 0 && !allClosedCollapsed ? null : (
           <Button
             variant="ghost"
             size="xs"
             aria-pressed={composing}
-            onClick={() => (shown === null ? leaveOptimus() : toggleComposing())}
+            onClick={() => (composing ? leaveOptimus() : toggleComposing())}
           >
-            {shown !== null && hasFailedMessage ? (
+            {!composing && hasFailedMessage ? (
               <span className="text-destructive">Optimus: не дійшло</span>
-            ) : shown === null ? (
+            ) : composing ? (
               "До карток"
             ) : (
               "Optimus"
@@ -1092,7 +1336,7 @@ export function CardStackOverlay() {
       <div className="flex min-h-0 flex-1">
         <nav
           aria-label="Черга карток"
-          className="hidden w-64 shrink-0 flex-col gap-1 overflow-y-auto border-border border-r p-2 md:flex"
+          className="hidden w-64 shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain border-border border-r p-2 [-ms-overflow-style:none] [scrollbar-width:none] md:flex [&::-webkit-scrollbar]:hidden"
         >
           <div
             role="tablist"
@@ -1105,7 +1349,7 @@ export function CardStackOverlay() {
               aria-selected={activeTab === "waiting"}
               onClick={() => {
                 setStackTab("waiting");
-                if (shownIsClosed) showStackKey(waiting[0]?.key ?? null, "open");
+                if (shownIsClosed) showStackKey(visibleWaiting[0]?.key ?? null, "open");
               }}
               className={cn(
                 "flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
@@ -1127,7 +1371,7 @@ export function CardStackOverlay() {
                 setStackTab("closed");
                 if (!shownIsClosed && closedItems.length > 0) {
                   appAtomRegistry.set(composingAtom, false);
-                  showStackKey(closedItems[0]!.item.key, "open");
+                  showStackKey(visibleClosed[0]?.item.key ?? null, "open");
                 }
               }}
               className={cn(
@@ -1145,15 +1389,14 @@ export function CardStackOverlay() {
           </div>
           {activeTab === "closed" ? (
             closedItems.length > 0 ? (
-              closedItems.map((entry) => (
-                <ClosedStackRow
-                  key={entry.item.key}
-                  entry={entry}
-                  shown={entry.item.key === shown?.key}
-                  now={now}
-                  environmentLabel={envLabelFor(entry.item.environmentId)}
-                />
-              ))
+              <ClosedStackRows
+                groups={closedGroups}
+                collapsedGroups={collapsedGroups}
+                onToggleGroup={(groupKey) => handleToggleGroup("closed", groupKey)}
+                shownKey={shown?.key}
+                now={now}
+                envLabelFor={envLabelFor}
+              />
             ) : (
               <p className="px-2.5 py-4 text-center text-xs text-muted-foreground">
                 Поки немає закритих або вирішених карток.
@@ -1162,7 +1405,10 @@ export function CardStackOverlay() {
           ) : (
             <>
               <StackRows
-                items={waiting}
+                groups={waitingGroups}
+                scope="waiting"
+                collapsedGroups={collapsedGroups}
+                onToggleGroup={(groupKey) => handleToggleGroup("waiting", groupKey)}
                 shownKey={shown?.key}
                 isUnseen={(item) => !seen.has(item.key)}
                 now={now}
@@ -1185,7 +1431,10 @@ export function CardStackOverlay() {
               ) : null}
               {asideOpen || shownIsAside ? (
                 <StackRows
-                  items={aside}
+                  groups={asideGroups}
+                  scope="aside"
+                  collapsedGroups={collapsedGroups}
+                  onToggleGroup={(groupKey) => handleToggleGroup("aside", groupKey)}
                   shownKey={shown?.key}
                   isUnseen={() => false}
                   now={now}
@@ -1225,20 +1474,36 @@ export function CardStackOverlay() {
           className="relative min-h-0 min-w-0 flex-1 overflow-y-auto p-2.5 sm:p-3.5"
         >
           {shown === null ? (
-            <OptimusComposer
-              reachable={optimus !== null}
-              waitingCount={waiting.length}
-              workingCount={listed.working.length}
-              text={optimusText}
-              onText={(text) => {
-                writeOptimusText(text);
-                // A card that arrives now waits until the message is out.
-                if (!composing && text !== "") appAtomRegistry.set(composingAtom, true);
-              }}
-              failed={failedMessages}
-              onSend={onOptimusSend}
-              onLeave={leaveOptimus}
-            />
+            allWaitingCollapsed ? (
+              <CollapsedQueueHint
+                scope="waiting"
+                cardCount={waiting.length}
+                groupCount={waitingGroups.length}
+                onExpandAll={() => handleExpandAll("waiting")}
+              />
+            ) : allClosedCollapsed ? (
+              <CollapsedQueueHint
+                scope="closed"
+                cardCount={closedItems.length}
+                groupCount={closedGroups.length}
+                onExpandAll={() => handleExpandAll("closed")}
+              />
+            ) : (
+              <OptimusComposer
+                reachable={optimus !== null}
+                waitingCount={waiting.length}
+                workingCount={listed.working.length}
+                text={optimusText}
+                onText={(text) => {
+                  writeOptimusText(text);
+                  // A card that arrives now waits until the message is out.
+                  if (!composing && text !== "") appAtomRegistry.set(composingAtom, true);
+                }}
+                failed={failedMessages}
+                onSend={onOptimusSend}
+                onLeave={leaveOptimus}
+              />
+            )
           ) : null}
           {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
           {shown?.cardId ? (
@@ -1369,15 +1634,15 @@ export function CardStackOverlay() {
       </div>
 
       <footer className="flex h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs">
-        {(shownIsClosed ? closedItems.length : waiting.length) > 1 && shown !== null ? (
+        {(shownIsClosed ? visibleClosed.length : visibleWaiting.length) > 1 && shown !== null ? (
           <span className="flex shrink-0 items-center gap-1">
             <Button variant="ghost" size="xs" onClick={() => step(-1)}>
               <Kbd>←</Kbd>
             </Button>
             <span className="min-w-10 text-center tabular-nums">
               {shownIsClosed
-                ? `${closedItems.findIndex((entry) => entry.item.key === shown.key) + 1} / ${closedItems.length}`
-                : `${shownIsAside ? "–" : shownIndex + 1} / ${waiting.length}`}
+                ? `${visibleClosedIndex + 1} / ${visibleClosed.length}`
+                : `${shownIsAside || visibleShownIndex === -1 ? "–" : visibleShownIndex + 1} / ${visibleWaiting.length}`}
             </span>
             <Button variant="ghost" size="xs" onClick={() => step(1)}>
               <Kbd>→</Kbd>
