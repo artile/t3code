@@ -177,6 +177,14 @@ function extractConstCfg(html: string): OuiCfg | null {
   }
 }
 
+/** The name that signs a page's answers, by its own settings, also when the page is no card. */
+const nameOf = (cfg: OuiCfg | null) =>
+  typeof cfg?.reply === "string" ? cfg.reply.replace(/\.oui$/, "") || null : null;
+export const readOuiName = (html: string) => {
+  const name = nameOf(extractConstCfg(html));
+  return name === null ? null : { name, keepsQuestions: html.includes(SEVERAL_CARDS_MARK) };
+};
+
 /** The parts of a page as `oui` wrote them, before it drew them. */
 export const readOuiParts = (html: string): ReadonlyArray<OuiCfgPart> =>
   extractConstCfg(html)?.parts ?? [];
@@ -375,7 +383,7 @@ export function extractOuiInboxFromHtml(input: {
       ...inbox,
       card: {
         asks,
-        name: typeof cfg?.reply === "string" ? cfg.reply.replace(/\.oui$/, "") || null : null,
+        name: nameOf(cfg),
         keepsQuestions: input.html.includes(SEVERAL_CARDS_MARK),
         urgent: cfg?.urgent === true,
         closes: Array.isArray(cfg?.closes)

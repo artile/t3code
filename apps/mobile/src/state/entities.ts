@@ -154,6 +154,11 @@ export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | 
   return appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
 }
 
+/** The thread's loaded timeline, for a handler that reads it once instead of subscribing. */
+export function readThreadTurnItems(ref: ScopedThreadRef) {
+  return appAtomRegistry.get(environmentThreadDetails.quietVisibleTurnItemsAtom(ref));
+}
+
 /** Tasks linked environments run for a listed thread, by thread key; lists show them under it. */
 export function useDelegatedUnderParent(): ReadonlySet<string> {
   return useAtomValue(environmentThreadShells.delegatedUnderParentAtom);

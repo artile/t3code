@@ -36,6 +36,7 @@ import {
   readHtmlRenderLinkRequest,
   readHtmlRenderThreadMessageRequest,
 } from "@t3tools/shared/htmlRender";
+import { shownCards } from "@t3tools/client-runtime/html-render-cards";
 import { signsForOtherCard } from "@t3tools/shared/cardSignature";
 import {
   isMacPlatform,
@@ -79,7 +80,7 @@ import { useOpenThreadLink } from "~/lib/openThreadLink";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readLocalApi } from "~/localApi";
 import { cn } from "~/lib/utils";
-import { readThreadShell } from "~/state/entities";
+import { readThreadShell, readThreadTurnItems } from "~/state/entities";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 
 /**
@@ -687,8 +688,11 @@ export function HtmlRenderDocument(props: {
         reply(refusal);
         return;
       }
-      const waitingCards = readThreadShell(props.threadRef)?.source?.waitingCards;
-      if (signsForOtherCard(threadRequest.text, props, waitingCards)) {
+      const cards = {
+        waiting: readThreadShell(props.threadRef)?.source?.waitingCards,
+        shown: shownCards(readThreadTurnItems(props.threadRef)),
+      };
+      if (signsForOtherCard(threadRequest.text, props, cards)) {
         reply(HTML_RENDER_THREAD_MESSAGE_ERRORS.otherCard);
         return;
       }

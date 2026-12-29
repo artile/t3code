@@ -511,5 +511,19 @@ it.effect("keeps Aplink's names, and a caller's limits, from agents", () =>
       .publish({ html: copied, threadId, title: "Same", height: 400, localImages: true })
       .pipe(Effect.flip);
     expect(forged._tag).toBe("HtmlRenderReservedNameError");
+
+    // A page that is no card to T3 has its name too.
+    const table = (reply: string) =>
+      htmlRender.publish({
+        html: `<!doctype html><script>const CFG = ${JSON.stringify({ parts: [{ type: "table" }], reply })};\nconst OUI_SEVERAL_CARDS = true;</script>`,
+        threadId,
+        title: "Prices",
+        height: 400,
+        localImages: true,
+      });
+    expect((yield* table("prices.oui")).card).toEqual({ name: "prices" });
+    expect((yield* table(`${GATE}.oui`).pipe(Effect.flip))._tag).toBe(
+      "HtmlRenderReservedNameError",
+    );
   }).pipe(Effect.provide(layerTest)),
 );

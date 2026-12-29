@@ -3,6 +3,7 @@ import {
   HTML_RENDER_CITE_HEIGHT,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
+import { shownCards } from "@t3tools/client-runtime/html-render-cards";
 import { refusePhonePageMessage } from "@t3tools/client-runtime/html-render-phone-message";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useNavigation } from "@react-navigation/native";
@@ -48,7 +49,7 @@ import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../../lib/followUpBehavior";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { readThreadShell } from "../../state/entities";
+import { readThreadShell, readThreadTurnItems } from "../../state/entities";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useCutWebViewLoad } from "../../lib/useCutWebViewLoad";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -333,8 +334,11 @@ export function HtmlRenderWebView(props: {
               const refusal = refusePhonePageMessage({
                 text: request.text,
                 page: props,
-                waitingCards:
-                  thread === null ? undefined : readThreadShell(thread)?.source.waitingCards,
+                cards: {
+                  waiting:
+                    thread === null ? undefined : readThreadShell(thread)?.source.waitingCards,
+                  shown: thread === null ? [] : shownCards(readThreadTurnItems(thread)),
+                },
                 touchedAt: touchedAt.current,
                 now: Date.now(),
               });

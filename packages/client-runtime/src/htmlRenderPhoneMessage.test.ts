@@ -11,14 +11,12 @@ it("takes a page's message only right after a touch, and only for the page itsel
     refusePhonePageMessage({
       text: `✓ Так\n\n— зі сторінки ${name}`,
       page: { attachmentId: "own-html", cardName: "own" },
-      waitingCards: [
-        { id: "gate-html", name: GATE, kind: "decision", title: "Send?", createdAt: "" },
-      ],
+      cards: { waiting: [{ id: "gate-html", name: GATE }], shown: [] },
       touchedAt,
       now,
     });
   expect(refuse(null, "own")).toBe(noReaderAction);
-  expect(refuse(10_000, "own", 15_001)).toBe(noReaderAction);
-  expect(refuse(9_000, "own")).toBeUndefined();
+  expect(refuse(4_999, "own")).toBe(noReaderAction);
+  expect(refuse(5_000, "own")).toBeUndefined();
   expect(refuse(9_000, GATE)).toBe(otherCard);
 });

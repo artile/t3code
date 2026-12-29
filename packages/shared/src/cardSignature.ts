@@ -19,25 +19,42 @@ export const isReservedCardName = (name: string) => /^(?:gate--|ask-[0-9a-f]{32}
 /** A line that a person or a program with a looser rule could take for a signature. */
 const SIGNATURE_LIKE = /зі\s+сторінки[^\p{L}\p{N}]*([\w-]+)/giu;
 
+/** A page and the name of the card it is, if it has one. */
+export interface NamedPage {
+  readonly id: string;
+  readonly name?: string | undefined;
+}
+
 /**
  * Whether a message that a page wants to send signs for a card that is not this page. The reader's
  * click on any page would else answer any question, also a letter to a client that waits for a yes.
- * What a tool call says of the page's name is not enough for a name that only Aplink gives: the
- * page must be the card that the server lists under it.
+ * What a tool call says of a page's name is not enough for a name that only Aplink gives: the page
+ * must be the card that the server lists under it.
  */
 export function signsForOtherCard(
   text: string,
   page: { readonly attachmentId?: string | undefined; readonly cardName?: string | undefined },
-  waitingCards:
-    | ReadonlyArray<{ readonly id: string; readonly name?: string | undefined }>
-    | undefined,
+  cards: {
+    /** What the server lists as waiting. */
+    readonly waiting: ReadonlyArray<NamedPage> | undefined;
+    /** The pages in the thread as this client shows it, by what their tool calls say. */
+    readonly shown: ReadonlyArray<NamedPage>;
+  },
 ): boolean {
-  const listed = waitingCards?.find(({ id }) => id === page.attachmentId)?.name;
+  const { waiting = [], shown } = cards;
+  const nameIn = (pages: ReadonlyArray<NamedPage>) =>
+    pages.find(({ id }) => id === page.attachmentId)?.name;
+  const said = page.cardName ?? nameIn(shown);
   const own =
-    listed ??
-    (page.cardName !== undefined && !isReservedCardName(page.cardName) ? page.cardName : undefined);
+    nameIn(waiting) ?? (said !== undefined && !isReservedCardName(said) ? said : undefined);
+  // Pages from before T3 kept their names, and pages that it cannot read, still answer for
+  // themselves, but with no name of another card.
+  const isOthers = (name: string) =>
+    own !== undefined
+      ? name !== own
+      : isReservedCardName(name) || [...waiting, ...shown].some((other) => other.name === name);
   return (
-    answeredPageNames(text).some((name) => name !== own) ||
+    answeredPageNames(text).some(isOthers) ||
     [...text.matchAll(SIGNATURE_LIKE)].some(
       ([, name = ""]) => isReservedCardName(name) && name !== own,
     )

@@ -1,4 +1,3 @@
-import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
 import { signsForOtherCard } from "@t3tools/shared/cardSignature";
 import { HTML_RENDER_THREAD_MESSAGE_ERRORS } from "@t3tools/shared/htmlRender";
 
@@ -12,15 +11,15 @@ const READER_TOUCH_MS = 5_000;
 export function refusePhonePageMessage(input: {
   readonly text: string;
   readonly page: Parameters<typeof signsForOtherCard>[1];
-  readonly waitingCards: ReadonlyArray<CosmosWaitingCard> | undefined;
+  readonly cards: Parameters<typeof signsForOtherCard>[2];
   /** When the reader last touched this page, until a message went out for that touch. */
   readonly touchedAt: number | null;
   readonly now: number;
 }): string | undefined {
-  const { text, page, waitingCards, touchedAt, now } = input;
+  const { text, page, cards, touchedAt, now } = input;
   if (touchedAt === null || now - touchedAt > READER_TOUCH_MS)
     return HTML_RENDER_THREAD_MESSAGE_ERRORS.noReaderAction;
-  return signsForOtherCard(text, page, waitingCards)
+  return signsForOtherCard(text, page, cards)
     ? HTML_RENDER_THREAD_MESSAGE_ERRORS.otherCard
     : undefined;
 }

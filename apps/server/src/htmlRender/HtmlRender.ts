@@ -39,7 +39,7 @@ import { createAttachmentId, removeAttachmentFiles } from "../attachmentStore.ts
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
-import { extractOuiInboxFromHtml } from "../cosmos/OuiInboxParser.ts";
+import { extractOuiInboxFromHtml, readOuiName } from "../cosmos/OuiInboxParser.ts";
 import { cardKind, cardTitle } from "../cosmos/waitingCards.ts";
 import { decodeHtmlAttribute } from "../project/ProjectFaviconResolver.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
@@ -761,8 +761,9 @@ const make = Effect.gen(function* () {
       fallbackTitle: input.title,
       createdAt: "",
     })?.card;
-    if (input.drawnHere === undefined && card?.name != null && isReservedCardName(card.name)) {
-      return yield* new HtmlRenderReservedNameError({ cardName: card.name });
+    const named = readOuiName(source);
+    if (input.drawnHere === undefined && named !== null && isReservedCardName(named.name)) {
+      return yield* new HtmlRenderReservedNameError({ cardName: named.name });
     }
     const html = yield* prepare(source, input.localImages);
     // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
@@ -803,11 +804,11 @@ const make = Effect.gen(function* () {
         const reference: HtmlRenderReference = {
           ...baseReference,
           ...(measured === undefined ? {} : { heights: measured.heights }),
-          ...(card?.keepsQuestions === true && card.name !== null
+          ...(named?.keepsQuestions === true
             ? {
                 card: {
-                  name: card.name,
-                  ...(card.asks
+                  name: named.name,
+                  ...(card?.asks
                     ? { asks: card.urgent ? ("urgent" as const) : ("decision" as const) }
                     : {}),
                 },

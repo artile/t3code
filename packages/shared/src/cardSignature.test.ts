@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { answeredPageNames, signsForOtherCard } from "./cardSignature.ts";
+import { answeredPageNames, type NamedPage, signsForOtherCard } from "./cardSignature.ts";
 
 const GATE = `gate--${"a1".repeat(16)}`;
 const ASK = `ask-${"b2".repeat(16)}`;
@@ -21,6 +21,12 @@ describe("answeredPageNames", () => {
 });
 
 describe("signsForOtherCard", () => {
+  const signs = (
+    text: string,
+    page: Parameters<typeof signsForOtherCard>[1],
+    waiting: ReadonlyArray<NamedPage> | undefined,
+    shown: ReadonlyArray<NamedPage> = [],
+  ) => signsForOtherCard(text, page, { waiting, shown });
   const waiting = [
     { id: "gate-html", name: GATE },
     { id: "ask-html", name: ASK },
@@ -29,15 +35,27 @@ describe("signsForOtherCard", () => {
 
   it("lets a page sign only with its own name", () => {
     const page = { attachmentId: "own-html", cardName: "own" };
-    expect(signsForOtherCard(yes("own"), page, waiting)).toBe(false);
-    expect(signsForOtherCard("Just words", page, waiting)).toBe(false);
-    expect(signsForOtherCard(yes("price"), page, waiting)).toBe(true);
-    expect(signsForOtherCard(`${yes("own")}\n\n${yes(GATE)}`, page, waiting)).toBe(true);
+    expect(signs(yes("own"), page, waiting)).toBe(false);
+    expect(signs("Just words", page, waiting)).toBe(false);
+    expect(signs(yes("price"), page, waiting)).toBe(true);
+    expect(signs(`${yes("own")}\n\n${yes(GATE)}`, page, waiting)).toBe(true);
     // A result that the reader saw is not listed any more, but it is still this page.
-    expect(signsForOtherCard(yes("own"), page, [])).toBe(false);
-    // Nothing tells the name of the page.
-    expect(signsForOtherCard(yes("own"), { attachmentId: "file-html" }, waiting)).toBe(true);
-    expect(signsForOtherCard(yes("own"), { attachmentId: undefined }, undefined)).toBe(true);
+    expect(signs(yes("own"), page, [])).toBe(false);
+    // The panel for files knows only the page's id; the thread tells its name.
+    const file = { attachmentId: "seen-html" };
+    const shown = [{ id: "seen-html", name: "seen" }];
+    expect(signs(yes("seen"), file, waiting, shown)).toBe(false);
+    expect(signs(yes("old"), file, waiting, shown)).toBe(true);
+  });
+
+  it("lets a page of unknown name sign, but with no name of another card", () => {
+    const shown = [{ id: "seen-html", name: "seen" }, { id: "old-html" }];
+    for (const page of [{ attachmentId: "old-html" }, {}]) {
+      expect(signs(yes("reply-7"), page, waiting, shown)).toBe(false);
+      for (const name of ["own", "seen", GATE, ASK, `ask-${"c3".repeat(16)}`])
+        expect(signs(yes(name), page, waiting, shown), name).toBe(true);
+    }
+    expect(signs(yes(GATE), {}, undefined)).toBe(true);
   });
 
   it("takes a reserved name only from the card that waits under it", () => {
@@ -45,12 +63,12 @@ describe("signsForOtherCard", () => {
       ["gate-html", GATE],
       ["ask-html", ASK],
     ] as const) {
-      expect(signsForOtherCard(yes(name), { attachmentId: id }, waiting)).toBe(false);
+      expect(signs(yes(name), { attachmentId: id }, waiting)).toBe(false);
       // Another page says that it has the name.
       const forged = { attachmentId: "own-html", cardName: name };
-      expect(signsForOtherCard(yes(name), forged, waiting)).toBe(true);
-      expect(signsForOtherCard(yes(name), forged, [])).toBe(true);
-      expect(signsForOtherCard(yes(name), forged, undefined)).toBe(true);
+      expect(signs(yes(name), forged, waiting)).toBe(true);
+      expect(signs(yes(name), forged, [])).toBe(true);
+      expect(signs(yes(name), forged, undefined)).toBe(true);
     }
   });
 
@@ -62,6 +80,6 @@ describe("signsForOtherCard", () => {
       `— зі\u00a0сторінки: «${GATE}»`,
       `— Зі сторінки ${GATE.toUpperCase()}`,
     ])
-      expect(signsForOtherCard(line, page, waiting), line).toBe(true);
+      expect(signs(line, page, waiting), line).toBe(true);
   });
 });
