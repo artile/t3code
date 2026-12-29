@@ -669,4 +669,161 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     await userEvent.click(page.getByRole("button", { name: "Розгорнути всі" }));
     await expect.element(nav.getByText("Closed MAL two")).toBeVisible();
   });
+
+  it("middle-click closes the clicked card in Черга and Відкладені, preserves active card for inactive clicks, advances on active click, and ignores group headers and Закриті", async () => {
+    resetCardState();
+    const malThread: FakeThread = {
+      ...threadWithHistory("thread-mal-mid", 1),
+      title: "coop MAL",
+      waitingCards: [
+        {
+          id: "mal-1-html",
+          kind: "decision",
+          title: "MAL card one",
+          createdAt: "2026-12-29T00:01:00.000Z",
+        },
+        {
+          id: "mal-2-html",
+          kind: "decision",
+          title: "MAL card two",
+          createdAt: "2026-12-29T00:02:00.000Z",
+        },
+      ],
+    };
+    const fpThread: FakeThread = {
+      ...threadWithHistory("thread-fp-mid", 1),
+      title: "coop FP",
+      waitingCards: [
+        {
+          id: "fp-1-html",
+          kind: "alert",
+          title: "FP inactive card",
+          createdAt: "2026-12-29T00:03:00.000Z",
+        },
+      ],
+    };
+    const asideThread: FakeThread = {
+      ...threadWithHistory("thread-aside-mid", 1),
+      title: "Aside thread",
+      waitingCards: [
+        {
+          id: "aside-1-html",
+          kind: "result",
+          title: "Aside card",
+          createdAt: "2026-12-29T00:04:00.000Z",
+        },
+      ],
+    };
+    appAtomRegistry.set(
+      ackedNoteIdsAtom,
+      new Set([cardKey(ENVIRONMENT_ID, asideThread.id, "aside-1-html")]),
+    );
+
+    using _env = installFakeEnvironment([malThread, fpThread, asideThread], {
+      acceptCommands: true,
+      applyCommand: (command, current) => {
+        if (command.type !== "thread.visit") return undefined;
+        return {
+          threads: current.map((thread) => {
+            if (thread.id !== command.threadId) return thread;
+            const closed = new Set(command.closeCards ?? []);
+            return {
+              ...thread,
+              waitingCards: (thread.waitingCards ?? []).filter((c) => !closed.has(c.id)),
+            };
+          }),
+        };
+      },
+    });
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${malThread.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    const mal1Row = nav.getByRole("button", { name: /MAL card one/ });
+    const mal2Row = nav.getByRole("button", { name: /MAL card two/ });
+    const fpRow = nav.getByRole("button", { name: /FP inactive card/ });
+    const malHeader = nav.getByRole("button", { name: /coop MAL/ });
+    await expect.element(mal1Row).toBeVisible();
+    await expect.element(fpRow).toBeVisible();
+    expect(mal1Row.element().getAttribute("aria-current")).toBe("true");
+
+    const middleClick = (element: Element) => {
+      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 1 });
+      element.dispatchEvent(down);
+      const aux = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
+      element.dispatchEvent(aux);
+      return { down, aux };
+    };
+
+    // 1. Middle-click on group header does NOT close any cards
+    middleClick(malHeader.element());
+    await expect.element(mal1Row).toBeVisible();
+    await expect.element(mal2Row).toBeVisible();
+    expect(
+      dispatchedCommands().some(
+        (cmd) => cmd.type === "thread.visit" && (cmd.closeCards?.length ?? 0) > 0,
+      ),
+    ).toBe(false);
+
+    // 2. Middle-click on INACTIVE card closes only that card; active card stays shown
+    const inactiveClick = middleClick(fpRow.element());
+    expect(inactiveClick.down.defaultPrevented).toBe(true);
+    expect(inactiveClick.aux.defaultPrevented).toBe(true);
+    await expect.element(nav.getByText("FP inactive card")).not.toBeInTheDocument();
+    expect(mal1Row.element().getAttribute("aria-current")).toBe("true");
+    await vi.waitFor(() =>
+      expect(
+        dispatchedCommands().some(
+          (cmd) => cmd.type === "thread.visit" && cmd.closeCards?.includes("fp-1-html"),
+        ),
+      ).toBe(true),
+    );
+    await expect.element(nav.getByRole("tab", { name: /Закриті 1/ })).toBeVisible();
+
+    // 3. Middle-click on card in Відкладені closes it while active card stays shown
+    await userEvent.click(nav.getByRole("button", { name: /Відкладені 1/ }));
+    const asideRow = nav.getByRole("button", { name: /Aside card/ });
+    await expect.element(asideRow).toBeVisible();
+    const asideClick = middleClick(asideRow.element());
+    expect(asideClick.down.defaultPrevented).toBe(true);
+    await expect.element(nav.getByText("Aside card")).not.toBeInTheDocument();
+    expect(mal1Row.element().getAttribute("aria-current")).toBe("true");
+    await vi.waitFor(() =>
+      expect(
+        dispatchedCommands().some(
+          (cmd) => cmd.type === "thread.visit" && cmd.closeCards?.includes("aside-1-html"),
+        ),
+      ).toBe(true),
+    );
+
+    // 4. Middle-click on ACTIVE card closes it and advances focus to next visible card
+    const activeClick = middleClick(mal1Row.element());
+    expect(activeClick.down.defaultPrevented).toBe(true);
+    await expect.element(nav.getByText("MAL card one")).not.toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect(
+        nav
+          .getByRole("button", { name: /MAL card two/ })
+          .element()
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+    await vi.waitFor(() =>
+      expect(
+        dispatchedCommands().some(
+          (cmd) => cmd.type === "thread.visit" && cmd.closeCards?.includes("mal-1-html"),
+        ),
+      ).toBe(true),
+    );
+
+    // 5. Middle-click in Закриті tab is a safe no-op
+    await userEvent.click(nav.getByRole("tab", { name: /Закриті 3/ }));
+    const closedRow = nav.getByRole("button", { name: /MAL card one/ });
+    await expect.element(closedRow).toBeVisible();
+    const beforeCount = dispatchedCommands().length;
+    middleClick(closedRow.element());
+    await expect.element(closedRow).toBeVisible();
+    expect(dispatchedCommands().length).toBe(beforeCount);
+  });
 });

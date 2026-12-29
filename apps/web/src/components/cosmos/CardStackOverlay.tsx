@@ -196,6 +196,7 @@ function StackRow(props: {
   readonly place?: number;
   /** The thread's name stands above its cards. */
   readonly grouped: boolean;
+  readonly onDone: (item: StackItem) => void;
 }) {
   const { item } = props;
   const kind = useAtomValue(failedAnswersAtom).has(item.key) ? NOT_SENT : KIND[item.kind];
@@ -213,6 +214,16 @@ function StackRow(props: {
       onClick={() => {
         appAtomRegistry.set(composingAtom, false);
         showStackKey(item.key, "open");
+      }}
+      onMouseDown={(event) => {
+        // Stops Chromium autoscroll and avoids shifting selection before auxclick closes the card.
+        if (event.button === 1) event.preventDefault();
+      }}
+      onAuxClick={(event) => {
+        if (event.button !== 1) return;
+        event.preventDefault();
+        event.stopPropagation();
+        props.onDone(item);
       }}
       className={cn(
         "flex w-full flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
@@ -259,6 +270,7 @@ function StackRows(props: {
   readonly scope: "waiting" | "aside";
   readonly collapsedGroups: ReadonlySet<string>;
   readonly onToggleGroup: (groupKey: string) => void;
+  readonly onDone: (item: StackItem) => void;
   readonly shownKey: string | undefined;
   readonly isUnseen: (item: StackItem) => boolean;
   readonly now: string | number;
@@ -325,6 +337,7 @@ function StackRows(props: {
                   unseen={props.isUnseen(item)}
                   now={props.now}
                   grouped={grouped}
+                  onDone={props.onDone}
                   {...(place === undefined ? {} : { place })}
                 />
               );
@@ -1054,7 +1067,7 @@ export function CardStackOverlay() {
     const isSettled = item.thread.settledOverride === "settled";
     if (isSettled && item.key !== heldKey) return;
     const settles = !isSettled && settlesThread(item, { waiting, aside });
-    comeUpAfter(item);
+    if (item.key === shown?.key) comeUpAfter(item);
     recordClosedCard(item, { reason: "dismissed" });
     markCardDone(item.key);
     if (!settles) return;
@@ -1409,6 +1422,7 @@ export function CardStackOverlay() {
                 scope="waiting"
                 collapsedGroups={collapsedGroups}
                 onToggleGroup={(groupKey) => handleToggleGroup("waiting", groupKey)}
+                onDone={(item) => void markDone(item)}
                 shownKey={shown?.key}
                 isUnseen={(item) => !seen.has(item.key)}
                 now={now}
@@ -1435,6 +1449,7 @@ export function CardStackOverlay() {
                   scope="aside"
                   collapsedGroups={collapsedGroups}
                   onToggleGroup={(groupKey) => handleToggleGroup("aside", groupKey)}
+                  onDone={(item) => void markDone(item)}
                   shownKey={shown?.key}
                   isUnseen={() => false}
                   now={now}
