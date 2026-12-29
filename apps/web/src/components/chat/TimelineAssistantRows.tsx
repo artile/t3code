@@ -1,6 +1,7 @@
 import {
   answeredHtmlRenderIds,
   isHtmlRenderCardClosed,
+  singleCardAnswerFromText,
   threadClosedCardIds,
 } from "@t3tools/client-runtime/html-render-cards";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
@@ -486,6 +487,7 @@ export function HtmlRenderTimelineRow({
     <FoldedCardRow
       threadRef={threadRef}
       htmlRender={row.htmlRender}
+      cardAnswer={row.cardAnswer}
       onUnfold={() => setUnfolded(true)}
     />
   );
@@ -528,6 +530,11 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
     recentClosedRecordsAtom,
     (records) => key !== null && records.some((record) => record.key === key),
   );
+  const optimisticAnswerText = useAtomValue(recentClosedRecordsAtom, (records) => {
+    if (key === null) return undefined;
+    const match = records.find((record) => record.key === key && record.reason === "answered");
+    return match?.answerText;
+  });
   const failedAnswer = useAtomValue(failedAnswersAtom, (failed) => key !== null && failed.has(key));
   const reopened = useAtomValue(
     reopenedCardRecordsAtom,
@@ -543,6 +550,9 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
     failedAnswer,
     reopened,
   });
+  const cardAnswer = answered
+    ? (row.cardAnswer ?? singleCardAnswerFromText(optimisticAnswerText))
+    : undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the scroll place and the window's focus while the result is new
   useEffect(() => {
     if (!unseen || key === null) return;
@@ -576,6 +586,7 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
           key={row.htmlRender.attachmentId}
           suspended={inFront}
           answered={answered}
+          cardAnswer={cardAnswer}
           environmentId={ctx.activeThreadEnvironmentId}
           htmlRender={row.htmlRender}
           threadRef={ctx.threadRef ?? undefined}

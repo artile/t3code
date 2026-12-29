@@ -9,6 +9,7 @@ import {
   HTML_RENDER_SELECTION_PARAM,
   htmlRenderFileName,
   htmlRenderFitHeight,
+  type HtmlRenderCardAnswer,
   type HtmlRenderReference,
 } from "@t3tools/shared/htmlRender";
 import { T, Var } from "gt-react";
@@ -54,6 +55,8 @@ export function HtmlRenderFrame(props: {
   readonly highlightCard?: boolean;
   /** Shows the green answered status stamp in the top-right corner of the card. */
   readonly answered?: boolean;
+  /** Reader answer merged into the closed card view. */
+  readonly cardAnswer?: HtmlRenderCardAnswer | undefined;
 }) {
   const { attachmentId, title } = props.htmlRender;
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
@@ -169,6 +172,7 @@ export function HtmlRenderFrame(props: {
           containScroll
           highlightCard={props.highlightCard}
           answered={props.answered}
+          cardAnswer={props.cardAnswer}
           awaitingHeight={knownHeight === undefined && !hasServerHeights}
           onContentHeight={(displayHeight, measured) => {
             const alreadyRendered = trace.phase() === "rendered";

@@ -1,3 +1,5 @@
+import { pairHtmlRenderCardAnswers, type HtmlRenderPairingItem } from "../htmlRenderCards.ts";
+import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
 import { getProjectionArrayReplacementIndex } from "../state/orchestrationV2Projection.ts";
 import type { CutOffRun, ThreadHistoryRow } from "../state/threadHistoryMerge.ts";
@@ -2610,6 +2612,66 @@ export function deriveThreadFeedPresentation(
       embeddedResultRunIds.add(entry.runId);
     }
   }
+  const cardPairingItems: HtmlRenderPairingItem[] = [];
+  for (const entry of feed) {
+    if (entry.type === "html-render") {
+      cardPairingItems.push({
+        kind: "card",
+        id: entry.id,
+        attachmentId: entry.render.attachmentId,
+        title: entry.render.title,
+        ...(entry.render.card?.name === undefined ? {} : { cardName: entry.render.card.name }),
+        runId: entry.runId,
+      });
+      continue;
+    }
+    if (entry.type !== "message") continue;
+    if (entry.message.role === "user") {
+      const projectedUserItem =
+        entry.message.projectedItem?.item.type === "user_message"
+          ? entry.message.projectedItem.item
+          : undefined;
+      const absorbable =
+        entry.message.attachments.length === 0 &&
+        (entry.message.context?.records.length ?? 0) === 0 &&
+        entry.message.context?.guest === undefined &&
+        entry.message.scheduledTaskId === undefined &&
+        entry.message.idleCompaction === undefined &&
+        projectedUserItem?.freshContext !== true &&
+        projectedUserItem?.modelSwitch === undefined &&
+        !isThreadMoveMessage(entry.message) &&
+        !/\[scrawl\b/i.test(entry.message.text);
+      cardPairingItems.push({
+        kind: "user-message",
+        id: entry.id,
+        messageId: entry.message.id,
+        text: entry.message.text,
+        createdAt: entry.createdAt,
+        createdBy: entry.message.createdBy,
+        ...(entry.message.senderThreadId === undefined
+          ? {}
+          : { senderThreadId: entry.message.senderThreadId }),
+        ...(entry.message.linkedSender === undefined
+          ? {}
+          : { linkedSender: entry.message.linkedSender }),
+        absorbable,
+      });
+      continue;
+    }
+    if (entry.message.role === "assistant") {
+      const suppressed =
+        !entry.message.streaming &&
+        entry.message.runId !== null &&
+        embeddedResultRunIds.has(entry.message.runId) &&
+        (entry.message.text.trim().length === 0 || entry.message.text.trim() === "↑") &&
+        entry.message.attachments.length === 0 &&
+        entry.message.projectedItem?.item.status !== "interrupted";
+      if (!suppressed) {
+        cardPairingItems.push({ kind: "barrier", runId: entry.message.runId });
+      }
+    }
+  }
+  const absorbedCardAnswerIds = pairHtmlRenderCardAnswers(cardPairingItems).absorbedMessageIds;
   for (let index = start; index < feed.length; index += 1) {
     let entry = feed[index]!;
     if (
@@ -2619,6 +2681,13 @@ export function deriveThreadFeedPresentation(
       entry.type === "viewed-images"
     )
       continue;
+    if (
+      entry.type === "message" &&
+      entry.message.role === "user" &&
+      absorbedCardAnswerIds.has(entry.id)
+    ) {
+      continue;
+    }
     if (
       entry.type === "message" &&
       entry.message.role === "assistant" &&

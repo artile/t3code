@@ -89,7 +89,17 @@ import type { ThreadHistoryGapSeam } from "@t3tools/client-runtime/state/threads
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
-import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import {
+  pairHtmlRenderCardAnswers,
+  type HtmlRenderPairingItem,
+} from "@t3tools/client-runtime/html-render-cards";
+import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
+import {
+  htmlRenderCardAnswersEqual,
+  htmlRenderReferencesEqual,
+  type HtmlRenderCardAnswer,
+  type HtmlRenderReference,
+} from "@t3tools/shared/htmlRender";
 import { mcpAppReferencesEqual, type McpAppReference } from "@t3tools/shared/mcpApp";
 import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
@@ -784,6 +794,8 @@ type MessagesTimelineRowContent =
       htmlRender: HtmlRenderReference;
       /** Fork: one line in place of the page. */
       folded?: true;
+      /** Reader answer merged into the card's collapsed/expanded `✓ ФАЙНО` view. */
+      cardAnswer?: HtmlRenderCardAnswer | undefined;
     }
   | {
       kind: "sent-message";
@@ -2112,6 +2124,70 @@ export function deriveMessagesTimelineRows(
       embeddedResultRunIds.add(entry.runId);
     }
   }
+  const cardPairingItems: HtmlRenderPairingItem[] = [];
+  for (const entry of timelineEntries) {
+    if (entry.kind === "html-render") {
+      cardPairingItems.push({
+        kind: "card",
+        id: entry.id,
+        attachmentId: entry.htmlRender.attachmentId,
+        title: entry.htmlRender.title,
+        ...(entry.htmlRender.card?.name === undefined
+          ? {}
+          : { cardName: entry.htmlRender.card.name }),
+        runId: entry.runId,
+      });
+      continue;
+    }
+    if (entry.kind === "proposed-plan") {
+      cardPairingItems.push({ kind: "barrier", runId: entry.proposedPlan.runId });
+      continue;
+    }
+    if (entry.kind !== "message") continue;
+    if (entry.message.role === "user") {
+      const projectedUserItem =
+        entry.projectedItem?.item.type === "user_message" ? entry.projectedItem.item : undefined;
+      const absorbable =
+        (entry.message.attachments?.length ?? 0) === 0 &&
+        (entry.message.context?.records.length ?? 0) === 0 &&
+        entry.message.context?.guest === undefined &&
+        entry.message.scheduledTaskId === undefined &&
+        entry.message.idleCompaction === undefined &&
+        projectedUserItem?.freshContext !== true &&
+        projectedUserItem?.modelSwitch === undefined &&
+        !isThreadMoveMessage(entry.message) &&
+        !/\[scrawl\b/i.test(entry.message.text);
+      cardPairingItems.push({
+        kind: "user-message",
+        id: entry.id,
+        messageId: entry.message.id,
+        text: entry.message.text,
+        createdAt: entry.createdAt,
+        createdBy: entry.message.createdBy,
+        ...(entry.message.senderThreadId === undefined
+          ? {}
+          : { senderThreadId: entry.message.senderThreadId }),
+        ...(entry.message.linkedSender === undefined
+          ? {}
+          : { linkedSender: entry.message.linkedSender }),
+        absorbable,
+      });
+      continue;
+    }
+    if (entry.message.role === "assistant") {
+      const suppressed =
+        entry.message.runId != null &&
+        embeddedResultRunIds.has(entry.message.runId) &&
+        !entry.message.streaming &&
+        isSuppressedEmbeddedReplyText(entry.message.text) &&
+        (entry.message.attachments?.length ?? 0) === 0 &&
+        entry.projectedItem?.item.status !== "interrupted";
+      if (!suppressed) {
+        cardPairingItems.push({ kind: "barrier", runId: entry.message.runId });
+      }
+    }
+  }
+  const cardPairing = pairHtmlRenderCardAnswers(cardPairingItems);
   const isPendingApproval = (entry: WorkLogEntry) => {
     const item = entry.projectedItem?.item;
     return (
@@ -2898,6 +2974,9 @@ export function deriveMessagesTimelineRows(
     }
 
     if (timelineEntry.kind === "html-render") {
+      const cardAnswer = cardPairing.answersByAttachmentId.get(
+        timelineEntry.htmlRender.attachmentId,
+      );
       nextRows.push({
         kind: "html-render",
         id: timelineEntry.id,
@@ -2906,6 +2985,7 @@ export function deriveMessagesTimelineRows(
         runId: timelineEntry.runId,
         htmlRender: timelineEntry.htmlRender,
         ...(foldedCardIds.has(timelineEntry.id) ? { folded: true as const } : {}),
+        ...(cardAnswer === undefined ? {} : { cardAnswer }),
       });
       continue;
     }
@@ -3030,6 +3110,13 @@ export function deriveMessagesTimelineRows(
       isSuppressedEmbeddedReplyText(timelineEntry.message.text) &&
       (timelineEntry.message.attachments?.length ?? 0) === 0 &&
       timelineEntry.projectedItem?.item.status !== "interrupted"
+    ) {
+      continue;
+    }
+
+    if (
+      timelineEntry.message.role === "user" &&
+      cardPairing.absorbedMessageIds.has(timelineEntry.id)
     ) {
       continue;
     }
@@ -3629,7 +3716,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.createdAt === bh.createdAt &&
         a.runId === bh.runId &&
         a.folded === bh.folded &&
-        htmlRenderReferencesEqual(a.htmlRender, bh.htmlRender)
+        htmlRenderReferencesEqual(a.htmlRender, bh.htmlRender) &&
+        htmlRenderCardAnswersEqual(a.cardAnswer, bh.cardAnswer)
       );
     }
 

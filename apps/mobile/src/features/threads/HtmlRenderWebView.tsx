@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/html-render-citation";
 import {
   answeredHtmlRenderIds,
+  htmlRenderAnswersRecord,
   isHtmlRenderCardClosed,
   shownCards,
   threadClosedCardIds,
@@ -33,6 +34,7 @@ import {
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   readHtmlRenderImageRequest,
+  type HtmlRenderCardAnswer,
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
@@ -98,9 +100,14 @@ function postTheme(view: WebView<object> | null, theme: HtmlRenderTheme) {
   );
 }
 
-function postCardStatus(view: WebView<object> | null, answered: boolean, animate = false) {
+function postCardStatus(
+  view: WebView<object> | null,
+  answered: boolean,
+  animate = false,
+  cardAnswer: HtmlRenderCardAnswer | null = null,
+) {
   view?.injectJavaScript(
-    `window.postMessage(${JSON.stringify(htmlRenderCardStatusMessage(answered, animate))}, "*"); true;`,
+    `window.postMessage(${JSON.stringify(htmlRenderCardStatusMessage(answered, animate, cardAnswer))}, "*"); true;`,
   );
 }
 
@@ -174,6 +181,7 @@ export function HtmlRenderWebView(props: {
   readonly attachmentId?: string | undefined;
   readonly cardName?: string | undefined;
   readonly answered?: boolean | undefined;
+  readonly cardAnswer?: HtmlRenderCardAnswer | undefined;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly onContentHeight?: ((height: number) => void) | undefined;
   readonly nested: boolean;
@@ -191,6 +199,7 @@ export function HtmlRenderWebView(props: {
   const [initialTheme] = useState(theme);
   const [answeredLocally, setAnsweredLocally] = useState(false);
   const answered = props.answered === true || answeredLocally;
+  const cardAnswer = answered ? (props.cardAnswer ?? null) : null;
   const [initialAnswered] = useState(answered);
   const prevAnswered = useRef(answered);
   const [generation, setGeneration] = useState(0);
@@ -215,13 +224,13 @@ export function HtmlRenderWebView(props: {
     shownTheme.current = theme;
     postTheme(webView.current, theme);
   }, [theme]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts answered status into the already loaded WebView
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts answered status and merged answer into the already loaded WebView
   useEffect(() => {
     const justAnswered = !prevAnswered.current && answered;
     prevAnswered.current = answered;
     if (!loaded) return;
-    postCardStatus(webView.current, answered, justAnswered);
-  }, [answered, loaded]);
+    postCardStatus(webView.current, answered, justAnswered, cardAnswer);
+  }, [answered, cardAnswer, loaded]);
   const restart = () => {
     crashes.current += 1;
     if (crashes.current > 1) {
@@ -330,7 +339,7 @@ export function HtmlRenderWebView(props: {
           setLoaded(true);
           shownTheme.current = theme;
           if (theme !== initialTheme) postTheme(webView.current, theme);
-          postCardStatus(webView.current, answered, false);
+          postCardStatus(webView.current, answered, false, cardAnswer);
         }}
         onError={props.onLoadError}
         onHttpError={props.onLoadError}
@@ -438,6 +447,9 @@ export function ThreadHtmlRender(props: {
     attachmentId,
   );
   const answered = isHtmlRenderCardClosed({ answeredInHistory, closedOnServer });
+  const cardAnswer = useQuietVisibleTurnItemsValue(threadRef, htmlRenderAnswersRecord)[
+    attachmentId
+  ];
   const height = props.measuredHeight ?? htmlRenderFrameHeight(props.render, props.frameWidth);
   const fileName = htmlRenderFileName(title);
   const resource = {
@@ -516,6 +528,7 @@ export function ThreadHtmlRender(props: {
             attachmentId={attachmentId}
             cardName={props.render.card?.name}
             answered={answered}
+            cardAnswer={answered ? cardAnswer : undefined}
             onCite={props.onCite}
             onContentHeight={props.onContentHeight}
             nested

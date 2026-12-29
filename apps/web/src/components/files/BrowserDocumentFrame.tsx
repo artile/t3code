@@ -19,6 +19,7 @@ import {
   isFilePreviewScrollRestored,
   isHtmlRenderSelectionScrolled,
   readFilePreviewScroll,
+  type HtmlRenderCardAnswer,
   type HtmlRenderShortcut,
   htmlRenderCardStatusMessage,
   htmlRenderShortcutsMessage,
@@ -460,6 +461,8 @@ export function HtmlRenderDocument(props: {
   readonly highlightCard?: boolean | undefined;
   /** Shows the green answered status stamp in the top-right corner of the card. */
   readonly answered?: boolean | undefined;
+  /** Reader answer shown inside the collapsed/expanded closed card. */
+  readonly cardAnswer?: HtmlRenderCardAnswer | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
   /** Called when the page has loaded. */
@@ -516,6 +519,7 @@ export function HtmlRenderDocument(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the current theme to the sandboxed iframe's window
   useEffect(postTheme, [theme]);
   const answered = props.answered === true;
+  const cardAnswer = answered ? props.cardAnswer : undefined;
   const prevAnswered = useRef(answered);
   const postCardStatus = (animate = false) => {
     const frame = frameRef.current;
@@ -524,15 +528,22 @@ export function HtmlRenderDocument(props: {
     postMessageFrom(
       frame.ownerDocument.defaultView ?? window,
       page,
-      htmlRenderCardStatusMessage(answered, animate),
+      htmlRenderCardStatusMessage(answered, animate, cardAnswer ?? null),
     );
   };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the answered status to the sandboxed iframe's window
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the answered status and merged answer to the sandboxed iframe's window
   useEffect(() => {
     const justAnswered = !prevAnswered.current && answered;
     prevAnswered.current = answered;
-    postCardStatus(justAnswered);
-  }, [answered]);
+    const frame = frameRef.current;
+    const page = frame?.contentWindow;
+    if (!frame || !page) return;
+    postMessageFrom(
+      frame.ownerDocument.defaultView ?? window,
+      page,
+      htmlRenderCardStatusMessage(answered, justAnswered, cardAnswer ?? null),
+    );
+  }, [answered, cardAnswer, frameRef]);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const environmentKeybindings = useAtomValue(
     serverEnvironment.configValueAtom(props.threadRef?.environmentId ?? null),

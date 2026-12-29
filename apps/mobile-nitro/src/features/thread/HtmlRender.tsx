@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/html-render-citation";
 import {
   answeredHtmlRenderIds,
+  htmlRenderAnswersRecord,
   isHtmlRenderCardClosed,
   shownCards,
   threadClosedCardIds,
@@ -29,6 +30,7 @@ import {
   htmlRenderFrameHeight,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
+  type HtmlRenderCardAnswer,
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
@@ -123,6 +125,7 @@ function HtmlRenderFrame(props: {
   readonly attachmentId: string;
   readonly cardName?: string | undefined;
   readonly answered?: boolean | undefined;
+  readonly cardAnswer?: HtmlRenderCardAnswer | undefined;
   readonly onContentHeight?: ((height: number) => void) | undefined;
   readonly uri: string;
   readonly onCite?: ((text: string) => boolean) | undefined;
@@ -141,6 +144,7 @@ function HtmlRenderFrame(props: {
   const [initialTheme] = useState(theme);
   const [answeredLocally, setAnsweredLocally] = useState(false);
   const answered = props.answered === true || answeredLocally;
+  const cardAnswer = answered ? (props.cardAnswer ?? null) : null;
   const [initialAnswered] = useState(answered);
   const prevAnswered = useRef(answered);
   const [generation, setGeneration] = useState(0);
@@ -158,8 +162,8 @@ function HtmlRenderFrame(props: {
     const justAnswered = !prevAnswered.current && answered;
     prevAnswered.current = answered;
     if (!loaded) return;
-    post.current?.(htmlRenderCardStatusMessage(answered, justAnswered));
-  }, [answered, loaded]);
+    post.current?.(htmlRenderCardStatusMessage(answered, justAnswered, cardAnswer));
+  }, [answered, cardAnswer, loaded]);
   const restart = () => {
     crashes.current += 1;
     if (crashes.current > 1) {
@@ -241,7 +245,7 @@ function HtmlRenderFrame(props: {
           props.onLoad();
           shownTheme.current = theme;
           if (theme !== initialTheme) post.current?.(htmlRenderThemeMessage(theme));
-          post.current?.(htmlRenderCardStatusMessage(answered, false));
+          post.current?.(htmlRenderCardStatusMessage(answered, false, cardAnswer));
         }}
         onLoadError={() => props.onLoadError?.()}
         onTerminate={restart}
@@ -412,6 +416,9 @@ export function TimelineHtmlRender(props: {
     environmentThreadDetails.structureValueAtom(props, threadClosedCardIds),
   ).includes(attachmentId);
   const answered = isHtmlRenderCardClosed({ answeredInHistory, closedOnServer });
+  const cardAnswer = useAtomValue(
+    environmentThreadDetails.quietVisibleTurnItemsValueAtom(props, htmlRenderAnswersRecord),
+  )[attachmentId];
   const [measuredHeight, setMeasuredHeight] = useState<number | undefined>(undefined);
   const height = measuredHeight ?? htmlRenderFrameHeight(props.render, width);
   const resource = htmlRenderResource(attachmentId, title);
@@ -464,6 +471,7 @@ export function TimelineHtmlRender(props: {
             attachmentId={attachmentId}
             cardName={props.render.card?.name}
             answered={answered}
+            cardAnswer={answered ? cardAnswer : undefined}
             onContentHeight={setMeasuredHeight}
             uri={page.uri}
             onCite={
