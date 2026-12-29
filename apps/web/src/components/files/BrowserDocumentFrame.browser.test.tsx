@@ -1401,4 +1401,133 @@ describe("BrowserDocumentFrame", () => {
       }),
     );
   });
+
+  it("renders a merged answer preview when collapsed, full answer panel when expanded, and flattens nested @turn cards", async () => {
+    interface TurnProbe {
+      readonly answered: boolean;
+      readonly collapsed: boolean;
+      readonly previewText: string | null;
+      readonly previewDisplay: string | null;
+      readonly panelDisplay: string | null;
+      readonly entryTexts: readonly string[];
+      readonly turnBorderTop: string | null;
+      readonly turnBg: string | null;
+    }
+    const states: TurnProbe[] = [];
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener(
+      "message",
+      ({ data }) => {
+        if (data?.kind === "turn-probe") states.push(data.state);
+      },
+      { signal: listener.signal },
+    );
+    const html = injectHtmlRenderBootstrap(
+      `<!doctype html><html><head><style>
+        #oui-shell{border:1px solid #333;border-radius:10px;padding:14px 16px;background:#111}
+        .oui-turn-card{border:1px solid #555;border-left:3.5px solid #10b981;border-radius:10px;padding:13px 16px;background:#222}
+      </style></head><body style="margin:0"><div id="oui-shell"><div id="root"><article class="oui-turn-card tone-ok"><div class="oui-turn-head"><span class="oui-turn-src">T3</span><h5 class="oui-turn-author">Tao</h5><span class="oui-turn-where">@ MAL-92</span></div><div id="turn-body" style="height:180px">10 issues</div></article></div></div><script>
+        const report = () => {
+          const preview = document.querySelector("[data-t3-answer-preview]");
+          const previewText = document.querySelector("[data-t3-answer-preview-text]");
+          const panel = document.querySelector("[data-t3-answer-panel]");
+          const turn = document.querySelector(".oui-turn-card");
+          parent.postMessage({
+            kind: "turn-probe",
+            state: {
+              answered: document.documentElement.dataset.t3CardAnswered === "true",
+              collapsed: document.documentElement.dataset.t3CardCollapsed === "true",
+              previewText: previewText ? previewText.textContent : null,
+              previewDisplay: preview ? getComputedStyle(preview).display : null,
+              panelDisplay: panel ? getComputedStyle(panel).display : null,
+              entryTexts: Array.from(document.querySelectorAll("[data-t3-answer-text]")).map((el) => el.textContent ?? ""),
+              turnBorderTop: turn ? getComputedStyle(turn).borderTopWidth : null,
+              turnBg: turn ? getComputedStyle(turn).backgroundColor : null,
+            },
+          }, "*");
+        };
+        new MutationObserver(report).observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["data-t3-card-answered", "data-t3-card-collapsed"],
+        });
+        window.addEventListener("load", report);
+      </script></body></html>`,
+    );
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+
+    const cardAnswer = {
+      preview: "✓ Злити в omp-nightly",
+      entries: [{ text: "✓ Злити в omp-nightly\nКоментар: перевір MAL-92" }],
+    };
+
+    await using screen = await render(
+      <div style={{ width: 640, height: 420 }}>
+        <HtmlRenderDocument src={src} title="MAL-92" answered={false} className="block size-full" />
+      </div>,
+    );
+    // Open @turn card is flattened inside #oui-shell (zero nested card-in-card border/background).
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toMatchObject({
+        answered: false,
+        collapsed: false,
+        turnBorderTop: "0px",
+        turnBg: "rgba(0, 0, 0, 0)",
+      }),
+    );
+
+    await screen.rerender(
+      <div style={{ width: 640, height: 420 }}>
+        <HtmlRenderDocument
+          src={src}
+          title="MAL-92"
+          answered
+          cardAnswer={cardAnswer}
+          className="block size-full"
+        />
+      </div>,
+    );
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toMatchObject({
+        answered: true,
+        collapsed: true,
+        previewText: "✓ Злити в omp-nightly",
+        previewDisplay: "flex",
+        panelDisplay: "none",
+        entryTexts: ["✓ Злити в omp-nightly\nКоментар: перевір MAL-92"],
+      }),
+    );
+
+    // Clicking the answer preview expands the card and reveals the full answer panel.
+    const frame = page.frameLocator(screen.getByTitle("MAL-92"));
+    await frame.getByText("✓ Злити в omp-nightly").click();
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toMatchObject({
+        answered: true,
+        collapsed: false,
+        previewDisplay: "none",
+        panelDisplay: "flex",
+        entryTexts: ["✓ Злити в omp-nightly\nКоментар: перевір MAL-92"],
+      }),
+    );
+
+    // Reopening clears both the collapsed preview and expanded answer panel.
+    await screen.rerender(
+      <div style={{ width: 640, height: 420 }}>
+        <HtmlRenderDocument src={src} title="MAL-92" answered={false} className="block size-full" />
+      </div>,
+    );
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toMatchObject({
+        answered: false,
+        collapsed: false,
+        previewText: null,
+        panelDisplay: null,
+        entryTexts: [],
+      }),
+    );
+  });
 });

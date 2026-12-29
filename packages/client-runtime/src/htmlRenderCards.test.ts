@@ -4,7 +4,11 @@ import * as DateTime from "effect/DateTime";
 
 import {
   answeredHtmlRenderIds,
+  extractCardAnswerBody,
+  htmlRenderAnswersRecord,
   isHtmlRenderCardClosed,
+  pairHtmlRenderCardAnswers,
+  summarizeCardAnswerPreview,
   threadClosedCardIds,
 } from "./htmlRenderCards.ts";
 import type { ThreadStructure, ThreadStructureVisibleTurnItem } from "./state/shell.ts";
@@ -206,5 +210,148 @@ describe("isHtmlRenderCardClosed", () => {
         activeInStack: true,
       }),
     ).toBe(false);
+  });
+});
+
+describe("pairHtmlRenderCardAnswers", () => {
+  it("extracts clean answer text and unwraps revised-decision boilerplate", () => {
+    expect(extractCardAnswerBody("✓ Злити в omp-nightly\n\n— зі сторінки merge-card")).toEqual({
+      body: "✓ Злити в omp-nightly",
+      explicitRevision: false,
+    });
+    const revised = [
+      "Зміна рішення щодо закритої картки «Мердж» (merge-card). Це повідомлення замінює попереднє рішення.",
+      "Нове рішення:\n✓ Лишити у гілці",
+      "Попереднє рішення:\n✓ Злити в omp-nightly",
+      "Перевір, що вже виконано.",
+      "— зі сторінки merge-card",
+    ].join("\n\n");
+    expect(extractCardAnswerBody(revised)).toEqual({
+      body: "✓ Лишити у гілці",
+      explicitRevision: true,
+    });
+    expect(summarizeCardAnswerPreview("✓ Варіант А\nКоментар: ок", false)).toBe(
+      "✓ Варіант А · Коментар: ок",
+    );
+    expect(summarizeCardAnswerPreview("✓ Варіант Б", true)).toBe("Оновлено: ✓ Варіант Б");
+  });
+
+  it("absorbs direct text-only card replies and back-to-back multi-card replies", () => {
+    const paired = pairHtmlRenderCardAnswers([
+      {
+        kind: "card",
+        id: "c1",
+        attachmentId: "att-1",
+        title: "Card 1",
+        cardName: "q-1",
+        runId: "run-1",
+      },
+      {
+        kind: "card",
+        id: "c2",
+        attachmentId: "att-2",
+        title: "Card 2",
+        cardName: "q-2",
+        runId: "run-1",
+      },
+      {
+        kind: "user-message",
+        id: "m1",
+        messageId: "msg-1",
+        text: "✓ Так\n\n— зі сторінки q-1",
+        createdAt: "2026-12-29T12:01:00.000Z",
+        createdBy: "user",
+        absorbable: true,
+      },
+      {
+        kind: "user-message",
+        id: "m2",
+        messageId: "msg-2",
+        text: "✓ Ні\n\n— зі сторінки q-2",
+        createdAt: "2026-12-29T12:02:00.000Z",
+        createdBy: "user",
+        absorbable: true,
+      },
+    ]);
+    expect([...paired.absorbedMessageIds]).toEqual(["m1", "m2"]);
+    expect(paired.answersByAttachmentId.get("att-1")).toEqual({
+      preview: "✓ Так",
+      entries: [{ text: "✓ Так", createdAt: "2026-12-29T12:01:00.000Z" }],
+    });
+    expect(paired.answersByAttachmentId.get("att-2")).toEqual({
+      preview: "✓ Ні",
+      entries: [{ text: "✓ Ні", createdAt: "2026-12-29T12:02:00.000Z" }],
+    });
+  });
+
+  it("keeps standalone bubbles for attachments, delayed replies after another turn, revisions, and multi-card messages while still attaching answers to cards", () => {
+    const paired = pairHtmlRenderCardAnswers([
+      {
+        kind: "card",
+        id: "c1",
+        attachmentId: "att-1",
+        title: "Card 1",
+        cardName: "q-1",
+        runId: "run-1",
+      },
+      {
+        kind: "card",
+        id: "c2",
+        attachmentId: "att-2",
+        title: "Card 2",
+        cardName: "q-2",
+        runId: "run-1",
+      },
+      {
+        kind: "user-message",
+        id: "m-photo",
+        messageId: "msg-photo",
+        text: "✓ З фото\n\n— зі сторінки q-1",
+        createdAt: "2026-12-29T12:01:00.000Z",
+        createdBy: "user",
+        absorbable: false,
+      },
+      { kind: "barrier", runId: "run-2" },
+      {
+        kind: "user-message",
+        id: "m-delayed",
+        messageId: "msg-delayed",
+        text: "✓ Пізня відповідь\n\n— зі сторінки q-2",
+        createdAt: "2026-12-29T12:05:00.000Z",
+        createdBy: "user",
+        absorbable: true,
+      },
+      {
+        kind: "user-message",
+        id: "m-revision",
+        messageId: "msg-rev",
+        text: "Зміна рішення щодо закритої картки «Card 1» (q-1).\n\nНове рішення:\n✓ Передумав\n\nПопереднє рішення:\n✓ З фото\n\n— зі сторінки q-1",
+        createdAt: "2026-12-29T12:06:00.000Z",
+        createdBy: "user",
+        absorbable: true,
+      },
+    ]);
+    expect([...paired.absorbedMessageIds]).toEqual([]);
+    expect(paired.answersByAttachmentId.get("att-2")?.preview).toBe("✓ Пізня відповідь");
+    expect(paired.answersByAttachmentId.get("att-1")).toEqual({
+      preview: "Оновлено: ✓ Передумав",
+      entries: [
+        { text: "✓ З фото", createdAt: "2026-12-29T12:01:00.000Z" },
+        { text: "✓ Передумав", createdAt: "2026-12-29T12:06:00.000Z", revised: true },
+      ],
+    });
+  });
+
+  it("exposes plain-record answers from visible turn items via htmlRenderAnswersRecord", () => {
+    const rows = [
+      cardRow(1, "q-auth-html", "Auth?", { name: "q-auth", asks: "decision" }),
+      userMessageRow(2, "✓ OAuth\n\n— зі сторінки q-auth"),
+    ];
+    expect(htmlRenderAnswersRecord(rows)).toEqual({
+      "q-auth-html": {
+        preview: "✓ OAuth",
+        entries: [{ text: "✓ OAuth", createdAt: "2026-12-29T12:00:00.000Z" }],
+      },
+    });
   });
 });

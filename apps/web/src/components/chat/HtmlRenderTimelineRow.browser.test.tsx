@@ -99,6 +99,8 @@ interface CardProbeState {
   readonly stamp: string | null;
   readonly animated: boolean;
   readonly bodyDisplay: string | null;
+  readonly answerPreview?: string | null;
+  readonly answerEntries?: readonly string[];
 }
 
 function makeCardHtml() {
@@ -107,6 +109,8 @@ function makeCardHtml() {
       const report = () => {
         const stamp = document.querySelector("[data-t3-answered-stamp]");
         const body = document.getElementById("body-content");
+        const preview = document.querySelector("[data-t3-answer-preview-text]");
+        const entries = Array.from(document.querySelectorAll("[data-t3-answer-text]")).map((el) => el.textContent ?? "");
         parent.postMessage({
           kind: "timeline-card-probe",
           state: {
@@ -115,6 +119,8 @@ function makeCardHtml() {
             stamp: stamp ? stamp.textContent : null,
             animated: stamp ? stamp.getAttribute("data-t3-stamp-animate") === "true" : false,
             bodyDisplay: body ? getComputedStyle(body).display : null,
+            answerPreview: preview ? preview.textContent : null,
+            answerEntries: entries,
           },
         }, "*");
       };
@@ -194,7 +200,9 @@ function makeStackItem(waiting = false): StackItem {
   };
 }
 
-function makeRow(): Extract<TimelineRow, { kind: "html-render" }> {
+function makeRow(
+  cardAnswer?: Extract<TimelineRow, { kind: "html-render" }>["cardAnswer"],
+): Extract<TimelineRow, { kind: "html-render" }> {
   return {
     id: `html-render:${CARD_ID}`,
     kind: "html-render",
@@ -206,6 +214,7 @@ function makeRow(): Extract<TimelineRow, { kind: "html-render" }> {
       height: 360,
       card: { name: "why-closed-card", asks: "decision" },
     },
+    ...(cardAnswer === undefined ? {} : { cardAnswer }),
   };
 }
 
@@ -236,12 +245,12 @@ function resetState() {
   setThreadClosedCards(undefined);
 }
 
-function renderCardRow() {
+function renderCardRow(cardAnswer?: Extract<TimelineRow, { kind: "html-render" }>["cardAnswer"]) {
   return render(
     <RegistryContext.Provider value={appAtomRegistry}>
       <TimelineRowCtx value={makeContext()}>
         <div style={{ width: 640 }}>
-          <HtmlRenderTimelineRow row={makeRow()} />
+          <HtmlRenderTimelineRow row={makeRow(cardAnswer)} />
         </div>
       </TimelineRowCtx>
     </RegistryContext.Provider>,
@@ -283,7 +292,7 @@ describe("HtmlRenderTimelineRow closed-card collapse", () => {
 
     await using screen = await renderCardRow();
     await vi.waitFor(() =>
-      expect(probe.states.at(-1)).toEqual({
+      expect(probe.states.at(-1)).toMatchObject({
         answered: false,
         collapsed: false,
         stamp: null,
@@ -296,7 +305,7 @@ describe("HtmlRenderTimelineRow closed-card collapse", () => {
     markCardDone(item.key);
 
     await vi.waitFor(() =>
-      expect(probe.states.at(-1)).toEqual({
+      expect(probe.states.at(-1)).toMatchObject({
         answered: true,
         collapsed: true,
         stamp: "Файно",
@@ -308,7 +317,7 @@ describe("HtmlRenderTimelineRow closed-card collapse", () => {
     const frame = page.frameLocator(screen.getByTitle("Картка задачі"));
     await frame.getByRole("button", { name: "Розгорнути картку" }).click();
     await vi.waitFor(() =>
-      expect(probe.states.at(-1)).toEqual({
+      expect(probe.states.at(-1)).toMatchObject({
         answered: true,
         collapsed: false,
         stamp: "Файно",
@@ -322,12 +331,46 @@ describe("HtmlRenderTimelineRow closed-card collapse", () => {
 
     reopenClosedCard(item);
     await vi.waitFor(() =>
-      expect(probe.states.at(-1)).toEqual({
+      expect(probe.states.at(-1)).toMatchObject({
         answered: false,
         collapsed: false,
         stamp: null,
         animated: false,
         bodyDisplay: "block",
+      }),
+    );
+  });
+
+  it("merges a reader answer into the collapsed ✓ ФАЙНО row and shows full answer text when expanded", async () => {
+    resetState();
+    using _page = createDataPage();
+    using probe = collectProbes();
+    setThreadClosedCards([CARD_ID]);
+
+    await using screen = await renderCardRow({
+      preview: "✓ Залишити один контур",
+      entries: [{ text: "✓ Залишити один контур\nБез подвійної рамки" }],
+    });
+
+    await vi.waitFor(() =>
+      expect(probe.states.at(-1)).toMatchObject({
+        answered: true,
+        collapsed: true,
+        stamp: "Файно",
+        bodyDisplay: "none",
+        answerPreview: "✓ Залишити один контур",
+        answerEntries: ["✓ Залишити один контур\nБез подвійної рамки"],
+      }),
+    );
+
+    const frame = page.frameLocator(screen.getByTitle("Картка задачі"));
+    await frame.getByRole("button", { name: "Розгорнути картку" }).click();
+    await vi.waitFor(() =>
+      expect(probe.states.at(-1)).toMatchObject({
+        answered: true,
+        collapsed: false,
+        bodyDisplay: "block",
+        answerEntries: ["✓ Залишити один контур\nБез подвійної рамки"],
       }),
     );
   });
@@ -344,7 +387,7 @@ describe("HtmlRenderTimelineRow closed-card collapse", () => {
       // Server updates thread.closedCards (e.g. closed from Optimus Desk PWA on phone).
       setThreadClosedCards([CARD_ID]);
       await vi.waitFor(() =>
-        expect(probe.states.at(-1)).toEqual({
+        expect(probe.states.at(-1)).toMatchObject({
           answered: true,
           collapsed: true,
           stamp: "Файно",
@@ -361,7 +404,7 @@ describe("HtmlRenderTimelineRow closed-card collapse", () => {
     {
       await using screen = await renderCardRow();
       await vi.waitFor(() =>
-        expect(probe.states.at(-1)).toEqual({
+        expect(probe.states.at(-1)).toMatchObject({
           answered: true,
           collapsed: true,
           stamp: "Файно",
@@ -378,7 +421,7 @@ describe("HtmlRenderTimelineRow closed-card collapse", () => {
       // Reopen expands and removes the stamp even before server clears closedCards.
       reopenClosedCard(makeStackItem());
       await vi.waitFor(() =>
-        expect(probe.states.at(-1)).toEqual({
+        expect(probe.states.at(-1)).toMatchObject({
           answered: false,
           collapsed: false,
           stamp: null,
@@ -434,7 +477,7 @@ describe("HtmlRenderTimelineRow closed-card collapse", () => {
       markCardDone(CARD_KEY);
       appAtomRegistry.set(shownStackCardIdAtom, null);
       await vi.waitFor(() =>
-        expect(probe.states.at(-1)).toEqual({
+        expect(probe.states.at(-1)).toMatchObject({
           answered: true,
           collapsed: true,
           stamp: "Файно",

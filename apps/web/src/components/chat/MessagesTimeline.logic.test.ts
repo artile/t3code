@@ -4598,3 +4598,128 @@ describe("foldedCards", () => {
     expect(foldedCards([page("a"), page("b")]).size).toBe(0);
   });
 });
+
+describe("merged html-render card answers in timeline rows", () => {
+  const at = "2026-12-29T12:00:00.000Z";
+  const run1 = RunId.make("run-card-1");
+  const run2 = RunId.make("run-card-2");
+
+  const cardEntry = (attachmentId: string, name: string, runId = run1) => ({
+    id: `html-render:${attachmentId}`,
+    kind: "html-render" as const,
+    createdAt: at,
+    runId,
+    htmlRender: {
+      attachmentId,
+      title: `Card ${name}`,
+      height: 360,
+      card: { name, asks: "decision" as const },
+    },
+  });
+
+  const userEntry = (
+    id: string,
+    text: string,
+    extra?: Partial<{
+      attachments: ReadonlyArray<{
+        type: "image";
+        id: string;
+        name: string;
+        mimeType: string;
+        sizeBytes: number;
+      }>;
+    }>,
+  ) => ({
+    id,
+    kind: "message" as const,
+    createdAt: at,
+    message: {
+      id: MessageId.make(id),
+      role: "user" as const,
+      text,
+      createdBy: "user" as const,
+      runId: null,
+      streaming: false,
+      createdAt: at,
+      updatedAt: at,
+      ...(extra?.attachments ? { attachments: extra.attachments } : {}),
+    },
+  });
+
+  it("merges a direct signed text reply into the card row and hides the separate user bubble", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        cardEntry("att-merge", "merge-card"),
+        {
+          id: "sentinel-1",
+          kind: "message",
+          createdAt: at,
+          message: {
+            id: MessageId.make("sentinel-1"),
+            role: "assistant",
+            text: "↑",
+            runId: run1,
+            streaming: false,
+            createdAt: at,
+            updatedAt: at,
+          },
+        },
+        userEntry("u-answer", "✓ Злити в omp-nightly\n\n— зі сторінки merge-card"),
+      ],
+      latestRun: { runId: run1, status: "completed", startedAt: at, completedAt: at },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(rows.map((r) => r.kind)).toEqual(["html-render"]);
+    const cardRow = rows[0] as Extract<(typeof rows)[number], { kind: "html-render" }>;
+    expect(cardRow.cardAnswer).toEqual({
+      preview: "✓ Злити в omp-nightly",
+      entries: [{ text: "✓ Злити в omp-nightly", createdAt: at }],
+    });
+  });
+
+  it("keeps the separate user bubble for attachments, Scrawl, and delayed replies after another turn", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        cardEntry("att-img", "img-card"),
+        userEntry("u-img", "✓ Подивись скрін\n\n— зі сторінки img-card", {
+          attachments: [
+            { type: "image", id: "img-1", name: "shot.png", mimeType: "image/png", sizeBytes: 120 },
+          ],
+        }),
+        cardEntry("att-scrawl", "scrawl-card"),
+        userEntry("u-scrawl", "[scrawl 0:10 · T3 · /tmp/a.scrawl]\n\n— зі сторінки scrawl-card"),
+        cardEntry("att-later", "later-card"),
+        {
+          id: "a-between",
+          kind: "message",
+          createdAt: at,
+          message: {
+            id: MessageId.make("a-between"),
+            role: "assistant",
+            text: "Інше повідомлення між карткою і відповіддю",
+            runId: run2,
+            streaming: false,
+            createdAt: at,
+            updatedAt: at,
+          },
+        },
+        userEntry("u-later", "✓ Відповідаю пізніше\n\n— зі сторінки later-card"),
+      ],
+      latestRun: { runId: run2, status: "completed", startedAt: at, completedAt: at },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const messageIds = rows
+      .filter((row): row is Extract<typeof row, { kind: "message" }> => row.kind === "message")
+      .map((row) => row.id);
+    expect(messageIds).toEqual(["u-img", "u-scrawl", "a-between", "u-later"]);
+    const laterRow = rows.find(
+      (row): row is Extract<typeof row, { kind: "html-render" }> =>
+        row.kind === "html-render" && row.htmlRender.attachmentId === "att-later",
+    );
+    expect(laterRow?.cardAnswer?.preview).toBe("✓ Відповідаю пізніше");
+  });
+});
