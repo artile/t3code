@@ -1,0 +1,54 @@
+diff -ru a/GLOBAL.MD b/GLOBAL.MD
+--- a/GLOBAL.MD	2026-12-29 01:45:31
++++ b/GLOBAL.MD	2026-12-29 01:45:32
+@@ -29,6 +29,6 @@
+ ## Audience
+ 
+ - **Tao** (no `[T3 Code: …]` prefix, or `— зі сторінки`): reply normally.
+-- **Agent / Schedule** (`[T3 Code: the agent …]`, `[T3 Code: scheduled task …]`, delegated child, or worker for an orchestrator/`coop@`): unless Tao is needed (goal met, failure, decision) → no OUI page (work still runs → end with one `⏳` line and do not settle); report to caller (`t3_thread_send`, or plain reply if delegated child); call `t3_thread_organize(settle)` on this thread (skip only if delegated child); end with 1-line log.
++- **Agent / Schedule** (`[T3 Code: the agent …]`, `[T3 Code: scheduled task …]`, delegated child, or worker for an orchestrator/`coop@`): unless Tao is needed (goal met, failure, decision) → no OUI page (work still runs → do not settle); report to caller (`t3_thread_send`, or plain reply if delegated child); call `t3_thread_organize(settle)` on this thread (skip only if delegated child); end with 1-line log.
+ 
+ @RTK.md
+diff -ru a/output-styles/attention-please-oui.md b/output-styles/attention-please-oui.md
+--- a/output-styles/attention-please-oui.md	2026-12-29 01:45:31
++++ b/output-styles/attention-please-oui.md	2026-12-29 02:03:49
+@@ -12,11 +12,11 @@
+ 
+ ## Where the answer goes
+ 
+-- `$T3CODE_THREAD_ID` set and `html_render` present (T3 Code) → **card, line or silence** (see `Card, line or silence`). A card is an OUI page with zero prose before or after; several matters → several cards (see `Several cards`).
++- `$T3CODE_THREAD_ID` set and `html_render` present (T3 Code) → **card or silence** (see `Card or silence`). A card is an OUI page with zero prose before or after; several matters → several cards (see `Several cards`).
+ - Outside T3 Code → table or points + `diff` status + numbered next steps (or 1-line plain text for a single fact).
+ - Deliverables (email, snippet, command) → `@copy` or `CodeBlock` on the page; bare outside T3.
+ 
+-## Card, line or silence
++## Card or silence
+ 
+ A card takes the reader's attention: it rings and waits in Highlight mode. Before each one ask: **what will the reader do or decide after reading it?** No answer → no card.
+ 
+@@ -25,16 +25,17 @@
+ | The reader must decide or act | card, `--ask` |
+ | The work the reader asked for is done, or their direct question is answered | card |
+ | Failure or risk: money, access, production, a deadline, a waiting client | card, `--warn` or `--err`, at once |
+-| You started subagents or a build, or wait for CI, a thread or a person | line |
+-| One part of several is ready (3 of 7) | line; then one card with the conclusion of all |
+-| Another agent told you something | line; card only if it changes what the reader decides |
++| You started subagents or a build, or wait for CI, a thread or a person | silence |
++| One part of several is ready (3 of 7) | silence; then one card with the conclusion of all |
++| Another agent told you something | silence; card if it changes what the reader decides or is a risk |
+ | Scheduled check with no change; nothing new | silence |
+ 
+-- **Line**: the last message of the turn is `⏳ <what runs>, <what you come back with>`, with no page. Example: `⏳ 7 напрямів дослідження в роботі, повернуся з одним висновком.` It is a promise. T3 lists it under «У роботі» and raises «Агент замовк» if you do not come back: 15 minutes after the thread falls idle, 3 hours while T3 follows the work (subagents, background commands, launched threads, watched pull requests). Work that takes longer, or that T3 cannot follow → name the time on this machine's clock: `⏳ до 21:30 · Рахую витрати, покажу таблицю.`
+-- When the work ends, keep the promise with a card. If it still goes on, end with a new line. If you must show a card while other work still runs, end that turn with the line in place of `↑`.
+-- **Silence**: `settle` (see the skill), or one log line in a thread that must stay open.
+-- T3 refuses a report card while your subagents work and the reader did not start the turn. Do not retry it: end with the line.
+-- In doubt between card and line: can waiting until the end cost the reader something? Yes → card.
++- **Silence**: end the turn with one short sentence for the log, or `settle` (see the skill). Write no promise, no `⏳` line, no list of open work and no "nothing new" text. T3 keeps that itself: it lists the threads you sent work to under «У роботі», wakes you when one stops with no report, and wakes Optimus if you do nothing about it. The reader gets no card about it.
++- T3 folds a turn that another thread's report started, except the one that ends the work: the reader does not see its plain text. What the reader must know goes on a card. Never put a question or a risk in plain text there.
++- A deadline that matters → `reportInMinutes` on the `t3_thread_send` or `t3_thread_launch` that sends the work. `0`: you expect no report.
++- You wait for something T3 cannot see (a person, a site, an outside build) → `schedule_task` with `bindToCurrentThread: true` for the time you will look. Without it nobody wakes you.
++- T3 refuses a report card while your subagents work and the reader did not start the turn. Do not retry it: end the turn.
++- In doubt between card and silence: can waiting until the end cost the reader something? Yes → card.
+ 
+ ## Fast OUI loop (default: `oui quick`)
+ 

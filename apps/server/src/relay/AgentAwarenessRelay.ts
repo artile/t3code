@@ -22,7 +22,6 @@ import {
 } from "@t3tools/shared/agentAwareness";
 import {
   FAILURE_GRACE_MS,
-  hasGoneSilent,
   type HeardCards,
   isQuestion,
   newCards,
@@ -472,10 +471,7 @@ export interface AgentAwarenessSource {
   /** Fork: a thread's cards while phones ring only for cards; null when they ring for turns. */
   readonly readCards?: (
     threadId: ThreadId,
-  ) => Effect.Effect<Pick<
-    OrchestrationV2ThreadShell,
-    "waitingCards" | "promise" | "limitRecovery"
-  > | null>;
+  ) => Effect.Effect<Pick<OrchestrationV2ThreadShell, "waitingCards" | "limitRecovery"> | null>;
 }
 
 interface PhoneCard {
@@ -716,7 +712,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       },
     );
     heardCards.set(thread.id, look.heard);
-    const now = yield* Clock.currentTimeMillis;
     const fresh = look.fresh.find(isQuestion) ?? look.fresh.at(-1);
     if (fresh !== undefined) {
       phoneCards.set(thread.id, {
@@ -726,17 +721,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         // come long after it.
         at: fresh.createdAt > turnState.updatedAt ? fresh.createdAt : turnState.updatedAt,
       });
-    } else if (cards.promise && hasGoneSilent({ ...cards, working: false }, now)) {
-      phoneCards.set(thread.id, {
-        id: `silent:${cards.promise.createdAt}`,
-        phase: "waiting_for_input",
-        at: cards.promise.dueAt,
-      });
     } else if (!waiting.some((card) => card.id === phoneCards.get(thread.id)?.id)) {
       phoneCards.delete(thread.id);
     }
-    if (cards.promise && Date.parse(cards.promise.dueAt) > now)
-      yield* publishAgainAt(thread.id, Date.parse(cards.promise.dueAt), now);
     const card = phoneCards.get(thread.id);
     if (card === undefined) return { ...snapshot, state: null };
     return {

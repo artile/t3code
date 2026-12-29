@@ -152,17 +152,21 @@ export function ThreadSyncStatus({
 export function ThreadNow({
   attention,
   work,
+  openWork = null,
   goal,
 }: {
   /** Something that needs you elsewhere, such as a subagent's question. */
   readonly attention: ThreadNowItem | null;
   readonly work: ThreadNowItem | null;
+  /** Fork: what other threads do for this one. */
+  readonly openWork?: ThreadNowItem | null;
   readonly goal: ThreadNowItem | null;
 }): ReactNode {
   return (
     <>
       {attention ? <ThreadNowLine item={attention} announce /> : null}
       {work ? <ThreadNowLine item={work} /> : null}
+      {openWork ? <ThreadNowLine item={openWork} /> : null}
       {goal ? <ThreadNowLine item={goal} /> : null}
     </>
   );

@@ -1,0 +1,363 @@
+diff -ru a/AGENTS.md b/AGENTS.md
+--- a/AGENTS.md	2026-12-29 02:35:29
++++ b/AGENTS.md	2026-12-29 01:45:45
+@@ -66,10 +66,8 @@
+ 
+ Before a launch or a clean start: `./fm limits`. A window that the model uses is `LOW` → do not send; ask Tao on one page: wait for the reset, or an equal model from a provider with room. Never take a weaker model or a lower effort without Tao's word. No data, or older than 1 hour → send, and say so.
+ 
+-Show no page. Note each promise: `./fm owe <thread id> <what comes back> --by <time>`. One thread holds one promise: put all its open matters in it. Then tell Tao in 1–2 plain sentences where the work went, with the thread link. Write no `⏳` line and no list of open work: Tao wants code to keep that, not a model (this wins over the output style). The `Promise timer` holds the times. Several requests in one message: send them all in one turn.
++Show no page. T3 follows each launch and send by itself: it lists them under «У роботі» in this thread and wakes you when one stops with no report. Need the report sooner → `reportInMinutes` on the call. No report needed → `reportInMinutes: 0`. Then tell Tao in 1–2 plain sentences where the work went, with the thread link. Write no `⏳` line, no list of open work and no promise. Several requests in one message: send them all in one turn.
+ 
+-When a named time passes, T3 tells Tao that you went silent. Keep one timer, 10 minutes before the earliest time you named; set it before you end the turn: `schedule_task`, title `Promise timer`, `bindToCurrentThread: true`, `sendMode: "queue"`, `schedule: {type: "once", runAt: <UTC>}`, prompt `Promise timer. Run ./fm open, act on what is late or stopped, set a new timer.` `list_scheduled_tasks` finds it by title: move it by `scheduledTaskId`, never add a second. `./fm open` prints the earliest time. No named time left → `delete_scheduled_task`.
+-
+ ## Brief
+ 
+ - "Optimus, for Tao." Then the goal and why, not steps. Links and paths, not pasted text. Tao's limiting words verbatim.
+@@ -86,16 +84,15 @@
+ 
+ ## Work comes back
+ 
+-A T3 notice, a `report:`, a coop's answer or your timer wakes you. Read the thread's last message, then:
++A T3 notice, a `report:` or a coop's answer wakes you. T3 folds this turn, so Tao does not see its plain text. Read the thread's last message, then:
+ 
+ - It holds its own card for Tao (`./fm open`: `WAITS FOR TAO THERE`) → leave it: Tao answers in that thread. Do not repeat the question.
+ - It asks you, and the matter is its own → send it back: "Ask Tao on a card in your thread."
+ - The question touches several threads, priorities, or joins several results → one page of yours that is enough to decide: context, options, your recommendation first, the link. Check cheap facts first.
+ - Result Tao waits for → one short page: the result and the link. Settle a thread that you launched, if nothing is left to do in it.
+ - It failed, stopped halfway or went silent → do not ask Tao, move the work on yourself: read why it stopped, send "Resume" with what is missing. Again → another way: a clean start, a smaller part, a new thread. Tell Tao only when the work needs Tao's yes or access, or when a second way failed too.
+-- Tao has the result, or dropped the matter → `./fm paid <thread id>`.
+-- News for Tao: a result Tao waits for → a page. A risk to a client, money, access or production → 1–2 plain sentences, or a page if Tao must act.
+-- A step on the way, a card that already waits in the coop's thread, a choice Tao just made there, late but at work → `./fm owe` with the new time if it moved, then end with `Для тебе нічого нового.`
++- News for Tao: a result Tao waits for → a page. A risk to a client, money, access or production → a page too.
++- A step on the way, a card that already waits in the coop's thread, a choice Tao just made there, late but at work → end the turn. Write nothing for Tao.
+ 
+ Tao decides on your card → send the answer to that thread, and tell Tao the effect.
+ 
+@@ -105,7 +102,7 @@
+ 
+ Before you relay an order about a client: does another thread own the matter or hold a card on it, did something already go out (ask the owner, Todoer)? Yes → tell the owner, order nothing new. A date for a client → check its weekday: `date -j -f %Y-%m-%d <date> +%A`.
+ 
+-"Що там?" → `./fm open`, read what is not clear, then one page. `STOPPED WITH NO REPORT` → find out why and move it on. After a context summary, run `./fm open` before you answer: the list wins over memory.
++"Що там?" → `./fm open`, read what is not clear, then one page. `NO REPORT` → find out why and move it on. After a context summary, run `./fm open` before you answer: the list wins over memory.
+ 
+ ## Limits
+ 
+diff -ru a/fm b/fm
+--- a/fm	2026-12-29 02:35:29
++++ b/fm	2026-12-29 02:35:29
+@@ -1,12 +1,10 @@
+ #!/usr/bin/env python3
+-"""Optimus helper. It reads T3 live and keeps no copy of the work, only the promises, which T3 does not know.
++"""Optimus helper. It reads T3 live and keeps no copy of the work.
+ 
+   fm projects                 the map: every T3 project and coop@, with what Tao calls it
+   fm threads PROJECT [-n N]   threads of a project: id, title or part of a title
+   fm find WORDS               threads in all projects whose title has these words
+   fm open                     questions that wait for Tao, and work sent out that is not closed
+-  fm owe ID WHAT [--by TIME]  note a promise: what comes back from this thread, and when (02:00, or 2026-12-29T17:15)
+-  fm paid ID                  Tao has the result: the promise is kept
+   fm limits                   what is left of each subscription; LOW is 10% or less
+   fm on | off                 show or hide the Optimus thread; nothing else runs
+   fm remove [--yes]           take Optimus out of T3; all other threads stay
+@@ -20,7 +18,6 @@
+ MAP = pathlib.Path(os.environ.get("FM_MAP", ROOT / "projects.toml"))
+ P = "orchestration_v2_projection_"
+ PAGES = pathlib.Path(T3_DB).parent / "attachments"
+-ENDED = ("completed", "failed", "interrupted", "cancelled", "rolled_back")
+ 
+ 
+ def now():
+@@ -138,23 +135,6 @@
+     print(f"{len(rows)} found")
+ 
+ 
+-def sent(c, me):
+-    """Newest launch or send per target, from Optimus's own tool calls."""
+-    out = {}
+-    for (raw,) in c.execute(f"SELECT payload_json FROM {P}turn_items WHERE thread_id = ? AND type = 'dynamic_tool' "
+-                            "AND status = 'completed' AND (payload_json LIKE '%t3_thread_launch\"%' "
+-                            "OR payload_json LIKE '%t3_thread_send\"%') ORDER BY ordinal", (me,)):
+-        d = json.loads(raw)
+-        if not d.get("toolName", "").endswith(("t3_thread_launch", "t3_thread_send")):
+-            continue
+-        raw_out = d.get("output")
+-        res = (raw_out.get("structuredContent") if isinstance(raw_out, dict) else None) or {}
+-        inp = d.get("input") if isinstance(d.get("input"), dict) else {}
+-        if res.get("threadId"):
+-            out[res["threadId"]] = {"at": d["startedAt"], "env": inp.get("environmentId"), "link": res.get("link") or res["threadId"]}
+-    return out
+-
+-
+ def pages(c, me):
+     """The pages Optimus showed, oldest first, as (page, time, html)."""
+     for (raw,) in c.execute(f"SELECT payload_json FROM {P}turn_items WHERE thread_id = ? AND type = 'dynamic_tool' "
+@@ -201,120 +181,25 @@
+                 yield f"— зі сторінки {name}", d["completedAt"]
+ 
+ 
+-def ledger():
+-    f = STATE / "owed.json"
+-    return json.loads(f.read_text()) if f.exists() else {}
+-
+-
+-def keep(book):
+-    STATE.mkdir(parents=True, exist_ok=True)
+-    tmp = STATE / "owed.json.new"
+-    tmp.write_text(json.dumps(book, ensure_ascii=False, indent=1))
+-    tmp.replace(STATE / "owed.json")
+-
+-
+-def moment(text):
+-    """A clock time is the next one on this Mac's clock."""
+-    here = datetime.datetime.now().astimezone()
+-    if m := re.fullmatch(r"(\d{1,2}):(\d\d)", text):
+-        at = here.replace(hour=int(m[1]), minute=int(m[2]), second=0, microsecond=0)
+-        return at if at > here else at + datetime.timedelta(days=1)
+-    return datetime.datetime.fromisoformat(text).astimezone()
+-
+-
+-def clock(at):
+-    at = at.astimezone()
+-    return at.strftime("%H:%M" if at.date() == datetime.datetime.now().date() else "%d.%m %H:%M")
+-
+-
+-def owe(a):
+-    try:
+-        by = moment(a.by).isoformat() if a.by else None
+-    except ValueError:
+-        sys.exit(f"No time in {a.by!r}. Write 02:00 or 2026-12-29T17:15.")
+-    book = ledger()
+-    if a.id in book:
+-        print(f"replaces: {book[a.id]['what']}")
+-    keep({**book, a.id: {"what": " ".join(a.what), "by": by, "at": now()}})
+-    line_start(ledger())
+-
+-
+-def paid(a):
+-    book = ledger()
+-    if a.id not in book:
+-        sys.exit(f"No promise for {a.id}.")
+-    del book[a.id]
+-    keep(book)
+-    line_start(book)
+-
+-
+-def line_start(book):
+-    """T3 watches one time for this thread: the earliest one that is still to come."""
+-    times = [datetime.datetime.fromisoformat(p["by"]) for p in book.values() if p["by"]]
+-    here = datetime.datetime.now().astimezone()
+-    late, ahead = sum(t <= here for t in times), [t for t in times if t > here]
+-    if late:
+-        print(f"{late} LATE: act on them, or name a new time with fm owe")
+-    print(f"start the line with: ⏳ до {clock(min(ahead)).split()[-1]} ·" if ahead else "start the line with: ⏳")
+-
+-
+-def open_work(a):
++def open_work(_):
+     me = front() or sys.exit("No Optimus thread. Run ./fm bind ID.")
+-    limit = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=a.days)).isoformat()
+-    n, book, told = 0, ledger(), set()
+     with db() as c:
+-        shown = list(pages(c, me))
+-        asked = questions(shown, [*said(c, me, "user"), *closings(c, me)])
++        asked = questions(pages(c, me), [*said(c, me, "user"), *closings(c, me)])
+         for name, (title, at) in asked.items():
+             print(f"[WAITS FOR TAO, asked {age(at)} ago]\n{title}\n    card {name}")
+-        promises = [(m[2], m[1], at) for text, at in said(c, me, "assistant")
+-                    if (m := re.search(r"^⏳(?: до ([\d. ]*\d:\d\d))?(.*)", text, re.M | re.S))]
+-        for tid, s in sent(c, me).items():
+-            if s["at"] < limit:
+-                continue
+-            back = c.execute(f"SELECT max(created_at) FROM {P}messages WHERE thread_id = ? AND role = 'user' AND created_at > ? "
+-                             "AND ? IN (json_extract(payload_json, '$.senderThreadId'), "
+-                             "json_extract(payload_json, '$.linkedSender.threadId'), "  # a thread on another machine
+-                             "json_extract(payload_json, '$.notification.source.launchedThreadId'))",
+-                             (me, s["at"], tid)).fetchone()[0]
+-            r = None if s["env"] else c.execute(THREADS + "AND t.thread_id = ?", (tid,)).fetchone()
+-            p = json.loads(r["p"]) if r else {}
+-            noted = book.get(tid)
+-            if not noted and not s["env"] and (r is None or place(p) == "settled"):
+-                continue
+-            text, due, vowed = next((x for x in promises if tid in x[0]), ("", None, ""))
+-            own = re.match(r"\)[^.\n]{0,40}?до ([\d. ]*\d:\d\d)", text.partition(tid)[2])  # a time right after its link wins
+-            due = own[1] if own else due
+-            # A thread that Optimus may not settle is closed by a report, until he promises more. A page with its link keeps that promise.
+-            owed = vowed > (back or "") and not any(at > vowed and tid in html for _, at, html in shown)
+-            if noted:
+-                by, owed = noted["by"] and datetime.datetime.fromisoformat(noted["by"]), True
+-                due = by and clock(by)
+-            if back and not owed and not a.all and (s["env"] or p.get("createdBy") == "user"):
+-                continue
+-            n += 1
+-            told.add(tid)
+-            if back:
+-                state = "reported back" + (", MORE PROMISED" if owed else "")
+-            elif not r or r["run"] not in ENDED:
+-                state = "no report yet"
+-            elif c.execute("SELECT 1 FROM launch_notices WHERE caller_thread_id = ? AND thread_id = ?", (me, tid)).fetchone():
+-                state = "turn ended, T3 still follows it"
+-            else:
+-                state = "STOPPED WITH NO REPORT"
++        raw = c.execute(f"SELECT json_extract(payload_json, '$.openWork') FROM {P}threads WHERE thread_id = ?", (me,)).fetchone()
++        items = json.loads(raw[0])["items"] if raw and raw[0] else []
++        for i in items:  # T3 keeps this list
++            tid, r = i["threadId"], None
++            if not i.get("environmentId"):
++                r = c.execute(THREADS + "AND t.thread_id = ?", (tid,)).fetchone()
++            state = ("TAO WAS TOLD THAT IT WENT SILENT" if i.get("silentAt") else
++                     f"NO REPORT ({i['wokenFor']}), you were woken {age(i['wokenAt'])} ago" if i.get("wokenAt") else "no report yet")
+             if r and (held := questions(pages(c, tid), [*said(c, tid, "user"), *closings(c, tid)])):
+                 state = f"WAITS FOR TAO THERE, card {', '.join(held)}"
+-            state = f"sent {age(s['at'])} ago, {state}" + (f", promised by {due}" if due and (owed or not back) else "")
+-            if noted:
+-                late = "LATE, " if by and by <= datetime.datetime.now().astimezone() else ""
+-                state = f"{late}{state}; {noted['what']}"
+-            print(f"[{state}]\n" + (line(r, project=True) if r else f"{s['link']}\n    environment {s['env']}"))
+-        for tid in book.keys() - told:  # a promise never leaves in silence, also when its thread did
+-            n += 1
+-            print(f"[PROMISED, NOT IN THE SENT LIST] {book[tid]['what']}\n    {tid}")
+-    print(f"{len(asked)} wait for Tao, {n} open")
+-    if book:
+-        line_start(book)
++            print(f"[sent {age(i['lastAskedAt'])} ago, {state}]\n" + (line(r, project=True) if r else
++                  f"{i['title']}\n    {tid}  environment {i.get('environmentId', 'here, thread is gone')}"))
++    print(f"{len(asked)} wait for Tao, {len(items)} open")
+ 
+ 
+ def t3(*args):
+@@ -386,9 +271,7 @@
+     cmd("projects", projects)
+     cmd("threads", threads, (("project",), {}), (("-n",), {"type": int, "default": 12}))
+     cmd("find", find, (("words",), {"nargs": "+"}))
+-    cmd("open", open_work, (("--days",), {"type": int, "default": 14}), (("--all",), {"action": "store_true"}))
+-    cmd("owe", owe, (("id",), {}), (("what",), {"nargs": "+"}), (("--by",), {}))
+-    cmd("paid", paid, (("id",), {}))
++    cmd("open", open_work)
+     cmd("limits", limits)
+     cmd("on", switch("unsettle", "Optimus is on the list. T3 dropped its pin: pin it again."))
+     cmd("off", switch("settle", "Optimus is off. Every other thread runs on."))
+diff -ru a/tests/test_fm.py b/tests/test_fm.py
+--- a/tests/test_fm.py	2026-12-29 02:35:29
++++ b/tests/test_fm.py	2026-12-29 01:45:45
+@@ -36,17 +36,9 @@
+         self.c.execute(f"INSERT INTO {P}threads VALUES (?, ?, ?, '2026-01-01T00:00:00Z', NULL, NULL, ?)",
+                        (tid, project, title, json.dumps({"createdBy": "user", **payload})))
+ 
+-    def tool(self, n, name, tid, env=None):
+-        self.c.execute(f"INSERT INTO {P}turn_items VALUES ('F', 'dynamic_tool', 'completed', ?, ?)", (n, json.dumps(
+-            {"toolName": "mcp__t3-code__" + name, "startedAt": SENT, "input": {"environmentId": env} if env else {},
+-             "output": {"structuredContent": {"threadId": tid, "link": f"[{tid}](x)"}}})))
+-
+     def reply(self, tid, at=NEW, **sender):
+         self.c.execute(f"INSERT INTO {P}messages VALUES ('F', 'user', ?, ?)", (at, json.dumps(sender or {"senderThreadId": tid})))
+ 
+-    def promise(self, text, at=NEW):
+-        self.c.execute(f"INSERT INTO {P}messages VALUES ('F', 'assistant', ?, ?)", (at, json.dumps({"text": text})))
+-
+     def page(self, n, name, asks=None, html="", at=SENT, thread="F"):
+         (self.dir / "attachments").mkdir(exist_ok=True)
+         (self.dir / "attachments" / f"p{n}.html").write_text(html)
+@@ -75,67 +67,22 @@
+         self.assertIn("T1", self.fm("find", "карточки"))
+         self.assertIn("0 found", self.fm("find", "інше"))
+ 
+-    def test_open_lists_only_unclosed_work(self):
++    def waits_for(self, *items):
++        self.c.execute(f"DELETE FROM {P}threads WHERE thread_id = 'F'")
++        self.thread("F", "Optimus", openWork={"workers": [], "items": [{"title": i["threadId"], "lastAskedAt": SENT, **i} for i in items]})
++
++    def test_open_shows_the_list_that_t3_keeps(self):
+         self.fm("bind", "F")
+-        for tid, extra in [("run", {}), ("back", {"createdBy": "agent"}), ("tao", {}), ("closed", {"settledOverride": "settled"})]:
+-            self.thread(tid, tid + "-title", **extra)
+-            self.tool(1, "t3_thread_launch", tid)
+-        self.reply("back", notification={"source": {"launchedThreadId": "back"}})
+-        self.reply("tao")
+-        self.reply("run", OLD)  # a report from before this send does not count
+-        self.tool(2, "t3_thread_send", "coop1", env="E")
+-        self.tool(3, "t3_thread_send", "coop2", env="E")
+-        self.reply("coop2", linkedSender={"threadId": "coop2"})
++        self.assertIn("0 open", self.fm("open"))
++        self.thread("run", "run-title")
++        self.waits_for({"threadId": "run"}, {"threadId": "coop1", "environmentId": "E", "wokenAt": NEW, "wokenFor": "stopped"},
++                       {"threadId": "gone", "wokenAt": NEW, "wokenFor": "late", "silentAt": LATER})
+         out = self.fm("open")
+         self.assertRegex(out, r"no report yet\]\nrun-title")
+-        self.assertRegex(out, r"reported back\]\nback-title")
+-        self.assertIn("coop1", out)
+-        self.assertNotIn("closed", out)
+-        self.assertNotIn("tao", out)
+-        self.assertNotIn("coop2", out)
++        self.assertRegex(out, r"NO REPORT \(stopped\).*\]\ncoop1\n    coop1  environment E")
++        self.assertRegex(out, r"TAO WAS TOLD.*\]\ngone\n.*thread is gone")
+         self.assertIn("3 open", out)
+ 
+-    def test_open_tells_stopped_from_at_work(self):
+-        self.fm("bind", "F")
+-        for tid, runs in [("dead", ["completed", "failed"]), ("busy", ["running", "cancelled"]), ("followed", ["completed"])]:
+-            self.thread(tid, tid + "-title")
+-            self.tool(1, "t3_thread_send", tid)
+-            for n, status in enumerate(runs):
+-                self.c.execute(f"INSERT INTO {P}runs VALUES (?, ?, ?)", (tid, n, status))
+-        self.c.execute("INSERT INTO launch_notices VALUES ('F', 'followed')")
+-        self.promise("⏳ до 23:00 · [x](t3/busy) (таблиця до 21:30), [y](t3/other) до 22:00")
+-        out = self.fm("open")
+-        self.assertRegex(out, r"STOPPED WITH NO REPORT\]\ndead-title")
+-        self.assertRegex(out, r"no report yet, promised by 21:30\]\nbusy-title")
+-        self.assertRegex(out, r"T3 still follows it\]\nfollowed-title")
+-
+-    def test_a_promise_keeps_work_open_after_a_report(self):
+-        self.fm("bind", "F")
+-        self.tool(1, "t3_thread_send", "coop1", env="E")
+-        self.reply("coop1", linkedSender={"threadId": "coop1"})
+-        self.assertIn("0 open", self.fm("open"))
+-        self.promise("Дійшло.\n\n⏳ до 29.12 17:15 · [x](t3/coop1)", LATER)
+-        self.assertIn("MORE PROMISED, promised by 29.12 17:15", self.fm("open"))
+-        self.page(2, "r2", html="t3/coop1", at="2999-01-05T00:00:00Z")
+-        self.assertIn("0 open", self.fm("open"))
+-
+-    def test_a_noted_promise_stays_until_it_is_paid(self):
+-        self.fm("bind", "F")
+-        self.tool(1, "t3_thread_send", "coop1", env="E")
+-        self.reply("coop1", linkedSender={"threadId": "coop1"})
+-        self.promise("⏳ до 02:00 · інше")
+-        self.assertIn("start the line with: ⏳ до ", self.fm("owe", "coop1", "ключі", "--by", "2999-01-01T17:15"))
+-        self.assertIn("replaces: ключі", self.fm("owe", "coop1", "ключі", "--by", "2999-01-01T17:15"))
+-        self.fm("owe", "gone", "звіт", "--by", "2020-01-01T10:00")
+-        out = self.fm("open")
+-        self.assertRegex(out, r"MORE PROMISED, promised by 01.01 17:15; ключі\]")
+-        self.assertIn("PROMISED, NOT IN THE SENT LIST] звіт", out)
+-        self.assertIn("1 LATE", out)
+-        self.fm("paid", "gone")
+-        self.fm("paid", "coop1")
+-        self.assertIn("0 open", self.fm("open"))
+-        self.assertIn("No time", self.fm("owe", "x", "y", "--by", "ввечері", ok=False))
+-
+     def test_open_lists_questions_until_answered_or_closed(self):
+         self.fm("bind", "F")
+         self.page(1, "one", "decision")
+@@ -151,20 +98,19 @@
+     def test_open_shows_a_card_that_a_worker_holds(self):
+         self.fm("bind", "F")
+         self.thread("w", "worker", createdBy="agent")
+-        self.c.execute(f"INSERT INTO {P}runs VALUES ('w', 1, 'completed')")
+-        self.tool(1, "t3_thread_launch", "w")
+-        self.assertIn("STOPPED WITH NO REPORT", self.fm("open"))
++        self.waits_for({"threadId": "w"})
++        self.assertIn("no report yet", self.fm("open"))
+         self.page(2, "merge", asks="decision", thread="w")
+         out = self.fm("open")
+         self.assertIn("WAITS FOR TAO THERE, card merge", out)
+         self.assertIn("0 wait for Tao", out)
+         self.c.execute(f"INSERT INTO {P}messages VALUES ('w', 'user', ?, ?)", (NEW, json.dumps({"text": "✓ Так\n\n— зі сторінки merge"})))
+-        self.assertIn("STOPPED WITH NO REPORT", self.fm("open"))
++        self.assertIn("no report yet", self.fm("open"))
+         self.page(3, "plan", asks="decision", thread="w")
+         self.assertIn("card plan", self.fm("open"))
+         self.c.execute(f"INSERT INTO {P}turn_items VALUES ('w', 'dynamic_tool', 'completed', 4, ?)", (json.dumps(
+             {"toolName": "mcp__t3-code__t3_thread_organize", "completedAt": NEW, "input": {"action": "close_cards", "cards": ["plan"]}}),))
+-        self.assertIn("STOPPED WITH NO REPORT", self.fm("open"))
++        self.assertIn("no report yet", self.fm("open"))
+ 
+     def test_limits_mark_low_and_show_age(self):
+         window = {"label": "Weekly", "resetsAt": None}

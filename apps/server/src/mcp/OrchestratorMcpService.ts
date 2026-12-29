@@ -102,6 +102,7 @@ import {
   selectableProviderOptionChoices,
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
+import { isQuestion } from "@t3tools/shared/cardAlerts";
 import { foldSearchText } from "@t3tools/shared/path";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -1381,6 +1382,7 @@ function threadDetail(
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
   const pendingBackgroundTasks = backgroundWork.pendingBackgroundTasks ?? [];
+  const askedUserAt = (shell.waitingCards ?? []).findLast(isQuestion)?.createdAt;
   return {
     threadId: projection.thread.id,
     projectId: projection.thread.projectId,
@@ -1429,6 +1431,7 @@ function threadDetail(
     pendingRequestCount: projection.runtimeRequests.filter(
       (request) => request.status === "pending",
     ).length,
+    ...(askedUserAt === undefined ? {} : { asksUserSince: askedUserAt }),
     ...(pendingQuestionRequestIds.length === 0 ? {} : { pendingQuestionRequestIds }),
     archived: projection.thread.archivedAt !== null,
     ...threadSettlement(projection.thread),

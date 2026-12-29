@@ -835,11 +835,10 @@ describe("AgentAwarenessRelay", () => {
       return { ...test, cards, publish, turn, phases, rings };
     });
 
-    it.effect("a turn with no card, a line or a quiet run says nothing", () =>
+    it.effect("a turn with no card or a quiet run says nothing", () =>
       Effect.gen(function* () {
         const { turn, rings } = yield* setup();
         yield* turn({});
-        yield* turn({ promise: { text: "CI", createdAt: AT(0), dueAt: AT(600) } });
         yield* turn({}, { latestRunQuiet: true });
         assert.deepEqual(rings(), []);
       }),
@@ -984,19 +983,6 @@ describe("AgentAwarenessRelay", () => {
           }),
         );
         assert.deepEqual(rings(), ["waiting_for_approval"]);
-      }),
-    );
-
-    it.effect("an agent that went silent rings when its promise falls due", () =>
-      Effect.gen(function* () {
-        const { turn, rings, relay } = yield* setup();
-        yield* turn({ promise: { text: "CI", createdAt: AT(0), dueAt: AT(15) } });
-        assert.deepEqual(rings(), []);
-        yield* TestClock.adjust("16 minutes");
-        yield* relay.drain;
-        yield* TestClock.adjust("5 seconds");
-        yield* relay.drain;
-        assert.deepEqual(rings(), ["waiting_for_input"]);
       }),
     );
   });

@@ -57,7 +57,7 @@ import {
   type OrchestrationV2PlanArtifact,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2PendingRuntimeRequestSummary,
-  type OrchestrationV2ConversationMessage,
+  OrchestrationV2ConversationMessage,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2DelegatedCompletionTaskDeliveryState,
@@ -114,6 +114,7 @@ import {
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { isQuietReportTurn, isWorkReport } from "@t3tools/shared/openWork";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -143,6 +144,7 @@ import {
 } from "../cosmos/waitingCards.ts";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 
@@ -1929,6 +1931,7 @@ type ShellThreadRow = {
   readonly latest_run_background_wake: number;
   readonly latest_run_quiet_tools_json: string | null;
   readonly latest_run_promise: string | null;
+  readonly latest_run_prompt_json: string | null;
   readonly latest_run_permission_denied: number;
   readonly active_run_id: string | null;
   readonly active_run_status: string | null;
@@ -2726,6 +2729,7 @@ export function threadShellFromProjection(
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     runs,
     pullRequests: projection.thread.pullRequests,
+    openWork: projection.thread.openWork?.items,
   });
   const runningSubagentCount = deriveRunningSubagentCount({
     latestRun,
@@ -2792,7 +2796,9 @@ export function threadShellFromProjection(
       latestRun != null && isBackgroundWakeRunForShell(latestRun, projection),
     latestRunQuiet:
       latestRun != null &&
-      (isQuietRunForShell(latestRun, projection) || isPromiseRun(latestRun, projection)),
+      (isQuietRunForShell(latestRun, projection) ||
+        isPromiseRun(latestRun, projection) ||
+        isQuietReportRun(latestRun, projection)),
     latestRunPermissionDenied:
       latestRun?.status === "completed" && latestRun.permissionDenied === true,
     activeRunId: activeRun?.id ?? null,
@@ -2973,6 +2979,50 @@ export function isPromiseRun(
     run.status === "completed" &&
     last !== undefined &&
     readPromise(last.text) !== null &&
+    !projection.turnItems.some(
+      (item) => item.runId === run.id && item.type === "dynamic_tool" && isToolReply(item),
+    )
+  );
+}
+
+const RunPrompt = Schema.Struct(
+  Struct.pick(OrchestrationV2ConversationMessage.fields, [
+    "createdBy",
+    "senderThreadId",
+    "linkedSender",
+    "notification",
+  ]),
+);
+const decodeRunPrompt = Schema.decodeUnknownEffect(Schema.fromJsonString(RunPrompt));
+
+/** Fork: news of work that the thread sent out started the run, and its last words ask nothing. */
+const isReportRun = (
+  runId: string,
+  prompt: typeof RunPrompt.Type | undefined,
+  lastWords: string,
+  thread: Pick<OrchestrationV2AppThread, "openWork">,
+) =>
+  prompt !== undefined &&
+  isQuietReportTurn(runId, lastWords, thread.openWork) &&
+  isWorkReport(prompt, new Set(thread.openWork?.workers));
+
+/** Fork: the run dealt with a report and showed nothing, so the reader has nothing new. */
+function isQuietReportRun(
+  run: OrchestrationV2ThreadProjection["runs"][number],
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages" | "turnItems">,
+): boolean {
+  const messages = projection.messages.filter((message) => message.runId === run.id);
+  const last = messages.findLast((message) => message.role === "assistant");
+  return (
+    run.status === "completed" &&
+    last !== undefined &&
+    isReportRun(
+      run.id,
+      projection.messages.find((message) => message.id === run.userMessageId),
+      last.text,
+      projection.thread,
+    ) &&
+    !messages.some((message) => message.createdBy === "user") &&
     !projection.turnItems.some(
       (item) => item.runId === run.id && item.type === "dynamic_tool" && isToolReply(item),
     )
@@ -3186,6 +3236,9 @@ function shellFromState(input: {
       : {}),
     ...(input.waitingCards === undefined ? {} : { waitingCards: input.waitingCards }),
     ...(input.promise === undefined ? {} : { promise: input.promise }),
+    ...(input.state.thread.openWork === undefined
+      ? {}
+      : { openWorkItems: input.state.thread.openWork.items }),
   };
 }
 
@@ -13642,11 +13695,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND (shown.payload_json LIKE '%sentMessage%' OR shown.payload_json LIKE '%htmlRender%')
               ) THEN (
                 SELECT substr(json_extract(said.payload_json, '$.text'), 1, 600)
+                  -- A question later in a long answer still counts.
+                  || CASE WHEN instr(substr(json_extract(said.payload_json, '$.text'), 601), '?') > 0
+                    THEN char(10) || '?' ELSE '' END
                 FROM orchestration_v2_projection_messages said
                 WHERE said.run_id = presented.run_id AND said.role = 'assistant'
                 ORDER BY said.created_at DESC, said.message_id DESC
                 LIMIT 1
               ) END AS latest_run_promise,
+              -- What started a run that the reader wrote nothing to; isReportRun reads it.
+              CASE WHEN presented.status = 'completed'
+                AND json_type(t.payload_json, '$.openWork') IS NOT NULL
+                AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_messages steer
+                WHERE steer.run_id = presented.run_id
+                  AND json_extract(steer.payload_json, '$.createdBy') = 'user'
+              ) THEN (
+                SELECT json_remove(prompt.payload_json, '$.text', '$.context', '$.attachments')
+                FROM orchestration_v2_projection_messages prompt
+                WHERE prompt.message_id = json_extract(presented.payload_json, '$.userMessageId')
+              ) END AS latest_run_prompt_json,
               ${permissionDeniedShellRun("presented")} AS latest_run_permission_denied,
               active.run_id AS active_run_id,
               active.status AS active_run_status,
@@ -14500,7 +14568,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         let latestRunBackgroundWake = row.latest_run_background_wake === 1;
         let latestRunQuiet =
           (yield* quietRunFromToolsJson(row.latest_run_quiet_tools_json)) ||
-          (row.latest_run_promise !== null && readPromise(row.latest_run_promise) !== null);
+          (row.latest_run_promise !== null &&
+            (readPromise(row.latest_run_promise) !== null ||
+              (row.latest_run_prompt_json !== null &&
+                isReportRun(
+                  row.latest_run_id ?? "",
+                  yield* decodeRunPrompt(row.latest_run_prompt_json).pipe(
+                    Effect.orElseSucceed(() => undefined),
+                  ),
+                  row.latest_run_promise,
+                  thread,
+                ))));
         let latestRunPermissionDenied = row.latest_run_permission_denied === 1;
         if (row.blocking_run_id !== null && row.blocking_failure_payload_json !== null) {
           const blockingFailure = yield* decodeTurnItemPayload(
@@ -14551,6 +14629,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             activeProviderThreadId: thread.activeProviderThreadId,
             hasActiveRun: row.active_run_id !== null,
             pullRequests: thread.pullRequests,
+            openWork: thread.openWork?.items,
           }),
         ];
         const runningSubagentCount = deriveRunningSubagentCount({
@@ -15264,6 +15343,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     new Set(state.thread.closedCards),
                   ).filter((card) => isQuestion(card) || inWindow.has(card.id)),
                   promise: openPromise({
+                    openWork: state.thread.openWork,
                     closingMessages: closingMessagesByThread.get(row.thread_id) ?? [],
                     lastPageAt: shownPages[0]?.shownAt ?? null,
                     readerMessages,

@@ -205,6 +205,54 @@ export const CosmosPromise = Schema.Struct({
 });
 export type CosmosPromise = typeof CosmosPromise.Type;
 
+/** Work a thread sent to another thread and has no answer to yet. T3 keeps it, no agent writes it. */
+const CosmosOpenWorkItemFields = {
+  threadId: TrimmedNonEmptyString,
+  /** The linked environment the other thread is in. Absent: this one. */
+  environmentId: Schema.optional(TrimmedNonEmptyString),
+  title: Schema.String,
+  askedAt: Schema.String,
+  /** The newest message to that thread; only a report after it answers. */
+  lastAskedAt: Schema.String,
+  lastAskId: Schema.String,
+  /** Messages that asked for a turn of their own. One report may answer fewer than all of them. */
+  asks: Schema.Number,
+  /** When the sender expects the report, where it said so. */
+  dueAt: Schema.optional(Schema.String),
+  /** T3 told the sender that no report came. */
+  wokenAt: Schema.optional(Schema.String),
+  wokenFor: Schema.optional(Schema.Literals(["stopped", "late", "unreachable"])),
+  /** The message that told it. */
+  wokenBy: Schema.optional(Schema.String),
+  /** How often, since the newest message. */
+  wakes: Schema.optional(Schema.Number),
+  /** It is stalled: nobody who sent it did anything about it. The reader sees it in the list only. */
+  silentAt: Schema.optional(Schema.String),
+  /** T3 last tried to hand it to the front thread, which looks after stalled work. */
+  frontTriedAt: Schema.optional(Schema.String),
+  /** How often the front thread took the message. */
+  frontWakes: Schema.optional(Schema.Number),
+  /** The newest message to the front thread. */
+  frontWokenBy: Schema.optional(Schema.String),
+};
+export const CosmosOpenWorkItem = Schema.Struct({
+  ...CosmosOpenWorkItemFields,
+  /** As it was before the newest message, for one that turns out to want no report. */
+  before: Schema.optional(Schema.Struct(CosmosOpenWorkItemFields)),
+});
+export type CosmosOpenWorkItem = typeof CosmosOpenWorkItem.Type;
+
+export const CosmosOpenWork = Schema.Struct({
+  items: Schema.Array(CosmosOpenWorkItem),
+  /** Every thread this one sent work to, newest last: what they write here is a report. */
+  workers: Schema.Array(Schema.String),
+  /** Turns that a report started and that still bring the reader a result, newest last. */
+  resultRuns: Schema.optional(Schema.Array(Schema.String)),
+  /** When the last open item closed. */
+  clearedAt: Schema.optional(Schema.String),
+});
+export type CosmosOpenWork = typeof CosmosOpenWork.Type;
+
 /** What a CosmOS T3 thread is a view of: the Role, its Project, the Chat Post and the Runs. */
 export const CosmosThreadFacts = Schema.Struct({
   role: TrimmedNonEmptyString,

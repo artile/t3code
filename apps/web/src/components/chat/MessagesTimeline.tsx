@@ -197,6 +197,9 @@ import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from 
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
+import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
+import { foldQuietTurns, withQuietGroups } from "../../cosmos/quietTurns";
+import { useThreadStructureValue } from "../../state/entities";
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -817,8 +820,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? timelineEntryRunId(firstWork)
       : null;
   const cutOffRun = runsProp.find((run) => run.id === cutOffRunId && run.completedAt !== null);
-  const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
-    timelineEntries,
+  const openWork = useThreadStructureValue(citationThreadRef, readOpenWork);
+  // Fork: find shows every turn it can lead to.
+  const quiet = foldQuietTurns(timelineEntries, {
+    openWork: findActive ? undefined : openWork,
+    openRunId: latestRun && latestRun.status !== "completed" ? latestRun.runId : runningRunId,
+    expandedRunIds,
+    citedMessageId: citationRequest?.citation.messageId ?? null,
+  });
+  const loudRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
+    timelineEntries: quiet.entries,
     pendingApprovalRequestIds,
     latestRun,
     cutOffRun,
@@ -841,6 +852,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     revealedMessageId,
     collapseActiveWorking: true,
   });
+  const rawRows = withQuietGroups(loudRows, quiet.groups);
   const rows = useStableRows(rawRows, listIdentityKey);
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
@@ -2536,6 +2548,8 @@ function WorkHistorySkeleton() {
     </div>
   );
 }
+
+const readOpenWork = (structure: ThreadStructure | null) => structure?.thread.openWork;
 
 function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
   const ctx = use(TimelineRowCtx);

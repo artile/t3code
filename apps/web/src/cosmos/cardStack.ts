@@ -15,15 +15,9 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { CosmosPromise } from "@t3tools/contracts/cosmosConsole";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
-import {
-  FAILURE_GRACE_MS,
-  hasGoneSilent,
-  isQuestion,
-  type RingingCard,
-} from "@t3tools/shared/cardAlerts";
+import { FAILURE_GRACE_MS, isQuestion, type RingingCard } from "@t3tools/shared/cardAlerts";
 import { answeredPageNames, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
@@ -49,6 +43,8 @@ import {
   type LiveHighSignalNote,
   roleBadgeFor,
 } from "./cosmosDecisions";
+import { isStalledWork, openWorkKey } from "@t3tools/shared/openWork";
+import { describeWait, type WorkTiming } from "./workWaits";
 
 interface StackItemBase {
   readonly key: string;
@@ -85,7 +81,7 @@ export interface CardStack {
   readonly aside: readonly StackItem[];
   /** At work, as T3's sidebar counts it. */
   readonly working: readonly WorkingThread[];
-  /** Idle, but the agent promised to come back. */
+  /** Idle, and something is still to come. Work that got stuck comes first. */
   readonly later: readonly WorkingThread[];
   /** Plain-text answers to the reader's own messages, which made no card and so no sound. */
   readonly answers: readonly WorkingThread[];
@@ -141,21 +137,9 @@ export interface WorkingThread {
   readonly label: string;
   /** What the agent said it works on, or what it waits for. */
   readonly text: string | null;
-  readonly since: string;
+  readonly timing: WorkTiming;
   /** The agent runs now. Else it waits: for its own work in the background, or to come back. */
   readonly running: boolean;
-}
-
-/** A command line says nothing to the reader; a description that the agent wrote does. */
-const isCommandLine = (text: string) => /&&|\$\(|;\s|\|\s/.test(text);
-
-function waitText(thread: EnvironmentThreadShell): string {
-  const tasks = thread.source?.pendingBackgroundTasks ?? [];
-  const task = tasks.find(({ kind }) => kind === "subagent") ?? tasks[0];
-  if (task === undefined) return "Чекає на інший тред";
-  const about = task.description;
-  if (!about || isCommandLine(about)) return "Чекає на команду у фоні";
-  return `Чекає: ${about}`;
 }
 
 /** A card that no page stands for: T3 itself tells the reader what happened. */
@@ -260,8 +244,9 @@ function answeredInText(thread: EnvironmentThreadShell): boolean {
 
 /**
  * `working`: what T3's sidebar counts as Working, plus a snoozed thread whose agent runs. `later`:
- * T3 follows nothing there, only the agent's promise says that a result will come. A subagent and
- * a delegated thread stay with their parent, as in the sidebar.
+ * idle threads that wait for a report, or whose agent said that it comes back. Broken promises and
+ * stalled work stay here and never make a card: T3 wakes the agents that can bring them on. A
+ * subagent and a delegated thread stay with their parent, as in the sidebar.
  */
 function readWork(
   threads: ReadonlyArray<EnvironmentThreadShell>,
@@ -271,10 +256,18 @@ function readWork(
   const running: WorkingThread[] = [];
   const waiting: WorkingThread[] = [];
   const later: WorkingThread[] = [];
+  const stalled: WorkingThread[] = [];
+  const byKey = new Map(
+    threads.map((thread) => [
+      openWorkKey({ threadId: thread.id, environmentId: thread.environmentId }),
+      thread,
+    ]),
+  );
   const listed = filterVisibleThreadListThreads(threads, { delegatedUnderParent });
   for (const thread of sortWorkingThreadsBySend(listed)) {
     if (thread.deletedAt != null) continue;
     const promise = thread.source?.promise ?? null;
+    const isStalled = (thread.source?.openWorkItems ?? []).some(isStalledWork);
     const status = resolveThreadListStatus(thread);
     const label = roleBadgeFor(thread);
     const row = {
@@ -288,63 +281,40 @@ function readWork(
       running.push({
         ...row,
         text: promise?.text ?? (label === thread.title ? null : thread.title),
-        since: resolveThreadWorkingStartedAt(thread) ?? thread.updatedAt,
+        timing: {
+          type: "running",
+          since: resolveThreadWorkingStartedAt(thread) ?? thread.updatedAt,
+        },
       });
       continue;
     }
-    if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;
-    if (isThreadWorking(thread)) {
+    if (!isStalled && (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs))) continue;
+    const wait = describeWait(thread, (item) =>
+      byKey.get(
+        openWorkKey({ ...item, environmentId: item.environmentId ?? thread.environmentId }),
+      ),
+    );
+    if (isStalled && wait !== null) stalled.push({ ...row, ...wait });
+    else if (isThreadWorking(thread)) {
       waiting.push({
         ...row,
-        text:
-          status === "waiting" ? (promise?.text ?? waitText(thread)) : "Немає зв'язку з машиною",
-        since: promise?.createdAt ?? thread.updatedAt,
+        ...(wait !== null && status === "waiting"
+          ? wait
+          : {
+              text: status === "waiting" ? "Чекає на інший тред" : "Немає зв'язку з машиною",
+              timing: {
+                type: "waiting",
+                since: thread.latestRun?.completedAt ?? thread.updatedAt,
+              },
+            }),
       });
-    } else if (promise !== null && !isOverdue(thread, promise, nowMs)) {
-      later.push({ ...row, text: promise.text, since: promise.createdAt });
-    }
+    } else if (
+      wait !== null &&
+      ((thread.source?.openWorkItems ?? []).length > 0 || promise !== null)
+    )
+      later.push({ ...row, ...wait });
   }
-  return { working: [...running, ...waiting], later };
-}
-
-const isOverdue = (thread: EnvironmentThreadShell, promise: CosmosPromise, nowMs: number) =>
-  hasGoneSilent(
-    {
-      promise,
-      waitingCards: thread.source?.waitingCards,
-      working: isThreadActivelyRunning(thread),
-    },
-    nowMs,
-  );
-
-/** Agents that did not come back when they said: only the reader can notice. */
-function readSilent(threads: ReadonlyArray<EnvironmentThreadShell>, nowMs: number): StackItem[] {
-  const silent: StackItem[] = [];
-  for (const thread of threads) {
-    const promise = thread.source?.promise;
-    if (!promise || thread.archivedAt != null || thread.deletedAt != null) continue;
-    if (isThreadSettled(thread) || isThreadSnoozed(thread, nowMs)) continue;
-    if (!isOverdue(thread, promise, nowMs)) continue;
-    silent.push(
-      plainAlert(thread, {
-        id: `silent:${promise.createdAt}`,
-        // It is news from the moment it fell due.
-        createdAt: promise.dueAt,
-        title: "Агент замовк",
-        summary: `Агент замовк: ${promise.text}`,
-        body: `Він обіцяв повернутися: «${promise.text.replace(/\.$/, "")}». Час минув, картки немає, агент не працює.`,
-        nextActions: [
-          {
-            id: "resume",
-            label: "Перевір роботу, доведи до кінця і покажи результат",
-            recommended: true,
-          },
-          { id: "drop", label: "Уже не треба: зупини роботу і закрий тред" },
-        ],
-      }),
-    );
-  }
-  return silent;
+  return { working: [...running, ...waiting], later: [...stalled, ...later] };
 }
 
 /** A subagent's thread speaks to its parent, not to the reader, until the reader writes there. */
@@ -486,7 +456,6 @@ export function buildCardStack(
     )
       items.push(blocked);
   }
-  items.push(...readSilent(threads, nowMs).filter((item) => !answeredKeys.has(item.key)));
   const open = items.filter((item) => !hasLeft(item, asideKeys, leftKeys));
   return {
     waiting: groupByThread(open.filter((item) => !asideKeys.has(item.key))),
@@ -508,7 +477,10 @@ export function buildCardStack(
         label: roleBadgeFor(thread),
         text: thread.source.latestVisibleMessage?.text.trim() ?? "",
         running: false,
-        since: thread.latestRun?.completedAt ?? thread.updatedAt,
+        timing: {
+          type: "answered" as const,
+          since: thread.latestRun?.completedAt ?? thread.updatedAt,
+        },
       }))
       // The arrow ends a turn whose card the reader has closed since.
       .filter(({ text }) => text !== "" && text !== "↑"),

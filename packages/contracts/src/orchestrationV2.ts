@@ -70,6 +70,8 @@ import { ModelSelection } from "./modelSelection.ts";
 import {
   CosmosDecisionPrompt,
   CosmosHighSignalNote,
+  CosmosOpenWork,
+  CosmosOpenWorkItem,
   CosmosPromise,
   CosmosThreadFacts,
   CosmosWaitingCard,
@@ -690,6 +692,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   opens: Schema.optional(LenientThreadOpens),
   /** Fork: pages that wait no more: the reader saw or closed them, or the agent did. Newest last. */
   closedCards: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  /** Fork: what this thread sent to other threads and still waits for. */
+  openWork: Schema.optional(CosmosOpenWork),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -728,6 +732,7 @@ export const OrchestrationV2ThreadVisit = Schema.Struct({
   lastVisitedAt: OrchestrationV2AppThread.fields.lastVisitedAt,
   opens: OrchestrationV2AppThread.fields.opens,
   closedCards: OrchestrationV2AppThread.fields.closedCards,
+  openWork: OrchestrationV2AppThread.fields.openWork,
 });
 export type OrchestrationV2ThreadVisit = typeof OrchestrationV2ThreadVisit.Type;
 
@@ -740,6 +745,7 @@ export function applyOrchestrationV2ThreadVisit<Thread extends OrchestrationV2Ap
     lastVisitedAt: visit.lastVisitedAt,
     ...(visit.opens === undefined ? {} : { opens: visit.opens }),
     ...(visit.closedCards === undefined ? {} : { closedCards: visit.closedCards }),
+    ...(visit.openWork === undefined ? {} : { openWork: visit.openWork }),
   };
 }
 
@@ -2958,6 +2964,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   waitingCards: Schema.optional(Schema.Array(CosmosWaitingCard)),
   /** Fork: null once the agent came back. Absent from older servers. */
   promise: Schema.optional(Schema.NullOr(CosmosPromise)),
+  /** Fork: work sent to other threads with no answer yet, oldest first. */
+  openWorkItems: Schema.optional(Schema.Array(CosmosOpenWorkItem)),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
 
@@ -3057,6 +3065,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   pendingNote: Schema.optionalKey(OrchestrationV2ThreadShell.fields.pendingNote),
   waitingCards: Schema.optionalKey(OrchestrationV2ThreadShell.fields.waitingCards),
   promise: Schema.optionalKey(OrchestrationV2ThreadShell.fields.promise),
+  openWorkItems: Schema.optionalKey(OrchestrationV2ThreadShell.fields.openWorkItems),
 } satisfies Record<Exclude<keyof typeof OrchestrationV2ThreadShell.fields, "id">, unknown>);
 export type OrchestrationV2ThreadShellPatch = typeof OrchestrationV2ThreadShellPatch.Type;
 
@@ -3314,6 +3323,7 @@ export const OrchestrationV2ThreadVisitJson = Schema.Struct({
   lastVisitedAt: OrchestrationV2AppThreadJson.fields.lastVisitedAt,
   opens: OrchestrationV2AppThreadJson.fields.opens,
   closedCards: OrchestrationV2AppThreadJson.fields.closedCards,
+  openWork: OrchestrationV2AppThreadJson.fields.openWork,
 });
 
 export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => ({
@@ -4304,6 +4314,74 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  /** Fork: T3 keeps what a thread waits for from other threads. Internal so no client can clear it. */
+  Schema.Struct({
+    type: Schema.Literal("thread.open-work.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    change: Schema.Union([
+      Schema.Struct({
+        type: Schema.Literal("asked"),
+        target: Schema.Struct({
+          threadId: Schema.String,
+          environmentId: Schema.optional(Schema.String),
+          title: Schema.String,
+        }),
+        askId: Schema.String,
+        at: Schema.String,
+        /** It got a turn of its own, so it is not a correction to the running one. */
+        ownTurn: Schema.Boolean,
+        dueAt: Schema.optional(Schema.String),
+      }),
+      Schema.Struct({
+        type: Schema.Literal("closed"),
+        key: Schema.String,
+        /** A newer message keeps the item open. */
+        askId: Schema.String,
+        at: Schema.String,
+        /** The sender's turn that dealt with it. */
+        runId: Schema.optional(Schema.String),
+        /** T3 had to ask for the result, so what the sender says of it is news. */
+        isResult: Schema.optional(Schema.Literal(true)),
+      }),
+      /** The newest message wants no report. */
+      Schema.Struct({
+        type: Schema.Literal("unasked"),
+        key: Schema.String,
+        askId: Schema.String,
+        at: Schema.String,
+      }),
+      Schema.Struct({
+        type: Schema.Literal("woke"),
+        key: Schema.String,
+        askId: Schema.String,
+        at: Schema.String,
+        reason: Schema.Literals(["stopped", "late", "unreachable"]),
+        messageId: Schema.String,
+      }),
+      Schema.Struct({
+        type: Schema.Literal("silent"),
+        key: Schema.String,
+        askId: Schema.String,
+        at: Schema.String,
+      }),
+      /** T3 told the front thread of stalled work. Without a message: it could not be reached. */
+      Schema.Struct({
+        type: Schema.Literal("front-tried"),
+        key: Schema.String,
+        askId: Schema.String,
+        at: Schema.String,
+        messageId: Schema.optional(Schema.String),
+      }),
+      /** The sender looked at late work and lets it go on. */
+      Schema.Struct({
+        type: Schema.Literal("extended"),
+        key: Schema.String,
+        askId: Schema.String,
+        dueAt: Schema.String,
+      }),
+    ]),
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),

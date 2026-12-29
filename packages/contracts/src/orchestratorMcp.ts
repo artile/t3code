@@ -635,6 +635,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   runCount: NonNegativeInt,
   itemCount: NonNegativeInt,
   pendingRequestCount: NonNegativeInt,
+  /** Fork: when the newest question card that waits for the user came. */
+  asksUserSince: Schema.optional(Schema.String),
   /** Live questions the active turn waits on; answer them with `t3_pending_request`. Absent when none. */
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   archived: Schema.Boolean,
@@ -748,6 +750,14 @@ export type OrchestratorMcpThreadReadPage = typeof OrchestratorMcpThreadReadPage
 export const OrchestratorMcpThreadSendMode = Schema.Literals(["auto", "queue", "steer", "restart"]);
 export type OrchestratorMcpThreadSendMode = typeof OrchestratorMcpThreadSendMode.Type;
 
+/** Fork: T3 follows what a thread sends to another one, and wakes the sender when no report comes. */
+export const OrchestratorMcpReportInMinutes = Schema.optional(
+  Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10_080 })).annotate({
+    description:
+      "T3 wakes you if the thread stops with no report. Set for an earlier deadline, or for new work to a thread that gave you work. 0: no report expected.",
+  }),
+);
+
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -765,6 +775,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
         "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers.",
     }),
   ),
+  reportInMinutes: OrchestratorMcpReportInMinutes,
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
