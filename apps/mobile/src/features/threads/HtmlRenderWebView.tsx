@@ -3,7 +3,12 @@ import {
   HTML_RENDER_CITE_HEIGHT,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
-import { answeredHtmlRenderIds, shownCards } from "@t3tools/client-runtime/html-render-cards";
+import {
+  answeredHtmlRenderIds,
+  isHtmlRenderCardClosed,
+  shownCards,
+  threadClosedCardIds,
+} from "@t3tools/client-runtime/html-render-cards";
 import {
   HTML_RENDER_NATIVE_BRIDGE_SCRIPT,
   receiveHtmlRenderPageRequest,
@@ -54,7 +59,10 @@ import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../../lib/followUpBehavior";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { readThreadShell, readThreadTurnItems } from "../../state/entities";
-import { useQuietVisibleTurnItemsValue } from "../../state/use-thread-detail";
+import {
+  useQuietVisibleTurnItemsValue,
+  useThreadStructureValue,
+} from "../../state/use-thread-detail";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useCutWebViewLoad } from "../../lib/useCutWebViewLoad";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -422,10 +430,14 @@ export function ThreadHtmlRender(props: {
   const gt = useGT();
   const navigation = useNavigation();
   const { attachmentId, title } = props.render;
-  const answered = useQuietVisibleTurnItemsValue(
-    { environmentId: props.environmentId, threadId: props.threadId },
-    answeredHtmlRenderIds,
-  ).has(attachmentId);
+  const threadRef = { environmentId: props.environmentId, threadId: props.threadId };
+  const answeredInHistory = useQuietVisibleTurnItemsValue(threadRef, answeredHtmlRenderIds).has(
+    attachmentId,
+  );
+  const closedOnServer = useThreadStructureValue(threadRef, threadClosedCardIds).includes(
+    attachmentId,
+  );
+  const answered = isHtmlRenderCardClosed({ answeredInHistory, closedOnServer });
   const height = props.measuredHeight ?? htmlRenderFrameHeight(props.render, props.frameWidth);
   const fileName = htmlRenderFileName(title);
   const resource = {

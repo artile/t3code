@@ -6,7 +6,41 @@ import {
 } from "@t3tools/shared/cardSignature";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 
-import type { ThreadStructureVisibleTurnItem } from "./state/shell.ts";
+import type { ThreadStructure, ThreadStructureVisibleTurnItem } from "./state/shell.ts";
+
+const EMPTY_CLOSED_CARD_IDS: ReadonlyArray<string> = Object.freeze([]);
+
+/** Attachment IDs explicitly closed on the thread (`thread.visit` `closeCards`). */
+export function threadClosedCardIds(structure: ThreadStructure | null): ReadonlyArray<string> {
+  return structure?.thread.closedCards ?? EMPTY_CLOSED_CARD_IDS;
+}
+
+/**
+ * Whether an `html_render` card should show in its collapsed answered/closed state in chat.
+ * Explicit reopen or a failed answer keeps it expanded; a live stack item overrides a stale local
+ * close record (for example when another device reopened the card).
+ */
+export function isHtmlRenderCardClosed(input: {
+  readonly answeredInHistory: boolean;
+  readonly closedOnServer: boolean;
+  readonly answeredOptimistically?: boolean;
+  readonly doneOptimistically?: boolean;
+  readonly closedLocally?: boolean;
+  readonly activeInStack?: boolean;
+  readonly failedAnswer?: boolean;
+  readonly reopened?: boolean;
+}): boolean {
+  if (input.failedAnswer || input.reopened) return false;
+  if (
+    input.answeredInHistory ||
+    input.closedOnServer ||
+    input.answeredOptimistically ||
+    input.doneOptimistically
+  ) {
+    return true;
+  }
+  return Boolean(input.closedLocally && !input.activeInStack);
+}
 
 /** The pages of a thread's timeline with the names of their cards. */
 export const shownCards = (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>): NamedPage[] =>

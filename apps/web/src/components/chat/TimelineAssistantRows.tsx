@@ -1,4 +1,8 @@
-import { answeredHtmlRenderIds } from "@t3tools/client-runtime/html-render-cards";
+import {
+  answeredHtmlRenderIds,
+  isHtmlRenderCardClosed,
+  threadClosedCardIds,
+} from "@t3tools/client-runtime/html-render-cards";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
@@ -30,6 +34,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   cardKey,
   cardStackAtom,
+  cardStateIn,
   failedAnswersAtom,
   isUnseenResult,
   recentClosedRecordsAtom,
@@ -38,7 +43,7 @@ import {
   shownStackCardIdAtom,
 } from "../../cosmos/cardStack";
 import { seeCard } from "../../cosmos/cardSync";
-import { dispatchedDecisionKeysAtom } from "../../cosmos/cosmosDecisions";
+import { dispatchedDecisionKeysAtom, doneCardKeysAtom } from "../../cosmos/cosmosDecisions";
 import { isMostlyInView, whenRead } from "../../cosmos/whenRead";
 import { CardImageStrip } from "../cosmos/CardImageStrip";
 import { FoldedCardRow } from "./FoldedCardRow";
@@ -48,6 +53,7 @@ import {
   readResponseSubagents,
   useAssistantMessageText,
   useQuietThreadVisibleTurnItemsValue,
+  useThreadStructureValue,
 } from "../../state/entities";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
@@ -501,26 +507,42 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
     cardStackAtom,
     (stack) => threadRef != null && !inFront && isUnseenResult(stack, threadRef, cardId, seen),
   );
+  const activeInStack = useAtomValue(
+    cardStackAtom,
+    (stack) => threadRef != null && cardStateIn(stack, threadRef, cardId) !== "closed",
+  );
   const answeredInHistory = useQuietThreadVisibleTurnItemsValue(
     threadRef,
     answeredHtmlRenderIds,
   ).has(cardId);
+  const closedOnServer = useThreadStructureValue(threadRef, threadClosedCardIds).includes(cardId);
   const answeredOptimistically = useAtomValue(
     dispatchedDecisionKeysAtom,
     (keys) => key !== null && keys.has(key),
   );
-  const answeredLocally = useAtomValue(
+  const doneOptimistically = useAtomValue(
+    doneCardKeysAtom,
+    (keys) => key !== null && keys.has(key),
+  );
+  const closedLocally = useAtomValue(
     recentClosedRecordsAtom,
-    (records) =>
-      key !== null && records.some((record) => record.key === key && record.reason === "answered"),
+    (records) => key !== null && records.some((record) => record.key === key),
   );
   const failedAnswer = useAtomValue(failedAnswersAtom, (failed) => key !== null && failed.has(key));
   const reopened = useAtomValue(
     reopenedCardRecordsAtom,
     (records) => key !== null && records.some((record) => record.key === key),
   );
-  const answered =
-    !failedAnswer && !reopened && (answeredInHistory || answeredOptimistically || answeredLocally);
+  const answered = isHtmlRenderCardClosed({
+    answeredInHistory,
+    closedOnServer,
+    answeredOptimistically,
+    doneOptimistically,
+    closedLocally,
+    activeInStack,
+    failedAnswer,
+    reopened,
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the scroll place and the window's focus while the result is new
   useEffect(() => {
     if (!unseen || key === null) return;

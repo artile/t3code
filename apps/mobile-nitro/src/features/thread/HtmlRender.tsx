@@ -3,7 +3,12 @@ import {
   htmlRenderCitation,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
-import { answeredHtmlRenderIds, shownCards } from "@t3tools/client-runtime/html-render-cards";
+import {
+  answeredHtmlRenderIds,
+  isHtmlRenderCardClosed,
+  shownCards,
+  threadClosedCardIds,
+} from "@t3tools/client-runtime/html-render-cards";
 import {
   HTML_RENDER_NATIVE_BRIDGE_SCRIPT,
   receiveHtmlRenderPageRequest,
@@ -400,9 +405,13 @@ export function TimelineHtmlRender(props: {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const width = useTimelineEmbedWidth();
   const { attachmentId, title } = props.render;
-  const answered = useAtomValue(
+  const answeredInHistory = useAtomValue(
     environmentThreadDetails.quietVisibleTurnItemsValueAtom(props, answeredHtmlRenderIds),
   ).has(attachmentId);
+  const closedOnServer = useAtomValue(
+    environmentThreadDetails.structureValueAtom(props, threadClosedCardIds),
+  ).includes(attachmentId);
+  const answered = isHtmlRenderCardClosed({ answeredInHistory, closedOnServer });
   const [measuredHeight, setMeasuredHeight] = useState<number | undefined>(undefined);
   const height = measuredHeight ?? htmlRenderFrameHeight(props.render, width);
   const resource = htmlRenderResource(attachmentId, title);
