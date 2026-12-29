@@ -193,7 +193,9 @@ function StackRow(props: {
       }}
       className={cn(
         "flex w-full flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
-        props.shown ? "border-primary/60 bg-card shadow-xs" : "border-transparent hover:bg-muted",
+        props.shown
+          ? "border-foreground/20 bg-card shadow-xs"
+          : "border-transparent hover:bg-muted",
       )}
     >
       <span className="flex w-full items-center gap-1.5 text-xs">
@@ -370,7 +372,9 @@ function ClosedStackRow(props: {
       }}
       className={cn(
         "flex w-full flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
-        props.shown ? "border-primary/60 bg-card shadow-xs" : "border-transparent hover:bg-muted",
+        props.shown
+          ? "border-foreground/20 bg-card shadow-xs"
+          : "border-transparent hover:bg-muted",
       )}
     >
       <span className="flex w-full items-center gap-1.5 text-xs">
@@ -415,35 +419,19 @@ function ClosedStackRow(props: {
   );
 }
 
-/** The edges of the cards behind the shown one. */
-function StackPeeks({ count }: { readonly count: number }) {
-  return (
-    <>
-      {count > 2 ? (
-        <div className="-top-3.5 -z-10 absolute inset-x-3.5 h-6 rounded-t-2xl border border-border border-b-0 bg-card/50" />
-      ) : null}
-      {count > 1 ? (
-        <div className="-top-1.5 -z-10 absolute inset-x-1.5 h-6 rounded-t-2xl border border-border border-b-0 bg-card" />
-      ) : null}
-    </>
-  );
-}
-
-/** A step slides from its side; after an answer the next card comes forward from the stack. */
+/** A step slides from its side; after an answer the next card fades smoothly into view. */
 function playArrival(card: HTMLElement) {
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const move = readStackMove();
   if (move === "open") return;
   const from =
-    move === "advance"
-      ? "translateY(-10px) scale(0.97)"
-      : `translateX(${move === "next" ? 28 : -28}px)`;
+    move === "advance" ? "translateY(6px)" : `translateX(${move === "next" ? 20 : -20}px)`;
   card.animate(
     [
-      { opacity: move === "advance" ? 0.5 : 0, transform: from },
+      { opacity: 0, transform: from },
       { opacity: 1, transform: "none" },
     ],
-    { duration: 190, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+    { duration: 160, easing: "cubic-bezier(0.2, 0, 0, 1)" },
   );
 }
 
@@ -951,7 +939,7 @@ export function CardStackOverlay() {
     >
       <header
         className={cn(
-          "flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 border-border border-b px-4 text-sm",
+          "flex h-(--workspace-topbar-height) shrink-0 items-center gap-1.5 border-border border-b px-2.5 text-sm sm:gap-2 sm:px-4",
           isElectron && "drag-region",
         )}
       >
@@ -1010,7 +998,7 @@ export function CardStackOverlay() {
           <>
             {shownIsClosed ? (
               <Button variant="ghost" size="xs" onClick={() => void reopenClosed(shown)}>
-                Повернути в чергу <Kbd>⌫</Kbd>
+                Повернути в чергу <Kbd className="hidden md:inline-flex">⌫</Kbd>
               </Button>
             ) : (
               <>
@@ -1020,15 +1008,18 @@ export function CardStackOverlay() {
                   disabled={shown.thread.settledOverride === "settled" && shown.key !== heldKey}
                   onClick={() => void markDone(shown)}
                 >
-                  <CheckIcon className="size-3.5" /> Виконано <Kbd>⌘W</Kbd>
+                  <CheckIcon className="size-3.5" /> Виконано{" "}
+                  <Kbd className="hidden md:inline-flex">⌘W</Kbd>
                 </Button>
                 <Button variant="ghost" size="xs" onClick={() => putAside(shown)}>
-                  {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
+                  {shownIsAside ? "Повернути" : "Відкласти"}{" "}
+                  <Kbd className="hidden md:inline-flex">⌫</Kbd>
                 </Button>
               </>
             )}
             <Button variant="ghost" size="xs" onClick={() => openThread(shown)}>
-              Відкрити тред <ExternalLinkIcon className="size-3" /> <Kbd>⌘I</Kbd>
+              Відкрити тред <ExternalLinkIcon className="size-3" />{" "}
+              <Kbd className="hidden md:inline-flex">⌘I</Kbd>
             </Button>
           </>
         ) : null}
@@ -1046,18 +1037,18 @@ export function CardStackOverlay() {
             ) : (
               "Optimus"
             )}{" "}
-            <Kbd>⌘~</Kbd>
+            <Kbd className="hidden md:inline-flex">⌘~</Kbd>
           </Button>
         )}
         <Button variant="ghost" size="xs" onClick={closeCardStack}>
-          До чату <Kbd>⌘G</Kbd>
+          До чату <Kbd className="hidden md:inline-flex">⌘G</Kbd>
         </Button>
       </header>
 
       <div className="flex min-h-0 flex-1">
         <nav
           aria-label="Черга карток"
-          className="hidden w-72 shrink-0 flex-col gap-1 overflow-y-auto border-border border-r p-2 md:flex"
+          className="hidden w-64 shrink-0 flex-col gap-1 overflow-y-auto border-border border-r p-2 md:flex"
         >
           <div
             role="tablist"
@@ -1187,7 +1178,7 @@ export function CardStackOverlay() {
 
         <div
           data-oui-focus
-          className="relative min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-gutter-both px-6 pt-9 pb-8"
+          className="relative min-h-0 min-w-0 flex-1 overflow-y-auto p-2.5 sm:p-3.5"
         >
           {shown === null ? (
             <OptimusComposer
@@ -1217,7 +1208,7 @@ export function CardStackOverlay() {
           {shownClosed !== null ? (
             <section
               aria-label="Попереднє рішення"
-              className="mx-auto mb-4 flex w-full max-w-240 flex-col gap-1.5 rounded-xl border border-border bg-card/80 px-4 py-3 text-sm"
+              className="mb-3 flex w-full flex-col gap-1.5 rounded-xl border border-border bg-card/80 px-4 py-3 text-sm"
             >
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <span
@@ -1256,7 +1247,7 @@ export function CardStackOverlay() {
           {failedAnswer && shown ? (
             <div
               role="alert"
-              className="mx-auto mb-6 flex w-full max-w-240 items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
+              className="mb-3 flex w-full items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
             >
               <span className="min-w-0 flex-1">
                 <span className="font-medium text-destructive">Відповідь не дійшла.</span>{" "}
@@ -1295,43 +1286,39 @@ export function CardStackOverlay() {
                 inert={!isShown}
                 data-oui-warm={isShown ? undefined : ""}
                 className={cn(
-                  "mx-auto w-full max-w-240",
+                  "w-full",
                   isShown
                     ? "relative isolate"
-                    : "invisible absolute inset-x-6 top-0 h-0 overflow-hidden",
+                    : "invisible absolute inset-x-3 top-0 h-0 overflow-hidden",
                 )}
               >
-                {isShown && !shownIsAside && !shownIsClosed ? (
-                  <StackPeeks count={waiting.length} />
-                ) : null}
-                <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
-                  <HtmlRenderFrame
-                    environmentId={item.environmentId}
-                    htmlRender={{
-                      attachmentId: item.cardId!,
-                      title: item.summary,
-                      height: 420,
-                      ...(item.name === undefined ? {} : { card: { name: item.name } }),
-                    }}
-                    threadRef={refOf(item)}
-                  />
-                  <CardImageStrip cardKey={item.cardId!} className="p-2" />
-                </div>
+                <HtmlRenderFrame
+                  environmentId={item.environmentId}
+                  htmlRender={{
+                    attachmentId: item.cardId!,
+                    title: item.summary,
+                    height: 420,
+                    ...(item.name === undefined ? {} : { card: { name: item.name } }),
+                  }}
+                  threadRef={refOf(item)}
+                  highlightCard
+                />
+                <CardImageStrip cardKey={item.cardId!} className="pt-2" />
               </div>
             );
           })}
           {shown && shown.cardId === null ? (
-            <div ref={cardRef} className="relative isolate mx-auto w-full max-w-240">
-              {shownIsAside || shownIsClosed ? null : <StackPeeks count={waiting.length} />}
-              <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
-                <PlainStackItem
-                  key={`${shown.key}:${revisionCounts[shown.key] ?? 0}`}
-                  item={shown}
-                  onSend={(text) =>
-                    shownClosed !== null ? reviseClosed(shownClosed, text) : answer(shown, text)
-                  }
-                />
-              </div>
+            <div
+              ref={cardRef}
+              className="relative isolate w-full rounded-xl border border-border bg-card/50 p-2"
+            >
+              <PlainStackItem
+                key={`${shown.key}:${revisionCounts[shown.key] ?? 0}`}
+                item={shown}
+                onSend={(text) =>
+                  shownClosed !== null ? reviseClosed(shownClosed, text) : answer(shown, text)
+                }
+              />
             </div>
           ) : null}
         </div>

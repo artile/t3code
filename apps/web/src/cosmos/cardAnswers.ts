@@ -452,6 +452,7 @@ export function reviseCardAnswer(
     imagesKey,
     imageCount: images.length,
     text,
+    fromPage: item.cardId !== null,
     turn,
     commandId: CommandId.make(randomUUID()),
     messageId: newMessageId(),

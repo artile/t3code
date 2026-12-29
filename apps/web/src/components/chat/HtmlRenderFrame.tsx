@@ -3,6 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   clampHtmlRenderFitHeight,
   HTML_RENDER_COLUMN_WIDTH,
+  HTML_RENDER_HIGHLIGHT_PARAM,
   HTML_RENDER_MAX_FIT_HEIGHT,
   HTML_RENDER_SELECTION_PARAM,
   htmlRenderFileName,
@@ -27,9 +28,10 @@ import {
 
 const MIN_URL_LIFE_MS = 5 * 60_000;
 
-function previewSrc(url: string) {
+function previewSrc(url: string, highlightCard?: boolean) {
   const src = new URL(url, window.location.href);
   src.searchParams.set(HTML_RENDER_SELECTION_PARAM, "");
+  if (highlightCard) src.searchParams.set(HTML_RENDER_HIGHLIGHT_PARAM, "");
   return src.href;
 }
 
@@ -46,6 +48,8 @@ export function HtmlRenderFrame(props: {
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
   /** Keeps the height but no page, while the same page is open elsewhere. */
   readonly suspended?: boolean;
+  /** Removes outer html padding and OUI's blue armed border when shown in Highlight mode. */
+  readonly highlightCard?: boolean;
 }) {
   const { attachmentId, title } = props.htmlRender;
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
@@ -150,7 +154,7 @@ export function HtmlRenderFrame(props: {
       {props.suspended ? null : src !== null ? (
         <HtmlRenderDocument
           key={documentKey}
-          src={previewSrc(src)}
+          src={previewSrc(src, props.highlightCard)}
           title={title}
           attachmentId={attachmentId}
           cardName={props.htmlRender.card?.name}
@@ -159,6 +163,7 @@ export function HtmlRenderFrame(props: {
           onCite={props.onCite}
           className="block size-full"
           containScroll
+          highlightCard={props.highlightCard}
           awaitingHeight={knownHeight === undefined && !hasServerHeights}
           onContentHeight={(displayHeight, measured) => {
             const alreadyRendered = trace.phase() === "rendered";

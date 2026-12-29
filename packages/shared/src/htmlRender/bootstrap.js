@@ -3,6 +3,7 @@ import { containedScrollIntoView } from "./scrollIntoView.js";
 import { listenForShortcuts } from "./shortcuts.js";
 import {
   CONTAIN_SCROLL_FRAGMENT_KEY,
+  HIGHLIGHT_CARD_FRAGMENT_KEY,
   HOST_CONTEXT_CHANGED_METHOD,
   INERT_LINKS_FRAGMENT_KEY,
   OPEN_LINK_METHOD,
@@ -10,7 +11,10 @@ import {
   THEME_FRAGMENT_KEY,
 } from "./protocol.ts";
 
-function applyTheme(sheet, theme) {
+const HIGHLIGHT_CARD_CSS =
+  "html{padding:0!important}#oui-shell,body.oui-kbd-armed #oui-shell,body.oui-kbd-active #oui-shell{border-color:var(--border)!important;box-shadow:none!important}";
+
+function applyTheme(sheet, theme, highlightCard) {
   if (!theme?.variables || typeof theme.variables !== "object") return;
   const scheme = theme.appearance === "light" ? "light" : "dark";
   let css = `:root{color-scheme:${scheme};`;
@@ -18,19 +22,21 @@ function applyTheme(sheet, theme) {
     if (/^--[a-z0-9-]+$/.test(name))
       css += name + ":" + String(value).replace(/[;{}<>]/g, "") + ";";
   }
-  sheet.textContent = css + "}";
+  sheet.textContent = css + "}" + (highlightCard ? HIGHLIGHT_CARD_CSS : "");
 }
 
-function installTheme(sheet) {
+function installTheme(sheet, highlightCard) {
   // Apply the theme before first paint and strip the fragment before page routing starts.
   const match = new RegExp(`[#&]${THEME_FRAGMENT_KEY}=([^&]*)`).exec(location.hash);
   if (match) {
     try {
-      applyTheme(sheet, JSON.parse(decodeURIComponent(match[1])));
+      applyTheme(sheet, JSON.parse(decodeURIComponent(match[1])), highlightCard);
       history.replaceState(history.state, "", location.pathname + location.search);
     } catch {
       // A malformed fragment or a sandbox that blocks replaceState must not disable the bridge.
     }
+  } else if (highlightCard) {
+    sheet.textContent += HIGHLIGHT_CARD_CSS;
   }
   window.addEventListener("message", ({ data }) => {
     if (
@@ -38,7 +44,11 @@ function installTheme(sheet) {
       data.method === HOST_CONTEXT_CHANGED_METHOD &&
       data.params?.styles
     ) {
-      applyTheme(sheet, { appearance: data.params.theme, variables: data.params.styles.variables });
+      applyTheme(
+        sheet,
+        { appearance: data.params.theme, variables: data.params.styles.variables },
+        highlightCard,
+      );
     }
   });
 }
@@ -122,7 +132,8 @@ const sheet = document.getElementById("t3-theme");
 if (sheet) {
   const containScroll = new RegExp(`[#&]${CONTAIN_SCROLL_FRAGMENT_KEY}(?:&|$)`).test(location.hash);
   const inertLinks = new RegExp(`[#&]${INERT_LINKS_FRAGMENT_KEY}(?:&|$)`).test(location.hash);
-  installTheme(sheet);
+  const highlightCard = new RegExp(`[#&]${HIGHLIGHT_CARD_FRAGMENT_KEY}(?:&|$)`).test(location.hash);
+  installTheme(sheet, highlightCard);
   listenForLinks(inertLinks);
   document.addEventListener(
     "click",

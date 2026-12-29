@@ -17,6 +17,7 @@ import {
   THEME_FRAGMENT_KEY,
   CONTAIN_SCROLL_FRAGMENT_KEY,
   INERT_LINKS_FRAGMENT_KEY,
+  HIGHLIGHT_CARD_FRAGMENT_KEY,
   FILE_PREVIEW_SCROLL_METHOD,
   FILE_PREVIEW_RESTORE_SCROLL_METHOD,
   FILE_PREVIEW_SCROLL_RESTORED_METHOD,
@@ -321,6 +322,12 @@ export const HTML_RENDER_FULLSCREEN_PARAM = "t3-fullscreen";
 
 // Served with the fullscreen document so previously published pages get the bridge too.
 export const HTML_RENDER_ESCAPE_SCRIPT = `<script>${escape}</script>`;
+
+export const HTML_RENDER_HIGHLIGHT_PARAM = "t3-highlight";
+
+// Served with Highlight-mode cards so previously published OUI pages drop outer gutter and blue armed outline.
+export const HTML_RENDER_HIGHLIGHT_STYLE =
+  "<style>html{padding:0!important}#oui-shell,body.oui-kbd-armed #oui-shell,body.oui-kbd-active #oui-shell{border-color:var(--border)!important;box-shadow:none!important}</style>";
 
 export function readHtmlRenderContentSize(data: unknown) {
   if (typeof data !== "object" || data === null) return undefined;
@@ -629,6 +636,9 @@ export const HTML_RENDER_CONTAIN_SCROLL_FRAGMENT = `&${CONTAIN_SCROLL_FRAGMENT_K
 
 /** For a frame whose sandbox cannot open links such as `mailto:`; clicking one does nothing. */
 export const HTML_RENDER_INERT_LINKS_FRAGMENT = `&${INERT_LINKS_FRAGMENT_KEY}`;
+
+/** For a card shown inside Highlight mode: removes outer html gutter and OUI's blue armed border. */
+export const HTML_RENDER_HIGHLIGHT_CARD_FRAGMENT = `&${HIGHLIGHT_CARD_FRAGMENT_KEY}`;
 
 export function htmlRenderThemeMessage(theme: HtmlRenderTheme) {
   return {
