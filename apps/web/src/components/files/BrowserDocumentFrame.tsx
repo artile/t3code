@@ -63,7 +63,7 @@ import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
 import { useHtmlRenderReveal } from "~/hooks/useHtmlRenderReveal";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
-import { isCardDoneKey, isComposeKey } from "~/cosmos/cardStack";
+import { closeCardStack, isCardDoneKey, isComposeKey } from "~/cosmos/cardStack";
 import { resolveShortcutCommand, shortcutConflictKey } from "~/keybindings";
 import { normalizeModifierKey } from "~/shortcutModifierState";
 import {
@@ -74,6 +74,7 @@ import {
 } from "~/lib/htmlRenderSelection";
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
+import { useOpenThreadLink } from "~/lib/openThreadLink";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readLocalApi } from "~/localApi";
 import { cn } from "~/lib/utils";
@@ -562,11 +563,17 @@ export function HtmlRenderDocument(props: {
   const openChangeRequestLink = useOpenChangeRequestLink(props.threadRef);
   const openIssueLink = useOpenIssueLink(props.threadRef);
   const openLink = useOpenLink(props.threadRef);
+  const openThreadLink = useOpenThreadLink(props.threadRef);
   const open = useEffectEvent((url: string, modifiers: { metaKey: boolean; ctrlKey: boolean }) => {
     if (modifiers.metaKey || modifiers.ctrlKey) {
       void readLocalApi()
         ?.shell.openExternal(url)
         .catch((cause: unknown) => console.error(cause));
+      return;
+    }
+    const frame = frameRef.current;
+    if (openThreadLink(url, frame?.ownerDocument !== document)) {
+      if (frame?.closest("[data-card-stack]")) closeCardStack();
       return;
     }
     const event = {
