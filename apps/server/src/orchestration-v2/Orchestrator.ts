@@ -252,6 +252,7 @@ import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
+  CalledByAgent,
   DispatchModeLimit,
   exceededDispatchModeLimit,
   narrowToCeiling,
@@ -5978,6 +5979,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
         cause: `Thread ${command.threadId} has running delegated tasks. Wait for them or cancel them before archiving.`,
       });
+    }
+    if (archive && (yield* CalledByAgent)) {
+      const queued = yield* projectionStore
+        .getMessagesById(
+          command.threadId,
+          archive.runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
+        )
+        .pipe(mapDispatchError(command));
+      for (const message of queued.values()) yield* refuseAgentOnQueuedMessage(command, message);
     }
     if (command.type === "thread.unarchive" && thread.archivedAt === null) {
       return yield* new OrchestratorDispatchError({
@@ -15430,6 +15440,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  /**
+   * Fork: what an agent may not do to a queued message of the user. An edit keeps the author, so the
+   * agent's words would stand under the user's name. The card of an answer is closed already, so a
+   * cancelled answer would be lost without a sign.
+   */
+  const refuseAgentOnQueuedMessage = Effect.fn("Orchestrator.refuseAgentOnQueuedMessage")(
+    function* (
+      command: Pick<OrchestrationV2ServerCommand, "commandId" | "type">,
+      message: OrchestrationV2ConversationMessage | undefined,
+    ) {
+      if (message === undefined || !(yield* CalledByAgent)) return;
+      const answered = signedPageNames(message);
+      const refusal =
+        answered.length > 0
+          ? `A queued message here is the user's answer to ${answered.join(", ")}. Let it run.`
+          : command.type === "queued-run.edit" && message.createdBy === "user"
+            ? "The user wrote this queued message, and an edit would put your words under their name. Send your own message, or cancel this one if they asked you to."
+            : undefined;
+      if (refusal !== undefined)
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: refusal,
+        });
+    },
+  );
+
   const dispatchQueuedRunCancel = Effect.fn("Orchestrator.dispatchQueuedRunCancel")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "queued-run.cancel" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -15453,6 +15490,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const queuedMessage = messages.find((candidate) => candidate.id === queuedRun.userMessageId);
+    yield* refuseAgentOnQueuedMessage(command, queuedMessage);
     const parentRunIds =
       queuedMessage?.delegatedCompletion === undefined
         ? []
@@ -15598,6 +15636,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Queued run ${queuedRun.id} has no user message.`,
       });
     }
+    yield* refuseAgentOnQueuedMessage(command, queuedMessage);
     if (
       queuedMessage.delegatedCompletion !== undefined ||
       queuedMessage.notification !== undefined

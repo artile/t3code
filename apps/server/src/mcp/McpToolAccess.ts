@@ -19,6 +19,7 @@ import type * as Tool from "effect/ai/Tool";
 import type * as Toolkit from "effect/ai/Toolkit";
 
 import {
+  CalledByAgent,
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
@@ -449,6 +450,16 @@ export class HandlersLayer<Tools extends Record<string, Tool.Any>, EX = never, R
   }
 }
 
+/** Marks an agent's call, and not that of the CLI, Aplink or another client without a thread. */
+const byCaller = <A, E, R>(call: Effect.Effect<A, E, R>) =>
+  Effect.flatMap(Effect.serviceOption(McpInvocationContext.McpInvocationContext), (scope) =>
+    Effect.provideService(
+      call,
+      CalledByAgent,
+      Option.isSome(scope) && McpInvocationContext.callerThread(scope.value) !== undefined,
+    ),
+  );
+
 const checkedHandlers = <Handlers>(declarations: Declarations<Handlers>): Handlers =>
   Struct.map(declarations, checkedHandler);
 
@@ -533,6 +544,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
         params,
       ).pipe(
+        byCaller,
         Effect.tapError(
           Effect.fnUntraced(function* (error) {
             const failure = yield* ToolFailures.ToolCallFailure;

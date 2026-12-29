@@ -28,6 +28,14 @@ export const DispatchModeLimit = Context.Reference<DispatchModeLimitValue | unde
   { defaultValue: () => undefined },
 );
 
+/**
+ * True while an agent's tool call runs, here or through a linked environment. The commands it leads
+ * to may not take back what the user answered.
+ */
+export const CalledByAgent = Context.Reference<boolean>("t3/orchestration-v2/CalledByAgent", {
+  defaultValue: () => false,
+});
+
 const interactionModeRank: Record<ProviderInteractionMode, number> = { plan: 0, default: 1 };
 
 export const exceededDispatchModeLimit = (

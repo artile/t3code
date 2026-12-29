@@ -16,7 +16,9 @@ import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { CalledByAgent } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRegistryMock from "../../../provider/testUtils/providerRegistryMock.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -227,7 +229,26 @@ it.effect("t3_queue edit keeps the context and the words of a person", () => {
     expect(yield* cancel("answer").pipe(asAgent)).toBe("queued");
     expect(yield* cancel("telegram").pipe(asAgent)).toBe("queued");
     expect(yield* cancel("waiting").pipe(asAgent)).toBe("cancelled");
+    // Nor by a stop of its run, or with the whole thread.
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const { thread, runs: queuedRuns } = yield* orchestrator.getThreadProjection(threadId);
+    const asked = Effect.provideService(CalledByAgent, true);
+    const stopped = yield* threads
+      .interruptThread({
+        projectId: thread.projectId,
+        threadId,
+        commandId: CommandId.make("stop:answer"),
+        runId: queuedRuns.find((run) => run.userMessageId === "answer")!.id,
+      })
+      .pipe(asked, Effect.flip);
+    expect(String((stopped as { cause?: unknown }).cause)).toContain("answer to price");
+    const archive = (id: string) =>
+      threads.dispatch({ type: "thread.archive", commandId: CommandId.make(id), threadId });
+    yield* archive("archive:agent").pipe(asked, Effect.flip);
     expect(yield* cancel("answer")).toBe("cancelled");
+    expect(yield* cancel("telegram")).toBe("cancelled");
+    yield* archive("archive:later").pipe(asked);
+    expect((yield* threads.getThreadShell(threadId))?.archivedAt).not.toBeNull();
   }).pipe(
     Effect.provide(
       McpToolAccess.HandlersLayer.layer(layerHandlers).pipe(Layer.provideMerge(layerDependencies)),
