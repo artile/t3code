@@ -97,6 +97,7 @@ export function HtmlRenderFrame(props: {
   const connection = usePreparedConnection(loaded === null ? props.environmentId : null);
   // A retry mounts a new frame with a fresh URL; the document keeps its first src.
   const [documentKey, setDocumentKey] = useState(0);
+  const [legacyCardStatus, setLegacyCardStatus] = useState(false);
   const waitingPhase =
     src !== null
       ? null
@@ -152,69 +153,87 @@ export function HtmlRenderFrame(props: {
   const { onFullscreenChange } = props;
 
   return (
-    <div
-      ref={observeBox}
-      data-html-render-id={attachmentId}
-      className="group/html-render relative"
-      style={{ height }}
-    >
-      {props.suspended ? null : src !== null ? (
-        <HtmlRenderDocument
-          key={documentKey}
-          src={previewSrc(src, props.highlightCard)}
-          title={title}
-          attachmentId={attachmentId}
-          cardName={props.htmlRender.card?.name}
-          threadRef={props.threadRef}
-          onAskInSideChat={props.onAskInSideChat}
-          onCite={props.onCite}
-          className="block size-full"
-          containScroll
-          highlightCard={props.highlightCard}
-          answered={props.answered}
-          cardAnswer={props.cardAnswer}
-          awaitingHeight={knownHeight === undefined && !hasServerHeights}
-          onContentHeight={(displayHeight, measured) => {
-            const alreadyRendered = trace.phase() === "rendered";
-            if (!alreadyRendered) {
-              trace.step(`height:${Math.round(measured.height)}`);
-              trace.setPhase("rendered");
-              trace.report("rendered");
-            }
-            // A held page asks for more than it gets, so its height would reopen it taller.
-            const held = displayHeight < clampHtmlRenderFitHeight(measured.height);
-            // Older published pages only send a height.
-            rememberRenderHeight(
-              renderHeightKey(props.environmentId, attachmentId, measured.width ?? width),
-              held ? HTML_RENDER_MAX_FIT_HEIGHT : measured.height,
-            );
-            clearTimeout(settleTimer.current);
-            // Once rendered, apply interactive height updates (like OUI drawer toggles)
-            // immediately instead of holding them behind HEIGHT_SETTLE_MS.
-            if (knownHeight === undefined || alreadyRendered) setContentHeight(displayHeight);
-            else
-              settleTimer.current = setTimeout(
-                () => setContentHeight(displayHeight),
-                HEIGHT_SETTLE_MS,
+    <>
+      <div
+        ref={observeBox}
+        data-html-render-id={attachmentId}
+        className="group/html-render relative"
+        style={{ height }}
+      >
+        {props.suspended ? null : src !== null ? (
+          <HtmlRenderDocument
+            key={documentKey}
+            src={previewSrc(src, props.highlightCard)}
+            title={title}
+            attachmentId={attachmentId}
+            cardName={props.htmlRender.card?.name}
+            threadRef={props.threadRef}
+            onAskInSideChat={props.onAskInSideChat}
+            onCite={props.onCite}
+            className="block size-full"
+            containScroll
+            highlightCard={props.highlightCard}
+            answered={props.answered}
+            cardAnswer={props.cardAnswer}
+            onLegacyCardStatus={setLegacyCardStatus}
+            awaitingHeight={knownHeight === undefined && !hasServerHeights}
+            onContentHeight={(displayHeight, measured) => {
+              const alreadyRendered = trace.phase() === "rendered";
+              if (!alreadyRendered) {
+                trace.step(`height:${Math.round(measured.height)}`);
+                trace.setPhase("rendered");
+                trace.report("rendered");
+              }
+              // A held page asks for more than it gets, so its height would reopen it taller.
+              const held = displayHeight < clampHtmlRenderFitHeight(measured.height);
+              // Older published pages only send a height.
+              rememberRenderHeight(
+                renderHeightKey(props.environmentId, attachmentId, measured.width ?? width),
+                held ? HTML_RENDER_MAX_FIT_HEIGHT : measured.height,
               );
-          }}
-          onFullscreenChange={onFullscreenChange}
-          onLoad={() => {
-            trace.step("frame-load");
-            if (trace.phase() !== "rendered") trace.setPhase("waiting-height");
-          }}
-          selectionBridge
-        />
-      ) : failed ? (
-        <p
-          data-html-render-error
-          className="flex size-full items-center justify-center text-muted-foreground text-xs"
+              clearTimeout(settleTimer.current);
+              // Once rendered, apply interactive height updates (like OUI drawer toggles)
+              // immediately instead of holding them behind HEIGHT_SETTLE_MS.
+              if (knownHeight === undefined || alreadyRendered) setContentHeight(displayHeight);
+              else
+                settleTimer.current = setTimeout(
+                  () => setContentHeight(displayHeight),
+                  HEIGHT_SETTLE_MS,
+                );
+            }}
+            onFullscreenChange={onFullscreenChange}
+            onLoad={() => {
+              trace.step("frame-load");
+              if (trace.phase() !== "rendered") trace.setPhase("waiting-height");
+            }}
+            selectionBridge
+          />
+        ) : failed ? (
+          <p
+            data-html-render-error
+            className="flex size-full items-center justify-center text-muted-foreground text-xs"
+          >
+            <T>
+              Unable to load <Var>{title}</Var>
+            </T>
+          </p>
+        ) : null}
+      </div>
+      {legacyCardStatus && !props.suspended && props.answered && props.cardAnswer ? (
+        <div
+          data-t3-legacy-card-answer=""
+          className="mt-1.5 rounded-lg border border-success/30 bg-card/70 px-3 py-2 text-xs text-foreground"
         >
-          <T>
-            Unable to load <Var>{title}</Var>
-          </T>
-        </p>
+          {props.cardAnswer.entries.map((entry) => (
+            <div
+              key={`${entry.createdAt ?? ""}:${entry.text}`}
+              className="border-l-2 border-success/65 ps-2.5 not-first:mt-2"
+            >
+              <div className="whitespace-pre-wrap break-words">{entry.text}</div>
+            </div>
+          ))}
+        </div>
       ) : null}
-    </div>
+    </>
   );
 }

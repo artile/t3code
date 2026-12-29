@@ -4286,6 +4286,15 @@ it("absorbs direct card-answer user messages in mobile feed, but keeps delayed a
   const directFeed = buildThreadFeed([projected(cardItem, 1), projected(answerMsg, 2)]);
   const directPresented = deriveThreadFeedPresentation(directFeed, null, new Set());
   expect(directPresented.map((entry) => entry.type)).toEqual(["html-render"]);
+  const mergedCard = directPresented[0] as Extract<
+    (typeof directPresented)[number],
+    { type: "html-render" }
+  >;
+  const absorbedSourceId = directFeed.find(
+    (entry) => entry.type === "message" && entry.message.role === "user",
+  )!.id;
+  expect(mergedCard.absorbedMessageIds).toEqual([absorbedSourceId]);
+  expect(threadFeedEntryMatchesSource(mergedCard, absorbedSourceId)).toBe(true);
 
   const sentItem: OrchestrationV2TurnItem = {
     ...base("sent-1", "2026-12-28T16:01:00.000Z", 2),

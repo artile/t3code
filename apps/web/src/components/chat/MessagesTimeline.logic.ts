@@ -2102,6 +2102,8 @@ export function deriveMessagesTimelineRows(
     mergeCardAnswers?: boolean;
     /** Attachment IDs of cards whose answers must stay as standalone user bubbles (reopened / failed). */
     unmergeableCardIds?: ReadonlySet<string> | undefined;
+    /** Full unfiltered entries before quiet-turn folding so card-answer adjacency ignores display filters. */
+    sourceTimelineEntries?: ReadonlyArray<TimelineEntry> | undefined;
   },
   resolve: MessageResolver = mSource,
 ): MessagesTimelineRow[] {
@@ -2130,8 +2132,15 @@ export function deriveMessagesTimelineRows(
       embeddedResultRunIds.add(entry.runId);
     }
   }
+  const rawPairingSource = input.sourceTimelineEntries ?? input.timelineEntries;
+  const rawEmbeddedResultRunIds = new Set<RunId>();
+  for (const entry of rawPairingSource) {
+    if ((entry.kind === "html-render" || entry.kind === "mcp-app") && entry.runId !== null) {
+      rawEmbeddedResultRunIds.add(entry.runId);
+    }
+  }
   const cardPairingItems: HtmlRenderPairingItem[] = [];
-  for (const entry of timelineEntries) {
+  for (const entry of rawPairingSource) {
     if (entry.kind === "html-render") {
       cardPairingItems.push({
         kind: "card",
@@ -2191,7 +2200,7 @@ export function deriveMessagesTimelineRows(
     if (entry.message.role === "assistant") {
       const suppressed =
         entry.message.runId != null &&
-        embeddedResultRunIds.has(entry.message.runId) &&
+        rawEmbeddedResultRunIds.has(entry.message.runId) &&
         !entry.message.streaming &&
         isSuppressedEmbeddedReplyText(entry.message.text) &&
         (entry.message.attachments?.length ?? 0) === 0 &&

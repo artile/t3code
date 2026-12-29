@@ -1,4 +1,8 @@
-import { CARD_STATUS_METHOD, LEGACY_CARD_STATUS_METHOD } from "./protocol.ts";
+import {
+  CARD_STATUS_METHOD,
+  CARD_STATUS_READY_METHOD,
+  LEGACY_CARD_STATUS_METHOD,
+} from "./protocol.ts";
 
 const LEGACY_STYLE_ID = "t3-card-status-style";
 const STYLE_ID = "t3-card-status-style-v3";
@@ -654,6 +658,22 @@ export function installCardStatus(initialAnswered) {
     detachToggle();
     window.removeEventListener("message", onMessage);
   };
+
+  const notifyReady = () => {
+    if (window.parent === window) return;
+    window.parent.postMessage(
+      {
+        jsonrpc: "2.0",
+        method: CARD_STATUS_READY_METHOD,
+        params: { version: STATUS_VERSION },
+      },
+      "*",
+    );
+  };
+  notifyReady();
+  if (document.readyState === "loading") {
+    window.addEventListener("load", notifyReady, { once: true });
+  }
 
   if (answered) apply(true, false, null);
 }

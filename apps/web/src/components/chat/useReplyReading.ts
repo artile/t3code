@@ -94,12 +94,17 @@ function replyStartRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
   if (start < end || rows[start]!.kind === "html-render" || rows[start]!.kind === "mcp-app") {
     return rows[start];
   }
-  const boundary = rows.findLastIndex(
-    (row, index) =>
-      index < end &&
-      ((row.kind === "message" && row.message.role === "user") ||
-        (row.kind === "html-render" && row.cardAnswer !== undefined)),
-  );
+  const boundary = rows.findLastIndex((row, index) => {
+    if (index >= end) return false;
+    if (row.kind === "message" && row.message.role === "user") return true;
+    if (row.kind === "html-render" && row.cardAnswer !== undefined) return true;
+    const rowRun = isReplyRow(row)
+      ? replyRowRunId(row)
+      : row.kind === "turn-fold"
+        ? row.runId
+        : null;
+    return rowRun !== null && rowRun !== runId;
+  });
   return boundary >= 0 ? rows[boundary + 1] : undefined;
 }
 

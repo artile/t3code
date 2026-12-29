@@ -219,6 +219,8 @@ type RawThreadFeedEntry = (
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly render: HtmlRenderReference;
+      /** Entry IDs of user messages absorbed into this card row (for search/jump). */
+      readonly absorbedMessageIds?: ReadonlyArray<string> | undefined;
     }
   | {
       readonly type: "home-widget";
@@ -1479,13 +1481,16 @@ export function threadFeedEntryMatchesSource(
     readonly type: string;
     readonly id: string;
     readonly itemId?: string;
+    readonly absorbedMessageIds?: ReadonlyArray<string> | undefined;
     readonly activities?: ReadonlyArray<ThreadFeedActivity>;
   },
   sourceId: string,
 ): boolean {
   if (entry.type === "message") return entry.id === sourceId;
-  if (entry.type === "sent-message" || entry.type === "html-render")
-    return entry.itemId === sourceId;
+  if (entry.type === "sent-message") return entry.itemId === sourceId;
+  if (entry.type === "html-render") {
+    return entry.itemId === sourceId || entry.absorbedMessageIds?.includes(sourceId) === true;
+  }
   if (entry.type !== "activity-group") return false;
   const item = entry.activities?.[0]?.projectedItem.item;
   return item?.type === "proposed_plan" && item.id === sourceId;
@@ -2629,7 +2634,10 @@ export function deriveThreadFeedPresentation(
       entry.type === "sent-message" ||
       entry.type === "mcp-app" ||
       entry.type === "home-widget" ||
-      entry.type === "activity-group"
+      entry.type === "activity-group" ||
+      entry.type === "run-fold" ||
+      entry.type === "work-toggle" ||
+      entry.type === "thinking"
     ) {
       cardPairingItems.push({ kind: "barrier", runId: feedEntryRunId(entry) });
       continue;
@@ -2680,7 +2688,8 @@ export function deriveThreadFeedPresentation(
       }
     }
   }
-  const absorbedCardAnswerIds = pairHtmlRenderCardAnswers(cardPairingItems).absorbedMessageIds;
+  const cardPairing = pairHtmlRenderCardAnswers(cardPairingItems);
+  const absorbedCardAnswerIds = cardPairing.absorbedMessageIds;
   for (let index = start; index < feed.length; index += 1) {
     let entry = feed[index]!;
     if (
@@ -2696,6 +2705,12 @@ export function deriveThreadFeedPresentation(
       absorbedCardAnswerIds.has(entry.id)
     ) {
       continue;
+    }
+    if (entry.type === "html-render") {
+      const absorbed = cardPairing.absorbedMessageIdsByAttachmentId.get(entry.render.attachmentId);
+      if (absorbed !== undefined) {
+        entry = { ...entry, absorbedMessageIds: absorbed };
+      }
     }
     if (
       entry.type === "message" &&

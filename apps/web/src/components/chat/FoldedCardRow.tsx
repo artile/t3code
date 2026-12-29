@@ -28,6 +28,8 @@ export function FoldedCardRow(props: {
     <button
       type="button"
       data-folded-card={state}
+      data-thread-find-text
+      data-thread-find-visual
       onClick={() =>
         closed ? props.onUnfold() : openCardStackAt(threadRef, htmlRender.attachmentId)
       }

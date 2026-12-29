@@ -22,7 +22,9 @@ import {
   type HtmlRenderCardAnswer,
   type HtmlRenderShortcut,
   htmlRenderCardStatusMessage,
+  htmlRenderLegacyCardStatusMessage,
   htmlRenderShortcutsMessage,
+  readHtmlRenderCardStatusReady,
   HTML_RENDER_ANSWERED_CARD_FRAGMENT,
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   HTML_RENDER_HIGHLIGHT_CARD_FRAGMENT,
@@ -463,6 +465,8 @@ export function HtmlRenderDocument(props: {
   readonly answered?: boolean | undefined;
   /** Reader answer shown inside the collapsed/expanded closed card. */
   readonly cardAnswer?: HtmlRenderCardAnswer | undefined;
+  /** Called once the frame loads without announcing the v3 card-status bridge (old v2 server). */
+  readonly onLegacyCardStatus?: ((legacy: boolean) => void) | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
   /** Called when the page has loaded. */
@@ -521,16 +525,44 @@ export function HtmlRenderDocument(props: {
   const answered = props.answered === true;
   const cardAnswer = answered ? props.cardAnswer : undefined;
   const prevAnswered = useRef(answered);
-  const postCardStatus = (animate = false) => {
+  const bridgeVersionRef = useRef(0);
+  const legacyFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const legacyFallbackRef = useRef(false);
+  const clearLegacyFallbackTimer = () => {
+    if (legacyFallbackTimerRef.current !== null) {
+      clearTimeout(legacyFallbackTimerRef.current);
+      legacyFallbackTimerRef.current = null;
+    }
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels a pending legacy v2 probe timer on unmount
+  useEffect(
+    () => () => {
+      if (legacyFallbackTimerRef.current !== null) {
+        clearTimeout(legacyFallbackTimerRef.current);
+        legacyFallbackTimerRef.current = null;
+      }
+    },
+    [],
+  );
+  const postCardStatus = (animate = false, legacy = false) => {
     const frame = frameRef.current;
     const page = frame?.contentWindow;
     if (!frame || !page) return;
     postMessageFrom(
       frame.ownerDocument.defaultView ?? window,
       page,
-      htmlRenderCardStatusMessage(answered, animate, cardAnswer ?? null),
+      legacy
+        ? htmlRenderLegacyCardStatusMessage(answered, animate)
+        : htmlRenderCardStatusMessage(answered, animate, cardAnswer ?? null),
     );
   };
+  const sendLegacyCardStatus = useEffectEvent(() => {
+    legacyFallbackTimerRef.current = null;
+    if (bridgeVersionRef.current >= 3) return;
+    legacyFallbackRef.current = true;
+    props.onLegacyCardStatus?.(true);
+    postCardStatus(false, true);
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the answered status and merged answer to the sandboxed iframe's window
   useEffect(() => {
     const justAnswered = !prevAnswered.current && answered;
@@ -538,10 +570,13 @@ export function HtmlRenderDocument(props: {
     const frame = frameRef.current;
     const page = frame?.contentWindow;
     if (!frame || !page) return;
+    const legacy = legacyFallbackRef.current && bridgeVersionRef.current < 3;
     postMessageFrom(
       frame.ownerDocument.defaultView ?? window,
       page,
-      htmlRenderCardStatusMessage(answered, justAnswered, cardAnswer ?? null),
+      legacy
+        ? htmlRenderLegacyCardStatusMessage(answered, justAnswered)
+        : htmlRenderCardStatusMessage(answered, justAnswered, cardAnswer ?? null),
     );
   }, [answered, cardAnswer, frameRef]);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -656,6 +691,18 @@ export function HtmlRenderDocument(props: {
   // focus by script, so this blocks opens on load, though not a page that waits for the
   // reader's next input.
   const onFrameMessage = useEffectEvent((frame: HTMLIFrameElement, event: MessageEvent) => {
+    const readyVersion = readHtmlRenderCardStatusReady(event.data);
+    if (readyVersion !== undefined) {
+      const upgraded = readyVersion >= 3 && bridgeVersionRef.current < 3;
+      bridgeVersionRef.current = Math.max(bridgeVersionRef.current, readyVersion);
+      if (upgraded) {
+        clearLegacyFallbackTimer();
+        legacyFallbackRef.current = false;
+        props.onLegacyCardStatus?.(false);
+        postCardStatus(false, false);
+      }
+      return;
+    }
     const size = readHtmlRenderContentSize(event.data);
     if (size !== undefined) {
       report("hasHeight");
@@ -891,7 +938,13 @@ export function HtmlRenderDocument(props: {
           // Covers a theme change that landed while the page was loading.
           postTheme();
           postShortcuts();
-          postCardStatus(false);
+          postCardStatus(false, false);
+          clearLegacyFallbackTimer();
+          if (bridgeVersionRef.current < 3) {
+            // Give an inline v3 bridge one short turn to deliver its queued ready postMessage
+            // before assuming the server only speaks legacy v2 card-status.
+            legacyFallbackTimerRef.current = setTimeout(() => sendLegacyCardStatus(), 50);
+          }
           props.onLoad?.();
           if (props.selectionBridge) {
             frameRef.current?.setAttribute("data-html-selection-ready", "true");

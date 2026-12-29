@@ -4771,4 +4771,40 @@ describe("merged html-render card answers in timeline rows", () => {
     );
     expect(laterRow?.cardAnswer?.preview).toBe("✓ Відповідаю пізніше");
   });
+
+  it("keeps delayed replies visible across display filters (hideAll/zen) when another run's work sits between card and reply", () => {
+    const entries = [
+      cardEntry("att-work", "work-card"),
+      {
+        id: "work-other-run",
+        kind: "work" as const,
+        createdAt: at,
+        entry: {
+          id: "work-other-run",
+          createdAt: at,
+          runId: run2,
+          label: "Ran command",
+          tone: "tool" as const,
+          itemType: "command_execution" as const,
+          toolLifecycleStatus: "completed" as const,
+        },
+      },
+      userEntry("u-after-work", "✓ Після іншого запуску\n\n— зі сторінки work-card"),
+    ];
+    for (const toolCallVisibility of ["showAll", "hideAll", "zen"] as const) {
+      const rows = deriveMessagesTimelineRows({
+        timelineEntries: entries,
+        sourceTimelineEntries: entries,
+        latestRun: { runId: run2, status: "completed", startedAt: at, completedAt: at },
+        isWorking: false,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+        toolCallVisibility,
+      });
+      expect(
+        rows.some((row) => row.kind === "message" && row.id === "u-after-work"),
+        `expected u-after-work visible in ${toolCallVisibility}`,
+      ).toBe(true);
+    }
+  });
 });

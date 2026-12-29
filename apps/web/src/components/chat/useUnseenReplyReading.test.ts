@@ -166,5 +166,17 @@ describe("firstUnseenReplyRunId", () => {
     ];
     expect(replyStartIndices(mergedOuiRows)).toEqual([1, 2]);
     expect(firstUnseenReplyRunId(mergedOuiRows, "2026-12-07T10:02:00.000Z")).toBe("run-2");
+
+    // Multi-card run where card A absorbed the user's reply and card B stayed open: next assistant reply starts at index 3, not card B (index 2).
+    const multiCardRunRows = [
+      message("u1", "user", null, "2026-12-07T10:00:00.000Z"),
+      {
+        ...(htmlRender("hr-a", "run-1", "2026-12-07T10:01:00.000Z") as object),
+        cardAnswer: { preview: "✓ Так", entries: [{ text: "✓ Так" }] },
+      } as unknown as MessagesTimelineRow,
+      htmlRender("hr-b", "run-1", "2026-12-07T10:01:10.000Z"),
+      message("a2", "assistant", "run-2", "2026-12-07T10:03:00.000Z"),
+    ];
+    expect(replyStartIndices(multiCardRunRows)).toEqual([1, 3]);
   });
 });

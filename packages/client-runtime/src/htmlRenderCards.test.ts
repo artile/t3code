@@ -117,6 +117,13 @@ describe("answeredHtmlRenderIds", () => {
       userMessageRow(3, "✓ Option A\n\n— зі сторінки q-same (попередня версія: «Same title»)"),
     ];
     expect([...answeredHtmlRenderIds(sameTitleEarlier)]).toEqual(["v1-html"]);
+
+    const missingEarlier = [
+      cardRow(1, "v2-html", "Title B", { name: "q-miss", asks: "decision" }),
+      cardRow(2, "v3-html", "Title C", { name: "q-miss", asks: "decision" }),
+      userMessageRow(3, "✓ Option A\n\n— зі сторінки q-miss (попередня версія: «Title A»)"),
+    ];
+    expect([...answeredHtmlRenderIds(missingEarlier)]).toEqual([]);
   });
 
   it("supports legacy unnamed OUI cards while leaving plain HTML visuals unstamped", () => {
@@ -425,6 +432,37 @@ describe("pairHtmlRenderCardAnswers", () => {
     expect(paired.answersByAttachmentId.has("a-html")).toBe(false);
     expect(paired.answersByAttachmentId.has("b-html")).toBe(false);
     expect(paired.absorbedMessageIds.has("m-both")).toBe(false);
+
+    // Missing earlier version title must not fall back to an unrelated older version (v2).
+    const missingEarlierPaired = pairHtmlRenderCardAnswers([
+      {
+        kind: "card",
+        id: "v2",
+        attachmentId: "v2-html",
+        title: "Title B",
+        cardName: "q-miss",
+        runId: "r1",
+      },
+      {
+        kind: "card",
+        id: "v3",
+        attachmentId: "v3-html",
+        title: "Title C",
+        cardName: "q-miss",
+        runId: "r1",
+      },
+      {
+        kind: "user-message",
+        id: "m-miss",
+        messageId: "msg-miss",
+        text: "✓ Missing v1\n\n— зі сторінки q-miss (попередня версія: «Title A»)",
+        createdAt: "2026-12-29T12:03:00.000Z",
+        createdBy: "user",
+        absorbable: true,
+      },
+    ]);
+    expect(missingEarlierPaired.answersByAttachmentId.size).toBe(0);
+    expect(missingEarlierPaired.absorbedMessageIds.size).toBe(0);
   });
 
   it("respects unmergeableAttachmentIds so reopened or failed cards keep standalone user bubbles", () => {

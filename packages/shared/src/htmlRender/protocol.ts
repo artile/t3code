@@ -19,6 +19,7 @@ export const ANSWERED_CARD_FRAGMENT_KEY = "t3-card-answered-v3";
 
 export const LEGACY_CARD_STATUS_METHOD = "t3/notifications/card-status";
 export const CARD_STATUS_METHOD = "t3/notifications/card-status-v3";
+export const CARD_STATUS_READY_METHOD = "t3/notifications/card-status-ready";
 
 export const FILE_PREVIEW_SCROLL_METHOD = "t3/notifications/file-preview-scroll";
 export const FILE_PREVIEW_RESTORE_SCROLL_METHOD = "t3/file-preview/restore-scroll";

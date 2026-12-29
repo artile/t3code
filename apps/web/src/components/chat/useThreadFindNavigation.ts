@@ -191,6 +191,7 @@ export function useThreadFindNavigation({
   container,
   query,
   match,
+  activeRowId,
   navigationId,
   rowIndex,
   entries,
@@ -203,6 +204,8 @@ export function useThreadFindNavigation({
   container: HTMLElement | null;
   query: string;
   match: ThreadFindMatch | null;
+  /** Rendered row ID when `match.entryId` was merged into another timeline row (e.g. an html-render card). */
+  activeRowId?: string | null;
   navigationId: number;
   rowIndex: number;
   entries: FindEntries;
@@ -301,7 +304,7 @@ export function useThreadFindNavigation({
   useThreadFindHighlights({
     container,
     query,
-    activeRowId: match?.entryId ?? null,
+    activeRowId: activeRowId ?? match?.entryId ?? null,
     activeOccurrence: match?.occurrence ?? 0,
     navigationId,
     onActiveRange: (range) => reveal(range, readInputs()),

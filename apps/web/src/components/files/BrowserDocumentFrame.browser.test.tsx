@@ -1631,4 +1631,44 @@ describe("BrowserDocumentFrame", () => {
       }),
     );
   });
+
+  it("falls back to legacy v2 card-status protocol and notifies host when an un-upgraded v2 server serves no v3 bridge", async () => {
+    const receivedMethods: string[] = [];
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener(
+      "message",
+      ({ data }) => {
+        if (data?.kind === "v2-only-seen") receivedMethods.push(data.method);
+      },
+      { signal: listener.signal },
+    );
+
+    const v2OnlyHtml = `<!doctype html><html><body style="margin:0"><div id="oui-shell">Legacy v2 server</div><script>
+      window.addEventListener("message", (event) => {
+        if (event.data?.method === "t3/notifications/card-status") {
+          parent.postMessage({ kind: "v2-only-seen", method: event.data.method }, "*");
+        }
+      });
+    </script></body></html>`;
+    const src = URL.createObjectURL(new Blob([v2OnlyHtml], { type: "text/html;charset=utf-8" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const legacyFlags: boolean[] = [];
+
+    await using _screen = await render(
+      <div style={{ width: 640, height: 240 }}>
+        <HtmlRenderDocument
+          src={src}
+          title="V2 server card"
+          answered
+          cardAnswer={{ preview: "✓ Так", entries: [{ text: "✓ Так" }] }}
+          onLegacyCardStatus={(legacy) => legacyFlags.push(legacy)}
+          className="block size-full"
+        />
+      </div>,
+    );
+
+    await vi.waitFor(() => expect(legacyFlags).toContain(true));
+    await vi.waitFor(() => expect(receivedMethods).toContain("t3/notifications/card-status"));
+  });
 });

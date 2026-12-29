@@ -873,6 +873,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     collapseActiveWorking: true,
     mergeCardAnswers: renderHtmlRender === undefined,
     unmergeableCardIds,
+    sourceTimelineEntries: timelineEntries,
   });
   const rawRows = withQuietGroups(loudRows, quiet.groups);
   const rows = useStableRows(rawRows, listIdentityKey);
@@ -1897,6 +1898,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
           })
           .join("\n") || null;
 
+  const activeFindRowIndex = activeFindMatch
+    ? rows.findIndex(
+        (row) =>
+          row.id === activeFindMatch.entryId ||
+          (row.kind === "html-render" &&
+            row.absorbedMessageIds?.includes(activeFindMatch.entryId) === true),
+      )
+    : -1;
+  const activeFindRowId =
+    activeFindRowIndex >= 0 ? rows[activeFindRowIndex]!.id : (activeFindMatch?.entryId ?? null);
+
   useThreadFindNavigation({
     // Find reveals its match only after the opening restore settles; both
     // scroll the list directly, so the restore would otherwise pull it back.
@@ -1907,15 +1919,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     container: timelineViewportElement,
     query: normalizedFindQuery,
     match: activeFindMatch,
+    activeRowId: activeFindRowId,
     navigationId: findNavigationId,
-    rowIndex: activeFindMatch
-      ? rows.findIndex(
-          (row) =>
-            row.id === activeFindMatch.entryId ||
-            (row.kind === "html-render" &&
-              row.absorbedMessageIds?.includes(activeFindMatch.entryId) === true),
-        )
-      : -1,
+    rowIndex: activeFindRowIndex,
     listRef,
     contentInsetEndAdjustment,
   });

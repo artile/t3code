@@ -15,6 +15,8 @@ import {
   OPEN_IMAGE_METHOD,
   SELECTION_METHOD,
   CARD_STATUS_METHOD,
+  CARD_STATUS_READY_METHOD,
+  LEGACY_CARD_STATUS_METHOD,
   THEME_FRAGMENT_KEY,
   CONTAIN_SCROLL_FRAGMENT_KEY,
   INERT_LINKS_FRAGMENT_KEY,
@@ -710,6 +712,29 @@ export function htmlRenderCardStatusMessage(
       ...(answer ? { answer } : {}),
     },
   } as const;
+}
+
+/** Legacy v2 card-status notification for un-upgraded remote servers whose frames do not speak v3. */
+export function htmlRenderLegacyCardStatusMessage(answered: boolean, animate = false) {
+  return {
+    jsonrpc: "2.0",
+    method: LEGACY_CARD_STATUS_METHOD,
+    params: animate ? { answered, animate: true } : { answered },
+  } as const;
+}
+
+export function readHtmlRenderCardStatusReady(data: unknown): number | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const record = data as {
+    readonly jsonrpc?: unknown;
+    readonly method?: unknown;
+    readonly params?: unknown;
+  };
+  if (record.jsonrpc !== "2.0" || record.method !== CARD_STATUS_READY_METHOD) return undefined;
+  const version = (record.params as { readonly version?: unknown } | null)?.version;
+  return typeof version === "number" && Number.isInteger(version) && version >= 1
+    ? version
+    : undefined;
 }
 
 export function htmlRenderThemeMessage(theme: HtmlRenderTheme) {

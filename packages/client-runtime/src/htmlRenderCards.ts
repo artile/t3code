@@ -241,10 +241,9 @@ export function pairHtmlRenderCardAnswers(
         const earlierCandidates = candidates ? candidates.slice(0, -1) : [];
         if (earlierCandidates.length > 0) {
           const normalizedTitle = earlierTitle.replace(/\s+/g, " ").trim();
-          const target =
-            earlierCandidates.findLast(
-              (candidate) => candidate.card.title.replace(/\s+/g, " ").trim() === normalizedTitle,
-            ) ?? earlierCandidates.at(-1);
+          const target = earlierCandidates.findLast(
+            (candidate) => candidate.card.title.replace(/\s+/g, " ").trim() === normalizedTitle,
+          );
           addMatch(target);
         } else {
           unmatchedSignatures += 1;
@@ -418,10 +417,9 @@ export function answeredHtmlRenderIds(
         const earlierCandidates = candidates ? candidates.slice(0, -1) : [];
         if (earlierCandidates.length > 0) {
           const normalizedTitle = earlierTitle.replace(/\s+/g, " ").trim();
-          const matched =
-            earlierCandidates.findLast(
-              (candidate) => candidate.title.replace(/\s+/g, " ").trim() === normalizedTitle,
-            ) ?? earlierCandidates.at(-1);
+          const matched = earlierCandidates.findLast(
+            (candidate) => candidate.title.replace(/\s+/g, " ").trim() === normalizedTitle,
+          );
           if (matched !== undefined) answered.add(matched.id);
         }
         continue;
