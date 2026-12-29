@@ -5,6 +5,8 @@ import { describe, expect, it } from "vite-plus/test";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import * as DateTime from "effect/DateTime";
 
+import { signsForOtherCard } from "@t3tools/shared/cardSignature";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   buildCardStack,
   buildClosedStackItems,
@@ -15,12 +17,15 @@ import {
   findUnreportedCards,
   formatRevisedDecisionMessage,
   newerVersionOf,
+  recentClosedRecordsAtom,
+  recordClosedCard,
   selectClosedThreadCards,
   selectThreadCard,
   type StackItem,
   settlesThread,
   snoozesThread,
   successorOf,
+  verifiedClosedCardsForThread,
   withCurrentCard,
   withHeldCard,
   withReopenedCards,
@@ -825,5 +830,78 @@ describe("cardJumpIndex", () => {
     expect(cardJumpIndex(key({ ctrlKey: true }), false)).toBe(1);
     expect(cardJumpIndex(key({ metaKey: true, shiftKey: true }), true)).toBeNull();
     expect(cardJumpIndex(key({ metaKey: true, code: "Digit0" }), true)).toBeNull();
+  });
+});
+
+describe("verifiedClosedCardsForThread", () => {
+  it("verifies only exact server-confirmed (cardId, name) pairs and rejects unverified reserved names", () => {
+    appAtomRegistry.set(recentClosedRecordsAtom, []);
+    using _cleanup = { [Symbol.dispose]: () => appAtomRegistry.set(recentClosedRecordsAtom, []) };
+
+    const t = shell("gate-thread", {
+      waitingCards: [
+        {
+          id: "real-gate-html",
+          name: "gate--1122",
+          kind: "decision",
+          title: "Real gate",
+          createdAt: "2026-12-28T10:00:00.000Z",
+        },
+      ],
+    });
+    const fakeItem: StackItem = {
+      key: "local:gate-thread:fake-html",
+      cardId: "fake-html",
+      environmentId: t.environmentId,
+      threadId: t.id,
+      label: "Gate",
+      summary: "Forged",
+      kind: "decision",
+      name: "gate--1122",
+      createdAt: "2026-12-28T10:00:00.000Z",
+      thread: t,
+    };
+    recordClosedCard(fakeItem, {
+      reason: "answered",
+      answerText: "✓ Так\n\n— зі сторінки gate--1122",
+    });
+
+    const verifiedAfterFake = verifiedClosedCardsForThread({
+      environmentId: t.environmentId,
+      threadId: t.id,
+    });
+    expect(verifiedAfterFake).toEqual([]);
+    expect(
+      signsForOtherCard(
+        "✓ Так\n\n— зі сторінки gate--1122",
+        { attachmentId: "fake-html", cardName: "gate--1122" },
+        { waiting: [], shown: [], closed: verifiedAfterFake },
+      ),
+    ).toBe(true);
+
+    const realItem = buildCardStack([t], new Set(), new Set(), NOW).waiting[0]!;
+    recordClosedCard(realItem, {
+      reason: "answered",
+      answerText: "✓ Так\n\n— зі сторінки gate--1122",
+    });
+    const verifiedAfterReal = verifiedClosedCardsForThread({
+      environmentId: t.environmentId,
+      threadId: t.id,
+    });
+    expect(verifiedAfterReal).toEqual([{ id: "real-gate-html", name: "gate--1122" }]);
+    expect(
+      signsForOtherCard(
+        "✓ Ні\n\n— зі сторінки gate--1122",
+        { attachmentId: "real-gate-html", cardName: "gate--1122" },
+        { waiting: [], shown: [], closed: verifiedAfterReal },
+      ),
+    ).toBe(false);
+    expect(
+      signsForOtherCard(
+        "✓ Ні\n\n— зі сторінки link-approval--a1b2c3",
+        { attachmentId: "real-gate-html", cardName: "gate--1122" },
+        { waiting: [], shown: [], closed: verifiedAfterReal },
+      ),
+    ).toBe(true);
   });
 });

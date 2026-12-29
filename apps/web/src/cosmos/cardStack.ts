@@ -19,6 +19,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import { FAILURE_GRACE_MS, isQuestion, type RingingCard } from "@t3tools/shared/cardAlerts";
 import {
+  ANSWER_SIGNATURE,
   answeredPageNames,
   type NamedPage,
   QUESTION_ANSWER_MESSAGE,
@@ -63,6 +64,8 @@ interface StackItemBase {
   readonly thread: EnvironmentThreadShell;
   /** The agent's name for the card: one shown again under it takes the place of the old one. */
   readonly name?: string | undefined;
+  /** Exact card name verified by the server for `(cardId, name)` via `waitingCards` or `runId === null`. */
+  readonly serverVerifiedName?: string | undefined;
   /** How long T3 may still set it right by itself; it rings after that. */
   readonly graceMs?: number;
 }
@@ -431,6 +434,7 @@ export function buildCardStack(
         thread,
         kind: card.kind,
         name: card.name,
+        ...(card.name === undefined ? {} : { serverVerifiedName: card.name }),
       });
     }
   }
@@ -632,7 +636,7 @@ export function extractCardSignature(text: string): {
 } {
   const match = SIGNATURE_LINE.exec(text);
   const name = match?.[1];
-  const signature = name === undefined ? undefined : `— зі сторінки ${name}`;
+  const signature = name === undefined ? undefined : `${ANSWER_SIGNATURE}${name}`;
   const body = text.replace(SIGNATURE_LINES_GLOBAL, "").trim();
   return { signature, name, body };
 }
@@ -655,7 +659,7 @@ export function formatRevisedDecisionMessage(input: {
     next.signature ??
     input.previousSignature ??
     prev?.signature ??
-    (input.cardName ? `— зі сторінки ${input.cardName}` : undefined);
+    (input.cardName ? `${ANSWER_SIGNATURE}${input.cardName}` : undefined);
   const nameLabel = next.name ?? prev?.name ?? input.cardName;
   const header = nameLabel
     ? `Зміна рішення щодо закритої картки «${input.cardTitle}» (${nameLabel}). Це повідомлення замінює попереднє рішення.`
@@ -741,7 +745,7 @@ export function selectClosedThreadCards(
         reason: "answered",
         answerText: body || matchingAnswer.text.trim(),
         ...(signature === undefined ? {} : { signature }),
-        ...(item.runId === null ? { serverVerified: true } : {}),
+        ...(item.runId === null && cardName !== undefined ? { serverVerified: true } : {}),
       });
     } else if (closedSet.has(card.attachmentId)) {
       records.push({
@@ -756,7 +760,7 @@ export function selectClosedThreadCards(
         createdAt,
         closedAt: createdAt,
         reason: "dismissed",
-        ...(item.runId === null ? { serverVerified: true } : {}),
+        ...(item.runId === null && cardName !== undefined ? { serverVerified: true } : {}),
       });
     }
   }
@@ -895,12 +899,15 @@ function recordFromItem(
     info.answerText !== undefined ? extractCardSignature(info.answerText) : undefined;
   const name = item.name ?? extracted?.name;
   const signature =
-    info.signature ?? extracted?.signature ?? (name ? `— зі сторінки ${name}` : undefined);
+    info.signature ?? extracted?.signature ?? (name ? `${ANSWER_SIGNATURE}${name}` : undefined);
   const answerText = extracted ? extracted.body || info.answerText?.trim() : info.answerText;
   const serverVerified =
-    info.serverVerified === true ||
-    item.kind !== "current" ||
-    item.thread.source?.waitingCards?.some((card) => card.id === item.cardId) === true;
+    name !== undefined &&
+    (info.serverVerified === true ||
+      item.serverVerifiedName === name ||
+      item.thread.source?.waitingCards?.some(
+        (card) => card.id === item.cardId && card.name === name,
+      ) === true);
   return {
     key: item.key,
     cardId: item.cardId,
@@ -938,6 +945,9 @@ function itemFromRecord(
     label: roleBadgeFor(thread),
     summary: record.summary,
     ...(record.name === undefined ? {} : { name: record.name }),
+    ...(record.serverVerified === true && record.name !== undefined
+      ? { serverVerifiedName: record.name }
+      : {}),
     createdAt: record.createdAt,
     thread,
     kind: record.kind,

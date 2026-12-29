@@ -32,6 +32,7 @@ import {
 } from "../../../test/fakeEnvironment";
 import { openApp } from "../../../test/openApp";
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- swaps only the browser test WebSocket driver
 vi.mock(
   "../../../../../packages/client-runtime/src/connection/driver.ts",
   async (importOriginal) => {
@@ -44,6 +45,7 @@ vi.mock(
   },
 );
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- provides deterministic Mod+1..3 keybindings for browser tests
 vi.mock(import("~/state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");

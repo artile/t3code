@@ -386,10 +386,7 @@ function ClosedStackRow(props: {
           </span>
         ) : null}
         <span className="flex-1" />
-        <span
-          title={entry.closedAt}
-          className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
-        >
+        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
           {clock ? `${clock} · ${age}` : age}
         </span>
       </span>
@@ -714,11 +711,13 @@ export function CardStackOverlay() {
       previousSignature: entry.signature,
       newAnswerText: text,
     });
-    const { signature, body } = extractCardSignature(text);
+    const { signature, name, body } = extractCardSignature(text);
+    const resolvedName = name ?? item.name;
     recordClosedCard(item, {
       reason: "answered",
       answerText: body || text.trim(),
       signature: signature ?? entry.signature,
+      serverVerified: resolvedName !== undefined && item.serverVerifiedName === resolvedName,
     });
     reviseCardAnswer(item, revisedText, turn);
     setRevisionCounts((current) => ({ ...current, [item.key]: (current[item.key] ?? 0) + 1 }));
@@ -878,8 +877,9 @@ export function CardStackOverlay() {
     else if (request.type === "jump") jump(request.index);
     else if (shown !== null) {
       if (request.type === "aside") {
-        if (shownIsClosed) void reopenClosed(shown, shownClosed);
-        else putAside(shown);
+        if (shownClosed !== null) {
+          if (shownClosed.reason === "dismissed") void reopenClosed(shown, shownClosed);
+        } else putAside(shown);
       } else if (request.type === "done") {
         if (!shownIsClosed) void markDone(shown);
       } else openThread(shown, request.text);
@@ -1027,14 +1027,16 @@ export function CardStackOverlay() {
         ) : null}
         {shown ? (
           <>
-            {shownIsClosed ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => void reopenClosed(shown, shownClosed)}
-              >
-                Повернути в чергу <Kbd className="hidden md:inline-flex">⌫</Kbd>
-              </Button>
+            {shownClosed !== null ? (
+              shownClosed.reason === "dismissed" ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void reopenClosed(shown, shownClosed)}
+                >
+                  Повернути в чергу <Kbd className="hidden md:inline-flex">⌫</Kbd>
+                </Button>
+              ) : null
             ) : (
               <>
                 <Button
@@ -1274,7 +1276,7 @@ export function CardStackOverlay() {
                 </p>
               ) : null}
               <p className="text-xs text-muted-foreground">
-                Обери нові варіанти або коментар нижче, щоб змінити рішення — нове повідомлення піде
+                Обери нові варіанти або коментар нижче, щоб змінити рішення. Нове повідомлення піде
                 в той самий тред.
               </p>
             </section>
