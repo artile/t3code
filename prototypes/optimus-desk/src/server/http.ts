@@ -6,7 +6,12 @@ import * as NodePath from "node:path";
 import type { ActionResult, AnswerInput, Bridge, SendInput } from "../shared/protocol.ts";
 import { FAKE, OPEN, type DeskConfig } from "./config.ts";
 import type { Events } from "./events.ts";
-import { ImageValidationError, MAX_ATTACH_BODY_BYTES, parseAttachments } from "./images.ts";
+import {
+  acquireAttachBodySlot,
+  ImageValidationError,
+  MAX_ATTACH_BODY_BYTES,
+  parseAttachments,
+} from "./images.ts";
 import { WEB } from "./paths.ts";
 import {
   API_HEADERS,
@@ -310,16 +315,24 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
     if (!get) {
       if (path === "/api/transcribe") return await transcribe(req, res, session.id);
       if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
-      const bodyLimit =
-        path === "/api/chat/send" || path === "/api/cards/answer"
-          ? MAX_ATTACH_BODY_BYTES
-          : BODY_LIMIT;
+      const allowsAttachments = path === "/api/chat/send" || path === "/api/cards/answer";
+      const bodyLimit = allowsAttachments ? MAX_ATTACH_BODY_BYTES : BODY_LIMIT;
       const rawLength = req.headers["content-length"];
       if (rawLength !== undefined) {
         if (!/^\d+$/.test(rawLength.trim())) return refuse(res, 400);
         if (Number(rawLength) > bodyLimit) return refuse(res, 413);
       }
-      const body = await readBody(req, bodyLimit);
+      const needsLargeSlot =
+        allowsAttachments && (rawLength === undefined || Number(rawLength) > BODY_LIMIT);
+      const releaseLargeSlot = needsLargeSlot ? acquireAttachBodySlot() : () => {};
+      if (releaseLargeSlot === null)
+        return refuse(res, 429, "Забагато одночасних завантажень. Зачекай кілька секунд.");
+      let body: Record<string, unknown>;
+      try {
+        body = await readBody(req, bodyLimit);
+      } finally {
+        releaseLargeSlot();
+      }
       if (!isLive(session.id)) return refuse(res, 401);
       if (path === "/api/cards/answer") return act(res, () => bridge.answer(answerOf(body)));
       if (path === "/api/cards/done") return act(res, () => bridge.done(text(body.key, 500)));

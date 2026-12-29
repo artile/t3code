@@ -11,7 +11,7 @@ import { chatStore, deskStateStore, goTo, setAside, showCard } from "./desk.ts";
 import { type Drafts, pageScope, putDrafts, takeDrafts } from "./drafts.ts";
 import { call, HttpError } from "./net.ts";
 import { createStore } from "./store.ts";
-import { say } from "./toast.tsx";
+import { say, showSent } from "./toast.tsx";
 
 export type Picks = NonNullable<AnswerInput["picks"]>;
 
@@ -62,6 +62,13 @@ function readParcels(): Parcel[] {
 const parcelAttachments = new Map<string, readonly DeskImageAttachment[]>();
 export const attachmentsOf = (requestId: string): readonly DeskImageAttachment[] =>
   parcelAttachments.get(requestId) ?? [];
+export const hasMissingAttachments = (parcel: Parcel): boolean =>
+  (parcel.attachmentCount ?? 0) > 0 && attachmentsOf(parcel.requestId).length === 0;
+export function takeParcelAttachments(requestId: string): readonly DeskImageAttachment[] {
+  const kept = parcelAttachments.get(requestId) ?? [];
+  parcelAttachments.delete(requestId);
+  return kept;
+}
 
 export const parcelsStore = createStore<readonly Parcel[]>(readParcels());
 /** On the way for longer than a busy server needs, so he learns of it. */
@@ -144,7 +151,9 @@ async function post(parcel: Parcel): Promise<ActionResult> {
 
 function settle(parcel: Parcel, result: ActionResult) {
   if (result.ok) {
+    parcelAttachments.delete(parcel.requestId);
     write({ ...parcel, arrivedAt: Date.now() });
+    if (parcel.kind === "answer") showSent();
     return prune();
   }
   if (parcel.kind === "chat") return write({ ...parcel, failed: result.message });
@@ -302,7 +311,13 @@ export function sendMessage(text: string, attachments?: readonly DeskImageAttach
   deliver(parcel);
 }
 export function resendMessage(parcel: Parcel) {
-  const kept = parcelAttachments.get(parcel.requestId);
+  if (hasMissingAttachments(parcel)) {
+    say("Фото загубились після перезавантаження. Натисни «Виправити» й додай їх ще раз.", {
+      tone: "error",
+    });
+    return;
+  }
+  const kept = takeParcelAttachments(parcel.requestId);
   forget(parcel.requestId);
   sendMessage(parcel.text, kept);
 }

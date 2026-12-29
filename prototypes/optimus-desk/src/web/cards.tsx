@@ -53,11 +53,19 @@ import { call } from "./net.ts";
 import { answerCard, failedOf, leftKeys, markDone, parcelsStore } from "./outbox.ts";
 import { CardVoiceBar } from "./mic.tsx";
 import { PageFrame } from "./page.tsx";
-import { type PhotoDraft, PhotoPickButton, PhotoStrip, preparePhotos } from "./photos.tsx";
+import {
+  addPhotosToScope,
+  clearScopePhotos,
+  isScopePreparingPhotos,
+  PhotoPickButton,
+  PhotoStrip,
+  readScopePhotos,
+  removeScopePhotoAt,
+  useScopePhotos,
+} from "./photos.tsx";
 import { hasPlainPicks, PlainCard } from "./plain.tsx";
 import { Sheet } from "./sheet.tsx";
 import { deskStore, minuteStore, useStore, visibleStore } from "./store.ts";
-import { showSent } from "./toast.tsx";
 
 const reported = new Set<string>();
 /** A failure is no news for him: the next change of the list tries again. */
@@ -280,14 +288,12 @@ function CardPageBox(props: {
   const { card, isShown, visible, closed } = props;
   const commentRef = useRef<((text: string) => void) | null>(null);
   const [canComment, setCanComment] = useState(false);
-  const [photos, setPhotos] = useState<readonly PhotoDraft[]>([]);
+  const { photos } = useScopePhotos(card.key);
 
   const addFiles = (files: readonly File[]) => {
-    void preparePhotos(files, photos.length).then((next) => {
-      if (next.length > 0) setPhotos((prev) => [...prev, ...next]);
-    });
+    void addPhotosToScope(card.key, files);
   };
-  const removePhoto = (index: number) => setPhotos((prev) => prev.filter((_, i) => i !== index));
+  const removePhoto = (index: number) => removeScopePhotoAt(card.key, index);
 
   return (
     <div
@@ -312,8 +318,10 @@ function CardPageBox(props: {
           onAddImages={closed ? undefined : addFiles}
           onRemoveImage={closed ? undefined : removePhoto}
           onAnswer={(text) => {
-            const err = props.onAnswer(text, photos);
-            if (err === undefined) setPhotos([]);
+            if (isScopePreparingPhotos(card.key)) return "Зачекай, фото ще готуються.";
+            const attached = readScopePhotos(card.key);
+            const err = props.onAnswer(text, attached);
+            if (err === undefined) clearScopePhotos(card.key);
             return err;
           }}
           onPicked={props.onPicked}
@@ -334,8 +342,7 @@ function CardPageBox(props: {
             active={isShown && visible && !closed}
             leading={
               <PhotoPickButton
-                existingCount={photos.length}
-                onPick={(next) => setPhotos((prev) => [...prev, ...next])}
+                scope={card.key}
                 className="rounded-xl border border-border/80 bg-muted/40 hover:bg-muted"
               />
             }
@@ -481,7 +488,6 @@ export function Cards(props: { readonly visible: boolean }) {
     if (isResting()) return "Ця картка щойно вийшла наперед. Натисни ще раз.";
     const next = successorOf(waiting, waiting, card);
     if (!answerCard(card, text, picks, attachments)) return "Відповідь уже пішла.";
-    showSent();
     setPicked(card.key, false);
     if (card.key === shown?.key) move(next);
     return undefined;

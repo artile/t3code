@@ -1,13 +1,15 @@
 // oxlint-disable effecttsgo/crypto-random-uuid, effecttsgo/global-console -- a plain page, with no Effect runtime
-import { ImagePlusIcon, XIcon } from "lucide-react";
+import { ImagePlusIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import { useRef } from "react";
 
 import type { DeskImageAttachment, DeskImageMimeType } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
+import { createStore, useStore } from "./store.ts";
 import { say } from "./toast.tsx";
 
 export const MAX_PHOTOS = 6;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES = 12 * 1024 * 1024;
 const COMPRESS_ABOVE_BYTES = 1_500_000;
 const MAX_SOURCE_BYTES = 35 * 1024 * 1024;
 const MAX_EDGE = 2048;
@@ -24,6 +26,83 @@ export interface PhotoDraft extends DeskImageAttachment {
   readonly id: string;
 }
 
+const EMPTY_PHOTOS: readonly PhotoDraft[] = [];
+
+/** Keyed by card key or `"chat:composer"`, so switching cards/tabs never loses attached photos. */
+export const photosByScopeStore = createStore<Readonly<Record<string, readonly PhotoDraft[]>>>({});
+const preparingByScopeStore = createStore<Readonly<Record<string, number>>>({});
+const scopeEpoch = new Map<string, number>();
+
+export const readScopePhotos = (scope: string): readonly PhotoDraft[] =>
+  photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS;
+
+export const isScopePreparingPhotos = (scope: string): boolean =>
+  (preparingByScopeStore.get()[scope] ?? 0) > 0;
+
+export function useScopePhotos(scope: string) {
+  const photos = useStore(photosByScopeStore)[scope] ?? EMPTY_PHOTOS;
+  const preparing = (useStore(preparingByScopeStore)[scope] ?? 0) > 0;
+  return { photos, preparing };
+}
+
+function setScopePhotos(
+  scope: string,
+  update: (prev: readonly PhotoDraft[]) => readonly PhotoDraft[],
+) {
+  photosByScopeStore.set((all) => {
+    const prev = all[scope] ?? EMPTY_PHOTOS;
+    const next = update(prev);
+    if (next.length === 0) {
+      if (!(scope in all)) return all;
+      const copy = { ...all };
+      delete copy[scope];
+      return copy;
+    }
+    return { ...all, [scope]: next };
+  });
+}
+
+function bumpPreparing(scope: string, delta: number) {
+  preparingByScopeStore.set((all) => {
+    const next = Math.max(0, (all[scope] ?? 0) + delta);
+    if (next === 0) {
+      if (!(scope in all)) return all;
+      const copy = { ...all };
+      delete copy[scope];
+      return copy;
+    }
+    return { ...all, [scope]: next };
+  });
+}
+
+export function clearScopePhotos(scope: string) {
+  scopeEpoch.set(scope, (scopeEpoch.get(scope) ?? 0) + 1);
+  setScopePhotos(scope, () => EMPTY_PHOTOS);
+}
+
+export function removeScopePhotoById(scope: string, id: string) {
+  setScopePhotos(scope, (prev) => prev.filter((item) => item.id !== id));
+}
+
+export function removeScopePhotoAt(scope: string, index: number) {
+  setScopePhotos(scope, (prev) => prev.filter((_, i) => i !== index));
+}
+
+export function restoreScopePhotos(scope: string, attachments: readonly DeskImageAttachment[]) {
+  if (attachments.length === 0) return;
+  setScopePhotos(scope, (prev) => {
+    let total = prev.reduce((sum, item) => sum + item.sizeBytes, 0);
+    const next = [...prev];
+    for (const item of attachments) {
+      if (next.length >= MAX_PHOTOS) break;
+      if (total + item.sizeBytes > MAX_TOTAL_IMAGE_BYTES) break;
+      next.push({ ...item, id: crypto.randomUUID() });
+      total += item.sizeBytes;
+    }
+    return next;
+  });
+}
+
 function readAsDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -33,9 +112,7 @@ function readAsDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-function loadBitmap(
-  file: Blob,
-): Promise<{
+function loadBitmap(file: Blob): Promise<{
   width: number;
   height: number;
   draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
@@ -101,7 +178,7 @@ async function normalizeOne(file: File): Promise<PhotoDraft | null> {
     };
   }
 
-  // Fast path: small supported PNG/JPEG/WebP — check dimensions only if > COMPRESS_ABOVE_BYTES.
+  // Fast path: small supported PNG/JPEG/WebP.
   if (DIRECT_MIMES.has(rawType as DeskImageMimeType) && file.size <= COMPRESS_ABOVE_BYTES) {
     return {
       id: crypto.randomUUID(),
@@ -131,8 +208,8 @@ async function normalizeOne(file: File): Promise<PhotoDraft | null> {
 
   try {
     const scale = Math.min(1, MAX_EDGE / Math.max(loaded.width, loaded.height, 1));
-    let w = Math.max(1, Math.round(loaded.width * scale));
-    let h = Math.max(1, Math.round(loaded.height * scale));
+    const w = Math.max(1, Math.round(loaded.width * scale));
+    const h = Math.max(1, Math.round(loaded.height * scale));
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
     if (!ctx) {
@@ -165,32 +242,61 @@ async function normalizeOne(file: File): Promise<PhotoDraft | null> {
   }
 }
 
-export async function preparePhotos(
+/**
+ * Compresses and appends photos to a scope store while enforcing both MAX_PHOTOS (6) and
+ * MAX_TOTAL_IMAGE_BYTES (12 MiB) against live store state, preventing parallel-pick races.
+ */
+export async function addPhotosToScope(
+  scope: string,
   files: FileList | readonly File[],
-  existingCount: number,
-): Promise<readonly PhotoDraft[]> {
+): Promise<void> {
   const list = Array.from(files);
-  const added: PhotoDraft[] = [];
-  for (const file of list) {
-    if (existingCount + added.length >= MAX_PHOTOS) {
-      say(`Можна додати не більше ${MAX_PHOTOS} фото за раз.`);
-      break;
+  if (list.length === 0) return;
+  const epoch = scopeEpoch.get(scope) ?? 0;
+  bumpPreparing(scope, 1);
+  try {
+    for (const file of list) {
+      if ((scopeEpoch.get(scope) ?? 0) !== epoch) return;
+      if (readScopePhotos(scope).length >= MAX_PHOTOS) {
+        say(`Можна додати не більше ${MAX_PHOTOS} фото за раз.`);
+        break;
+      }
+      const photo = await normalizeOne(file);
+      if (photo === null) continue;
+      if ((scopeEpoch.get(scope) ?? 0) !== epoch) return;
+
+      let refused: string | null = null;
+      setScopePhotos(scope, (prev) => {
+        if (prev.length >= MAX_PHOTOS) {
+          refused = `Можна додати не більше ${MAX_PHOTOS} фото за раз.`;
+          return prev;
+        }
+        const total = prev.reduce((sum, item) => sum + item.sizeBytes, 0);
+        if (total + photo.sizeBytes > MAX_TOTAL_IMAGE_BYTES) {
+          refused = "Загальний розмір фото перевищує 12 МБ.";
+          return prev;
+        }
+        return [...prev, photo];
+      });
+      if (refused !== null) {
+        say(refused, { tone: "error" });
+        break;
+      }
     }
-    const photo = await normalizeOne(file);
-    if (photo !== null) added.push(photo);
+  } finally {
+    bumpPreparing(scope, -1);
   }
-  return added;
 }
 
 export function PhotoPickButton(props: {
+  readonly scope: string;
   readonly disabled?: boolean;
-  readonly existingCount: number;
-  readonly onPick: (photos: readonly PhotoDraft[]) => void;
   readonly className?: string;
   readonly label?: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const full = props.existingCount >= MAX_PHOTOS;
+  const { photos, preparing } = useScopePhotos(props.scope);
+  const full = photos.length >= MAX_PHOTOS;
   return (
     <>
       <input
@@ -204,15 +310,14 @@ export function PhotoPickButton(props: {
           if (!files || files.length === 0) return;
           const picked = Array.from(files);
           event.target.value = "";
-          void preparePhotos(picked, props.existingCount).then((next) => {
-            if (next.length > 0) props.onPick(next);
-          });
+          void addPhotosToScope(props.scope, picked);
         }}
       />
       <button
         type="button"
-        data-photo-button
+        data-photo-button={props.scope}
         aria-label={props.label ?? "Додати фото"}
+        aria-busy={preparing || undefined}
         disabled={props.disabled || full}
         onPointerDown={(event) => event.preventDefault()}
         onClick={() => inputRef.current?.click()}
@@ -221,7 +326,11 @@ export function PhotoPickButton(props: {
           props.className,
         )}
       >
-        <ImagePlusIcon className="size-4.5" />
+        {preparing ? (
+          <LoaderCircleIcon className="size-4.5 animate-spin" />
+        ) : (
+          <ImagePlusIcon className="size-4.5" />
+        )}
       </button>
     </>
   );

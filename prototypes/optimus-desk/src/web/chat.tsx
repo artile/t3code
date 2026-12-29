@@ -15,15 +15,28 @@ import {
   answerCard,
   attachmentsOf,
   forget,
+  hasMissingAttachments,
   leftKeys,
   type Parcel,
   parcelsStore,
   resendMessage,
   sendMessage,
+  takeParcelAttachments,
   unshownMessages,
 } from "./outbox.ts";
 import { PageFrame } from "./page.tsx";
-import { type PhotoDraft, PhotoPickButton, PhotoStrip, preparePhotos } from "./photos.tsx";
+import {
+  addPhotosToScope,
+  clearScopePhotos,
+  isScopePreparingPhotos,
+  PhotoPickButton,
+  PhotoStrip,
+  readScopePhotos,
+  removeScopePhotoAt,
+  removeScopePhotoById,
+  restoreScopePhotos,
+  useScopePhotos,
+} from "./photos.tsx";
 import { createKeptStore, createStore, deskStore, useStore } from "./store.ts";
 
 const clock = new Intl.DateTimeFormat("uk", { hour: "2-digit", minute: "2-digit" });
@@ -57,15 +70,14 @@ function InlinePage(props: {
   const commentRef = useRef<((text: string) => void) | null>(null);
   const pendingCommentsRef = useRef<string[]>([]);
   const [canComment, setCanComment] = useState(false);
-  const [photos, setPhotos] = useState<readonly PhotoDraft[]>([]);
+  const photoScope = page.cardKey ?? `inline:${page.pageId}`;
+  const { photos } = useScopePhotos(photoScope);
   const frameReadyRef = useRef(false);
   const [near, setNear] = useState(false);
   const addFiles = (files: readonly File[]) => {
-    void preparePhotos(files, photos.length).then((next) => {
-      if (next.length > 0) setPhotos((prev) => [...prev, ...next]);
-    });
+    void addPhotosToScope(photoScope, files);
   };
-  const removePhoto = (index: number) => setPhotos((prev) => prev.filter((_, i) => i !== index));
+  const removePhoto = (index: number) => removeScopePhotoAt(photoScope, index);
   const flushPendingComments = () => {
     if (
       !frameReadyRef.current ||
@@ -83,8 +95,14 @@ function InlinePage(props: {
   const [height, setHeight] = useState<number>();
   const [answered, setAnswered] = useState(false);
   const card = state?.cards.find((it) => it.key === page.cardKey);
+  const parcel =
+    page.cardKey === null
+      ? undefined
+      : parcels.find((it) => it.kind !== "chat" && it.key === page.cardKey && !it.failed);
   const sent = page.cardKey !== null && leftKeys(parcels).has(page.cardKey);
-  const away = sent || (answered && card === undefined);
+  const confirmed =
+    parcel?.arrivedAt !== undefined || (answered && card === undefined && parcel === undefined);
+  const sending = sent && !confirmed;
   // The same card is live in the other view: only one of the two may hold his picks.
   const live = near && (visible || card === undefined);
   useEffect(() => {
@@ -115,10 +133,12 @@ function InlinePage(props: {
         <span className="min-w-0 flex-1 truncate text-muted-foreground">
           {card && !sent ? card.threadTitle : page.title}
         </span>
-        {away ? (
+        {confirmed ? (
           <span className="inline-flex shrink-0 items-center gap-1 font-medium text-success-foreground">
             <CheckIcon className="size-3.5" strokeWidth={2.5} /> Надіслано
           </span>
+        ) : sending ? (
+          <span className="shrink-0 text-muted-foreground">Надсилаю…</span>
         ) : null}
       </header>
       <div
@@ -144,8 +164,11 @@ function InlinePage(props: {
               onAnswer={
                 card && !sent
                   ? (text) => {
-                      if (!answerCard(card, text, undefined, photos)) return "Відповідь уже пішла.";
-                      setPhotos([]);
+                      if (isScopePreparingPhotos(photoScope)) return "Зачекай, фото ще готуються.";
+                      const attached = readScopePhotos(photoScope);
+                      if (!answerCard(card, text, undefined, attached))
+                        return "Відповідь уже пішла.";
+                      clearScopePhotos(photoScope);
                       setAnswered(true);
                       return undefined;
                     }
@@ -188,8 +211,7 @@ function InlinePage(props: {
           active={visible && live && !stopped && !sent}
           leading={
             <PhotoPickButton
-              existingCount={photos.length}
-              onPick={(next) => setPhotos((prev) => [...prev, ...next])}
+              scope={photoScope}
               className="rounded-xl border border-border/80 bg-muted/40 hover:bg-muted"
             />
           }
@@ -315,20 +337,25 @@ function Outgoing({ parcel, online }: { readonly parcel: Parcel; readonly online
       {failed ? (
         <div role="alert" className="flex max-w-[86%] flex-wrap items-center justify-end gap-2">
           <p className="text-destructive-foreground text-xs">Не дійшло. {parcel.failed}</p>
-          <Button
-            variant="outline"
-            size="xs"
-            className="pointer-coarse:h-11"
-            onClick={() => resendMessage(parcel)}
-          >
-            Ще раз
-          </Button>
+          {hasMissingAttachments(parcel) ? null : (
+            <Button
+              variant="outline"
+              size="xs"
+              className="pointer-coarse:h-11"
+              onClick={() => resendMessage(parcel)}
+            >
+              Ще раз
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="xs"
             className="pointer-coarse:h-11"
             onClick={() => {
-              textStore.set((text) => (text ? `${parcel.text}\n${text}` : parcel.text));
+              const kept = takeParcelAttachments(parcel.requestId);
+              if (kept.length > 0) restoreScopePhotos(CHAT_MIC_OWNER, kept);
+              if (parcel.text)
+                textStore.set((text) => (text ? `${parcel.text}\n${text}` : parcel.text));
               forget(parcel.requestId);
             }}
           >
@@ -357,8 +384,8 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
   const onDesk = useStore(deskStore);
   const dictation = useStore(dictationStore);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
-  const [photos, setPhotos] = useState<readonly PhotoDraft[]>([]);
-  const canSend = text.trim() !== "" || photos.length > 0;
+  const { photos, preparing } = useScopePhotos(CHAT_MIC_OWNER);
+  const canSend = !preparing && (text.trim() !== "" || photos.length > 0);
   const dictating = dictation.owner === CHAT_MIC_OWNER && dictation.phase !== "idle";
   useEffect(() => {
     if (!visible) cancelDictation(CHAT_MIC_OWNER);
@@ -380,10 +407,11 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
       }
     });
   const submit = () => {
-    if (!canSend) return;
-    sendMessage(text.trim(), photos);
+    if (!canSend || isScopePreparingPhotos(CHAT_MIC_OWNER)) return;
+    const attached = readScopePhotos(CHAT_MIC_OWNER);
+    sendMessage(text.trim(), attached);
     textStore.set("");
-    setPhotos([]);
+    clearScopePhotos(CHAT_MIC_OWNER);
     onSend();
     if (onDesk) fieldRef.current?.focus({ preventScroll: true });
   };
@@ -391,7 +419,7 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
     <div className="flex flex-col rounded-3xl border border-foreground/8 bg-card shadow-composer transition-[border-color] focus-within:border-foreground/16">
       <PhotoStrip
         photos={photos}
-        onRemove={(id) => setPhotos((prev) => prev.filter((item) => item.id !== id))}
+        onRemove={(id) => removeScopePhotoById(CHAT_MIC_OWNER, id)}
         className="px-3 pt-2.5 pb-1"
       />
       <div className="flex items-end gap-1 py-1 pr-1.5 pl-1.5">
@@ -402,11 +430,7 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
           />
         ) : (
           <>
-            <PhotoPickButton
-              existingCount={photos.length}
-              onPick={(next) => setPhotos((prev) => [...prev, ...next])}
-              className="mb-0.5"
-            />
+            <PhotoPickButton scope={CHAT_MIC_OWNER} className="mb-0.5" />
             <textarea
               ref={fieldRef}
               aria-label="Повідомлення для Optimus"
@@ -421,9 +445,7 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
                 );
                 if (files.length === 0) return;
                 event.preventDefault();
-                void preparePhotos(files, photos.length).then((next) => {
-                  if (next.length > 0) setPhotos((prev) => [...prev, ...next]);
-                });
+                void addPhotosToScope(CHAT_MIC_OWNER, files);
               }}
               onChange={(event) => {
                 textStore.set(event.target.value);

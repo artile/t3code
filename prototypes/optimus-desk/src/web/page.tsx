@@ -239,7 +239,7 @@ export function PageFrame(props: {
       if (method === "oui/nav-picked") props.onPicked?.(fields.picked === true);
       if (method === "oui/nav-ready") {
         props.onCanComment?.(fields.commentText === true);
-        if (toldImagesRef.current.length > 0) tellImages(toldImagesRef.current);
+        if (props.imageIds !== undefined) tellImages(props.imageIds);
       }
       if (props.keys) onPageNav(frame, method, fields as Partial<NavKey>);
       return;

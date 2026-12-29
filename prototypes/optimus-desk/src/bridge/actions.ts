@@ -153,7 +153,13 @@ export function makeActions(input: {
       return send();
     };
     const settle = (result: ActionResult | null) => {
-      if (result?.ok) return;
+      if (result?.ok) {
+        // Release the prepared closure (and any image attachments) once accepted.
+        send = undefined;
+        running = undefined;
+        attempts.set(requestId, () => Promise.resolve(result));
+        return;
+      }
       running = undefined;
       // T3 may have taken a command whose reply got lost. Any other failure starts anew.
       if (send === undefined || result?.reason !== "offline") attempts.delete(requestId);

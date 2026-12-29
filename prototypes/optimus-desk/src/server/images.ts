@@ -6,6 +6,21 @@ export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 export const MAX_TOTAL_IMAGE_BYTES = 12 * 1024 * 1024;
 /** JSON body cap when a message or card reply carries base64 images (12 MiB raw ≈ 16 MiB base64). */
 export const MAX_ATTACH_BODY_BYTES = 18 * 1024 * 1024;
+const MAX_INFLIGHT_ATTACH_BODIES = 4;
+
+let inflightAttachBodies = 0;
+
+/** Caps concurrent multi-MB JSON bodies buffered into RAM on send/answer routes. */
+export function acquireAttachBodySlot(): (() => void) | null {
+  if (inflightAttachBodies >= MAX_INFLIGHT_ATTACH_BODIES) return null;
+  inflightAttachBodies += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    inflightAttachBodies -= 1;
+  };
+}
 
 const ALLOWED_MIME_TYPES = new Set<DeskImageMimeType>([
   "image/png",
@@ -51,15 +66,27 @@ function matchesMagicBytes(bytes: Buffer, mimeType: DeskImageMimeType): boolean 
     return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
   }
   if (mimeType === "image/gif") {
-    if (bytes.length < 6) return false;
-    const head = bytes.toString("ascii", 0, 6);
-    return head === "GIF87a" || head === "GIF89a";
+    return (
+      bytes.length >= 6 &&
+      bytes[0] === 0x47 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x38 &&
+      (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+      bytes[5] === 0x61
+    );
   }
   if (mimeType === "image/webp") {
     return (
       bytes.length >= 12 &&
-      bytes.toString("ascii", 0, 4) === "RIFF" &&
-      bytes.toString("ascii", 8, 12) === "WEBP"
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
     );
   }
   return false;
@@ -128,6 +155,9 @@ export function parseAttachments(raw: unknown): readonly DeskImageAttachment[] |
     const bytes = Buffer.from(b64, "base64");
     if (bytes.length === 0) {
       throw new ImageValidationError(400, "Порожнє фото.");
+    }
+    if (bytes.toString("base64") !== b64) {
+      throw new ImageValidationError(400, "Пошкоджені дані фото.");
     }
     if (bytes.length > MAX_IMAGE_BYTES) {
       throw new ImageValidationError(413, "Фото завелике (максимум 4 МБ).");
