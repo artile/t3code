@@ -253,7 +253,7 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "front-thread-errors" })
         Effect.gen(function* () {
           const { worker, wakes, start, failThread, threads } = yield* setUp("fallback");
 
-          // 1. No front-thread configured -> shell keeps error card for user, nothing dispatched.
+          // 1. No front-thread configured -> shell keeps error card for user, nothing dispatched or marked fallback.
           yield* failThread(worker, "no-front");
           assert.isUndefined((yield* threads.getThreadShell(worker))?.errorRoutedToFront);
           const router = yield* start;
@@ -261,6 +261,8 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "front-thread-errors" })
           yield* TestClock.adjust("35 seconds");
           yield* router.sweep();
           assert.lengthOf(wakes, 0);
+          const { thread: unconfiguredRecord } = yield* threads.getThreadRecords(worker, []);
+          assert.isUndefined(unconfiguredRecord.frontErrorFallbackRunId);
 
           // 2. Front-thread configured, and front-thread itself fails -> NOT self-routed.
           const self = yield* setUp("fallback-self");
@@ -363,9 +365,9 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "front-thread-errors" })
           const afterRestartRouter = yield* FrontThreadErrors.makeRouter.pipe(
             Effect.provideService(PeerForwarding.PeerForwarding, {
               ...(yield* PeerForwarding.PeerForwarding),
-              call: () =>
+              call: (_scope, _tool, _env, params) =>
                 Effect.sync(() => {
-                  renotified += 1;
+                  if (JSON.stringify(params).includes(exhausted.worker)) renotified += 1;
                 }) as Effect.Effect<never>,
             }),
             Effect.tap((r) => r.load()),

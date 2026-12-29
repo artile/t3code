@@ -350,7 +350,8 @@ export const makeRouter = Effect.gen(function* () {
       shell === null ||
       shell.status !== "failed" ||
       shell.latestRunId === null ||
-      shell.activeRunId !== null
+      shell.activeRunId !== null ||
+      shell.errorRoutedToFront !== true
     ) {
       pending.delete(threadId);
       return;
