@@ -45,7 +45,14 @@ import {
   restoreScopePhotos,
   useScopePhotos,
 } from "./photos.tsx";
+import {
+  clearShareFromUrl,
+  consumeSharedPayload,
+  extractShareToken,
+  mergeSharedDraft,
+} from "./share.ts";
 import { createKeptStore, createStore, deskStore, useStore } from "./store.ts";
+import { say } from "./toast.tsx";
 
 const clock = new Intl.DateTimeFormat("uk", { hour: "2-digit", minute: "2-digit" });
 const day = new Intl.DateTimeFormat("uk", { day: "numeric", month: "long" });
@@ -592,6 +599,32 @@ const LOAD_PX = 900;
 
 export function Chat({ visible }: { readonly visible: boolean }) {
   useLayoutEffect(() => setTalking(visible), [visible]);
+  useEffect(() => {
+    const consume = async () => {
+      const token = extractShareToken(window.location);
+      if (!token) return;
+      clearShareFromUrl();
+      const payload = await consumeSharedPayload(token);
+      if (!payload) return;
+      if (payload.draftText) {
+        textStore.set((prev) => mergeSharedDraft(prev, payload.draftText));
+      }
+      if (payload.files.length > 0) {
+        void addPhotosToScope(CHAT_MIC_OWNER, payload.files);
+      }
+      if (payload.droppedCount > 0) {
+        say(`Додано лише до 6 зображень (пропущено: ${payload.droppedCount}).`);
+      }
+    };
+    void consume();
+    const onCheck = () => void consume();
+    window.addEventListener("hashchange", onCheck);
+    document.addEventListener("visibilitychange", onCheck);
+    return () => {
+      window.removeEventListener("hashchange", onCheck);
+      document.removeEventListener("visibilitychange", onCheck);
+    };
+  }, []);
   const chat = useStore(chatStore);
   const parcels = useStore(parcelsStore);
   const online = useStore(onlineStore);

@@ -12,7 +12,7 @@ import { createKeptStore, createStore } from "./store.ts";
 
 export type View = "cards" | "chat" | "call";
 const readView = (): View => {
-  const name = location.hash.slice(1);
+  const name = location.hash.slice(1).split("?", 1)[0];
   return name === "chat" || name === "call" ? name : "cards";
 };
 export const viewStore = createStore<View>(readView());

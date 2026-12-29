@@ -1,5 +1,12 @@
-/* Optimus Desk Service Worker: PWA shell, Web Push notifications, and App Badging. */
+/* Optimus Desk Service Worker: PWA shell, Web Share Target, Web Push notifications, and App Badging. */
 /* Never caches /api/*, /card/*, or auth endpoints so Cloudflare Access and live data stay fresh. */
+
+const SHARE_DB = "optimus-desk-share";
+const SHARE_STORE = "shares";
+const SHARE_TTL_MS = 15 * 60 * 1000;
+const MAX_SHARED_FILES = 6;
+const MAX_SHARED_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_STORED_SHARES = 10;
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -9,11 +16,114 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+function openShareDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(SHARE_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SHARE_STORE)) {
+        db.createObjectStore(SHARE_STORE, { keyPath: "token" });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveSharedPayload(record) {
+  const db = await openShareDb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SHARE_STORE, "readwrite");
+      const store = tx.objectStore(SHARE_STORE);
+      const getAll = store.getAll();
+      getAll.onsuccess = () => {
+        const now = Date.now();
+        const kept = (getAll.result || [])
+          .filter(
+            (item) =>
+              item && typeof item.createdAt === "number" && now - item.createdAt <= SHARE_TTL_MS,
+          )
+          .sort((a, b) => b.createdAt - a.createdAt);
+        const keepTokens = new Set(kept.slice(0, MAX_STORED_SHARES - 1).map((item) => item.token));
+        for (const item of getAll.result || []) {
+          if (item && !keepTokens.has(item.token)) store.delete(item.token);
+        }
+        store.put(record);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function makeShareToken() {
+  if (self.crypto && typeof self.crypto.randomUUID === "function") {
+    return self.crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function isImageShareEntry(entry) {
+  if (!entry || typeof entry === "string") return false;
+  if (typeof entry.size !== "number" || entry.size <= 0 || entry.size > MAX_SHARED_FILE_BYTES) {
+    return false;
+  }
+  const type = typeof entry.type === "string" ? entry.type.toLowerCase() : "";
+  const name = typeof entry.name === "string" ? entry.name.toLowerCase() : "";
+  if (type.startsWith("image/")) return true;
+  return type === "" && /\.(?:png|jpe?g|gif|webp|heic|heif|avif)$/.test(name);
+}
+
+async function handleSharePost(req) {
+  const token = makeShareToken();
+  try {
+    const form = await req.formData();
+    const readStr = (name, limit) => {
+      const val = form.get(name);
+      return typeof val === "string" ? val.trim().slice(0, limit) : "";
+    };
+    const title = readStr("title", 1000);
+    const text = readStr("text", 16_000);
+    const url = readStr("url", 4000);
+    const rawMedia = form.getAll("media").filter((entry) => entry && typeof entry !== "string");
+    const valid = rawMedia.filter(isImageShareEntry);
+    const accepted = valid.slice(0, MAX_SHARED_FILES);
+    const droppedCount = rawMedia.length - accepted.length;
+    const files = accepted.map((file, idx) => ({
+      name: typeof file.name === "string" && file.name ? file.name : `shared-${idx + 1}.jpg`,
+      type: typeof file.type === "string" && file.type ? file.type : "image/jpeg",
+      blob: file,
+    }));
+    await saveSharedPayload({
+      token,
+      createdAt: Date.now(),
+      title,
+      text,
+      url,
+      files,
+      droppedCount,
+    });
+    return Response.redirect(
+      new URL(`/?share=${encodeURIComponent(token)}#chat`, self.location.origin).href,
+      303,
+    );
+  } catch {
+    return Response.redirect(new URL("/#chat", self.location.origin).href, 303);
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
-  if (req.method !== "GET" || req.mode !== "navigate" || req.destination !== "document") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (req.method === "POST" && url.pathname === "/share") {
+    event.respondWith(handleSharePost(req));
+    return;
+  }
+  if (req.method !== "GET" || req.mode !== "navigate" || req.destination !== "document") return;
   if (url.pathname.startsWith("/cdn-cgi/") || url.pathname.startsWith("/card/")) return;
   // Pass top-level navigation straight to the network; only show a tiny offline page on network error.
   event.respondWith(

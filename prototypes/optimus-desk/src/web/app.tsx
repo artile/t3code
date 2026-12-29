@@ -26,6 +26,7 @@ import {
   sendTestPush,
   syncAppBadge,
 } from "./push.ts";
+import { extractShareToken } from "./share.ts";
 import { useLate, useStore, wideStore } from "./store.ts";
 import { say, Toaster } from "./toast.tsx";
 
@@ -248,6 +249,7 @@ export function App() {
   useEffect(() => {
     void ensureServiceWorker();
     void refreshPushState();
+    if (extractShareToken(window.location)) goTo("chat");
   }, []);
   useEffect(() => {
     document.title = count > 0 ? `(${count}) Optimus` : "Optimus";

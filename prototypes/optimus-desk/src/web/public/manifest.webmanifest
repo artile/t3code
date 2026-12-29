@@ -18,5 +18,21 @@
     { "name": "Картки", "url": "/#cards" },
     { "name": "Optimus", "url": "/#chat" },
     { "name": "Подзвонити", "url": "/#call" }
-  ]
+  ],
+  "share_target": {
+    "action": "/share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "media",
+          "accept": ["image/*", ".png", ".jpg", ".jpeg", ".gif", ".webp"]
+        }
+      ]
+    }
+  }
 }
