@@ -502,10 +502,17 @@ describe("settlesThread", () => {
 });
 
 describe("findOptimusThread", () => {
-  const thread = (id: string, projectId: string, title: string, archivedAt: string | null = null) =>
-    ({ ...shell(id, {}), projectId, title, archivedAt }) as EnvironmentThreadShell;
+  const thread = (
+    id: string,
+    projectId: string,
+    title: string,
+    archivedAt: string | null = null,
+    pinOrderKey: string | null = null,
+  ) =>
+    ({ ...shell(id, {}), projectId, title, archivedAt, pinOrderKey }) as EnvironmentThreadShell;
   const projects = [
     { id: "op", title: "Optimus" },
+    { id: "op-box", title: "CosmOS · Optimus" },
     { id: "web", title: "web-app" },
   ];
 
@@ -519,6 +526,24 @@ describe("findOptimusThread", () => {
 
     expect(findOptimusThread(threads, projects)?.id).toBe("his");
     expect(findOptimusThread(threads.slice(0, 3), projects)).toBeNull();
+  });
+
+  it("prefers the server-pinned front-thread over an older unpinned Mac Optimus thread", () => {
+    const threads = [
+      thread("mac-old", "op", "Optimus", null, ""),
+      thread("box-front", "op-box", "Optimus", null, "!"),
+    ];
+
+    expect(findOptimusThread(threads, projects)?.id).toBe("box-front");
+  });
+
+  it("falls back to a CosmOS · Optimus project when no front-thread pin key is set", () => {
+    const threads = [
+      thread("old-front", "op", "Optimus", "2026-12-29T22:00:00.000Z", "!"),
+      thread("box-optimus", "op-box", "Optimus"),
+    ];
+
+    expect(findOptimusThread(threads, projects)?.id).toBe("box-optimus");
   });
 });
 

@@ -1620,22 +1620,22 @@ export function openCardStackAt(threadRef: ScopedThreadRef, cardId: string) {
   openCardStack(cardKey(threadRef.environmentId, threadRef.threadId, cardId));
 }
 
-/** Optimus's own thread: the one named after him in the project that is. */
+const isOptimusProjectTitle = (title: string): boolean =>
+  title === "Optimus" || title.endsWith("· Optimus");
+
+/** Optimus's own thread: the server-pinned front-thread first, else his live thread in his project. */
 export function findOptimusThread(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   projects: ReadonlyArray<{ readonly id: string; readonly title: string }>,
 ): EnvironmentThreadShell | null {
+  const live = threads.filter((thread) => thread.archivedAt == null && thread.deletedAt == null);
+  const pinnedFront = live.find((thread) => isFrontThreadPinOrderKey(thread.pinOrderKey));
+  if (pinnedFront !== undefined) return pinnedFront;
   const projectIds = new Set(
-    projects.filter(({ title }) => title === "Optimus").map((project) => project.id),
+    projects.filter(({ title }) => isOptimusProjectTitle(title)).map((project) => project.id),
   );
   return (
-    threads.find(
-      (thread) =>
-        thread.title === "Optimus" &&
-        projectIds.has(thread.projectId) &&
-        thread.archivedAt == null &&
-        thread.deletedAt == null,
-    ) ?? null
+    live.find((thread) => thread.title === "Optimus" && projectIds.has(thread.projectId)) ?? null
   );
 }
 
