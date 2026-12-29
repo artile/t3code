@@ -1105,4 +1105,300 @@ describe("BrowserDocumentFrame", () => {
       expect(states.at(-1)).toEqual({ stamp: "Файно", answeredAttr: "true", animated: false }),
     );
   });
+
+  it("collapses answered cards into a toggle row and expands/collapses on click and keyboard", async () => {
+    interface CollapseState {
+      readonly collapsed: boolean;
+      readonly expanded: string | null;
+      readonly label: string | null;
+      readonly animated: boolean;
+      readonly bodyDisplay: string | null;
+    }
+    const states: CollapseState[] = [];
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener(
+      "message",
+      ({ data }) => {
+        if (data?.kind === "collapse-probe") states.push(data.state);
+      },
+      { signal: listener.signal },
+    );
+    const html = injectHtmlRenderBootstrap(
+      `<!doctype html><html><body style="margin:0"><div id="oui-shell" style="padding:16px"><div id="root"><div class="oui-sgrid"><div class="wide"><div class="openui-card"><div class="openui-header"><div class="openui-header-top"><div class="openui-header-top-left">Згорнута картка</div></div></div><div id="body-content" style="height:260px">Тіло картки</div></div></div></div></div><div id="oui-bar" style="height:60px">Коментар</div></div><script>
+        const report = () => {
+          const toggle = document.querySelector("[data-t3-collapse-toggle]");
+          const stamp = document.querySelector("[data-t3-answered-stamp]");
+          const body = document.getElementById("body-content");
+          parent.postMessage({
+            kind: "collapse-probe",
+            state: {
+              collapsed: document.documentElement.dataset.t3CardCollapsed === "true",
+              expanded: toggle ? toggle.getAttribute("aria-expanded") : null,
+              label: toggle ? toggle.getAttribute("aria-label") : null,
+              animated: stamp ? stamp.getAttribute("data-t3-stamp-animate") === "true" : false,
+              bodyDisplay: body ? getComputedStyle(body).display : null,
+            },
+          }, "*");
+        };
+        new MutationObserver(report).observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-t3-card-collapsed", "aria-expanded"],
+          subtree: true,
+        });
+        window.addEventListener("load", report);
+      </script></body></html>`,
+    );
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const heights: number[] = [];
+
+    await using screen = await render(
+      <div style={{ width: 640, height: 420 }}>
+        <HtmlRenderDocument
+          src={src}
+          title="Collapsed card"
+          answered
+          onContentHeight={(h) => heights.push(h)}
+          className="block size-full"
+        />
+      </div>,
+    );
+
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({
+        collapsed: true,
+        expanded: "false",
+        label: "Розгорнути картку",
+        animated: false,
+        bodyDisplay: "none",
+      }),
+    );
+    await vi.waitFor(() => expect(heights.at(-1)).toBeLessThan(100));
+    const collapsedHeight = heights.at(-1)!;
+
+    const frame = page.frameLocator(screen.getByTitle("Collapsed card"));
+    await frame.getByRole("button", { name: "Розгорнути картку" }).click();
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({
+        collapsed: false,
+        expanded: "true",
+        label: "Згорнути картку",
+        animated: false,
+        bodyDisplay: "block",
+      }),
+    );
+    await vi.waitFor(() => expect(heights.at(-1)).toBeGreaterThan(collapsedHeight + 200));
+
+    await frame.getByRole("button", { name: "Згорнути картку" }).click();
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({
+        collapsed: true,
+        expanded: "false",
+        label: "Розгорнути картку",
+        animated: false,
+        bodyDisplay: "none",
+      }),
+    );
+    await vi.waitFor(() => expect(heights.at(-1)).toBeLessThan(100));
+
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(states.at(-1)?.collapsed).toBe(false));
+    await userEvent.keyboard(" ");
+    await vi.waitFor(() => expect(states.at(-1)?.collapsed).toBe(true));
+  });
+
+  it("animates stamp-in then auto-collapses on live answer, and clears collapse on reopen", async () => {
+    interface LiveState {
+      readonly answered: boolean;
+      readonly collapsed: boolean;
+      readonly animated: boolean;
+      readonly hasToggle: boolean;
+      readonly hasChevron: boolean;
+      readonly hasKeep: boolean;
+      readonly bodyDisplay: string | null;
+    }
+    const states: LiveState[] = [];
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener(
+      "message",
+      ({ data }) => {
+        if (data?.kind === "live-probe") states.push(data.state);
+      },
+      { signal: listener.signal },
+    );
+    const html = injectHtmlRenderBootstrap(
+      `<!doctype html><html><body style="margin:0"><div id="oui-shell" style="padding:16px"><div id="root"><div class="openui-card"><div class="openui-header"><div class="openui-header-top"><div class="openui-header-top-left">Жива картка</div></div></div><div id="body-content" style="height:240px">Тіло</div></div></div></div><script>
+        const report = () => {
+          const stamp = document.querySelector("[data-t3-answered-stamp]");
+          const ht = document.querySelector(".openui-header-top");
+          const body = document.getElementById("body-content");
+          parent.postMessage({
+            kind: "live-probe",
+            state: {
+              answered: document.documentElement.dataset.t3CardAnswered === "true",
+              collapsed: document.documentElement.dataset.t3CardCollapsed === "true",
+              animated: stamp ? stamp.getAttribute("data-t3-stamp-animate") === "true" : false,
+              hasToggle: Boolean(ht && (ht.hasAttribute("role") || ht.hasAttribute("tabindex") || ht.hasAttribute("aria-expanded"))),
+              hasChevron: document.querySelector("[data-t3-collapse-chevron]") !== null,
+              hasKeep: document.querySelector("[data-t3-collapse-keep]") !== null,
+              bodyDisplay: body ? getComputedStyle(body).display : null,
+            },
+          }, "*");
+        };
+        new MutationObserver(report).observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["data-t3-card-answered", "data-t3-card-collapsed", "aria-expanded"],
+        });
+        window.addEventListener("load", report);
+      </script></body></html>`,
+    );
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+
+    await using screen = await render(
+      <div style={{ width: 640, height: 360 }}>
+        <HtmlRenderDocument
+          src={src}
+          title="Live card"
+          answered={false}
+          className="block size-full"
+        />
+      </div>,
+    );
+    await vi.waitFor(() => expect(states.at(-1)?.answered).toBe(false));
+
+    await screen.rerender(
+      <div style={{ width: 640, height: 360 }}>
+        <HtmlRenderDocument src={src} title="Live card" answered className="block size-full" />
+      </div>,
+    );
+    // Plays stamp-in animation before collapsing, then auto-collapses after ~460ms.
+    await vi.waitFor(() =>
+      expect(states).toContainEqual({
+        answered: true,
+        collapsed: false,
+        animated: true,
+        hasToggle: true,
+        hasChevron: true,
+        hasKeep: true,
+        bodyDisplay: "block",
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({
+        answered: true,
+        collapsed: true,
+        animated: true,
+        hasToggle: true,
+        hasChevron: true,
+        hasKeep: true,
+        bodyDisplay: "none",
+      }),
+    );
+
+    await screen.rerender(
+      <div style={{ width: 640, height: 360 }}>
+        <HtmlRenderDocument
+          src={src}
+          title="Live card"
+          answered={false}
+          className="block size-full"
+        />
+      </div>,
+    );
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({
+        answered: false,
+        collapsed: false,
+        animated: false,
+        hasToggle: false,
+        hasChevron: false,
+        hasKeep: false,
+        bodyDisplay: "block",
+      }),
+    );
+  });
+
+  it("collapses non-OUI fallback cards into an answered row and toggles body visibility", async () => {
+    interface FallbackState {
+      readonly hasRow: boolean;
+      readonly rowTitle: string | null;
+      readonly collapsed: boolean;
+      readonly bodyDisplay: string | null;
+    }
+    const states: FallbackState[] = [];
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener(
+      "message",
+      ({ data }) => {
+        if (data?.kind === "fallback-probe") states.push(data.state);
+      },
+      { signal: listener.signal },
+    );
+    const html = injectHtmlRenderBootstrap(
+      `<!doctype html><html><body style="margin:0"><h1>Звіт</h1><div id="plain-body" style="height:260px">Вміст</div><script>
+        const report = () => {
+          const row = document.querySelector("[data-t3-answered-row]");
+          const title = document.querySelector("[data-t3-answered-row-title]");
+          const body = document.getElementById("plain-body");
+          parent.postMessage({
+            kind: "fallback-probe",
+            state: {
+              hasRow: row !== null,
+              rowTitle: title ? title.textContent : null,
+              collapsed: document.documentElement.dataset.t3CardCollapsed === "true",
+              bodyDisplay: body ? getComputedStyle(body).display : null,
+            },
+          }, "*");
+        };
+        new MutationObserver(report).observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-t3-card-collapsed"],
+        });
+        window.addEventListener("load", report);
+      </script></body></html>`,
+    );
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+
+    await using screen = await render(
+      <div style={{ width: 640, height: 360 }}>
+        <HtmlRenderDocument src={src} title="Plain card" answered className="block size-full" />
+      </div>,
+    );
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({
+        hasRow: true,
+        rowTitle: "Звіт",
+        collapsed: true,
+        bodyDisplay: "none",
+      }),
+    );
+
+    const frame = page.frameLocator(screen.getByTitle("Plain card"));
+    await frame.getByRole("button", { name: "Розгорнути картку" }).click();
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({
+        hasRow: true,
+        rowTitle: "Звіт",
+        collapsed: false,
+        bodyDisplay: "block",
+      }),
+    );
+
+    await frame.getByRole("button", { name: "Згорнути картку" }).click();
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({
+        hasRow: true,
+        rowTitle: "Звіт",
+        collapsed: true,
+        bodyDisplay: "none",
+      }),
+    );
+  });
 });

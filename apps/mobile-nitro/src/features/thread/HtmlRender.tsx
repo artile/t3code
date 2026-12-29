@@ -59,12 +59,12 @@ const ACTION_ROW_HEIGHT = 32;
 const FULL_SCREEN_GUTTER = 16;
 
 const OVERFLOW_MESSAGE_TYPE = "t3-html-render-overflow";
+const DYNAMIC_MAX_HEIGHT = 6_000;
 
-// apps/mobile's HtmlRenderWebView: an inline frame reports whether its page overflows, and only
-// then takes scroll gestures from the timeline.
-const OVERFLOW_SCRIPT = `(function(){var last;function report(){var d=document.documentElement,b=document.body;var x=Math.max(d.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1,y=Math.max(d.scrollHeight,b?b.scrollHeight:0)>window.innerHeight+1,o=x+","+y;if(o===last)return;last=o;window.ReactNativeWebView.postMessage(JSON.stringify({type:${JSON.stringify(OVERFLOW_MESSAGE_TYPE)},x:x,y:y}));}report();if(window.ResizeObserver){var r=new ResizeObserver(report);r.observe(document.documentElement);if(document.body)r.observe(document.body);}window.addEventListener("resize",report);})();true;`;
+// apps/mobile's HtmlRenderWebView: an inline frame reports whether its page overflows and its live height.
+const OVERFLOW_SCRIPT = `(function(){var last;function measureH(){var d=document.documentElement,b=document.body;var sh=Math.max(d.scrollHeight,b?b.scrollHeight:0);var rh=Math.max(Math.ceil(d.getBoundingClientRect().height),b?Math.ceil(b.getBoundingClientRect().height):0);return Math.ceil(sh>window.innerHeight+1?sh:Math.min(sh,Math.max(rh,44)));}function report(){var d=document.documentElement,b=document.body;var x=Math.max(d.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1,y=Math.max(d.scrollHeight,b?b.scrollHeight:0)>window.innerHeight+1,h=measureH(),o=x+","+y+","+h;if(o===last)return;last=o;window.ReactNativeWebView.postMessage(JSON.stringify({type:${JSON.stringify(OVERFLOW_MESSAGE_TYPE)},x:x,y:y,height:h}));}requestAnimationFrame(report);if(window.ResizeObserver){var r=new ResizeObserver(report);r.observe(document.documentElement);if(document.body)r.observe(document.body);}window.addEventListener("resize",report);})();true;`;
 
-type Overflow = { readonly x: boolean; readonly y: boolean };
+type Overflow = { readonly x: boolean; readonly y: boolean; readonly height?: number };
 
 const NO_OVERFLOW: Overflow = { x: false, y: false };
 
@@ -79,16 +79,23 @@ function parseMessage(data: string): unknown {
 }
 
 function readOverflowMessage(message: unknown): Overflow | null {
-  return typeof message === "object" &&
-    message !== null &&
-    "type" in message &&
-    message.type === OVERFLOW_MESSAGE_TYPE &&
-    "x" in message &&
-    typeof message.x === "boolean" &&
-    "y" in message &&
-    typeof message.y === "boolean"
-    ? { x: message.x, y: message.y }
-    : null;
+  if (
+    typeof message !== "object" ||
+    message === null ||
+    !("type" in message) ||
+    message.type !== OVERFLOW_MESSAGE_TYPE ||
+    !("x" in message) ||
+    typeof message.x !== "boolean" ||
+    !("y" in message) ||
+    typeof message.y !== "boolean"
+  ) {
+    return null;
+  }
+  const height =
+    "height" in message && typeof message.height === "number" && Number.isFinite(message.height)
+      ? Math.max(44, Math.min(Math.ceil(message.height), DYNAMIC_MAX_HEIGHT))
+      : undefined;
+  return { x: message.x, y: message.y, ...(height !== undefined ? { height } : {}) };
 }
 
 function htmlRenderResource(attachmentId: string, title: string) {
@@ -111,6 +118,7 @@ function HtmlRenderFrame(props: {
   readonly attachmentId: string;
   readonly cardName?: string | undefined;
   readonly answered?: boolean | undefined;
+  readonly onContentHeight?: ((height: number) => void) | undefined;
   readonly uri: string;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly nested: boolean;
@@ -252,7 +260,10 @@ function HtmlRenderFrame(props: {
             );
           }
           const next = props.nested ? readOverflowMessage(message) : null;
-          if (next !== null) setOverflow(next);
+          if (next !== null) {
+            if (next.height !== undefined) props.onContentHeight?.(next.height);
+            setOverflow({ x: next.x, y: next.y });
+          }
         }}
       />
       {props.onCite && selected ? (
@@ -392,7 +403,8 @@ export function TimelineHtmlRender(props: {
   const answered = useAtomValue(
     environmentThreadDetails.quietVisibleTurnItemsValueAtom(props, answeredHtmlRenderIds),
   ).has(attachmentId);
-  const height = htmlRenderFrameHeight(props.render, width);
+  const [measuredHeight, setMeasuredHeight] = useState<number | undefined>(undefined);
+  const height = measuredHeight ?? htmlRenderFrameHeight(props.render, width);
   const resource = htmlRenderResource(attachmentId, title);
   const page = useHtmlRenderPage(props.environmentId, resource);
   return (
@@ -443,6 +455,7 @@ export function TimelineHtmlRender(props: {
             attachmentId={attachmentId}
             cardName={props.render.card?.name}
             answered={answered}
+            onContentHeight={setMeasuredHeight}
             uri={page.uri}
             onCite={
               props.citeItemId && props.canQuote

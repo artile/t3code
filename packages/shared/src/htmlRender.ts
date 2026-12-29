@@ -37,6 +37,7 @@ import { graphemeCutIndex } from "./String.ts";
 
 export const HTML_RENDER_TOOL_NAME = "html_render";
 export const HTML_RENDER_MIN_HEIGHT = 80;
+export const HTML_RENDER_MIN_FIT_HEIGHT = 44;
 export const HTML_RENDER_MAX_HEIGHT = 2000;
 // A client fits the frame to the live page up to this height. It only stops a
 // page that grows with its frame, since vh units are rejected at publish.
@@ -146,7 +147,10 @@ export function htmlRenderFrameHeight(reference: HtmlRenderReference, width: num
 }
 
 export const clampHtmlRenderFitHeight = (contentHeight: number) =>
-  Math.min(HTML_RENDER_MAX_FIT_HEIGHT, Math.max(HTML_RENDER_MIN_HEIGHT, Math.ceil(contentHeight)));
+  Math.min(
+    HTML_RENDER_MAX_FIT_HEIGHT,
+    Math.max(HTML_RENDER_MIN_FIT_HEIGHT, Math.ceil(contentHeight)),
+  );
 
 /** A fitted frame starts at the closest sampled width until the page reports its actual size. */
 export function htmlRenderFitHeight(

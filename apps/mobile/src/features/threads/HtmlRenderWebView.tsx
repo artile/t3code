@@ -99,7 +99,7 @@ function postCardStatus(view: WebView<object> | null, answered: boolean, animate
 const OVERFLOW_MESSAGE_TYPE = "t3-html-render-overflow";
 const DYNAMIC_MAX_HEIGHT = 6_000;
 
-const OVERFLOW_SCRIPT = `(function(){var last,lastH=0,sentReady=false;function measureH(){var d=document.documentElement,b=document.body;var sh=Math.max(d.scrollHeight,b?b.scrollHeight:0);var rh=b?Math.ceil(b.getBoundingClientRect().height):sh;return Math.ceil(sh>window.innerHeight+1?sh:Math.min(sh,Math.max(rh,80)));}function report(){var d=document.documentElement,b=document.body;var x=Math.max(d.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1,y=Math.max(d.scrollHeight,b?b.scrollHeight:0)>window.innerHeight+1,h=measureH(),o=x+","+y+","+h;if(o===last&&sentReady)return;last=o;sentReady=true;lastH=h;window.ReactNativeWebView.postMessage(JSON.stringify({type:${JSON.stringify(OVERFLOW_MESSAGE_TYPE)},x:x,y:y,height:h,ready:true}));}requestAnimationFrame(report);if(window.ResizeObserver){var r=new ResizeObserver(report);r.observe(document.documentElement);if(document.body)r.observe(document.body);}window.addEventListener("resize",report);})();true;`;
+const OVERFLOW_SCRIPT = `(function(){var last,lastH=0,sentReady=false;function measureH(){var d=document.documentElement,b=document.body;var sh=Math.max(d.scrollHeight,b?b.scrollHeight:0);var rh=Math.max(Math.ceil(d.getBoundingClientRect().height),b?Math.ceil(b.getBoundingClientRect().height):0);return Math.ceil(sh>window.innerHeight+1?sh:Math.min(sh,Math.max(rh,44)));}function report(){var d=document.documentElement,b=document.body;var x=Math.max(d.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1,y=Math.max(d.scrollHeight,b?b.scrollHeight:0)>window.innerHeight+1,h=measureH(),o=x+","+y+","+h;if(o===last&&sentReady)return;last=o;sentReady=true;lastH=h;window.ReactNativeWebView.postMessage(JSON.stringify({type:${JSON.stringify(OVERFLOW_MESSAGE_TYPE)},x:x,y:y,height:h,ready:true}));}requestAnimationFrame(report);if(window.ResizeObserver){var r=new ResizeObserver(report);r.observe(document.documentElement);if(document.body)r.observe(document.body);}window.addEventListener("resize",report);})();true;`;
 
 type Overflow = {
   readonly x: boolean;
@@ -125,7 +125,7 @@ function readOverflowMessage(message: unknown): Overflow | null {
   }
   const height =
     "height" in message && typeof message.height === "number" && Number.isFinite(message.height)
-      ? Math.max(80, Math.min(Math.ceil(message.height), DYNAMIC_MAX_HEIGHT))
+      ? Math.max(44, Math.min(Math.ceil(message.height), DYNAMIC_MAX_HEIGHT))
       : undefined;
   const ready = "ready" in message && message.ready === true ? true : undefined;
   return {
