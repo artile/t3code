@@ -47,4 +47,6 @@ export declare class WebView extends View {
   setOnLoadError(listener: ((status: number, description: string) => void) | undefined): void;
   /** The web content process died; remount the view to recover. */
   setOnTerminate(listener: (() => void) | undefined): void;
+  /** A finger came down on the view. The page still gets the touch, and cannot make one itself. */
+  setOnTouch(listener: (() => void) | undefined): void;
 }

@@ -76,6 +76,8 @@ export interface WebViewProps extends Pick<SharedViewProps, "layout" | "style"> 
   readonly onLoadEnd?: (url: string) => void;
   readonly onLoadError?: (status: number, description: string) => void;
   readonly onTerminate?: () => void;
+  /** The reader put a finger on the page. Nothing in the page can cause it. */
+  readonly onTouch?: () => void;
   /** Called once the native view exists; the returned cleanup runs when it goes away. */
   readonly onAttach?: (post: PostToPage, run: RunScript) => (() => void) | void;
 }
@@ -98,6 +100,7 @@ export function WebView(props: WebViewProps) {
       handlers.current.onLoadError?.(status, description),
     );
     view.setOnTerminate(() => handlers.current.onTerminate?.());
+    view.setOnTouch(() => handlers.current.onTouch?.());
     const detach = handlers.current.onAttach?.(
       (message) => view.postToPage(JSON.stringify(message)),
       (source) => view.runScript(source),
@@ -108,6 +111,7 @@ export function WebView(props: WebViewProps) {
       view.setOnLoadEnd(undefined);
       view.setOnLoadError(undefined);
       view.setOnTerminate(undefined);
+      view.setOnTouch(undefined);
     };
   });
   const allowed = [...(props.allowedURLs ?? [])];

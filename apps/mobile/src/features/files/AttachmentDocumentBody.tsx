@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react-native";
 import { View } from "react-native";
 
@@ -37,6 +37,8 @@ export function AttachmentDocumentBody(props: {
     Partial<Pick<ReturnType<typeof useAttachmentDocument>, "loadEvents">>;
   readonly name: string;
   readonly environmentId: EnvironmentId | null;
+  readonly threadId?: ThreadId | null;
+  readonly attachmentId?: string;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly htmlRender: boolean;
   readonly nativeViewer: "pending" | "open" | "unavailable" | null;
@@ -114,6 +116,9 @@ export function AttachmentDocumentBody(props: {
   if (document.kind === "html") {
     return props.htmlRender ? (
       <HtmlRenderWebView
+        environmentId={props.environmentId ?? undefined}
+        threadId={props.threadId ?? undefined}
+        attachmentId={props.attachmentId}
         onCite={props.onCite}
         key={document.uri}
         uri={document.uri}

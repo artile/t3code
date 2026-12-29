@@ -7,6 +7,7 @@
     "./html-render-citation": "./src/htmlRenderCitation.ts",
     "./html-render-cards": "./src/htmlRenderCards.ts",
     "./html-render-phone-message": "./src/htmlRenderPhoneMessage.ts",
+    "./html-render-page-bridge": "./src/htmlRenderPageBridge.ts",
     "./access-matrix": "./src/accessMatrix.ts",
     "./access-settings": "./src/accessSettings.ts",
     "./scoped-switch": "./src/scopedSwitch.ts",
