@@ -1,0 +1,20 @@
+@import "../../../../apps/web/src/index.css";
+/* Tailwind reads this folder alone; these are the parts of the app that the desk borrows. */
+@source "../../../../apps/web/src/components/ui/button.tsx";
+@source "../../../../apps/web/src/components/ui/kbd.tsx";
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+#root {
+  height: 100%;
+}
+button,
+a,
+label {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}

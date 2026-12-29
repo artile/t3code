@@ -1,0 +1,25 @@
+{
+  "extends": "../../../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "erasableSyntaxOnly": false,
+    "jsx": "react-jsx",
+    "lib": ["ES2024", "ESNext.Disposable", "DOM", "DOM.Iterable"],
+    "types": [],
+    "allowArbitraryExtensions": true,
+    "paths": {
+      "~/lib/utils": ["./cn.ts"],
+      "~/*": ["../../../../apps/web/src/*"],
+      "@elevenlabs/client": ["../../node_modules/@elevenlabs/client"],
+      "@t3tools/shared/*": ["../../../../packages/shared/src/*.ts"],
+      "hast": ["../../../../apps/web/node_modules/@types/hast"],
+      "react": ["../../../../apps/web/node_modules/@types/react"],
+      "react/*": ["../../../../apps/web/node_modules/@types/react/*"],
+      "react-dom": ["../../../../apps/web/node_modules/@types/react-dom"],
+      "react-dom/*": ["../../../../apps/web/node_modules/@types/react-dom/*"],
+      "*": ["../../../../apps/web/node_modules/*", "../../../../packages/shared/node_modules/*"]
+    }
+  },
+  "include": ["."]
+}

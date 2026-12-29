@@ -1,0 +1,726 @@
+import {
+  ArchiveRestoreIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CircleHelpIcon,
+  ClockIcon,
+  ListIcon,
+} from "lucide-react";
+import {
+  Fragment,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { Button } from "~/components/ui/button";
+import { Kbd } from "~/components/ui/kbd";
+
+import type { DeskCard, DeskState, DeskWork } from "../shared/protocol.ts";
+import { cn } from "./cn.ts";
+import {
+  ageOf,
+  asideStore,
+  deskStateStore,
+  frontStore,
+  goTo,
+  isMachineOff,
+  markSeen,
+  onlineStore,
+  seenStore,
+  setAside,
+  showCard,
+  successorOf,
+  talkPagesStore,
+} from "./desk.ts";
+import { helpStore } from "./help.tsx";
+import { driveCards, noteAdvance, setFront } from "./keys.ts";
+import { answerCard, failedOf, leftKeys, markDone, parcelsStore } from "./outbox.ts";
+import { PageFrame } from "./page.tsx";
+import { hasPlainPicks, PlainCard } from "./plain.tsx";
+import { Sheet } from "./sheet.tsx";
+import { deskStore, minuteStore, useStore, visibleStore } from "./store.ts";
+
+const EmptyHead = lazy(() => import("./head.tsx"));
+
+export const KIND = {
+  urgent: { label: "Терміново", className: "bg-destructive/15 text-destructive-foreground" },
+  decision: { label: "Рішення", className: "bg-info/15 text-info-foreground" },
+  alert: { label: "Увага", className: "bg-warning/15 text-warning-foreground" },
+  result: { label: "Результат", className: "bg-success/15 text-success-foreground" },
+} as const;
+const NOT_SENT = {
+  label: "Не надіслано",
+  className: "bg-destructive/15 text-destructive-foreground",
+};
+
+export const Badge = ({ label, className }: { label: string; className: string }) => (
+  <span className={cn("shrink-0 rounded px-1.5 py-0.5 font-medium text-2xs", className)}>
+    {label}
+  </span>
+);
+
+function StackRow(props: {
+  readonly card: DeskCard;
+  readonly shown: boolean;
+  readonly unseen: boolean;
+  readonly failed: boolean;
+  readonly now: number;
+  readonly place?: number | undefined;
+  readonly onOpen: () => void;
+}) {
+  const { card } = props;
+  return (
+    <button
+      type="button"
+      aria-current={props.shown}
+      ref={(row) => {
+        if (props.shown) row?.scrollIntoView({ block: "nearest" });
+      }}
+      onClick={props.onOpen}
+      className={cn(
+        "flex w-full cursor-pointer flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
+        props.shown ? "border-primary/60 bg-card shadow-xs" : "border-transparent hover:bg-muted",
+      )}
+    >
+      <span className="flex w-full items-center gap-1.5 text-xs">
+        {props.unseen ? <span className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
+        <span className="min-w-0 truncate font-semibold">{card.threadTitle}</span>
+        <span className="flex-1" />
+        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+          {ageOf(card.createdAt, props.now)}
+        </span>
+      </span>
+      <span className="line-clamp-2 w-full text-foreground/90 text-sm leading-snug">
+        {card.title}
+      </span>
+      <span className="flex w-full items-center gap-1.5 text-2xs text-muted-foreground">
+        <Badge {...(props.failed ? NOT_SENT : KIND[card.kind])} />
+        <span className="min-w-0 flex-1 truncate">{card.environmentLabel}</span>
+        {props.place !== undefined && props.place <= 9 ? (
+          <span className="font-mono text-muted-foreground/70 max-md:hidden">⌘{props.place}</span>
+        ) : null}
+      </span>
+    </button>
+  );
+}
+
+function Fold(props: {
+  readonly title: string;
+  readonly count: number;
+  readonly open?: boolean;
+  readonly children: ReactNode;
+}) {
+  const [open, setOpen] = useState(props.open ?? false);
+  if (props.count === 0) return null;
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+  return (
+    <>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="mt-2 flex cursor-pointer items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground pointer-coarse:min-h-11"
+      >
+        <Chevron className="size-3.5" />
+        {props.title} {props.count}
+      </button>
+      {open ? props.children : null}
+    </>
+  );
+}
+
+/** Threads that need nothing from him: the agent runs (a solid dot) or waits (a ring). */
+function WorkRow({ work, now }: { readonly work: DeskWork; readonly now: number }) {
+  const running = work.state === "running";
+  return (
+    <div className="flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-muted-foreground text-xs">
+      <span className="flex w-full items-center gap-1.5">
+        <span
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            running ? "bg-info" : "border border-muted-foreground",
+          )}
+        />
+        <span className={cn("min-w-0 flex-1 truncate font-semibold", running && "text-foreground")}>
+          {work.label}
+        </span>
+        <span className="shrink-0 font-mono text-2xs tabular-nums">{ageOf(work.since, now)}</span>
+      </span>
+      {work.text === null ? null : <span className="line-clamp-2 pl-3">{work.text}</span>}
+      <span className="pl-3 text-2xs opacity-80">{work.environmentLabel}</span>
+    </div>
+  );
+}
+
+function WorkLists(props: { readonly state: DeskState; readonly now: number; open?: boolean }) {
+  const { state, now, open = false } = props;
+  const later = state.work.filter((work) => work.state === "later");
+  const working = state.work.filter((work) => work.state !== "later");
+  return (
+    <>
+      <Fold title="У роботі" count={working.length} open={open}>
+        {working.map((work) => (
+          <WorkRow key={work.key} work={work} now={now} />
+        ))}
+      </Fold>
+      <Fold title="Повернуться пізніше" count={later.length}>
+        {later.map((work) => (
+          <WorkRow key={work.key} work={work} now={now} />
+        ))}
+      </Fold>
+    </>
+  );
+}
+
+const OffMachines = ({ state }: { readonly state: DeskState }) =>
+  state.environments
+    .filter((machine) => !machine.online)
+    .map((machine) => (
+      <p
+        key={machine.id}
+        role="status"
+        className="rounded-lg border border-warning/32 bg-warning-surface px-3 py-2 text-sm text-warning-foreground"
+      >
+        <span className="font-medium">{machine.label} не на зв'язку.</span>{" "}
+        {machine.problem ?? "Його карток зараз тут не видно."}
+      </p>
+    ));
+
+/** The edges of the cards behind the shown one. */
+function StackPeeks({ count }: { readonly count: number }) {
+  return (
+    <>
+      {count > 2 ? (
+        <div className="-top-3.5 -z-10 absolute inset-x-3.5 h-6 rounded-t-2xl border border-border border-b-0 bg-card/50" />
+      ) : null}
+      {count > 1 ? (
+        <div className="-top-1.5 -z-10 absolute inset-x-1.5 h-6 rounded-t-2xl border border-border border-b-0 bg-card" />
+      ) : null}
+    </>
+  );
+}
+
+/** A step slides from its side; after an answer the next card comes forward from the stack. */
+function playArrival(card: HTMLElement) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const { move } = frontStore.get();
+  if (move === "open") return;
+  const from =
+    move === "advance"
+      ? "translateY(-10px) scale(0.97)"
+      : `translateX(${move === "next" ? 28 : -28}px)`;
+  card.animate(
+    [
+      { opacity: move === "advance" ? 0.5 : 0, transform: from },
+      { opacity: 1, transform: "none" },
+    ],
+    { duration: 190, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+  );
+}
+
+const PAGE_KEYS = [
+  [["↑", "↓"], "вибір"],
+  [["Space"], "позначити"],
+  [["Enter"], "надіслати"],
+  [["c"], "коментар"],
+  [["⌥↑", "⌥↓"], "гортати"],
+] as const;
+
+const BAR_BUTTON =
+  "flex h-14 min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 text-2xs text-muted-foreground active:bg-accent disabled:opacity-40 [&_svg]:size-5 [&_svg]:text-foreground";
+
+/** One card at a time in the server's order, as in T3's Highlight mode. */
+export function Cards(props: { readonly visible: boolean }) {
+  const { visible } = props;
+  const state = useStore(deskStateStore);
+  const parcels = useStore(parcelsStore);
+  const asideKeys = useStore(asideStore);
+  const seenKeys = useStore(seenStore);
+  const front = useStore(frontStore);
+  const talkPages = useStore(talkPagesStore);
+  const now = useStore(minuteStore);
+  const online = useStore(onlineStore);
+  const onDesk = useStore(deskStore);
+  const inSight = useStore(visibleStore) && visible;
+  const [listOpen, setListOpen] = useState(false);
+  const [pickedKeys, setPickedKeys] = useState<ReadonlySet<string>>(new Set());
+  const cardRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  /** The shown card and the list as it was with it, for what comes after it. */
+  const [last, setLast] = useState<{ card: DeskCard; order: readonly DeskCard[] } | null>(null);
+
+  const left = leftKeys(parcels);
+  const listed = (state?.cards ?? []).filter((card) => !left.has(card.key));
+  const waiting = listed.filter((card) => !asideKeys.includes(card.key));
+  const aside = listed.filter((card) => asideKeys.includes(card.key));
+  const seen = new Set(seenKeys);
+
+  const found = listed.find((card) => card.key === front.key) ?? null;
+  const hasPicks = (card: DeskCard) =>
+    card.pageId === null ? hasPlainPicks(card.key) : pickedKeys.has(card.key);
+  // Closed elsewhere with his picks in it: it stays until he has read that.
+  const closed =
+    found === null &&
+    last !== null &&
+    last.card.key === front.key &&
+    !left.has(last.card.key) &&
+    hasPicks(last.card);
+  const shown =
+    found ??
+    (closed
+      ? last.card
+      : last !== null && last.card.key === front.key
+        ? successorOf(waiting, last.order, last.card)
+        : (waiting[0] ?? null));
+  const shownIndex = waiting.findIndex((card) => card.key === shown?.key);
+  const shownIsAside = shown !== null && !closed && shownIndex === -1;
+  if (
+    found !== null &&
+    (last?.card !== found ||
+      last.order.length !== waiting.length ||
+      last.order.some((card, index) => card !== waiting[index]))
+  )
+    setLast({ card: found, order: waiting });
+
+  useLayoutEffect(() => {
+    if (shown !== null && shown.key !== front.key)
+      showCard(shown.key, front.key === null ? "open" : "advance");
+  }, [shown, front.key]);
+
+  const frontKey = shown?.key ?? null;
+  useLayoutEffect(() => {
+    if (!visible || frontKey === null) return;
+    if (cardRef.current) playArrival(cardRef.current);
+    scrollerRef.current?.scrollTo({ top: 0 });
+  }, [frontKey, visible]);
+  useLayoutEffect(() => {
+    const inFront = visible && frontKey !== null;
+    setFront(inFront ? (cardRef.current?.querySelector("iframe") ?? null) : null);
+  }, [frontKey, visible]);
+  useEffect(() => {
+    if (inSight && frontKey !== null) markSeen(frontKey);
+  }, [inSight, frontKey]);
+
+  const move = (card: DeskCard | null) => {
+    noteAdvance();
+    showCard(card?.key ?? null, "advance");
+  };
+  const step = (by: -1 | 1) => {
+    if (waiting.length === 0) return;
+    const from = shownIndex === -1 ? (by === 1 ? -1 : 0) : shownIndex;
+    const next = waiting[(from + by + waiting.length) % waiting.length]!;
+    if (next.key !== shown?.key || closed) showCard(next.key, by === 1 ? "next" : "previous");
+  };
+  const jump = (index: number) => {
+    const card = waiting[index];
+    if (card && card.key !== shown?.key)
+      showCard(card.key, index > shownIndex ? "next" : "previous");
+  };
+  const toggleAside = () => {
+    if (shown === null || closed) return;
+    if (!shownIsAside) move(successorOf(waiting, waiting, shown));
+    setAside(shown.key, !shownIsAside);
+  };
+  const finish = () => {
+    if (shown === null || closed) return;
+    const next = successorOf(waiting, waiting, shown);
+    markDone(shown);
+    move(next);
+  };
+  const leaveClosed = () => {
+    if (last === null) return;
+    setPickedKeys((keys) => new Set([...keys].filter((key) => key !== last.card.key)));
+    move(successorOf(waiting, last.order, last.card));
+  };
+  const answer = (card: DeskCard, text: string, picks?: Parameters<typeof answerCard>[2]) => {
+    if (closed) return "Картку вже закрито.";
+    const next = successorOf(waiting, waiting, card);
+    if (!answerCard(card, text, picks)) return "Відповідь уже пішла.";
+    setPickedKeys((keys) => new Set([...keys].filter((key) => key !== card.key)));
+    if (card.key === shown?.key) move(next);
+    return undefined;
+  };
+
+  const onStep = useEffectEvent(step);
+  const onJump = useEffectEvent(jump);
+  const onAside = useEffectEvent(toggleAside);
+  const onDone = useEffectEvent(finish);
+  useEffect(() => {
+    if (!visible) return;
+    return driveCards({
+      step: (by) => onStep(by),
+      jump: (index) => onJump(index),
+      aside: () => onAside(),
+      done: () => onDone(),
+      compose: () => goTo("chat"),
+      help: () => helpStore.set(true),
+    });
+  }, [visible]);
+
+  if (state === null)
+    return (
+      <p role="status" className="m-auto p-6 text-muted-foreground text-sm">
+        {online ? "Завантажую картки…" : "З'єднуюся…"}
+      </p>
+    );
+
+  const upcoming = shown ? successorOf(waiting, waiting, shown) : null;
+  const afterUpcoming = upcoming
+    ? successorOf(
+        waiting.filter((card) => card.key !== shown?.key),
+        waiting,
+        upcoming,
+      )
+    : null;
+  // The next two pages load behind the shown one. Sorted by key, so no frame ever moves in the DOM
+  // and loads again.
+  const loaded = new Map(
+    [shown, upcoming, afterUpcoming].flatMap((card) =>
+      card?.pageId ? [[card.key, card] as const] : [],
+    ),
+  );
+  const lent = visible ? [] : talkPages.split("\n");
+  const pages = [...loaded.values()]
+    .filter((card) => !lent.includes(card.pageId!))
+    .toSorted((a, b) => (a.key < b.key ? -1 : 1));
+  const failed = shown === null ? undefined : failedOf(parcels, shown.key);
+
+  const rows = (after: () => void) => (
+    <>
+      {waiting.map((card, index) => (
+        <StackRow
+          key={card.key}
+          card={card}
+          place={index + 1}
+          shown={card.key === shown?.key}
+          unseen={!seen.has(card.key)}
+          failed={failedOf(parcels, card.key) !== undefined}
+          now={now}
+          onOpen={() => {
+            showCard(card.key, "open");
+            after();
+          }}
+        />
+      ))}
+      <Fold
+        key={`aside-${shownIsAside}`}
+        title="Відкладені"
+        count={aside.length}
+        open={shownIsAside}
+      >
+        {aside.map((card) => (
+          <StackRow
+            key={card.key}
+            card={card}
+            shown={card.key === shown?.key}
+            unseen={false}
+            failed={failedOf(parcels, card.key) !== undefined}
+            now={now}
+            onOpen={() => {
+              showCard(card.key, "open");
+              after();
+            }}
+          />
+        ))}
+      </Fold>
+      <WorkLists state={state} now={now} />
+    </>
+  );
+  const place = shownIsAside
+    ? "Відкладена"
+    : closed
+      ? "Закрита"
+      : `${shownIndex + 1} з ${waiting.length}`;
+
+  return (
+    <div className="flex min-h-0 flex-1">
+      <nav
+        aria-label="Черга карток"
+        className="hidden w-72 shrink-0 flex-col gap-1 overflow-y-auto border-border border-r p-2 md:flex"
+      >
+        {waiting.length === 0 ? (
+          <p className="px-2.5 py-2 text-muted-foreground text-xs">Карток, що чекають, немає.</p>
+        ) : null}
+        {rows(() => {})}
+      </nav>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div
+          ref={scrollerRef}
+          data-card-scroller
+          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pt-2 pb-4 scrollbar-gutter-both md:px-6 md:pt-4 md:pb-8"
+        >
+          {state.environments.some((machine) => !machine.online) ? (
+            <div className="mx-auto mb-3 flex w-full max-w-240 flex-col gap-2">
+              <OffMachines state={state} />
+            </div>
+          ) : null}
+          {shown === null ? (
+            <Empty state={state} aside={aside} now={now} visible={visible} />
+          ) : (
+            <>
+              <header className="mx-auto mb-5 flex w-full max-w-240 items-center gap-2 px-1.5">
+                <div className="min-w-0 flex-1">
+                  <h2 className="flex items-center gap-2 text-sm">
+                    <Badge {...(failed ? NOT_SENT : KIND[shown.kind])} />
+                    <span className="min-w-0 truncate font-semibold">{shown.threadTitle}</span>
+                  </h2>
+                  <p className="mt-1 truncate text-muted-foreground text-xs">
+                    {[shown.label, shown.environmentLabel, ageOf(shown.createdAt, now)]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label={`${place}. Відкрити чергу`}
+                  onClick={() => setListOpen(true)}
+                  className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-sm tabular-nums active:bg-accent md:hidden"
+                >
+                  {place} <ListIcon className="size-4 text-muted-foreground" />
+                </button>
+                <span className="mr-2 text-muted-foreground text-sm tabular-nums max-md:hidden">
+                  {place}
+                </span>
+                {closed ? null : (
+                  <span className="flex items-center max-md:hidden">
+                    <Button variant="ghost" size="xs" onClick={finish}>
+                      <CheckIcon className="size-3.5" /> Виконано <Kbd>⇧⌘S</Kbd>
+                    </Button>
+                    <Button variant="ghost" size="xs" onClick={toggleAside}>
+                      {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
+                    </Button>
+                  </span>
+                )}
+              </header>
+              {closed ? (
+                <div
+                  role="alert"
+                  className="mx-auto mb-5 flex w-full max-w-240 flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-surface px-3 py-2 text-sm"
+                >
+                  <p className="min-w-0 flex-1 basis-60">
+                    <span className="font-medium text-warning-foreground">
+                      {isMachineOff(state, shown)
+                        ? `${shown.environmentLabel} не на зв'язку.`
+                        : "Цю картку вже закрили деінде."}
+                    </span>{" "}
+                    {isMachineOff(state, shown)
+                      ? "Твій вибір збережено тут. Картка повернеться разом із машиною."
+                      : "Твій вибір не надіслано."}
+                  </p>
+                  <Button size="sm" className="pointer-coarse:h-11" onClick={leaveClosed}>
+                    Далі
+                  </Button>
+                </div>
+              ) : null}
+              {failed ? (
+                <div
+                  role="alert"
+                  className="mx-auto mb-5 w-full max-w-240 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
+                >
+                  <span className="font-medium text-destructive-foreground">
+                    {failed.kind === "done" ? "Не вдалося закрити." : "Відповідь не дійшла."}
+                  </span>{" "}
+                  {failed.failed}
+                  {failed.text ? (
+                    <span className="mt-1 line-clamp-3 whitespace-pre-wrap text-muted-foreground">
+                      {failed.text}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          )}
+          {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
+          {shown?.pageId && onDesk ? (
+            <textarea
+              data-front-input
+              tabIndex={-1}
+              aria-label="Коментар до картки"
+              className="pointer-events-none fixed size-px resize-none opacity-0"
+            />
+          ) : null}
+          {pages.map((card) => {
+            const isShown = card.key === shown?.key;
+            return (
+              <div
+                key={card.key}
+                ref={isShown ? cardRef : undefined}
+                inert={!isShown}
+                className={cn(
+                  "mx-auto w-full max-w-240",
+                  isShown
+                    ? "relative isolate"
+                    : "invisible absolute inset-x-2 top-0 h-0 overflow-hidden md:inset-x-6",
+                )}
+              >
+                {isShown && !shownIsAside ? <StackPeeks count={waiting.length} /> : null}
+                <div className="rounded-2xl border border-border bg-background shadow-lg md:p-2">
+                  <PageFrame
+                    environmentId={card.environmentId}
+                    pageId={card.pageId!}
+                    title={card.title}
+                    front={isShown && visible}
+                    keys
+                    onAnswer={(text) => answer(card, text)}
+                    onPicked={(picked) =>
+                      setPickedKeys((keys) => {
+                        if (keys.has(card.key) === picked) return keys;
+                        const next = new Set(keys);
+                        if (picked) next.add(card.key);
+                        else next.delete(card.key);
+                        return next;
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            );
+          })}
+          {shown && shown.pageId === null ? (
+            <div
+              key={shown.key}
+              ref={cardRef}
+              className="relative isolate mx-auto w-full max-w-240"
+            >
+              {shownIsAside ? null : <StackPeeks count={waiting.length} />}
+              <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
+                <PlainCard
+                  card={shown}
+                  front={visible}
+                  closed={closed}
+                  onSend={(text, picks) => answer(shown, text, picks)}
+                  onDone={finish}
+                />
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        {shown === null ? null : (
+          <>
+            <footer className="flex shrink-0 border-border border-t bg-background pb-[env(safe-area-inset-bottom)] md:hidden [@media(max-height:26rem)]:hidden">
+              <button
+                type="button"
+                className={BAR_BUTTON}
+                disabled={waiting.length < 2 && shownIndex !== -1}
+                onClick={() => step(-1)}
+              >
+                <ChevronLeftIcon /> Попередня
+              </button>
+              <button type="button" className={BAR_BUTTON} disabled={closed} onClick={toggleAside}>
+                {shownIsAside ? <ArchiveRestoreIcon /> : <ClockIcon />}
+                {shownIsAside ? "Повернути" : "Відкласти"}
+              </button>
+              <button type="button" className={BAR_BUTTON} disabled={closed} onClick={finish}>
+                <CheckIcon /> Виконано
+              </button>
+              <button
+                type="button"
+                className={BAR_BUTTON}
+                disabled={waiting.length < 2 && shownIndex !== -1}
+                onClick={() => step(1)}
+              >
+                <ChevronRightIcon /> Наступна
+              </button>
+            </footer>
+            <footer className="hidden h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs md:flex">
+              {waiting.length > 1 ? (
+                <span className="flex shrink-0 items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Попередня картка"
+                    onClick={() => step(-1)}
+                  >
+                    <Kbd>←</Kbd>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Наступна картка"
+                    onClick={() => step(1)}
+                  >
+                    <Kbd>→</Kbd>
+                  </Button>
+                  картки
+                </span>
+              ) : null}
+              {PAGE_KEYS.map(([keys, label]) => (
+                <span key={label} className="hidden shrink-0 items-center gap-1 lg:flex">
+                  {keys.map((key) => (
+                    <Kbd key={key}>{key}</Kbd>
+                  ))}
+                  {label}
+                </span>
+              ))}
+              <span className="flex-1" />
+              <Button variant="ghost" size="xs" onClick={() => helpStore.set(true)}>
+                <CircleHelpIcon className="size-3.5" /> Клавіші <Kbd>?</Kbd>
+              </Button>
+            </footer>
+          </>
+        )}
+      </div>
+      <Sheet open={listOpen} title="Черга карток" onClose={() => setListOpen(false)}>
+        {rows(() => setListOpen(false))}
+      </Sheet>
+    </div>
+  );
+}
+
+function Empty(props: {
+  readonly state: DeskState;
+  readonly aside: readonly DeskCard[];
+  readonly now: number;
+  readonly visible: boolean;
+}) {
+  const { state, aside } = props;
+  const working = state.work.filter((work) => work.state !== "later").length;
+  const off = state.environments.some((machine) => !machine.online);
+  return (
+    <Fragment>
+      <div className="mx-auto flex w-full max-w-md flex-col items-center gap-3 px-4 pt-[6vh] text-center">
+        <div className="h-44 w-56">
+          {props.visible ? (
+            <Suspense>
+              <EmptyHead />
+            </Suspense>
+          ) : null}
+        </div>
+        <h2 className="font-semibold text-lg">
+          {off ? "На зв'язку карток немає" : "Жодна картка не чекає"}
+        </h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          {working > 0
+            ? `Агенти працюють: ${working}. Нова картка з'явиться тут сама.`
+            : "Агенти теж мовчать."}
+          {aside.length > 0 ? ` Відкладених: ${aside.length}.` : null}
+        </p>
+        <div className="mt-1 flex flex-wrap justify-center gap-2">
+          {aside.length > 0 ? (
+            <Button
+              variant="outline"
+              className="pointer-coarse:h-11"
+              onClick={() => showCard(aside[0]!.key, "open")}
+            >
+              Показати відкладені
+            </Button>
+          ) : null}
+          <Button className="pointer-coarse:h-11" onClick={() => goTo("chat")}>
+            Написати Optimus
+          </Button>
+        </div>
+      </div>
+      <div className="mx-auto mt-6 flex w-full max-w-md flex-col md:hidden">
+        <WorkLists state={state} now={props.now} open />
+      </div>
+    </Fragment>
+  );
+}

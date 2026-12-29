@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="uk">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#fcfcfc" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Вхід до Optimus</title>
+    <link rel="icon" href="/icon-192.png" type="image/png" />
+    <script src="/theme.js"></script>
+  </head>
+  <body class="flex min-h-dvh items-center justify-center bg-background p-4 text-foreground">
+    <main class="w-full max-w-sm rounded-2xl border border-border bg-card p-6 shadow-lg">
+      <img src="/icon-192.png" alt="" width="56" height="56" class="mb-4 rounded-xl" />
+      <h1 class="font-semibold text-lg">Вхід до Optimus</h1>
+      <p id="hint" class="mt-1 text-muted-foreground text-sm leading-relaxed"></p>
+      <form id="form" class="mt-5 flex flex-col gap-3" novalidate>
+        <label class="flex flex-col gap-1.5 text-sm">
+          Код
+          <input
+            id="code"
+            name="code"
+            autocomplete="one-time-code"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            class="h-11 w-full rounded-lg border border-input bg-background px-3 font-mono text-base focus:border-primary focus:outline-none"
+          />
+        </label>
+        <p id="problem" role="alert" class="text-destructive-foreground text-sm empty:hidden"></p>
+        <button
+          id="enter"
+          type="submit"
+          class="h-11 cursor-pointer rounded-lg bg-primary px-4 font-medium text-primary-foreground disabled:cursor-default disabled:opacity-60"
+        >
+          Увійти
+        </button>
+      </form>
+    </main>
+    <script type="module" src="/login.ts"></script>
+  </body>
+</html>

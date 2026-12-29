@@ -1,0 +1,22 @@
+{
+  "id": "/",
+  "name": "Optimus",
+  "short_name": "Optimus",
+  "description": "Картки, розмова з Optimus і дзвінок",
+  "lang": "uk",
+  "start_url": "/#cards",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Картки", "url": "/#cards" },
+    { "name": "Optimus", "url": "/#chat" },
+    { "name": "Подзвонити", "url": "/#call" }
+  ]
+}

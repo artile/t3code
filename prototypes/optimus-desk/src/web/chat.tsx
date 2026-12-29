@@ -1,0 +1,415 @@
+// oxlint-disable effecttsgo/global-date -- a plain page, with no Effect runtime
+import { ArrowDownIcon, ArrowUpIcon, ChevronRightIcon } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Button } from "~/components/ui/button";
+
+import type { ChatEntry, ChatPage } from "../shared/protocol.ts";
+import { Badge, KIND } from "./cards.tsx";
+import { cn } from "./cn.ts";
+import { chatStore, deskStateStore, loadOlder, olderProblemStore, onlineStore } from "./desk.ts";
+import { Markdown } from "./markdown.tsx";
+import {
+  answerCard,
+  forget,
+  leftKeys,
+  type Parcel,
+  parcelsStore,
+  resendMessage,
+  sendMessage,
+  unshownMessages,
+} from "./outbox.ts";
+import { PageFrame } from "./page.tsx";
+import { createKeptStore, deskStore, useStore } from "./store.ts";
+
+const clock = new Intl.DateTimeFormat("uk", { hour: "2-digit", minute: "2-digit" });
+const day = new Intl.DateTimeFormat("uk", { day: "numeric", month: "long" });
+const dayOf = (iso: string) => new Date(iso).toDateString();
+function dayName(iso: string) {
+  const now = new Date();
+  if (dayOf(iso) === now.toDateString()) return "Сьогодні";
+  now.setDate(now.getDate() - 1);
+  return dayOf(iso) === now.toDateString() ? "Учора" : day.format(new Date(iso));
+}
+
+/** Far pages give their frame back, so a long talk does not fill the phone's memory. */
+const NEAR = "1500px 0px";
+
+/** A card inside the talk. One that waits can be answered here; the others are to read. */
+function InlinePage(props: {
+  readonly page: ChatPage;
+  readonly environmentId: string;
+  readonly visible: boolean;
+}) {
+  const { page, visible } = props;
+  const state = useStore(deskStateStore);
+  const parcels = useStore(parcelsStore);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(false);
+  const [height, setHeight] = useState<number>();
+  const card = state?.cards.find((it) => it.key === page.cardKey);
+  const sent = page.cardKey !== null && leftKeys(parcels).has(page.cardKey);
+  // The same card is live in the other view: only one of the two may hold his picks.
+  const live = near && (visible || card === undefined);
+  useEffect(() => {
+    const box = boxRef.current!;
+    const watch = new IntersectionObserver(
+      (entries) => {
+        const isNear = entries.at(-1)!.isIntersecting;
+        if (!isNear && box.clientHeight > 0) setHeight(box.clientHeight);
+        setNear(isNear);
+      },
+      { root: box.closest("[data-chat-scroller]"), rootMargin: NEAR },
+    );
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, []);
+  return (
+    <section className="mt-3 rounded-2xl border border-border bg-background shadow-sm">
+      <header className="flex items-center gap-2 border-border border-b px-3.5 py-2 text-xs">
+        {card && !sent ? <Badge {...KIND[card.kind]} /> : null}
+        <span className="min-w-0 flex-1 truncate text-muted-foreground">
+          {card && !sent ? card.threadTitle : page.title}
+        </span>
+        {sent ? <span className="text-success-foreground">Відповідь пішла</span> : null}
+      </header>
+      <div ref={boxRef} className="md:p-1" style={live ? undefined : { minHeight: height ?? 420 }}>
+        {live ? (
+          <PageFrame
+            environmentId={card?.environmentId ?? props.environmentId}
+            pageId={page.pageId}
+            title={page.title}
+            front={visible}
+            keys
+            onAnswer={
+              card && !sent
+                ? (text) => (answerCard(card, text) ? undefined : "Відповідь уже пішла.")
+                : undefined
+            }
+          />
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function AgentEntry({ entry }: { readonly entry: ChatEntry }) {
+  const [open, setOpen] = useState(false);
+  const summary = entry.text.replace(/```\w*\n?|\*\*|`/g, "").trim();
+  return (
+    <div className="max-w-[92%] rounded-xl border border-border/70 bg-card/50 text-sm md:max-w-[80%]">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex w-full cursor-pointer items-start gap-1.5 rounded-xl px-2.5 py-2 text-left text-xs hover:bg-muted pointer-coarse:min-h-11"
+      >
+        <ChevronRightIcon
+          className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground", open && "rotate-90")}
+        />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{entry.name ?? "Агент"}</span>
+          {open ? null : <span className="line-clamp-2 text-muted-foreground">{summary}</span>}
+        </span>
+        <time className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+          {clock.format(new Date(entry.at))}
+        </time>
+      </button>
+      {open ? <Markdown text={entry.text} className="px-3.5 pb-3 text-sm leading-relaxed" /> : null}
+    </div>
+  );
+}
+
+const Entry = memo(function Entry(props: {
+  readonly entry: ChatEntry;
+  readonly newDay: boolean;
+  readonly environmentId: string;
+  readonly visible: boolean;
+}) {
+  const { entry } = props;
+  const time = clock.format(new Date(entry.at));
+  return (
+    <li data-entry={entry.id} className="flex flex-col">
+      {props.newDay ? (
+        <p className="pt-2 pb-5 text-center text-muted-foreground text-xs">{dayName(entry.at)}</p>
+      ) : null}
+      {entry.from === "tao" ? (
+        <div className="flex flex-col items-end gap-1">
+          <div className="min-w-0 max-w-[86%] rounded-2xl bg-message p-3 text-message-foreground md:max-w-[80%]">
+            <Markdown text={entry.text} className="user-message-markdown leading-relaxed" />
+          </div>
+          <time className="px-1 text-2xs text-muted-foreground tabular-nums">{time}</time>
+        </div>
+      ) : entry.from === "agent" ? (
+        <AgentEntry entry={entry} />
+      ) : (
+        <div className="min-w-0 px-1">
+          {entry.text ? (
+            <Markdown
+              text={entry.text}
+              streaming={entry.streaming}
+              className="text-[0.9375rem] leading-relaxed"
+            />
+          ) : null}
+          {entry.streaming ? null : (
+            <time className="mt-1 block text-2xs text-muted-foreground tabular-nums">{time}</time>
+          )}
+        </div>
+      )}
+      {entry.pages.map((page) => (
+        <InlinePage
+          key={page.pageId}
+          page={page}
+          environmentId={props.environmentId}
+          visible={props.visible}
+        />
+      ))}
+    </li>
+  );
+});
+
+function Outgoing({ parcel, online }: { readonly parcel: Parcel; readonly online: boolean }) {
+  const failed = parcel.failed !== undefined;
+  return (
+    <li className="flex flex-col items-end gap-1">
+      <div
+        className={cn(
+          "min-w-0 max-w-[86%] whitespace-pre-wrap rounded-2xl bg-message p-3 text-message-foreground leading-relaxed [overflow-wrap:anywhere] md:max-w-[80%]",
+          failed ? "border border-destructive/50" : "opacity-75",
+        )}
+      >
+        {parcel.text}
+      </div>
+      {failed ? (
+        <div role="alert" className="flex max-w-[86%] flex-wrap items-center justify-end gap-2">
+          <p className="text-destructive-foreground text-xs">Не дійшло. {parcel.failed}</p>
+          <Button
+            variant="outline"
+            size="xs"
+            className="pointer-coarse:h-11"
+            onClick={() => resendMessage(parcel)}
+          >
+            Ще раз
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="pointer-coarse:h-11"
+            onClick={() => {
+              textStore.set((text) => (text ? `${parcel.text}\n${text}` : parcel.text));
+              forget(parcel.requestId);
+            }}
+          >
+            Виправити
+          </Button>
+        </div>
+      ) : (
+        <p className="px-1 text-2xs text-muted-foreground">
+          {parcel.arrivedAt !== undefined
+            ? "Надіслано"
+            : online
+              ? "Надсилаю…"
+              : "Чекає на зв'язок, дійде саме"}
+        </p>
+      )}
+    </li>
+  );
+}
+
+const textStore = createKeptStore("desk:message", "");
+
+function Composer({ visible, onSend }: { readonly visible: boolean; readonly onSend: () => void }) {
+  const text = useStore(textStore);
+  const onDesk = useStore(deskStore);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const canSend = text.trim() !== "";
+  // On a phone focus would raise the keyboard over the talk he came to read.
+  useEffect(() => {
+    if (visible && onDesk) fieldRef.current?.focus({ preventScroll: true });
+  }, [visible, onDesk]);
+  const submit = () => {
+    if (!canSend) return;
+    sendMessage(text.trim());
+    textStore.set("");
+    onSend();
+    fieldRef.current?.focus({ preventScroll: true });
+  };
+  return (
+    <div className="flex items-end gap-2 rounded-3xl border border-foreground/8 bg-card py-1 pr-1.5 pl-3 shadow-composer transition-[border-color] focus-within:border-foreground/16">
+      <textarea
+        ref={fieldRef}
+        aria-label="Повідомлення для Optimus"
+        placeholder="Напиши Optimus"
+        rows={1}
+        enterKeyHint={onDesk ? "send" : "enter"}
+        value={text}
+        onChange={(event) => textStore.set(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || !onDesk) return;
+          if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          submit();
+        }}
+        className="field-sizing-content block max-h-[min(15rem,40dvh)] min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-2.5 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
+      />
+      <button
+        type="button"
+        aria-label="Надіслати"
+        disabled={!canSend}
+        // The keyboard stays up.
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={submit}
+        className={cn(
+          "mb-0.5 flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 disabled:cursor-default pointer-coarse:size-11",
+          canSend ? "bg-foreground text-background" : "bg-foreground/8 text-muted-foreground",
+        )}
+      >
+        <ArrowUpIcon className="size-4.5" strokeWidth={2.25} />
+      </button>
+    </div>
+  );
+}
+
+const END_PX = 48;
+const LOAD_PX = 900;
+
+export function Chat({ visible }: { readonly visible: boolean }) {
+  const chat = useStore(chatStore);
+  const parcels = useStore(parcelsStore);
+  const online = useStore(onlineStore);
+  const olderProblem = useStore(olderProblemStore);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+  /** He reads the end, so new words keep it in sight. */
+  const atEnd = useRef(true);
+  const [away, setAway] = useState(false);
+  const anchor = useRef<{ id: string; top: number } | null>(null);
+
+  const entries = chat?.entries ?? [];
+  const outgoing = unshownMessages(parcels, entries);
+  const firstId = entries[0]?.id;
+
+  const toEnd = () => {
+    atEnd.current = true;
+    setAway(false);
+    scrollerRef.current?.scrollTo({ top: scrollerRef.current.scrollHeight });
+  };
+  const ask = () => {
+    const scroller = scrollerRef.current;
+    if (!visible || scroller === null || !chat?.earlier || scroller.scrollTop > LOAD_PX) return;
+    void loadOlder();
+  };
+  const onScroll = () => {
+    const scroller = scrollerRef.current!;
+    const rest = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    atEnd.current = rest <= END_PX;
+    setAway(rest > scroller.clientHeight);
+    const top = scroller.getBoundingClientRect().top;
+    const row = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-entry]") ?? [])].find(
+      (it) => it.getBoundingClientRect().bottom > top,
+    );
+    anchor.current = row
+      ? { id: row.dataset.entry!, top: row.getBoundingClientRect().top - top }
+      : null;
+    ask();
+  };
+
+  // Older messages came in above: what he reads stays where it was.
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const kept = anchor.current;
+    if (!firstId || scroller === null || kept === null || atEnd.current) return;
+    const row = listRef.current?.querySelector(`[data-entry="${CSS.escape(kept.id)}"]`);
+    if (!row) return;
+    const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    if (Math.abs(top - kept.top) > 1) scroller.scrollTop += top - kept.top;
+  }, [firstId]);
+  useEffect(ask, [firstId, visible]);
+
+  // The page of a card grows after its message, and a keyboard takes height: the end stays in sight.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    const list = listRef.current;
+    if (scroller === null || list === null) return;
+    const watch = new ResizeObserver(() => {
+      if (atEnd.current) scroller.scrollTop = scroller.scrollHeight;
+    });
+    watch.observe(scroller);
+    watch.observe(list);
+    return () => watch.disconnect();
+  }, [chat === null]);
+
+  if (chat === null)
+    return (
+      <p role="status" className="m-auto p-6 text-muted-foreground text-sm">
+        {online ? "Завантажую розмову…" : "З'єднуюся…"}
+      </p>
+    );
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={scrollerRef}
+        data-chat-scroller
+        onScroll={onScroll}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-4 pb-3 scrollbar-gutter-both md:px-6"
+      >
+        <ol
+          ref={listRef}
+          aria-label="Розмова з Optimus"
+          className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-5"
+        >
+          <li className="min-h-6 text-center text-muted-foreground text-xs">
+            {chat.earlier === null ? (
+              "Початок розмови"
+            ) : olderProblem ? (
+              <button
+                type="button"
+                className="min-h-11 cursor-pointer px-3 underline underline-offset-2"
+                onClick={() => void loadOlder()}
+              >
+                Старіші повідомлення не завантажились. Ще раз
+              </button>
+            ) : (
+              "Завантажую старіші…"
+            )}
+          </li>
+          {entries.map((entry, index) => (
+            <Entry
+              key={entry.id}
+              entry={entry}
+              newDay={index === 0 || dayOf(entries[index - 1]!.at) !== dayOf(entry.at)}
+              environmentId={chat.environmentId}
+              visible={visible}
+            />
+          ))}
+          {outgoing.map((parcel) => (
+            <Outgoing key={parcel.requestId} parcel={parcel} online={online} />
+          ))}
+          {chat.running ? (
+            <li
+              role="status"
+              className="flex items-center gap-2 px-1 text-muted-foreground text-sm"
+            >
+              <span className="size-2 shrink-0 rounded-full bg-info" />
+              <span className="min-w-0 truncate">{chat.activity ?? "Працює"}</span>
+            </li>
+          ) : null}
+        </ol>
+      </div>
+      {away ? (
+        <button
+          type="button"
+          aria-label="До останнього повідомлення"
+          onClick={toEnd}
+          className="absolute right-4 bottom-24 flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-popover shadow-lg hover:bg-accent md:right-8"
+        >
+          <ArrowDownIcon className="size-4.5" />
+        </button>
+      ) : null}
+      <div className="shrink-0 px-2 pt-1 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] md:px-6 md:pb-4">
+        <div className="mx-auto w-full max-w-(--chat-content-max-width)">
+          <Composer visible={visible} onSend={() => requestAnimationFrame(toEnd)} />
+        </div>
+      </div>
+    </div>
+  );
+}

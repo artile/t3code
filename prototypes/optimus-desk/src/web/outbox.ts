@@ -1,0 +1,257 @@
+// oxlint-disable effecttsgo/crypto-random-uuid, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- a plain page, with no Effect runtime
+import type {
+  ActionResult,
+  AnswerInput,
+  ChatEntry,
+  DeskCard,
+  SendInput,
+} from "../shared/protocol.ts";
+import { chatStore, deskStateStore, goTo, setAside, showCard } from "./desk.ts";
+import { type Drafts, pageScope, putDrafts, takeDrafts } from "./drafts.ts";
+import { call, HttpError } from "./net.ts";
+import { createStore } from "./store.ts";
+import { say } from "./toast.tsx";
+
+export type Picks = NonNullable<AnswerInput["picks"]>;
+
+/**
+ * An answer, a "done" or a message. He goes on at once, so it stays on the device until the server
+ * has it, through a lost connection and a reload. The server takes a `requestId` only once.
+ */
+export interface Parcel {
+  readonly requestId: string;
+  readonly kind: "answer" | "done" | "chat";
+  /** The card's key; empty for a message. */
+  readonly key: string;
+  readonly label: string;
+  readonly text: string;
+  readonly picks?: Picks;
+  readonly drafts: Drafts;
+  readonly at: number;
+  /** For a message: the last entry of the talk when he sent it. */
+  readonly after?: string;
+  /** Why the server said no. The card waits again. */
+  readonly failed?: string;
+  /** The server has it; the state that shows it is still on its way. */
+  readonly arrivedAt?: number;
+}
+
+const PREFIX = "desk:out:";
+const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+const QUIET_MS = 3_000;
+const MAX_RETRY_MS = 8_000;
+/** A card that its machine still lists so long after the answer waits for him after all. */
+const LAG_MS = 90_000;
+
+function readParcels(): Parcel[] {
+  const found: Parcel[] = [];
+  try {
+    for (const name of Object.keys(localStorage)) {
+      if (!name.startsWith(PREFIX)) continue;
+      const parcel = JSON.parse(localStorage.getItem(name) ?? "null") as Parcel | null;
+      if (parcel === null || Date.now() - parcel.at > KEEP_MS) localStorage.removeItem(name);
+      else found.push(parcel);
+    }
+  } catch {}
+  return found.toSorted((a, b) => a.at - b.at);
+}
+
+export const parcelsStore = createStore<readonly Parcel[]>(readParcels());
+/** On the way for longer than a busy server needs, so he learns of it. */
+export const slowStore = createStore<readonly string[]>([]);
+export const newId = () => crypto.randomUUID();
+
+function write(parcel: Parcel) {
+  try {
+    localStorage.setItem(PREFIX + parcel.requestId, JSON.stringify(parcel));
+  } catch {}
+  parcelsStore.set((all) => [...all.filter((it) => it.requestId !== parcel.requestId), parcel]);
+}
+export function forget(requestId: string) {
+  try {
+    localStorage.removeItem(PREFIX + requestId);
+  } catch {}
+  parcelsStore.set((all) => all.filter((it) => it.requestId !== requestId));
+}
+
+/** One line per card and one for the talk: messages keep their order. */
+const lines = new Map<string, Promise<void>>();
+function deliver(parcel: Parcel) {
+  const before = lines.get(parcel.key) ?? Promise.resolve();
+  const { requestId } = parcel;
+  const slow = setTimeout(() => slowStore.set((ids) => [...ids, requestId]), QUIET_MS);
+  const mine = before
+    .then(() => post(parcel))
+    .then((result) => {
+      clearTimeout(slow);
+      slowStore.set((ids) => ids.filter((id) => id !== requestId));
+      settle(parcel, result);
+    })
+    .catch((error: unknown) => console.error("outbox", error));
+  lines.set(parcel.key, mine);
+}
+
+async function post(parcel: Parcel): Promise<ActionResult> {
+  const { requestId, kind, key, text, picks } = parcel;
+  for (let tries = 0; ; tries += 1) {
+    try {
+      const result =
+        kind === "chat"
+          ? await call<ActionResult>("/api/chat/send", { requestId, text } satisfies SendInput)
+          : kind === "done"
+            ? await call<ActionResult>("/api/cards/done", { key })
+            : await call<ActionResult>("/api/cards/answer", {
+                requestId,
+                key,
+                text,
+                ...(picks === undefined ? {} : { picks }),
+              } satisfies AnswerInput);
+      if (result.ok || result.reason !== "offline") return result;
+    } catch (error) {
+      const status = error instanceof HttpError ? error.status : 0;
+      // A sign-in in between keeps the parcel: it goes out after the reload.
+      if (status === 401) return new Promise<never>(() => {});
+      if (status >= 400 && status < 500 && status !== 408 && status !== 429)
+        return { ok: false, reason: "refused", message: (error as Error).message };
+    }
+    await new Promise<void>((resolve) => {
+      const wait = setTimeout(resolve, Math.min(MAX_RETRY_MS, 500 * 2 ** tries));
+      window.addEventListener("online", () => (clearTimeout(wait), resolve()), { once: true });
+    });
+  }
+}
+
+function settle(parcel: Parcel, result: ActionResult) {
+  if (result.ok) {
+    write({ ...parcel, arrivedAt: Date.now() });
+    return prune();
+  }
+  if (parcel.kind === "chat") return write({ ...parcel, failed: result.message });
+  if (result.reason === "gone") {
+    forget(parcel.requestId);
+    if (parcel.kind === "answer")
+      say(`Картку «${parcel.label}» вже закрили деінде. Твоя відповідь не пішла.`, {
+        detail: parcel.text,
+      });
+    return;
+  }
+  putDrafts(parcel.drafts);
+  write({ ...parcel, failed: result.message });
+  say(
+    parcel.kind === "done"
+      ? `Не вдалося закрити «${parcel.label}». Картка знову чекає.`
+      : `Відповідь у «${parcel.label}» не дійшла. Картка знову чекає, твій вибір у ній.`,
+    {
+      detail: result.message,
+      tone: "error",
+      action: {
+        label: "Показати",
+        run: () => {
+          showCard(parcel.key, "open");
+          goTo("cards");
+        },
+      },
+    },
+  );
+}
+
+/** Drops the parcels whose card has left the state, and those of a card that came back. */
+function prune() {
+  const state = deskStateStore.get();
+  if (state === null) return;
+  const keys = new Set(state.cards.map((card) => card.key));
+  for (const parcel of parcelsStore.get()) {
+    if (parcel.kind === "chat") continue;
+    const gone = !keys.has(parcel.key);
+    const over = parcel.arrivedAt !== undefined && Date.now() - parcel.arrivedAt > LAG_MS;
+    if ((parcel.arrivedAt !== undefined && gone) || over) forget(parcel.requestId);
+  }
+}
+deskStateStore.subscribe(prune);
+
+/** Cards he is through with, though the server may still list them. */
+export const leftKeys = (parcels: readonly Parcel[]) =>
+  new Set(parcels.filter((it) => it.kind !== "chat" && !it.failed).map((it) => it.key));
+export const failedOf = (parcels: readonly Parcel[], key: string) =>
+  parcels.find((it) => it.kind !== "chat" && it.key === key && it.failed !== undefined);
+
+function sendAway(
+  card: DeskCard,
+  rest: Pick<Parcel, "kind" | "text" | "drafts"> & { picks?: Picks },
+) {
+  const before = failedOf(parcelsStore.get(), card.key);
+  if (before) forget(before.requestId);
+  setAside(card.key, false);
+  const parcel: Parcel = {
+    requestId: newId(),
+    key: card.key,
+    label: card.label || card.threadTitle,
+    at: Date.now(),
+    ...rest,
+  };
+  write(parcel);
+  deliver(parcel);
+}
+const isLeft = (key: string) => leftKeys(parcelsStore.get()).has(key);
+export function answerCard(card: DeskCard, text: string, picks?: Picks) {
+  if (isLeft(card.key)) return false;
+  const scope =
+    card.pageId === null ? plainScope(card.key) : pageScope(card.environmentId, card.pageId);
+  sendAway(card, { kind: "answer", text, drafts: takeDrafts(scope), ...(picks ? { picks } : {}) });
+  return true;
+}
+export const plainScope = (key: string) => `plain:${key}`;
+export function markDone(card: DeskCard) {
+  if (isLeft(card.key)) return;
+  sendAway(card, { kind: "done", text: "", drafts: {} });
+}
+
+/** The messages that the talk does not show yet. */
+export function unshownMessages(parcels: readonly Parcel[], entries: readonly ChatEntry[]) {
+  const taken = new Set<string>();
+  return parcels.filter((parcel) => {
+    if (parcel.kind !== "chat") return false;
+    const from = entries.findIndex((entry) => entry.id === parcel.after) + 1;
+    const shown = entries
+      .slice(from)
+      .find(
+        (entry) =>
+          entry.from === "tao" && !taken.has(entry.id) && entry.text.trim() === parcel.text,
+      );
+    if (shown) taken.add(shown.id);
+    return shown === undefined;
+  });
+}
+const MESSAGE_LAG_MS = 30_000;
+chatStore.subscribe(() => {
+  const parcels = parcelsStore.get();
+  const unshown = unshownMessages(parcels, chatStore.get()?.entries ?? []);
+  for (const parcel of parcels) {
+    if (parcel.kind !== "chat" || parcel.arrivedAt === undefined) continue;
+    if (!unshown.includes(parcel) || Date.now() - parcel.arrivedAt > MESSAGE_LAG_MS)
+      forget(parcel.requestId);
+  }
+});
+
+export function sendMessage(text: string) {
+  const after = chatStore.get()?.entries.at(-1)?.id;
+  const parcel: Parcel = {
+    requestId: newId(),
+    kind: "chat",
+    key: "",
+    label: "Optimus",
+    text,
+    drafts: {},
+    at: Date.now(),
+    ...(after === undefined ? {} : { after }),
+  };
+  write(parcel);
+  deliver(parcel);
+}
+export function resendMessage(parcel: Parcel) {
+  forget(parcel.requestId);
+  sendMessage(parcel.text);
+}
+
+for (const parcel of parcelsStore.get())
+  if (parcel.failed === undefined && parcel.arrivedAt === undefined) deliver(parcel);

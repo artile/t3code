@@ -1,0 +1,255 @@
+// oxlint-disable effecttsgo/global-timers -- a plain page, with no Effect runtime
+import {
+  HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
+  HTML_RENDER_INERT_LINKS_FRAGMENT,
+  HTML_RENDER_THREAD_MESSAGE_ERRORS,
+  htmlRenderError,
+  htmlRenderHeightFollower,
+  htmlRenderResult,
+  htmlRenderShortcutsMessage,
+  htmlRenderTheme,
+  htmlRenderThemeFragment,
+  htmlRenderThemeMessage,
+  readHtmlRenderContentSize,
+  readHtmlRenderImageRequest,
+  readHtmlRenderKeyDown,
+  readHtmlRenderLinkRequest,
+  readHtmlRenderThreadMessageRequest,
+} from "@t3tools/shared/htmlRender";
+import {
+  T3_CODE_DARK_THEME_COLORS,
+  T3_CODE_LIGHT_THEME_COLORS,
+} from "@t3tools/shared/themePalettes";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+
+import { cardPagePath } from "../shared/protocol.ts";
+import { cn } from "./cn.ts";
+import { getDraft, pageScope, setDraft } from "./drafts.ts";
+import { type NavKey, onPageNav, PAGE_SHORTCUTS, submittedAt } from "./keys.ts";
+import { showImages } from "./lightbox.tsx";
+import { createKeptStore, darkStore, useStore } from "./store.ts";
+import { say } from "./toast.tsx";
+
+const FONTS = {
+  sans: '-apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif',
+  mono: '"SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace',
+};
+const THEMES = {
+  light: htmlRenderTheme(T3_CODE_LIGHT_THEME_COLORS, "light", FONTS),
+  dark: htmlRenderTheme({ ...T3_CODE_DARK_THEME_COLORS, canvas: "#000000" }, "dark", FONTS),
+};
+
+const heightsStore = createKeptStore<Readonly<Record<string, number>>>("desk:heights", {});
+const KEPT_HEIGHTS = 120;
+const FIRST_HEIGHT = 420;
+const heightKey = (scope: string, width: number) => `${scope}:${Math.round(width / 8)}`;
+function rememberHeight(key: string, height: number) {
+  heightsStore.set((all) =>
+    all[key] === height
+      ? all
+      : Object.fromEntries(
+          [...Object.entries(all).filter(([name]) => name !== key), [key, height] as const].slice(
+            -KEPT_HEIGHTS,
+          ),
+        ),
+  );
+}
+
+/** His Enter over the card reaches the page as a message, and its answer comes back a moment later. */
+const SUBMIT_WINDOW_MS = 3_000;
+const MESSAGE_INTERVAL_MS = 2_000;
+/** A page that has just come to the front may not spend the press that brought it there. */
+const FRONT_REST_MS = 400;
+
+const FOCUS_POLICY = "focus-without-user-activation";
+const policy = (document as { featurePolicy?: { features: () => string[] } }).featurePolicy;
+const ALLOW = [
+  "fullscreen",
+  "clipboard-write",
+  ...(policy?.features().includes(FOCUS_POLICY) ? [`${FOCUS_POLICY} 'none'`] : []),
+].join("; ");
+
+/**
+ * An agent's page: an opaque origin with scripts and nothing else, and the bridge T3 gives it.
+ * `onAnswer` gets the words of a page that is in front of him and only right after his own press
+ * or key; a string it returns is the refusal the page may show.
+ */
+export function PageFrame(props: {
+  readonly environmentId: string;
+  readonly pageId: string;
+  readonly title: string;
+  readonly front: boolean;
+  /** Its bare keys drive this card. */
+  readonly keys?: boolean;
+  readonly onAnswer?: ((text: string) => string | undefined) | undefined;
+  readonly onPicked?: (picked: boolean) => void;
+}) {
+  const { environmentId, pageId, front } = props;
+  const scope = pageScope(environmentId, pageId);
+  const theme = THEMES[useStore(darkStore) ? "dark" : "light"];
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  // The page keeps its first URL: a new one would load it again.
+  const [src] = useState(
+    () =>
+      cardPagePath(environmentId, pageId) +
+      htmlRenderThemeFragment(theme) +
+      HTML_RENDER_INERT_LINKS_FRAGMENT +
+      HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
+  );
+  const [height, setHeight] = useState<number | null>(null);
+  const [known, setKnown] = useState<number | null>(null);
+  const [state, setState] = useState<"loading" | "ready" | "stuck">("loading");
+  const [followHeight] = useState(htmlRenderHeightFollower);
+  const frontSince = useRef(0);
+  const lastMessageAt = useRef(-Infinity);
+
+  const post = (message: unknown) => frameRef.current?.contentWindow?.postMessage(message, "*");
+  useEffect(() => {
+    frameRef.current?.contentWindow?.postMessage(htmlRenderThemeMessage(theme), "*");
+  }, [theme]);
+
+  useLayoutEffect(() => {
+    const width = boxRef.current?.clientWidth ?? 0;
+    setKnown(heightsStore.get()[heightKey(scope, width)] ?? null);
+  }, [scope]);
+  useLayoutEffect(() => {
+    frontSince.current = front ? performance.now() : 0;
+  }, [front]);
+  useEffect(() => {
+    if (state !== "loading") return;
+    const timer = setTimeout(() => setState("stuck"), 8_000);
+    return () => clearTimeout(timer);
+  }, [state]);
+
+  const refusal = (frame: HTMLIFrameElement) => {
+    const { noThread, noReaderAction, tooFrequent } = HTML_RENDER_THREAD_MESSAGE_ERRORS;
+    if (!props.onAnswer) return noThread;
+    const now = performance.now();
+    const chosen = now - submittedAt(frame) <= SUBMIT_WINDOW_MS;
+    const his =
+      front &&
+      now - frontSince.current >= FRONT_REST_MS &&
+      document.hasFocus() &&
+      navigator.userActivation?.isActive === true &&
+      (chosen || document.activeElement === frame);
+    if (!his) return noReaderAction;
+    if (now - lastMessageAt.current < MESSAGE_INTERVAL_MS) return tooFrequent;
+    lastMessageAt.current = now;
+    return undefined;
+  };
+
+  const onMessage = useEffectEvent((frame: HTMLIFrameElement, data: unknown) => {
+    const size = readHtmlRenderContentSize(data);
+    if (size !== undefined) {
+      // The page measured itself before its frame had a size.
+      if ((data as { params: { width?: unknown } }).params.width === 0) return;
+      setState("ready");
+      followHeight(size.height, frame.clientWidth, (next) => {
+        if (!frame.isConnected) return;
+        setHeight(next);
+        rememberHeight(heightKey(scope, frame.clientWidth), next);
+      });
+      return;
+    }
+    if (typeof data !== "object" || data === null) return;
+    const { jsonrpc, id, method, params } = data as Record<string, unknown>;
+    if (jsonrpc !== "2.0" || typeof method !== "string") return;
+    const fields = (typeof params === "object" && params !== null ? params : {}) as Record<
+      string,
+      unknown
+    >;
+    if (method === "oui/nav-images") {
+      if (front) say("Зображення звідси не надіслати. Додай його до картки в T3.");
+      return;
+    }
+    if (method.startsWith("oui/nav-")) {
+      if (method === "oui/nav-picked") props.onPicked?.(fields.picked === true);
+      if (props.keys) onPageNav(frame, method, fields as Partial<NavKey>);
+      return;
+    }
+    if (method.startsWith("oui/draft-")) {
+      const key = typeof fields.key === "string" ? fields.key.slice(0, 160) : "";
+      if (method === "oui/draft-get" && (typeof id === "string" || typeof id === "number"))
+        post({ jsonrpc: "2.0", id, result: { value: key ? getDraft(scope, key) : null } });
+      else if (key && method === "oui/draft-set" && typeof fields.value === "string")
+        setDraft(scope, key, fields.value);
+      else if (key && method === "oui/draft-clear") setDraft(scope, key, null);
+      return;
+    }
+    const request = readHtmlRenderThreadMessageRequest(data);
+    if (request !== undefined) {
+      const error =
+        "error" in request
+          ? request.error
+          : request.kind === "compose"
+            ? HTML_RENDER_THREAD_MESSAGE_ERRORS.threadNotOpen
+            : (refusal(frame) ?? props.onAnswer?.(request.text));
+      post(error === undefined ? htmlRenderResult(request.id) : htmlRenderError(request.id, error));
+      return;
+    }
+    // The rest needs his own act in this very page.
+    if (!front || document.activeElement !== frame) return;
+    const link = readHtmlRenderLinkRequest(data);
+    const images = readHtmlRenderImageRequest(data);
+    const key = readHtmlRenderKeyDown(data);
+    if (key !== undefined && (key.key === "Escape" || navigator.userActivation?.isActive)) {
+      if (props.keys)
+        window.dispatchEvent(new KeyboardEvent("keydown", { ...key, cancelable: true }));
+    } else if (!navigator.userActivation?.isActive) return;
+    else if (link !== undefined) {
+      window.open(link.url, "_blank", "noopener,noreferrer");
+      post(htmlRenderResult(link.id));
+    } else if (images !== undefined) {
+      const { src } = images.images[images.index]!;
+      // The desk's own page loads no images from the web.
+      if (src.startsWith("data:")) {
+        const kept = images.images.filter((image) => image.src.startsWith("data:"));
+        showImages(kept, kept.indexOf(images.images[images.index]!));
+      } else window.open(src, "_blank", "noopener,noreferrer");
+    }
+  });
+  // At commit: a fast page reports its height before passive effects run.
+  useLayoutEffect(() => {
+    const listener = (event: MessageEvent) => {
+      const frame = frameRef.current;
+      if (frame && event.source === frame.contentWindow) onMessage(frame, event.data);
+    };
+    window.addEventListener("message", listener);
+    return () => window.removeEventListener("message", listener);
+  }, []);
+
+  return (
+    <div ref={boxRef} className="relative" style={{ height: height ?? known ?? FIRST_HEIGHT }}>
+      <iframe
+        ref={frameRef}
+        src={src}
+        title={props.title}
+        data-page-id={pageId}
+        // Never allow-same-origin: the page must not reach the desk's session.
+        sandbox="allow-scripts"
+        allow={ALLOW}
+        referrerPolicy="no-referrer"
+        onLoad={() => {
+          post(htmlRenderThemeMessage(theme));
+          post(htmlRenderShortcutsMessage(props.keys ? PAGE_SHORTCUTS : [], []));
+        }}
+        className={cn(
+          "block size-full rounded-xl border-0",
+          state === "loading" ? "opacity-0" : "transition-opacity delay-50 duration-0",
+        )}
+        style={{ colorScheme: theme.appearance }}
+      />
+      {state === "loading" ? (
+        <p className="absolute inset-x-0 top-16 text-center text-muted-foreground text-sm">
+          Відкриваю картку…
+        </p>
+      ) : null}
+      {state === "stuck" && height === null ? (
+        <p className="absolute inset-x-0 bottom-2 text-center text-muted-foreground text-xs">
+          Сторінка картки мовчить. Онови цю сторінку, якщо вона порожня.
+        </p>
+      ) : null}
+    </div>
+  );
+}

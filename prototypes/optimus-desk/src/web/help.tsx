@@ -1,0 +1,47 @@
+import { Kbd } from "~/components/ui/kbd";
+
+import { Sheet } from "./sheet.tsx";
+import { createStore, useStore } from "./store.ts";
+
+export const helpStore = createStore(false);
+
+const KEYS = [
+  [["←", "→"], "попередня і наступна картка"],
+  [["↑", "↓"], "вибір варіанта"],
+  [["Tab"], "наступне питання"],
+  [["Space"], "позначити варіант"],
+  [["Enter"], "надіслати відповідь"],
+  [["c"], "коментар; просто друкуй або диктуй, текст піде туди ж"],
+  [["1", "2"], "розгорнути деталі й прогрес; у простій картці це номер варіанта"],
+  [["⌥↑", "⌥↓"], "гортати довгу картку, також PageUp і PageDown"],
+  [["⌫"], "відкласти картку або повернути її"],
+  [["⇧⌘S"], "виконано"],
+  [["n"], "написати Optimus"],
+  [["⌘G"], "картки або розмова"],
+  [["⌘1", "⌘9"], "картка за номером, у вікні застосунку"],
+  [["?"], "ця підказка"],
+] as const;
+
+export function Help() {
+  const open = useStore(helpStore);
+  return (
+    <Sheet open={open} title="Клавіші карток" onClose={() => helpStore.set(false)}>
+      <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 px-2 py-1 text-sm">
+        {KEYS.map(([keys, label]) => (
+          <div key={label} className="contents">
+            <dt className="flex justify-end gap-1">
+              {keys.map((key) => (
+                <Kbd key={key}>{key}</Kbd>
+              ))}
+            </dt>
+            <dd>{label}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="px-2 pt-2 text-muted-foreground text-xs leading-relaxed">
+        ⌘W, ⌘1–⌘9 і ⌘~ у вкладці забирає браузер. Вони працюють, якщо встановити сторінку як
+        застосунок.
+      </p>
+    </Sheet>
+  );
+}
