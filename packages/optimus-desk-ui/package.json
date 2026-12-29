@@ -1,0 +1,49 @@
+{
+  "name": "@t3tools/optimus-desk-ui",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types.ts",
+    "./store": "./src/store.ts",
+    "./groups": "./src/groups.ts",
+    "./slashSkills": "./src/slashSkills.ts",
+    "./SlashCommandMenu": "./src/SlashCommandMenu.tsx",
+    "./icons": "./src/icons.tsx",
+    "./deeplink": "./src/deeplink.ts",
+    "./dictation": "./src/dictation.ts",
+    "./mic": "./src/mic.tsx",
+    "./photos": "./src/photos.tsx",
+    "./toast": "./src/toast.tsx",
+    "./markdown": "./src/markdown.tsx",
+    "./sheet": "./src/sheet.tsx",
+    "./lightbox": "./src/lightbox.tsx",
+    "./plain": "./src/plain.tsx",
+    "./DeskShell": "./src/DeskShell.tsx",
+    "./DeskChatView": "./src/DeskChatView.tsx",
+    "./DeskCardsSidebar": "./src/DeskCardsSidebar.tsx"
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "dependencies": {
+    "@t3tools/shared": "workspace:*",
+    "hast-util-sanitize": "^5.0.2",
+    "hast-util-to-jsx-runtime": "^2.3.6",
+    "lucide-react": "^0.564.0",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "remark-breaks": "catalog:",
+    "remark-gfm": "catalog:",
+    "remark-parse": "catalog:",
+    "remark-rehype": "catalog:",
+    "tailwind-merge": "^3.4.0",
+    "unified": "catalog:"
+  },
+  "devDependencies": {
+    "@types/hast": "^3.0.5",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

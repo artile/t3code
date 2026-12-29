@@ -1,0 +1,739 @@
+// oxlint-disable effecttsgo/global-date -- browser chat view date formatting without Effect runtime
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+} from "lucide-react";
+import { memo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+
+import { cn } from "./cn.ts";
+import { DeskWorkRow } from "./DeskCardsSidebar.tsx";
+import { appendDictatedText, cancelDictation, dictationStore } from "./dictation.ts";
+import { Markdown } from "./markdown.tsx";
+import { DictationBar, MicButton } from "./mic.tsx";
+import {
+  addPhotosToScope,
+  clearScopePhotos,
+  isScopePreparingPhotos,
+  PhotoPickButton,
+  PhotoStrip,
+  readScopePhotos,
+  removeScopePhotoById,
+  useScopePhotos,
+} from "./photos.tsx";
+import { DeskButton } from "./primitives.tsx";
+import { SlashCommandMenu, useSlashCommandMenu } from "./SlashCommandMenu.tsx";
+import { createKeptStore, deskStore, minuteStore, useStore } from "./store.ts";
+import type {
+  DeskChatEntry,
+  DeskChatPage,
+  DeskChatState,
+  DeskImageAttachment,
+  DeskOutgoingMessage,
+  DeskSlashCatalog,
+  DeskWork,
+} from "./types.ts";
+
+const clock = new Intl.DateTimeFormat("uk", { hour: "2-digit", minute: "2-digit" });
+const day = new Intl.DateTimeFormat("uk", { day: "numeric", month: "long" });
+const dayOf = (iso: string) => new Date(iso).toDateString();
+
+function dayName(iso: string) {
+  const now = new Date();
+  if (dayOf(iso) === now.toDateString()) return "Сьогодні";
+  now.setDate(now.getDate() - 1);
+  return dayOf(iso) === now.toDateString() ? "Учора" : day.format(new Date(iso));
+}
+
+export const deskChatTextStore = createKeptStore("desk:message", "");
+
+function AgentEntry({
+  entry,
+  onOpenThread,
+}: {
+  readonly entry: DeskChatEntry;
+  readonly onOpenThread?: ((environmentId: string, threadId: string) => void) | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const summary = entry.text.replace(/```\w*\n?|\*\*|`/g, "").trim();
+  return (
+    <div className="max-w-[92%] rounded-xl border border-border/70 bg-card/50 text-sm md:max-w-[80%]">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex w-full cursor-pointer items-start gap-1.5 rounded-xl px-2.5 py-2 text-left text-xs hover:bg-muted pointer-coarse:min-h-11"
+      >
+        <ChevronRightIcon
+          className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground", open && "rotate-90")}
+        />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{entry.name ?? "Агент"}</span>
+          {open ? null : <span className="line-clamp-2 text-muted-foreground">{summary}</span>}
+        </span>
+        <time className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+          {clock.format(new Date(entry.at))}
+        </time>
+      </button>
+      {open ? (
+        <Markdown
+          text={entry.text}
+          onOpenThread={onOpenThread}
+          className="px-3.5 pb-3 text-sm leading-relaxed"
+        />
+      ) : null}
+    </div>
+  );
+}
+
+const EntryRow = memo(function EntryRow(props: {
+  readonly entry: DeskChatEntry;
+  readonly newDay: boolean;
+  readonly environmentId: string;
+  readonly visible: boolean;
+  readonly onOpenThread?: ((environmentId: string, threadId: string) => void) | undefined;
+  readonly renderInlinePage?:
+    | ((
+        page: DeskChatPage,
+        ctx: { readonly environmentId: string; readonly visible: boolean },
+      ) => ReactNode)
+    | undefined;
+}) {
+  const { entry } = props;
+  const time = clock.format(new Date(entry.at));
+  return (
+    <li data-entry={entry.id} className="flex flex-col">
+      {props.newDay ? (
+        <p className="pt-2 pb-5 text-center text-muted-foreground text-xs">{dayName(entry.at)}</p>
+      ) : null}
+      {entry.from === "tao" ? (
+        <div className="flex flex-col items-end gap-1">
+          <div className="min-w-0 max-w-[86%] rounded-2xl bg-message p-3 text-message-foreground md:max-w-[80%]">
+            <Markdown
+              text={entry.text}
+              onOpenThread={props.onOpenThread}
+              className="user-message-markdown leading-relaxed"
+            />
+          </div>
+          <time className="px-1 text-2xs text-muted-foreground tabular-nums">{time}</time>
+        </div>
+      ) : entry.from === "agent" ? (
+        <AgentEntry entry={entry} onOpenThread={props.onOpenThread} />
+      ) : (
+        <div className="min-w-0 px-1">
+          {entry.text ? (
+            <Markdown
+              text={entry.text}
+              streaming={entry.streaming}
+              onOpenThread={props.onOpenThread}
+              className="text-[0.9375rem] leading-relaxed"
+            />
+          ) : null}
+          {entry.streaming ? null : (
+            <time className="mt-1 block text-2xs text-muted-foreground tabular-nums">{time}</time>
+          )}
+        </div>
+      )}
+      {props.renderInlinePage
+        ? entry.pages.map((page) => (
+            <div key={page.pageId}>
+              {props.renderInlinePage!(page, {
+                environmentId: props.environmentId,
+                visible: props.visible,
+              })}
+            </div>
+          ))
+        : null}
+    </li>
+  );
+});
+
+function OutgoingRow(props: {
+  readonly message: DeskOutgoingMessage;
+  readonly online: boolean;
+  readonly onResend?: ((message: DeskOutgoingMessage) => void) | undefined;
+  readonly onEdit?: ((message: DeskOutgoingMessage) => void) | undefined;
+}) {
+  const { message, online } = props;
+  const failed = message.failed !== undefined;
+  const photos = message.attachments ?? [];
+  const photoCount = message.attachmentCount ?? photos.length;
+  return (
+    <li className="flex flex-col items-end gap-1">
+      <div
+        className={cn(
+          "min-w-0 max-w-[86%] whitespace-pre-wrap rounded-2xl bg-message p-3 text-message-foreground leading-relaxed [overflow-wrap:anywhere] md:max-w-[80%]",
+          failed ? "border border-destructive/50" : "opacity-75",
+        )}
+      >
+        {photos.length > 0 ? (
+          <div className={cn("flex flex-wrap gap-1.5", message.text && "mb-2")}>
+            {photos.map((photo) => (
+              <img
+                key={`${photo.name}:${photo.sizeBytes}:${photo.dataUrl.slice(-24)}`}
+                src={photo.dataUrl}
+                alt={photo.name}
+                className="size-16 rounded-lg object-cover"
+              />
+            ))}
+          </div>
+        ) : photoCount > 0 ? (
+          <p className={cn("text-xs opacity-80", message.text && "mb-1")}>Фото: {photoCount}</p>
+        ) : null}
+        {message.text}
+      </div>
+      {failed ? (
+        <div role="alert" className="flex max-w-[86%] flex-wrap items-center justify-end gap-2">
+          <p className="text-destructive-foreground text-xs">Не дійшло. {message.failed}</p>
+          {message.missingAttachments || !props.onResend ? null : (
+            <DeskButton
+              variant="outline"
+              size="xs"
+              className="pointer-coarse:h-11"
+              onClick={() => props.onResend!(message)}
+            >
+              Ще раз
+            </DeskButton>
+          )}
+          {props.onEdit ? (
+            <DeskButton
+              variant="ghost"
+              size="xs"
+              className="pointer-coarse:h-11"
+              onClick={() => props.onEdit!(message)}
+            >
+              Виправити
+            </DeskButton>
+          ) : null}
+        </div>
+      ) : message.arrivedAt !== undefined ? (
+        <p className="inline-flex items-center gap-1 px-1 text-2xs text-success-foreground">
+          <CheckIcon className="size-3" strokeWidth={2.5} /> Надіслано
+        </p>
+      ) : (
+        <p className="px-1 text-2xs text-muted-foreground">
+          {online ? "Надсилаю…" : "Чекає на зв'язок, дійде саме"}
+        </p>
+      )}
+    </li>
+  );
+}
+
+export function DeskWorkTray(props: {
+  readonly work: readonly DeskWork[];
+  readonly onOpenWork?: ((work: DeskWork) => void) | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const now = useStore(minuteStore);
+  const { work } = props;
+  if (work.length === 0) return null;
+  const working = work.filter((item) => item.state !== "later");
+  const later = work.filter((item) => item.state === "later");
+  const hasRunning = working.some((item) => item.state === "running");
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+
+  return (
+    <div className="shrink-0 border-border border-b bg-card/40">
+      <div className="mx-auto w-full max-w-(--chat-content-max-width)">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((was) => !was)}
+          className="flex h-10 w-full cursor-pointer items-center gap-3 px-3 text-left text-muted-foreground text-xs transition-colors hover:text-foreground md:px-6"
+        >
+          {working.length > 0 ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  hasRunning ? "bg-info" : "border border-muted-foreground",
+                )}
+              />
+              <span className={cn(hasRunning && "font-medium text-foreground")}>
+                У роботі {working.length}
+              </span>
+            </span>
+          ) : null}
+          {later.length > 0 ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-1.5 shrink-0 rounded-full border border-muted-foreground" />
+              <span>Повернуться пізніше {later.length}</span>
+            </span>
+          ) : null}
+          <span className="flex-1" />
+          <Chevron className="size-3.5 shrink-0" />
+        </button>
+        {open ? (
+          <div className="max-h-[40dvh] overflow-y-auto border-border/60 border-t px-2 pt-1.5 pb-2.5 md:px-4">
+            {working.length > 0 ? (
+              <div className="flex flex-col gap-0.5">
+                {later.length > 0 ? (
+                  <p className="px-2.5 pt-0.5 pb-0.5 font-medium text-2xs text-muted-foreground/80">
+                    У роботі
+                  </p>
+                ) : null}
+                {working.map((item) => (
+                  <DeskWorkRow key={item.key} work={item} now={now} onOpen={props.onOpenWork} />
+                ))}
+              </div>
+            ) : null}
+            {later.length > 0 ? (
+              <div className={cn("flex flex-col gap-0.5", working.length > 0 && "mt-2")}>
+                <p className="px-2.5 pt-0.5 pb-0.5 font-medium text-2xs text-muted-foreground/80">
+                  Повернуться пізніше
+                </p>
+                {later.map((item) => (
+                  <DeskWorkRow key={item.key} work={item} now={now} onOpen={props.onOpenWork} />
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function focusTextareaAtEnd(field: HTMLTextAreaElement) {
+  field.focus({ preventScroll: true });
+  const end = field.value.length;
+  field.setSelectionRange(end, end);
+  field.scrollTop = field.scrollHeight;
+}
+
+function DeskComposer(props: {
+  readonly visible: boolean;
+  readonly photoScope: string;
+  readonly text: string;
+  readonly onTextChange: (next: string) => void;
+  readonly slashCatalog?: DeskSlashCatalog | null | undefined;
+  readonly pendingShareFocus?: boolean | undefined;
+  readonly onShareFocusHandled?: (() => void) | undefined;
+  readonly onFocusLeave?: (() => void) | undefined;
+  readonly placeholder?: string | undefined;
+  readonly onSend: (text: string, attachments: readonly DeskImageAttachment[]) => void;
+  readonly onAfterSend: () => void;
+}) {
+  const { visible, photoScope, text, onTextChange, pendingShareFocus, onShareFocusHandled } = props;
+  const onDesk = useStore(deskStore);
+  const dictation = useStore(dictationStore);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const [cursor, setCursor] = useState(text.length);
+  const [dragging, setDragging] = useState(false);
+  const { photos, preparing } = useScopePhotos(photoScope);
+  const canSend = !preparing && (text.trim() !== "" || photos.length > 0);
+  const dictating = dictation.owner === photoScope && dictation.phase !== "idle";
+
+  const slashMenu = useSlashCommandMenu({
+    text,
+    cursor,
+    catalog: props.slashCatalog,
+    enabled: visible && !dictating,
+    onApply: (next) => {
+      onTextChange(next.text);
+      setCursor(next.cursor);
+      requestAnimationFrame(() => {
+        const field = fieldRef.current;
+        if (!field) return;
+        field.focus({ preventScroll: true });
+        field.setSelectionRange(next.cursor, next.cursor);
+      });
+    },
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels active microphone capture when the composer tab hides
+  useEffect(() => {
+    if (!visible) cancelDictation(photoScope);
+  }, [visible, photoScope]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases microphone capture on unmount
+  useEffect(() => () => cancelDictation(photoScope), [photoScope]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the desktop textarea when switching to the chat tab
+  useEffect(() => {
+    if (visible && onDesk) fieldRef.current?.focus({ preventScroll: true });
+  }, [visible, onDesk]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves DOM caret to the end of a Web Share Target draft after mount
+  useEffect(() => {
+    if (!visible || !pendingShareFocus || dictating) return;
+    let cancelled = false;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      const field = fieldRef.current;
+      if (!field) return;
+      focusTextareaAtEnd(field);
+      onShareFocusHandled?.();
+      raf2 = requestAnimationFrame(() => {
+        if (cancelled || document.activeElement !== field) return;
+        const end = field.value.length;
+        field.setSelectionRange(end, end);
+        field.scrollTop = field.scrollHeight;
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [visible, pendingShareFocus, dictating, onShareFocusHandled]);
+
+  const submit = () => {
+    if (!canSend || isScopePreparingPhotos(photoScope)) return;
+    const attached = readScopePhotos(photoScope);
+    props.onSend(text.trim(), attached);
+    onTextChange("");
+    setCursor(0);
+    clearScopePhotos(photoScope);
+    props.onAfterSend();
+    if (onDesk) fieldRef.current?.focus({ preventScroll: true });
+  };
+
+  return (
+    <div
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes("Files")) {
+          event.preventDefault();
+          if (!dragging) setDragging(true);
+        }
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setDragging(false);
+        }
+      }}
+      onDrop={(event) => {
+        setDragging(false);
+        const files = Array.from(event.dataTransfer.files).filter((file) =>
+          file.type.startsWith("image/"),
+        );
+        if (files.length === 0) return;
+        event.preventDefault();
+        void addPhotosToScope(photoScope, files);
+      }}
+      className={cn(
+        "relative flex flex-col rounded-3xl border bg-card shadow-composer transition-[border-color] focus-within:border-foreground/16",
+        dragging ? "border-primary/60" : "border-foreground/8",
+      )}
+    >
+      <SlashCommandMenu controller={slashMenu} />
+      <PhotoStrip
+        photos={photos}
+        onRemove={(id) => removeScopePhotoById(photoScope, id)}
+        className="px-3 pt-2.5 pb-1"
+      />
+      <div className="flex items-end gap-1 py-1 pr-1.5 pl-1.5">
+        {dictating ? (
+          <DictationBar
+            owner={photoScope}
+            className="min-h-10 py-0.5 pl-1.5 pointer-coarse:min-h-11"
+          />
+        ) : (
+          <>
+            <PhotoPickButton scope={photoScope} className="mb-0.5" />
+            <textarea
+              ref={fieldRef}
+              data-optimus-input
+              aria-label="Повідомлення для Optimus"
+              aria-controls={slashMenu.open ? slashMenu.listboxId : undefined}
+              aria-expanded={slashMenu.open || undefined}
+              placeholder={props.placeholder ?? "Напиши Optimus"}
+              rows={1}
+              enterKeyHint={onDesk ? "send" : "enter"}
+              value={text}
+              onBlur={props.onFocusLeave}
+              onPaste={(event) => {
+                const files = Array.from(event.clipboardData.files).filter((file) =>
+                  file.type.startsWith("image/"),
+                );
+                if (files.length === 0) return;
+                event.preventDefault();
+                void addPhotosToScope(photoScope, files);
+              }}
+              onChange={(event) => {
+                onTextChange(event.target.value);
+                setCursor(event.target.selectionStart ?? event.target.value.length);
+              }}
+              onClick={(event) => {
+                setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+              }}
+              onKeyUp={(event) => {
+                setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+              }}
+              onSelect={(event) => {
+                setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+              }}
+              onKeyDown={(event) => {
+                if (slashMenu.onKeyDown(event)) return;
+                if (event.nativeEvent.isComposing || !onDesk) return;
+                if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                submit();
+              }}
+              className="field-sizing-content block max-h-[min(15rem,40dvh)] min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-2.5 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
+            />
+            <MicButton
+              owner={photoScope}
+              label="Голосове повідомлення"
+              className="mb-0.5"
+              onText={(spoken) => {
+                const next = appendDictatedText(text, spoken);
+                onTextChange(next);
+                setCursor(next.length);
+                if (deskStore.get()) fieldRef.current?.focus({ preventScroll: true });
+              }}
+            />
+            <button
+              type="button"
+              aria-label="Надіслати"
+              disabled={!canSend}
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={submit}
+              className={cn(
+                "mb-0.5 flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 disabled:cursor-default pointer-coarse:size-11",
+                canSend ? "bg-foreground text-background" : "bg-foreground/8 text-muted-foreground",
+              )}
+            >
+              <ArrowUpIcon className="size-4.5" strokeWidth={2.25} />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const END_PX = 48;
+const LOAD_PX = 900;
+
+export interface DeskChatViewProps {
+  readonly visible: boolean;
+  readonly chat: DeskChatState | null;
+  readonly work?: readonly DeskWork[] | undefined;
+  readonly online?: boolean | undefined;
+  readonly olderProblem?: boolean | undefined;
+  readonly onLoadOlder?: (() => void | Promise<void>) | undefined;
+  readonly outgoing?: readonly DeskOutgoingMessage[] | undefined;
+  readonly onResendOutgoing?: ((message: DeskOutgoingMessage) => void) | undefined;
+  readonly onEditOutgoing?: ((message: DeskOutgoingMessage) => void) | undefined;
+  readonly draft?: string | undefined;
+  readonly onDraftChange?: ((next: string) => void) | undefined;
+  readonly photoScope?: string | undefined;
+  readonly slashCatalog?: DeskSlashCatalog | null | undefined;
+  readonly onSend: (text: string, attachments: readonly DeskImageAttachment[]) => void;
+  readonly renderInlinePage?:
+    | ((
+        page: DeskChatPage,
+        ctx: { readonly environmentId: string; readonly visible: boolean },
+      ) => ReactNode)
+    | undefined;
+  readonly onOpenThread?: ((environmentId: string, threadId: string) => void) | undefined;
+  readonly onOpenWork?: ((work: DeskWork) => void) | undefined;
+  readonly pendingShareFocus?: boolean | undefined;
+  readonly onShareFocusHandled?: (() => void) | undefined;
+  readonly onFocusLeave?: (() => void) | undefined;
+  readonly placeholder?: string | undefined;
+  readonly emptyState?: ReactNode | undefined;
+}
+
+export function DeskChatView(props: DeskChatViewProps) {
+  const { visible, chat, online = true, olderProblem = false, onLoadOlder } = props;
+  const storedText = useStore(deskChatTextStore);
+  const text = props.draft ?? storedText;
+  const setText = props.onDraftChange ?? ((next: string) => deskChatTextStore.set(next));
+  const photoScope = props.photoScope ?? "chat:composer";
+
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+  const atEnd = useRef(true);
+  const size = useRef("");
+  const [away, setAway] = useState(false);
+  const anchor = useRef<{ id: string; top: number } | null>(null);
+
+  const entries = chat?.entries ?? [];
+  const outgoing = props.outgoing ?? [];
+  const firstId = entries[0]?.id;
+
+  const toEnd = () => {
+    atEnd.current = true;
+    setAway(false);
+    scrollerRef.current?.scrollTo({ top: scrollerRef.current.scrollHeight });
+  };
+
+  const askOlder = () => {
+    const scroller = scrollerRef.current;
+    if (
+      !visible ||
+      scroller === null ||
+      !chat?.earlier ||
+      !onLoadOlder ||
+      scroller.scrollTop > LOAD_PX
+    ) {
+      return;
+    }
+    void onLoadOlder();
+  };
+
+  const onScroll = () => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const nowSize = `${scroller.scrollHeight}:${scroller.clientHeight}`;
+    const grown = nowSize !== size.current;
+    size.current = nowSize;
+    if (grown && atEnd.current) scroller.scrollTop = scroller.scrollHeight;
+    const rest = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    atEnd.current = rest <= END_PX;
+    setAway(rest > scroller.clientHeight);
+    const top = scroller.getBoundingClientRect().top;
+    const row = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-entry]") ?? [])].find(
+      (it) => it.getBoundingClientRect().bottom > top,
+    );
+    anchor.current = row
+      ? { id: row.dataset.entry!, top: row.getBoundingClientRect().top - top }
+      : null;
+    askOlder();
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- preserves DOM scroll anchor when older history prepends above the viewport
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const kept = anchor.current;
+    if (!firstId || scroller === null || kept === null || atEnd.current) return;
+    const row = listRef.current?.querySelector(`[data-entry="${CSS.escape(kept.id)}"]`);
+    if (!row) return;
+    const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    if (Math.abs(top - kept.top) > 1) scroller.scrollTop += top - kept.top;
+  }, [firstId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests older history when the scroll container starts near the top
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (
+      !visible ||
+      scroller === null ||
+      !chat?.earlier ||
+      !onLoadOlder ||
+      scroller.scrollTop > LOAD_PX
+    ) {
+      return;
+    }
+    void onLoadOlder();
+  }, [visible, chat?.earlier, onLoadOlder]);
+
+  const hasChat = chat !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes chat list resizes to keep the scroller pinned to the latest message
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    const list = listRef.current;
+    if (!hasChat || scroller === null || list === null) return;
+    const watch = new ResizeObserver(() => {
+      if (!atEnd.current) return;
+      scroller.scrollTop = scroller.scrollHeight;
+      size.current = `${scroller.scrollHeight}:${scroller.clientHeight}`;
+    });
+    watch.observe(scroller);
+    watch.observe(list);
+    return () => watch.disconnect();
+  }, [hasChat]);
+
+  if (chat === null) {
+    if (props.emptyState) return <>{props.emptyState}</>;
+    return (
+      <p role="status" className="m-auto p-6 text-muted-foreground text-sm">
+        {online ? "Завантажую розмову…" : "З'єднуюся…"}
+      </p>
+    );
+  }
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <DeskWorkTray work={props.work ?? []} onOpenWork={props.onOpenWork} />
+      <div
+        ref={scrollerRef}
+        data-chat-scroller
+        onScroll={onScroll}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-4 pb-3 scrollbar-gutter-both md:px-6"
+      >
+        <ol
+          ref={listRef}
+          aria-label="Розмова з Optimus"
+          className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-5"
+        >
+          <li className="min-h-6 text-center text-muted-foreground text-xs">
+            {chat.earlier === null ? (
+              "Початок розмови"
+            ) : olderProblem ? (
+              <button
+                type="button"
+                className="min-h-11 cursor-pointer px-3 underline underline-offset-2"
+                onClick={() => void onLoadOlder?.()}
+              >
+                Старіші повідомлення не завантажились. Ще раз
+              </button>
+            ) : (
+              "Завантажую старіші…"
+            )}
+          </li>
+          {entries.map((entry, index) => (
+            <EntryRow
+              key={entry.id}
+              entry={entry}
+              newDay={index === 0 || dayOf(entries[index - 1]!.at) !== dayOf(entry.at)}
+              environmentId={chat.environmentId}
+              visible={visible}
+              onOpenThread={props.onOpenThread}
+              renderInlinePage={props.renderInlinePage}
+            />
+          ))}
+          {outgoing.map((message) => (
+            <OutgoingRow
+              key={message.requestId}
+              message={message}
+              online={online}
+              onResend={props.onResendOutgoing}
+              onEdit={props.onEditOutgoing}
+            />
+          ))}
+          {chat.running ? (
+            <li
+              role="status"
+              className="flex items-center gap-2 px-1 text-muted-foreground text-sm"
+            >
+              <span className="size-2 shrink-0 rounded-full bg-info" />
+              <span className="min-w-0 truncate">{chat.activity ?? "Працює"}</span>
+            </li>
+          ) : null}
+        </ol>
+      </div>
+      <div className="relative shrink-0 px-2 pt-1 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] md:px-6 md:pb-4">
+        {away ? (
+          <button
+            type="button"
+            aria-label="До останнього повідомлення"
+            onClick={toEnd}
+            className="-top-14 absolute right-4 flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-popover shadow-lg hover:bg-accent md:right-8"
+          >
+            <ArrowDownIcon className="size-4.5" />
+          </button>
+        ) : null}
+        <div className="mx-auto w-full max-w-(--chat-content-max-width)">
+          <DeskComposer
+            visible={visible}
+            photoScope={photoScope}
+            text={text}
+            onTextChange={setText}
+            slashCatalog={props.slashCatalog}
+            pendingShareFocus={props.pendingShareFocus}
+            onShareFocusHandled={props.onShareFocusHandled}
+            onFocusLeave={props.onFocusLeave}
+            placeholder={props.placeholder}
+            onSend={props.onSend}
+            onAfterSend={toEnd}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
