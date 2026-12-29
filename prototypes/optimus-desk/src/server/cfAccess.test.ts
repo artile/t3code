@@ -675,8 +675,8 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
     const unknownHost = await rawHttpRequest(port, { host: "evil.example.com", path: "/" });
     assert.equal(unknownHost.status, 421);
 
-    // Valid CF JWT + public X-Forwarded-For (NOT in tailnet peers) + no desk session -> 302 to /login.
-    const unauthedRoot = await rawHttpRequest(port, {
+    // Valid CF JWT + public X-Forwarded-For (NOT in tailnet peers) + no desk cookie -> 200 directly (no code login!).
+    const authedRoot = await rawHttpRequest(port, {
       host: CF_HOST,
       path: "/",
       headers: [
@@ -685,52 +685,30 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
         ["Cf-Access-Jwt-Assertion", validJwt],
       ],
     });
-    assert.equal(unauthedRoot.status, 302);
-    assert.equal(unauthedRoot.headers.location, "/login");
+    assert.equal(authedRoot.status, 200);
 
-    // Cross-site redirect from CF Access login -> meta-refresh bounce to /?again.
-    const crossSiteRoot = await rawHttpRequest(port, {
+    // Visiting /login when already authenticated by CF Access -> redirects straight to /.
+    const loginBounce = await rawHttpRequest(port, {
       host: CF_HOST,
-      path: "/",
-      headers: [
-        ["Sec-Fetch-Site", "cross-site"],
-        ["Cf-Access-Jwt-Assertion", validJwt],
-      ],
-    });
-    assert.equal(crossSiteRoot.status, 200);
-    assert.match(crossSiteRoot.body, /url=\/\?again/);
-
-    // Valid CF JWT + no desk cookie on /api/chat -> 401 (2nd factor still required!).
-    const apiNoCookie = await rawHttpRequest(port, {
-      host: CF_HOST,
-      path: "/api/chat",
+      path: "/login",
       headers: [["Cf-Access-Jwt-Assertion", validJwt]],
     });
-    assert.equal(apiNoCookie.status, 401);
+    assert.equal(loginBounce.status, 302);
+    assert.equal(loginBounce.headers.location, "/");
 
-    // Complete 2nd-factor login via /api/login with one-time code.
-    const code = signIn.newCode();
-    const loginRes = await rawHttpRequest(port, {
+    // Valid CF JWT alone -> /api/chat returns 200 (CF Access SSO is sufficient, no desk code needed).
+    const chatDirect = await rawHttpRequest(port, {
       host: CF_HOST,
-      method: "POST",
-      path: "/api/login",
+      path: "/api/chat",
       headers: [
-        ["Origin", `https://${CF_HOST}`],
         ["Sec-Fetch-Site", "same-origin"],
-        ["Content-Type", "application/json"],
         ["Cf-Access-Jwt-Assertion", validJwt],
       ],
-      body: JSON.stringify({ code }),
     });
-    assert.equal(loginRes.status, 204);
-    const setCookie = loginRes.headers["set-cookie"]?.[0] ?? "";
-    assert.match(
-      setCookie,
-      /^__Host-optimus_desk=[\w-]+; Path=\/; .*HttpOnly; Secure; SameSite=Strict$/,
-    );
-    const deskCookie = setCookie.split(";")[0]!;
+    assert.equal(chatDirect.status, 200);
 
-    // Both factors valid -> /api/chat returns 200.
+    // Legacy desk session cookie WITHOUT CF JWT -> 403 (fail closed!).
+    const deskCookie = "__Host-optimus_desk=legacy_unused_cookie";
     const chatOk = await rawHttpRequest(port, {
       host: CF_HOST,
       path: "/api/chat",

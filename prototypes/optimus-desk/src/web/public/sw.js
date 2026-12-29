@@ -11,54 +11,40 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
-  if (req.method !== "GET") return;
+  if (req.method !== "GET" || req.mode !== "navigate" || req.destination !== "document") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/cdn-cgi/")) return;
-  // Pass everything straight through to the network; only show a tiny offline message on failed navigation.
-  if (req.mode === "navigate") {
-    event.respondWith(
-      fetch(req).catch(
-        () =>
-          new Response(
-            '<!doctype html><html lang="uk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-              '<title>Optimus — офлайн</title><body style="margin:0;min-height:100dvh;display:grid;place-items:center;background:#000;color:#e5e5e5;font:15px/1.5 system-ui,sans-serif;padding:24px;text-align:center">' +
-              '<div><p style="margin:0 0 12px;font-weight:600">Немає зв\'язку з Optimus</p>' +
-              '<button onclick="location.reload()" style="padding:10px 18px;border:0;border-radius:10px;background:#fff;color:#000;font:600 14px system-ui,sans-serif">Оновити</button></div></body></html>',
-            { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } },
-          ),
-      ),
-    );
-  }
+  if (url.pathname.startsWith("/cdn-cgi/") || url.pathname.startsWith("/card/")) return;
+  // Pass top-level navigation straight to the network; only show a tiny offline page on network error.
+  event.respondWith(
+    fetch(req).catch(
+      () =>
+        new Response(
+          '<!doctype html><html lang="uk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+            '<title>Optimus — офлайн</title><body style="margin:0;min-height:100dvh;display:grid;place-items:center;background:#000;color:#e5e5e5;font:15px/1.5 system-ui,sans-serif;padding:24px;text-align:center">' +
+            '<div><p style="margin:0 0 12px;font-weight:600">Немає зв\'язку з Optimus</p>' +
+            '<button onclick="location.reload()" style="padding:10px 18px;border:0;border-radius:10px;background:#fff;color:#000;font:600 14px system-ui,sans-serif">Оновити</button></div></body></html>',
+          { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } },
+        ),
+    ),
+  );
 });
 
-async function applyBadge(count) {
-  const n =
-    typeof count === "number" && Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+async function clearStaleNotifications() {
+  if (typeof self.registration?.getNotifications !== "function") return;
   try {
-    if (n > 0 && typeof self.navigator?.setAppBadge === "function") {
-      await self.navigator.setAppBadge(n);
-    } else if (n === 0 && typeof self.navigator?.clearAppBadge === "function") {
-      await self.navigator.clearAppBadge();
-    }
+    const open = await self.registration.getNotifications();
+    for (const note of open) note.close();
   } catch {
-    // Badging API is optional on some browsers.
-  }
-  if (n === 0 && typeof self.registration?.getNotifications === "function") {
-    try {
-      const open = await self.registration.getNotifications();
-      for (const note of open) note.close();
-    } catch {
-      // Ignore notification cleanup failures.
-    }
+    // Ignore notification cleanup failures.
   }
 }
 
 self.addEventListener("message", (event) => {
   const data = event.data;
   if (!data || typeof data !== "object") return;
-  if (data.type === "badge") {
-    event.waitUntil(applyBadge(data.count));
+  if (data.type === "badge" && data.count === 0) {
+    event.waitUntil(clearStaleNotifications());
   }
 });
 
@@ -96,7 +82,6 @@ self.addEventListener("push", (event) => {
 
   event.waitUntil(
     (async () => {
-      await applyBadge(payload.count);
       await self.registration.showNotification(payload.title, {
         body: payload.body,
         icon: "/icon-192.png",
@@ -106,6 +91,15 @@ self.addEventListener("push", (event) => {
         requireInteraction: payload.urgent,
         data: { url: payload.url, count: payload.count },
       });
+      try {
+        if (payload.count > 0 && typeof self.navigator?.setAppBadge === "function") {
+          await self.navigator.setAppBadge(payload.count);
+        } else if (payload.count === 0 && typeof self.navigator?.clearAppBadge === "function") {
+          await self.navigator.clearAppBadge();
+        }
+      } catch {
+        // Badging API inside SW is optional.
+      }
     })(),
   );
 });

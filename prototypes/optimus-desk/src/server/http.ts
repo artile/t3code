@@ -253,7 +253,7 @@ export function openDesk(
     });
   };
   /** Asked again after a body has come in: he may have signed that device out meanwhile. */
-  const isLive = (session: string) => OPEN || signIn.isLive(session);
+  const isLive = (session: string) => OPEN || session.startsWith("cf:") || signIn.isLive(session);
   const closeDead = () => {
     const current = now();
     for (const [session, entries] of held) {
@@ -355,6 +355,7 @@ export function openDesk(
     }
     const origin = host !== "" ? originOf.get(host) : undefined;
     if (origin === undefined) return refuse(res, 421);
+    let cfSessionId: string | null = null;
     if (cfAccess?.isProtectedHost(host)) {
       const verified = await cfAccess.verifyRequest(req);
       if (!verified.ok) {
@@ -362,6 +363,7 @@ export function openDesk(
         return refuse(res, 403);
       }
       cfExpiry.set(res, verified.expiresAtMs);
+      cfSessionId = `cf:${verified.email}`;
     } else {
       if (cfAccess !== null && hasCloudflareEdgeHeaders(req)) return refuse(res, 403);
       if (!peers.has(peerOf(req))) return refuse(res, 403);
@@ -389,11 +391,18 @@ export function openDesk(
       web = filesOf(WEB);
       open = filesOfLogin(web);
     }
-    if (get && path === "/login") return file(res, web.get("/login.html"), LOGIN_HEADERS);
+    if (get && path === "/login") {
+      if (cfSessionId !== null) {
+        res.writeHead(302, { ...API_HEADERS, Location: "/", "Content-Length": 0 });
+        return res.end();
+      }
+      return file(res, web.get("/login.html"), LOGIN_HEADERS);
+    }
     if (get && open.has(path)) return asset(res, path);
 
     const token = tokenOf(req);
-    const session = OPEN ? { id: "open" } : signIn.find(token);
+    const session =
+      cfSessionId !== null ? { id: cfSessionId } : OPEN ? { id: "open" } : signIn.find(token);
     if (session === null) {
       if (!get || /^\/(api|card)(\/|$)/.test(path)) return refuse(res, 401);
       // A link from another site comes without the strict cookie; the page's own next step has it.
@@ -404,7 +413,7 @@ export function openDesk(
       res.writeHead(302, { ...API_HEADERS, Location: "/login", "Content-Length": 0 });
       return res.end();
     }
-    if (!OPEN) signIn.renew(session.id);
+    if (!OPEN && cfSessionId === null) signIn.renew(session.id);
 
     if (!get) {
       if (path === "/api/transcribe") return await transcribe(req, res, session.id);
@@ -449,7 +458,7 @@ export function openDesk(
           return json(res, 200, await push.sendTest(body.endpoint));
         }
         if (path === "/api/logout") {
-          signIn.revoke(session.id);
+          if (cfSessionId === null) signIn.revoke(session.id);
           res.writeHead(204, { ...API_HEADERS, "Set-Cookie": cookieOf("", 0) });
           res.end();
           return closeDead();
@@ -508,7 +517,7 @@ export function openDesk(
       return res.end();
     }
     // The page load is what keeps the cookie of a used session young.
-    if (token !== undefined && !OPEN)
+    if (token !== undefined && !OPEN && cfSessionId === null)
       res.setHeader("Set-Cookie", cookieOf(token, SESSION_LIFE / 1000));
     return file(res, web.get("/index.html"), PAGE_HEADERS);
   };
