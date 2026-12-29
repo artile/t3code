@@ -663,11 +663,52 @@ export const HTML_RENDER_HIGHLIGHT_CARD_FRAGMENT = `&${HIGHLIGHT_CARD_FRAGMENT_K
 /** For a card already answered when its frame loads, so the answered stamp paints immediately. */
 export const HTML_RENDER_ANSWERED_CARD_FRAGMENT = `&${ANSWERED_CARD_FRAGMENT_KEY}`;
 
-export function htmlRenderCardStatusMessage(answered: boolean, animate = false) {
+/** A single reader answer merged into a closed `html_render` card. */
+export interface HtmlRenderCardAnswerEntry {
+  readonly text: string;
+  readonly createdAt?: string | undefined;
+  readonly revised?: boolean | undefined;
+}
+
+/** Reader answer payload displayed inside a closed `html_render` card's `✓ ФАЙНО` view. */
+export interface HtmlRenderCardAnswer {
+  /** Single-line summary shown under the collapsed header row. */
+  readonly preview: string;
+  /** Full chronological answer(s) shown when the closed card is expanded. */
+  readonly entries: ReadonlyArray<HtmlRenderCardAnswerEntry>;
+}
+
+export function htmlRenderCardAnswersEqual(
+  left: HtmlRenderCardAnswer | undefined,
+  right: HtmlRenderCardAnswer | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  if (left.preview !== right.preview || left.entries.length !== right.entries.length) return false;
+  return left.entries.every((entry, index) => {
+    const other = right.entries[index];
+    return (
+      other !== undefined &&
+      entry.text === other.text &&
+      entry.createdAt === other.createdAt &&
+      entry.revised === other.revised
+    );
+  });
+}
+
+export function htmlRenderCardStatusMessage(
+  answered: boolean,
+  animate = false,
+  answer?: HtmlRenderCardAnswer | null,
+) {
   return {
     jsonrpc: "2.0",
     method: CARD_STATUS_METHOD,
-    params: animate ? { answered, animate: true } : { answered },
+    params: {
+      answered,
+      ...(animate ? { animate: true } : {}),
+      ...(answer ? { answer } : {}),
+    },
   } as const;
 }
 
