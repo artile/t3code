@@ -451,6 +451,7 @@ export async function startFakeBridge(): Promise<Bridge> {
         later(1200, reply);
         return { ok: true };
       }),
+    replyThread: (input) => once(input.requestId, () => ({ ok: true })),
     findRemoteThreads: (words) =>
       Promise.resolve(
         [

@@ -1,4 +1,5 @@
 import type { ChatEntry, ChatState, DeskCard, DeskEvent, DeskState } from "../shared/protocol.ts";
+import type { Drafts } from "./drafts.ts";
 import { call, listen } from "./net.ts";
 import { createKeptStore, createStore } from "./store.ts";
 
@@ -31,8 +32,14 @@ export interface ClosedCard {
   readonly environmentLabel: string;
   readonly threadId: string;
   readonly threadTitle: string;
+  readonly label?: string;
   readonly title: string;
   readonly kind: DeskCard["kind"];
+  readonly createdAt?: string;
+  readonly pageId?: string | null;
+  readonly plain?: DeskCard["plain"];
+  readonly sentText?: string;
+  readonly drafts?: Drafts;
   readonly closedAt: string;
   readonly action: "answered" | "done" | "seen" | "closed";
 }
@@ -40,7 +47,11 @@ export interface ClosedCard {
 /** Cards closed on this device or seen disappearing from the live stack (latest 30). */
 export const closedCardsStore = createKeptStore<readonly ClosedCard[]>("desk:closed", []);
 const KEPT_CLOSED = 30;
-export function recordClosedCard(card: DeskCard, action: ClosedCard["action"]) {
+export function recordClosedCard(
+  card: DeskCard,
+  action: ClosedCard["action"],
+  extra?: { readonly sentText?: string; readonly drafts?: Drafts },
+) {
   closedCardsStore.set((items) =>
     [
       {
@@ -49,8 +60,14 @@ export function recordClosedCard(card: DeskCard, action: ClosedCard["action"]) {
         environmentLabel: card.environmentLabel,
         threadId: card.threadId,
         threadTitle: card.threadTitle,
+        label: card.label,
         title: card.title,
         kind: card.kind,
+        createdAt: card.createdAt,
+        pageId: card.pageId,
+        plain: card.plain,
+        ...(extra?.sentText ? { sentText: extra.sentText } : {}),
+        ...(extra?.drafts && Object.keys(extra.drafts).length > 0 ? { drafts: extra.drafts } : {}),
         closedAt: new Date().toISOString(),
         action,
       },

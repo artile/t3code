@@ -120,12 +120,43 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     for (const host of changed) putShells(host.machine, host.shells, host.problem === null);
     changed.clear();
   };
+  const recentPages = new Set<string>();
+  const recentThreads = new Map<
+    string,
+    Pick<
+      NonNullable<Host["shells"]>["threads"][number],
+      "modelSelection" | "runtimeMode" | "interactionMode"
+    >
+  >();
+  const rememberStack = () => {
+    const { waiting, aside } = readStack();
+    for (const item of [...waiting, ...aside]) {
+      if (item.cardId !== null) {
+        recentPages.add(`${item.environmentId}:${item.cardId}`);
+        while (recentPages.size > 60) {
+          const oldest = recentPages.values().next().value;
+          if (oldest !== undefined) recentPages.delete(oldest);
+        }
+      }
+      const tkey = `${item.environmentId}:${item.threadId}`;
+      recentThreads.set(tkey, {
+        modelSelection: item.thread.modelSelection,
+        runtimeMode: item.thread.runtimeMode,
+        interactionMode: item.thread.interactionMode,
+      });
+      while (recentThreads.size > 60) {
+        const oldest = recentThreads.keys().next().value;
+        if (oldest !== undefined) recentThreads.delete(oldest);
+      }
+    }
+  };
   let publishTimer: NodeJS.Timeout | undefined;
   let publishedAt = 0;
   const publish = () => {
     clearTimeout(publishTimer);
     publishedAt = performance.now();
     refresh();
+    rememberStack();
     readMissing();
     stateFeed.publish();
     chatFeed.publish();
@@ -144,6 +175,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     onChange: schedule,
     optimusThread: () =>
       optimusHost()?.shells?.threads.find(({ id }) => id === optimusId) ?? chat.thread(),
+    recentThread: (environmentId, threadId) => recentThreads.get(`${environmentId}:${threadId}`),
   });
 
   const asked = new Set<string>();
@@ -254,6 +286,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
         [...waiting, ...aside].some(
           (item) => item.cardId === pageId && item.environmentId === environmentId,
         ) ||
+        recentPages.has(`${environmentId}:${pageId}`) ||
         (environmentId === config.optimus.environmentId && chat.hasPage(pageId));
       return host === undefined || !allowed ? null : loadPage(host, pageId);
     },
@@ -261,6 +294,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     done: actions.done,
     seen: actions.seen,
     send: actions.send,
+    replyThread: actions.replyThread,
     findRemoteThreads: async (words) => {
       const remote = [...hosts.values()].filter((host) => host !== optimusHost());
       await Promise.all(remote.map((host) => answersNow(host)));

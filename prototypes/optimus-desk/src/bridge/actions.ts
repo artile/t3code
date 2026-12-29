@@ -24,6 +24,7 @@ import type {
   AnswerInput,
   BridgeConfig,
   DeskImageAttachment,
+  ReplyThreadInput,
   SendInput,
 } from "../shared/protocol.ts";
 import {
@@ -132,6 +133,10 @@ export function makeActions(input: {
   readonly optimusThread: () =>
     | Pick<StackItem["thread"], "modelSelection" | "runtimeMode" | "interactionMode">
     | undefined;
+  readonly recentThread?: (
+    environmentId: string,
+    threadId: string,
+  ) => Pick<StackItem["thread"], "modelSelection" | "runtimeMode" | "interactionMode"> | undefined;
 }) {
   const { hosts, reach, refresh, onChange } = input;
   const hostOf = (key: string) => hosts.get(key.slice(0, key.indexOf(":")));
@@ -284,11 +289,34 @@ export function makeActions(input: {
     return () => reach.operate(host, startThreadTurn(turn));
   }
 
+  async function prepareReplyThread({
+    requestId,
+    environmentId,
+    threadId,
+    text,
+    attachments,
+  }: ReplyThreadInput) {
+    const host = hosts.get(environmentId);
+    if (host === undefined) return refused("Машини немає в налаштуваннях.");
+    if (host.problem !== null) return offline(host.machine.label);
+    const hasImages = (attachments?.length ?? 0) > 0;
+    if (text.trim() === "" && !hasImages) return refused("Відповідь порожня.");
+    const source =
+      host.shells?.threads.find(({ id }) => id === threadId) ??
+      input.recentThread?.(environmentId, threadId);
+    if (source === undefined) return refused("Тред не знайдено.");
+    const body = text.trim() || IMAGES_ONLY;
+    const turn = turnOf(source, ThreadId.make(threadId), body, idsOf(requestId), attachments);
+    return () => reach.operate(host, startThreadTurn(turn));
+  }
+
   return {
     loadRequest,
     answer: (answer: AnswerInput) => once(answer.requestId, () => prepareAnswer(answer)),
     done,
     seen,
     send: (message: SendInput) => once(message.requestId, () => prepareMessage(message)),
+    replyThread: (reply: ReplyThreadInput) =>
+      once(reply.requestId, () => prepareReplyThread(reply)),
   };
 }

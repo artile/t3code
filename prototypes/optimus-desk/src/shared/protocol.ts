@@ -118,6 +118,13 @@ export interface SendInput {
   readonly text: string;
   readonly attachments?: readonly DeskImageAttachment[];
 }
+export interface ReplyThreadInput {
+  readonly requestId: string;
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly text: string;
+  readonly attachments?: readonly DeskImageAttachment[];
+}
 /** `gone`: answered or closed elsewhere meanwhile. `refused`: `message` says why, in Ukrainian. */
 export type ActionResult =
   | { readonly ok: true }
@@ -144,6 +151,7 @@ export interface Bridge {
   /** He saw a result and went on: the card leaves T3's stack, its thread stays as it is. */
   readonly seen: (key: string) => Promise<ActionResult>;
   readonly send: (input: SendInput) => Promise<ActionResult>;
+  readonly replyThread: (input: ReplyThreadInput) => Promise<ActionResult>;
   /** Read only, for the voice: threads of the linked machine by words of the title, and one thread's last messages. */
   readonly findRemoteThreads: (words: string) => Promise<
     readonly {

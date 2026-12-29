@@ -60,10 +60,18 @@ import {
   successorOf,
   talkPagesStore,
 } from "./desk.ts";
+import { putDrafts } from "./drafts.ts";
 import { helpStore } from "./help.tsx";
 import { driveCards, isResting, noteAdvance, noteSwap, setFront } from "./keys.ts";
 import { call } from "./net.ts";
-import { answerCard, failedOf, leftKeys, markDone, parcelsStore } from "./outbox.ts";
+import {
+  answerCard,
+  failedOf,
+  leftKeys,
+  markDone,
+  parcelsStore,
+  replyClosedCard,
+} from "./outbox.ts";
 import { CardVoiceBar } from "./mic.tsx";
 import { PageFrame } from "./page.tsx";
 import {
@@ -279,15 +287,30 @@ const CLOSED_ACTION: Readonly<Record<ClosedCard["action"], string>> = {
   closed: "Закрито",
 };
 
-function ClosedRow({ card, now }: { readonly card: ClosedCard; readonly now: number }) {
-  const href = t3ThreadHref(card.environmentId, card.threadId);
-  const body = (
-    <>
+function ClosedRow(props: {
+  readonly card: ClosedCard;
+  readonly selected: boolean;
+  readonly now: number;
+  readonly onOpen: () => void;
+}) {
+  const { card } = props;
+  return (
+    <button
+      type="button"
+      aria-current={props.selected}
+      onClick={props.onOpen}
+      className={cn(
+        "flex w-full cursor-pointer flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition-colors",
+        props.selected
+          ? "border-border bg-muted/70 opacity-100"
+          : "border-transparent opacity-80 hover:bg-muted/50 hover:opacity-100",
+      )}
+    >
       <span className="flex w-full items-center gap-1.5 text-xs">
-        <span className="min-w-0 truncate font-medium text-foreground/80">{card.threadTitle}</span>
+        <span className="min-w-0 truncate font-medium text-foreground/90">{card.threadTitle}</span>
         <span className="flex-1" />
         <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-          {ageOf(card.closedAt, now)}
+          {ageOf(card.closedAt, props.now)}
         </span>
       </span>
       <span className="line-clamp-2 w-full text-muted-foreground text-xs leading-snug">
@@ -298,16 +321,164 @@ function ClosedRow({ card, now }: { readonly card: ClosedCard; readonly now: num
         <EnvIcon label={card.environmentLabel} className="size-3" />
         <span>{CLOSED_ACTION[card.action]}</span>
       </span>
-    </>
+    </button>
   );
-  const cls =
-    "flex w-full flex-col gap-1 rounded-lg px-2.5 py-2 text-left opacity-75 transition-colors hover:bg-muted hover:opacity-100";
-  return href ? (
-    <a href={href} target="_top" rel="noreferrer" title="Відкрити в T3" className={cls}>
-      {body}
-    </a>
-  ) : (
-    <div className={cls}>{body}</div>
+}
+
+const stripPageFooter = (text: string) => text.replace(/\n+— зі сторінки \S+\s*$/, "").trim();
+
+function ClosedCardView(props: {
+  readonly card: ClosedCard;
+  readonly now: number;
+  readonly visible: boolean;
+  readonly onBack: () => void;
+}) {
+  const { card } = props;
+  const href = t3ThreadHref(card.environmentId, card.threadId);
+  const photoScope = `closed:${card.key}`;
+  const { photos } = useScopePhotos(photoScope);
+  const [text, setText] = useState(() => (card.sentText ? stripPageFooter(card.sentText) : ""));
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [sentNotice, setSentNotice] = useState(false);
+
+  useEffect(() => {
+    setText(card.sentText ? stripPageFooter(card.sentText) : "");
+    setProblem(null);
+    setSentNotice(false);
+  }, [card.key, card.sentText]);
+
+  const sendAgain = async (bodyText: string, attachments?: readonly DeskImageAttachment[]) => {
+    setSending(true);
+    setProblem(null);
+    try {
+      const result = await replyClosedCard(card, bodyText, attachments);
+      if (result.ok) {
+        clearScopePhotos(photoScope);
+        setSentNotice(true);
+        return undefined;
+      }
+      setProblem(result.message);
+      return result.message;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Не вдалося надіслати.";
+      setProblem(msg);
+      return msg;
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="my-auto mx-auto flex w-full max-w-240 flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card/60 px-3 py-2 text-xs">
+        <span className="inline-flex items-center gap-1.5 font-medium text-success-foreground">
+          <CheckIcon className="size-3.5" strokeWidth={2.5} />
+          {CLOSED_ACTION[card.action]}
+        </span>
+        <span className="text-muted-foreground">· {ageOf(card.closedAt, props.now)}</span>
+        <span className="flex-1" />
+        {href ? (
+          <a
+            href={href}
+            target="_top"
+            rel="noreferrer"
+            className="rounded-md px-2 py-1 text-muted-foreground underline-offset-2 hover:bg-muted hover:text-foreground hover:underline"
+          >
+            У T3
+          </a>
+        ) : null}
+        <Button variant="ghost" size="xs" onClick={props.onBack}>
+          До черги
+        </Button>
+      </div>
+      {card.sentText ? (
+        <div className="rounded-xl border border-border/70 bg-muted/35 px-3 py-2 text-xs">
+          <p className="mb-1 text-2xs text-muted-foreground">
+            {sentNotice ? "Оновлена відповідь надіслана:" : "Надіслано раніше:"}
+          </p>
+          <p className="line-clamp-4 whitespace-pre-wrap text-foreground/90">
+            {stripPageFooter(card.sentText)}
+          </p>
+        </div>
+      ) : null}
+      {problem ? (
+        <p
+          role="alert"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive-foreground text-xs"
+        >
+          {problem}
+        </p>
+      ) : null}
+      <div className="rounded-2xl border border-border bg-card shadow-xs">
+        {card.pageId ? (
+          <PageFrame
+            key={`closed:${card.key}`}
+            environmentId={card.environmentId}
+            pageId={card.pageId}
+            title={card.title}
+            front={props.visible}
+            keys={false}
+            imageIds={photos.map((photo) => photo.id)}
+            onAddImages={(files) => void addPhotosToScope(photoScope, files)}
+            onRemoveImage={(index) => removeScopePhotoAt(photoScope, index)}
+            onAnswer={(replyText) => {
+              if (sending) return "Надсилаю…";
+              if (isScopePreparingPhotos(photoScope)) return "Зачекай, фото ще готуються.";
+              const attachments = readScopePhotos(photoScope);
+              void sendAgain(replyText, attachments);
+              return undefined;
+            }}
+          />
+        ) : (
+          <div className="flex flex-col gap-3 p-4">
+            <h3 className="font-semibold text-base leading-snug">{card.title}</h3>
+            {card.plain?.body ? (
+              <p className="whitespace-pre-wrap text-muted-foreground text-sm leading-relaxed">
+                {card.plain.body}
+              </p>
+            ) : null}
+            <textarea
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              placeholder="Уточнити або надіслати відповідь ще раз…"
+              rows={3}
+              className="w-full resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm focus:border-foreground/40 focus:outline-none"
+            />
+            <div className="flex justify-end">
+              <Button
+                size="sm"
+                disabled={sending || text.trim() === ""}
+                onClick={() => void sendAgain(text.trim())}
+              >
+                {sending ? "Надсилаю…" : "Надіслати ще раз"}
+              </Button>
+            </div>
+          </div>
+        )}
+        <div className="px-3.5 pb-2.5 md:hidden">
+          <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+            <Badge {...KIND[card.kind]} />
+            {href ? (
+              <a
+                href={href}
+                target="_top"
+                rel="noreferrer"
+                className="min-w-0 flex-1 truncate underline-offset-2 hover:text-foreground hover:underline"
+              >
+                {card.threadTitle}
+              </a>
+            ) : (
+              <span className="min-w-0 flex-1 truncate">{card.threadTitle}</span>
+            )}
+            <span className="flex shrink-0 items-center gap-1 opacity-80">
+              <EnvIcon label={card.environmentLabel} className="size-3" />
+              <span className="tabular-nums">{ageOf(card.closedAt, props.now)}</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -611,6 +782,7 @@ export function Cards(props: { readonly visible: boolean }) {
   const inSight = useStore(visibleStore) && visible;
   const [listOpen, setListOpen] = useState(false);
   const [queueTab, setQueueTab] = useState<"queue" | "aside" | "done">("queue");
+  const [viewingClosedKey, setViewingClosedKey] = useState<string | null>(null);
   const activeQueueTab = queueTab === "aside" && aside.length === 0 ? "queue" : queueTab;
   const [swipeDx, setSwipeDx] = useState(0);
   const [swipeExit, setSwipeExit] = useState<"left" | "right" | null>(null);
@@ -857,6 +1029,10 @@ export function Cards(props: { readonly visible: boolean }) {
 
   const activeKeys = new Set(listed.map((card) => card.key));
   const closedList = closedCards.filter((card) => !activeKeys.has(card.key));
+  const viewingClosed =
+    viewingClosedKey === null
+      ? null
+      : (closedList.find((card) => card.key === viewingClosedKey) ?? null);
 
   const queueTabs = [
     { id: "queue" as const, label: "До розгляду", count: waiting.length },
@@ -913,11 +1089,12 @@ export function Cards(props: { readonly visible: boolean }) {
               key={card.key}
               card={card}
               place={index + 1}
-              shown={card.key === shown?.key}
+              shown={viewingClosed === null && card.key === shown?.key}
               unseen={!seen.has(card.key)}
               failed={failedOf(parcels, card.key) !== undefined}
               now={now}
               onOpen={() => {
+                setViewingClosedKey(null);
                 showCard(card.key, "open");
                 after();
               }}
@@ -929,11 +1106,12 @@ export function Cards(props: { readonly visible: boolean }) {
           <StackRow
             key={card.key}
             card={card}
-            shown={card.key === shown?.key}
+            shown={viewingClosed === null && card.key === shown?.key}
             unseen={false}
             failed={failedOf(parcels, card.key) !== undefined}
             now={now}
             onOpen={() => {
+              setViewingClosedKey(null);
               showCard(card.key, "open");
               after();
             }}
@@ -944,7 +1122,19 @@ export function Cards(props: { readonly visible: boolean }) {
           Ще немає розглянутих карток у цій сесії.
         </p>
       ) : (
-        closedList.map((card) => <ClosedRow key={card.key} card={card} now={now} />)
+        closedList.map((card) => (
+          <ClosedRow
+            key={card.key}
+            card={card}
+            selected={viewingClosed?.key === card.key}
+            now={now}
+            onOpen={() => {
+              if (card.drafts) putDrafts(card.drafts);
+              setViewingClosedKey(card.key);
+              after();
+            }}
+          />
+        ))
       )}
     </>
   );
@@ -974,7 +1164,14 @@ export function Cards(props: { readonly visible: boolean }) {
               <OffMachines state={state} />
             </div>
           ) : null}
-          {shown === null ? (
+          {viewingClosed !== null ? (
+            <ClosedCardView
+              card={viewingClosed}
+              now={now}
+              visible={visible}
+              onBack={() => setViewingClosedKey(null)}
+            />
+          ) : shown === null ? (
             <Empty state={state} aside={aside} now={now} visible={visible} />
           ) : (
             <div className="my-auto w-full">

@@ -5,9 +5,19 @@ import type {
   ChatEntry,
   DeskCard,
   DeskImageAttachment,
+  ReplyThreadInput,
   SendInput,
 } from "../shared/protocol.ts";
-import { chatStore, deskStateStore, goTo, recordClosedCard, setAside, showCard } from "./desk.ts";
+import {
+  chatStore,
+  type ClosedCard,
+  closedCardsStore,
+  deskStateStore,
+  goTo,
+  recordClosedCard,
+  setAside,
+  showCard,
+} from "./desk.ts";
 import { type Drafts, pageScope, putDrafts, takeDrafts } from "./drafts.ts";
 import { call, HttpError } from "./net.ts";
 import { restoreScopePhotos } from "./photos.tsx";
@@ -251,15 +261,41 @@ export function answerCard(
   if (isLeft(card.key)) return false;
   const scope =
     card.pageId === null ? plainScope(card.key) : pageScope(card.environmentId, card.pageId);
+  const drafts = takeDrafts(scope);
   sendAway(card, {
     kind: "answer",
     text,
-    drafts: takeDrafts(scope),
+    drafts,
     ...(picks ? { picks } : {}),
     ...(attachments && attachments.length > 0 ? { attachments } : {}),
   });
-  recordClosedCard(card, "answered");
+  recordClosedCard(card, "answered", { sentText: text, drafts });
   return true;
+}
+
+export async function replyClosedCard(
+  card: ClosedCard,
+  text: string,
+  attachments?: readonly DeskImageAttachment[],
+): Promise<ActionResult> {
+  const result = await call<ActionResult>("/api/threads/reply", {
+    requestId: newId(),
+    environmentId: card.environmentId,
+    threadId: card.threadId,
+    text,
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
+  } satisfies ReplyThreadInput);
+  if (result.ok) {
+    closedCardsStore.set((items) =>
+      items.map((item) =>
+        item.key === card.key
+          ? { ...item, sentText: text, action: "answered", closedAt: new Date().toISOString() }
+          : item,
+      ),
+    );
+    showSent();
+  }
+  return result;
 }
 export const plainScope = (key: string) => `plain:${key}`;
 export function markDone(card: DeskCard) {

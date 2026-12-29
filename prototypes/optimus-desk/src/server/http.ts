@@ -4,7 +4,13 @@ import type * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 
 import { withDeskCardStyle } from "../shared/cardHtml.ts";
-import type { ActionResult, AnswerInput, Bridge, SendInput } from "../shared/protocol.ts";
+import type {
+  ActionResult,
+  AnswerInput,
+  Bridge,
+  ReplyThreadInput,
+  SendInput,
+} from "../shared/protocol.ts";
 import {
   createCfAccessVerifier,
   hasCloudflareEdgeHeaders,
@@ -178,6 +184,17 @@ function sendOf(body: Record<string, unknown>): SendInput {
   const own = attachments !== undefined && body.text === "" ? "" : text(body.text, TEXT_LIMIT);
   return {
     requestId: requestId(body.requestId),
+    text: own,
+    ...(attachments ? { attachments } : {}),
+  };
+}
+function replyThreadOf(body: Record<string, unknown>): ReplyThreadInput {
+  const attachments = parseAttachments(body.attachments);
+  const own = attachments !== undefined && body.text === "" ? "" : text(body.text, TEXT_LIMIT);
+  return {
+    requestId: requestId(body.requestId),
+    environmentId: text(body.environmentId, 200),
+    threadId: text(body.threadId, 200),
     text: own,
     ...(attachments ? { attachments } : {}),
   };
@@ -392,7 +409,8 @@ export function openDesk(
     if (!get) {
       if (path === "/api/transcribe") return await transcribe(req, res, session.id);
       if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
-      const allowsAttachments = path === "/api/chat/send" || path === "/api/cards/answer";
+      const allowsAttachments =
+        path === "/api/chat/send" || path === "/api/cards/answer" || path === "/api/threads/reply";
       const bodyLimit = allowsAttachments ? MAX_ATTACH_BODY_BYTES : BODY_LIMIT;
       const rawLength = req.headers["content-length"];
       if (rawLength !== undefined) {
@@ -414,6 +432,8 @@ export function openDesk(
         if (path === "/api/cards/seen")
           return await act(res, () => bridge.seen(text(body.key, 500)));
         if (path === "/api/chat/send") return await act(res, () => bridge.send(sendOf(body)));
+        if (path === "/api/threads/reply")
+          return await act(res, () => bridge.replyThread(replyThreadOf(body)));
         if (path === "/api/push/subscribe") {
           if (!push) return refuse(res, 503);
           const result = push.subscribe(body, req.headers["user-agent"] ?? "");
