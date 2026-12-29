@@ -154,5 +154,17 @@ describe("firstUnseenReplyRunId", () => {
     expect(firstUnseenReplyRunId(ouiRows, "2026-12-07T10:02:30.000Z")).toBe("run-2");
     expect(replyAnchorRowId(ouiRows, "hr2")).toBe("hr2");
     expect(replyAnchorRowId(rows, MessageId.make("a2"))).toBe("message:a2");
+
+    // Consecutive html-render runs with absorbed user answers keep distinct replyStartIndices.
+    const mergedOuiRows = [
+      message("u1", "user", null, "2026-12-07T10:00:00.000Z"),
+      {
+        ...(htmlRender("hr1", "run-1", "2026-12-07T10:01:00.000Z") as object),
+        cardAnswer: { preview: "✓ Так", entries: [{ text: "✓ Так" }] },
+      } as unknown as MessagesTimelineRow,
+      htmlRender("hr2", "run-2", "2026-12-07T10:03:00.000Z"),
+    ];
+    expect(replyStartIndices(mergedOuiRows)).toEqual([1, 2]);
+    expect(firstUnseenReplyRunId(mergedOuiRows, "2026-12-07T10:02:00.000Z")).toBe("run-2");
   });
 });

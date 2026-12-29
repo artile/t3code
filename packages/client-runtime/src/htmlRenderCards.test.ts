@@ -110,6 +110,13 @@ describe("answeredHtmlRenderIds", () => {
       userMessageRow(3, "✓ Option A\n\n— зі сторінки q-mode (попередня версія: «Old question»)"),
     ];
     expect([...answeredHtmlRenderIds(revisedEarlier)]).toEqual(["v1-html"]);
+
+    const sameTitleEarlier = [
+      cardRow(1, "v1-html", "Same title", { name: "q-same", asks: "decision" }),
+      cardRow(2, "v2-html", "Same title", { name: "q-same", asks: "decision" }),
+      userMessageRow(3, "✓ Option A\n\n— зі сторінки q-same (попередня версія: «Same title»)"),
+    ];
+    expect([...answeredHtmlRenderIds(sameTitleEarlier)]).toEqual(["v1-html"]);
   });
 
   it("supports legacy unnamed OUI cards while leaving plain HTML visuals unstamped", () => {
@@ -340,6 +347,112 @@ describe("pairHtmlRenderCardAnswers", () => {
         { text: "✓ Передумав", createdAt: "2026-12-29T12:06:00.000Z", revised: true },
       ],
     });
+  });
+
+  it("does not bind unknown card names to unnamed visuals, binds same-title earlier versions to v1, and never leaks multi-signature replies across iframes", () => {
+    const paired = pairHtmlRenderCardAnswers([
+      {
+        kind: "card",
+        id: "chart",
+        attachmentId: "chart-html",
+        title: "Revenue chart",
+        runId: "r0",
+      },
+      {
+        kind: "user-message",
+        id: "m-unknown",
+        messageId: "msg-unknown",
+        text: "✓ Unknown\n\n— зі сторінки missing-card",
+        createdAt: "2026-12-29T12:00:30.000Z",
+        createdBy: "user",
+        absorbable: true,
+      },
+      {
+        kind: "card",
+        id: "v1",
+        attachmentId: "v1-html",
+        title: "Same title",
+        cardName: "q-same",
+        runId: "r1",
+      },
+      {
+        kind: "card",
+        id: "v2",
+        attachmentId: "v2-html",
+        title: "Same title",
+        cardName: "q-same",
+        runId: "r1",
+      },
+      {
+        kind: "user-message",
+        id: "m-earlier",
+        messageId: "msg-earlier",
+        text: "✓ Old choice\n\n— зі сторінки q-same (попередня версія: «Same title»)",
+        createdAt: "2026-12-29T12:01:00.000Z",
+        createdBy: "user",
+        absorbable: true,
+      },
+      {
+        kind: "card",
+        id: "c-a",
+        attachmentId: "a-html",
+        title: "Card A",
+        cardName: "card-a",
+        runId: "r2",
+      },
+      {
+        kind: "card",
+        id: "c-b",
+        attachmentId: "b-html",
+        title: "Card B",
+        cardName: "card-b",
+        runId: "r2",
+      },
+      {
+        kind: "user-message",
+        id: "m-both",
+        messageId: "msg-both",
+        text: "Secret A and B\n\n— зі сторінки card-a\n— зі сторінки card-b",
+        createdAt: "2026-12-29T12:02:00.000Z",
+        createdBy: "user",
+        absorbable: true,
+      },
+    ]);
+    expect(paired.answersByAttachmentId.has("chart-html")).toBe(false);
+    expect(paired.absorbedMessageIds.has("m-unknown")).toBe(false);
+    expect(paired.answersByAttachmentId.get("v1-html")?.preview).toBe("✓ Old choice");
+    expect(paired.answersByAttachmentId.has("v2-html")).toBe(false);
+    expect(paired.answersByAttachmentId.has("a-html")).toBe(false);
+    expect(paired.answersByAttachmentId.has("b-html")).toBe(false);
+    expect(paired.absorbedMessageIds.has("m-both")).toBe(false);
+  });
+
+  it("respects unmergeableAttachmentIds so reopened or failed cards keep standalone user bubbles", () => {
+    const paired = pairHtmlRenderCardAnswers(
+      [
+        {
+          kind: "card",
+          id: "c1",
+          attachmentId: "att-1",
+          title: "Card 1",
+          cardName: "q-1",
+          runId: "run-1",
+        },
+        {
+          kind: "user-message",
+          id: "m1",
+          messageId: "msg-1",
+          text: "✓ Так\n\n— зі сторінки q-1",
+          createdAt: "2026-12-29T12:01:00.000Z",
+          createdBy: "user",
+          absorbable: true,
+        },
+      ],
+      { unmergeableAttachmentIds: new Set(["att-1"]) },
+    );
+    expect([...paired.absorbedMessageIds]).toEqual([]);
+    expect(paired.absorbedMessageIdsByAttachmentId.size).toBe(0);
+    expect(paired.answersByAttachmentId.get("att-1")?.preview).toBe("✓ Так");
   });
 
   it("exposes plain-record answers from visible turn items via htmlRenderAnswersRecord", () => {

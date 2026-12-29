@@ -4677,6 +4677,55 @@ describe("merged html-render card answers in timeline rows", () => {
       preview: "✓ Злити в omp-nightly",
       entries: [{ text: "✓ Злити в omp-nightly", createdAt: at }],
     });
+    expect(cardRow.absorbedMessageIds).toEqual(["u-answer"]);
+
+    // Custom renderer (guest/read-only) or reopened/failed card keeps the standalone user bubble.
+    const guestRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        cardEntry("att-merge", "merge-card"),
+        userEntry("u-answer", "✓ Злити в omp-nightly\n\n— зі сторінки merge-card"),
+      ],
+      latestRun: { runId: run1, status: "completed", startedAt: at, completedAt: at },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      mergeCardAnswers: false,
+    });
+    expect(guestRows.map((r) => r.kind)).toEqual(["html-render", "message"]);
+
+    const reopenedRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        cardEntry("att-merge", "merge-card"),
+        userEntry("u-answer", "✓ Злити в omp-nightly\n\n— зі сторінки merge-card"),
+      ],
+      latestRun: { runId: run1, status: "completed", startedAt: at, completedAt: at },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      unmergeableCardIds: new Set(["att-merge"]),
+    });
+    expect(reopenedRows.map((r) => r.kind)).toEqual(["html-render", "message"]);
+  });
+
+  it("keeps delayed replies visible when sent-message or mcp-app from another run sits between card and reply", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        cardEntry("att-sent", "sent-card"),
+        {
+          id: "sent-other",
+          kind: "sent-message",
+          createdAt: at,
+          runId: run2,
+          text: "Sent to peer",
+        },
+        userEntry("u-after-sent", "✓ Після sent-message\n\n— зі сторінки sent-card"),
+      ],
+      latestRun: { runId: run2, status: "completed", startedAt: at, completedAt: at },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(rows.map((r) => r.kind)).toEqual(["html-render", "sent-message", "message"]);
   });
 
   it("keeps the separate user bubble for attachments, Scrawl, and delayed replies after another turn", () => {

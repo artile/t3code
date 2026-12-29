@@ -1530,4 +1530,105 @@ describe("BrowserDocumentFrame", () => {
       }),
     );
   });
+
+  it("upgrades legacy v2 bootstrapped @turn cards to v3 without v2 timers or styles clobbering collapse and preview", async () => {
+    interface UpgradeProbe {
+      readonly answered: boolean;
+      readonly collapsed: boolean;
+      readonly toggleCount: number;
+      readonly previewDisplay: string | null;
+      readonly bodyDisplay: string | null;
+      readonly turnBorderTop: string | null;
+      readonly settled: boolean;
+    }
+    const states: UpgradeProbe[] = [];
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener(
+      "message",
+      ({ data }) => {
+        if (data?.kind === "v2-upgrade-probe") states.push(data.state);
+      },
+      { signal: listener.signal },
+    );
+
+    const legacyV2HeadScript = `<script>
+      window.__t3CardStatus = 2;
+      const legacyApply = () => {
+        const style = document.createElement("style");
+        style.id = "t3-card-status-style";
+        style.textContent = "html[data-t3-card-collapsed=true] [data-t3-collapse-keep] > :not([data-t3-collapse-keep]):not([data-t3-collapse-toggle]){display:none!important}";
+        document.head.append(style);
+        setTimeout(() => {
+          const dup = document.createElement("div");
+          dup.setAttribute("data-t3-collapse-toggle", "true");
+          dup.setAttribute("data-t3-answered-row", "true");
+          document.getElementById("oui-shell")?.prepend(dup);
+        }, 350);
+      };
+      if (/[#&]t3-card-answered(?:&|$)/.test(location.hash)) legacyApply();
+      window.addEventListener("message", (event) => {
+        if (event.data?.method === "t3/notifications/card-status") legacyApply();
+      });
+    </script>`;
+
+    const legacyHtml =
+      `<!doctype html><html><head><meta charset="utf-8"><style>
+        #oui-shell{border:1px solid #333;border-radius:10px;padding:14px 16px;background:#111}
+        .oui-turn-card{border:1px solid #555;border-left:3.5px solid #10b981;border-radius:10px;padding:13px 16px;background:#222}
+      </style>${legacyV2HeadScript}</head><body style="margin:0"><div id="oui-shell"><div id="root"><article class="oui-turn-card tone-ok"><div class="oui-turn-head"><span class="oui-turn-src">T3</span><h5 class="oui-turn-author">Tao</h5><span class="oui-turn-where">@ MAL-92</span></div><div id="turn-body" style="height:180px">Legacy body</div></article></div></div><script>
+        let settled = false;
+        const report = () => {
+          const preview = document.querySelector("[data-t3-answer-preview]");
+          const body = document.getElementById("turn-body");
+          const turn = document.querySelector(".oui-turn-card");
+          parent.postMessage({
+            kind: "v2-upgrade-probe",
+            state: {
+              answered: document.documentElement.dataset.t3CardAnswered === "true",
+              collapsed: document.documentElement.dataset.t3CardCollapsed === "true",
+              toggleCount: document.querySelectorAll("[data-t3-collapse-toggle]").length,
+              previewDisplay: preview ? getComputedStyle(preview).display : null,
+              bodyDisplay: body ? getComputedStyle(body).display : null,
+              turnBorderTop: turn ? getComputedStyle(turn).borderTopWidth : null,
+              settled,
+            },
+          }, "*");
+        };
+        window.addEventListener("load", () => {
+          report();
+          setTimeout(() => { settled = true; report(); }, 450);
+        });
+      </script></body></html>` + HTML_RENDER_CARD_STATUS_SCRIPT;
+
+    const src = URL.createObjectURL(new Blob([legacyHtml], { type: "text/html;charset=utf-8" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+
+    await using _screen = await render(
+      <div style={{ width: 640, height: 360 }}>
+        <HtmlRenderDocument
+          src={src}
+          title="Legacy MAL-92"
+          answered
+          cardAnswer={{
+            preview: "✓ Закрито на телефоні",
+            entries: [{ text: "✓ Закрито на телефоні" }],
+          }}
+          className="block size-full"
+        />
+      </div>,
+    );
+
+    await vi.waitFor(() =>
+      expect(states.at(-1)).toEqual({
+        answered: true,
+        collapsed: true,
+        toggleCount: 1,
+        previewDisplay: "flex",
+        bodyDisplay: "none",
+        turnBorderTop: "0px",
+        settled: true,
+      }),
+    );
+  });
 });

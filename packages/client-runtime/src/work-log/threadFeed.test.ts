@@ -4256,3 +4256,52 @@ it("suppresses bare ↑ and blank assistant replies after html-render in the sam
     realPresented.some((entry) => entry.type === "message" && entry.message.role === "assistant"),
   ).toBe(true);
 });
+
+it("absorbs direct card-answer user messages in mobile feed, but keeps delayed answers after sent-message from another run", () => {
+  const run1 = RunId.make("run-1");
+  const run2 = RunId.make("run-2");
+  const cardItem: OrchestrationV2TurnItem = {
+    ...base("card-1", "2026-12-28T16:00:00.000Z", 1),
+    runId: run1,
+    type: "dynamic_tool",
+    toolName: "mcp__t3-code__html_render",
+    input: {},
+    output: {
+      htmlRender: {
+        attachmentId: "card-1-html",
+        title: "Merge?",
+        height: 400,
+        card: { name: "merge-card", asks: "decision" },
+      },
+    },
+  };
+  const answerMsg: OrchestrationV2TurnItem = {
+    ...userMessage(),
+    id: TurnItemId.make("u-ans"),
+    messageId: MessageId.make("msg-ans"),
+    ordinal: 2,
+    text: "✓ Так\n\n— зі сторінки merge-card",
+  };
+
+  const directFeed = buildThreadFeed([projected(cardItem, 1), projected(answerMsg, 2)]);
+  const directPresented = deriveThreadFeedPresentation(directFeed, null, new Set());
+  expect(directPresented.map((entry) => entry.type)).toEqual(["html-render"]);
+
+  const sentItem: OrchestrationV2TurnItem = {
+    ...base("sent-1", "2026-12-28T16:01:00.000Z", 2),
+    runId: run2,
+    type: "dynamic_tool",
+    toolName: "mcp__t3-code__t3_thread_send",
+    input: {},
+    output: { sentMessage: { text: "Ping peer" } },
+  };
+  const delayedFeed = buildThreadFeed([
+    projected(cardItem, 1),
+    projected(sentItem, 2),
+    projected({ ...answerMsg, ordinal: 3 }, 3),
+  ]);
+  const delayedPresented = deriveThreadFeedPresentation(delayedFeed, null, new Set());
+  expect(
+    delayedPresented.some((entry) => entry.type === "message" && entry.message.role === "user"),
+  ).toBe(true);
+});
