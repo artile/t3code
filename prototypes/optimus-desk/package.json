@@ -1,0 +1,13 @@
+{
+  "name": "optimus-desk-prototype",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "fake": "OPTIMUS_DESK_FAKE=1 node src/server/main.ts"
+  },
+  "dependencies": {
+    "@elevenlabs/client": "latest",
+    "toqr": "0.1.1"
+  }
+}

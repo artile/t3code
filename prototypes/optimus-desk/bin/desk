@@ -1,0 +1,7 @@
+#!/bin/sh
+# The desk's command line: from the sources here, or from an installed release.
+here="$(cd "$(dirname "$0")/.." && pwd -P)"
+node=/opt/homebrew/bin/node
+[ -x "$node" ] || node=node
+if [ -f "$here/cli.mjs" ]; then exec "$node" "$here/cli.mjs" "$@"; fi
+exec "$node" "$here/src/server/cli.ts" "$@"

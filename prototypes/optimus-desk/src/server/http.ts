@@ -1,0 +1,334 @@
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers, effecttsgo/extends-native-error -- a plain Node program, with no Effect runtime
+import * as NodeFS from "node:fs";
+import type * as NodeHttp from "node:http";
+import * as NodePath from "node:path";
+
+import type { ActionResult, AnswerInput, Bridge, SendInput } from "../shared/protocol.ts";
+import { FAKE, OPEN, type DeskConfig } from "./config.ts";
+import type { Events } from "./events.ts";
+import { LOGIN, WEB } from "./paths.ts";
+import { API_HEADERS, CARD_HEADERS, json, LOGIN_HEADERS, PAGE_HEADERS, refuse } from "./replies.ts";
+import { SESSION_LIFE, type SignIn } from "./signIn.ts";
+import { toVoice } from "./voice.ts";
+
+const COOKIE = "__Host-optimus_desk";
+const BODY_LIMIT = 128_000;
+const TEXT_LIMIT = 20_000;
+const FAILURES_PER_MINUTE = 20;
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".webp": "image/webp",
+  ".woff2": "font/woff2",
+  ".wasm": "application/wasm",
+  ".mp3": "audio/mpeg",
+  ".ogg": "audio/ogg",
+  ".wav": "audio/wav",
+};
+
+const cookieOf = (token: string, seconds: number) =>
+  `${COOKIE}=${token}; Path=/; Max-Age=${seconds}; HttpOnly; Secure; SameSite=Strict`;
+const tokenOf = (req: NodeHttp.IncomingMessage) =>
+  req.headers.cookie
+    ?.split(";")
+    .map((pair) => pair.trim())
+    .find((pair) => pair.startsWith(`${COOKIE}=`))
+    ?.slice(COOKIE.length + 1);
+
+/** Every file by its exact URL path, so that no request path ever reaches the disk. */
+function filesOf(dir: string, prefix: string): ReadonlyMap<string, string> {
+  try {
+    return new Map(
+      NodeFS.readdirSync(dir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile() && !entry.name.endsWith(".map"))
+        .map((entry) => {
+          const path = NodePath.join(entry.parentPath, entry.name);
+          return [prefix + encodeURI(path.slice(dir.length + 1)), path];
+        }),
+    );
+  } catch {
+    return new Map();
+  }
+}
+
+class Refusal extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`refused ${status}`);
+    this.status = status;
+  }
+}
+
+async function readBody(
+  req: NodeHttp.IncomingMessage,
+  limit: number,
+): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > limit) throw new Refusal(413);
+    chunks.push(chunk);
+  }
+  try {
+    const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (typeof body === "object" && body !== null && !Array.isArray(body))
+      return body as Record<string, unknown>;
+  } catch {
+    // Not JSON: refused below.
+  }
+  throw new Refusal(400);
+}
+
+const text = (value: unknown, limit: number): string => {
+  if (typeof value !== "string" || value.trim() === "" || value.length > limit)
+    throw new Refusal(400);
+  return value;
+};
+const requestId = (value: unknown): string => {
+  if (typeof value !== "string" || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value))
+    throw new Refusal(400);
+  return value;
+};
+function picksOf(value: unknown): AnswerInput["picks"] {
+  if (value === undefined) return undefined;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Refusal(400);
+  const entries = Object.entries(value).map(([question, pick]) => {
+    const { options, text: own } = (pick ?? {}) as Record<string, unknown>;
+    if (!Array.isArray(options) || !options.every((option) => typeof option === "string"))
+      throw new Refusal(400);
+    if (typeof own !== "string" || own.length > TEXT_LIMIT) throw new Refusal(400);
+    return [question, { options, text: own }] as const;
+  });
+  return Object.fromEntries(entries);
+}
+function answerOf(body: Record<string, unknown>): AnswerInput {
+  const picks = picksOf(body.picks);
+  // A plain card may carry its whole answer in the picks.
+  const own = picks && body.text === "" ? "" : text(body.text, TEXT_LIMIT);
+  const input = { requestId: requestId(body.requestId), key: text(body.key, 500), text: own };
+  return picks ? { ...input, picks } : input;
+}
+const sendOf = (body: Record<string, unknown>): SendInput => ({
+  requestId: requestId(body.requestId),
+  text: text(body.text, TEXT_LIMIT),
+});
+
+export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, events: Events) {
+  const originOf = new Map(config.origins.map((origin) => [new URL(origin).host, origin]));
+  const login = filesOf(LOGIN, "/login/");
+  let web = filesOf(WEB, "/");
+  /** What stays open for a session: event streams and calls to the voice. */
+  const held = new Map<string, Set<() => void>>();
+  const failures: number[] = [];
+
+  const hold = (session: string, res: NodeHttp.ServerResponse, close: () => void) => {
+    const mine = held.get(session) ?? new Set();
+    held.set(session, mine.add(close));
+    res.on("close", () => {
+      mine.delete(close);
+      if (mine.size === 0 && held.get(session) === mine) held.delete(session);
+    });
+  };
+  const closeDead = () => {
+    for (const [session, closers] of held) {
+      if (OPEN || signIn.isLive(session)) continue;
+      held.delete(session);
+      closers.forEach((close) => close());
+    }
+  };
+  const watch = setInterval(closeDead, 250);
+  const renewal = setInterval(() => held.forEach((_, session) => signIn.renew(session)), 600_000);
+
+  const file = (
+    res: NodeHttp.ServerResponse,
+    path: string | undefined,
+    headers: Readonly<Record<string, string>>,
+  ) => {
+    if (path === undefined) return refuse(res, 404);
+    const data = NodeFS.readFileSync(path);
+    res.writeHead(200, {
+      ...headers,
+      "Content-Type": TYPES[NodePath.extname(path)] ?? "application/octet-stream",
+      "Content-Length": data.length,
+    });
+    res.end(data);
+  };
+
+  const postLogin = async (
+    req: NodeHttp.IncomingMessage,
+    res: NodeHttp.ServerResponse,
+    origin: string,
+  ) => {
+    const { code } = await readBody(req, 1000);
+    // A right code always passes: the limit slows guessing and cannot lock its owner out.
+    const session = signIn.signIn(code, origin, req.headers["user-agent"] ?? "");
+    if (session === null) {
+      const now = Date.now();
+      while (failures[0] !== undefined && now - failures[0] > 60_000) failures.shift();
+      if (failures.length >= FAILURES_PER_MINUTE) return refuse(res, 429);
+      failures.push(now);
+      console.error("a sign-in was refused");
+      return refuse(res, 403);
+    }
+    res.writeHead(204, {
+      ...API_HEADERS,
+      "Set-Cookie": cookieOf(session.token, SESSION_LIFE / 1000),
+    });
+    res.end();
+  };
+
+  const act = async (res: NodeHttp.ServerResponse, run: () => Promise<ActionResult>) => {
+    try {
+      json(res, 200, await run());
+    } catch (error) {
+      if (error instanceof Refusal) throw error;
+      console.error("the bridge failed", error);
+      json(res, 500, {
+        ok: false,
+        reason: "offline",
+        message: "Збій на сервері. Перевір у T3, чи дійшла відповідь.",
+      } satisfies ActionResult);
+    }
+  };
+
+  const handle = async (req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) => {
+    const [path = "", query = ""] = (req.url ?? "").split(/\?(.*)/s, 2);
+    const get = req.method === "GET";
+    if (path === "/healthz" && get) {
+      res.writeHead(200, { ...API_HEADERS, "Content-Type": "text/plain" });
+      return res.end("ok");
+    }
+    const hosts = req.rawHeaders.filter((name, at) => at % 2 === 0 && /^host$/i.test(name));
+    const origin = hosts.length === 1 ? originOf.get(req.headers.host ?? "") : undefined;
+    if (origin === undefined) return refuse(res, 421);
+    if (!path.startsWith("/")) return refuse(res, 400);
+    if (!get && req.method !== "POST") return refuse(res, 405);
+
+    const site = req.headers["sec-fetch-site"];
+    if (!get) {
+      if (req.headers.origin !== origin) return refuse(res, 403);
+      if (site !== undefined && site !== "same-origin") return refuse(res, 403);
+      if (!/^application\/json(; ?charset=utf-8)?$/i.test(req.headers["content-type"] ?? ""))
+        return refuse(res, 415);
+      if (path === "/api/login") return await postLogin(req, res, origin);
+    }
+    if (get && path === "/login") return file(res, login.get("/login/index.html"), LOGIN_HEADERS);
+    if (get && path.startsWith("/login/")) return file(res, login.get(path), LOGIN_HEADERS);
+
+    const token = tokenOf(req);
+    const session = OPEN ? { id: "open" } : signIn.find(token);
+    if (session === null) {
+      if (!get || /^\/(api|card)(\/|$)/.test(path)) return refuse(res, 401);
+      res.writeHead(302, { ...API_HEADERS, Location: "/login", "Content-Length": 0 });
+      return res.end();
+    }
+    if (!OPEN) signIn.renew(session.id);
+
+    if (!get) {
+      if (path.startsWith("/api/voice/")) return voice(req, res, path, query, session.id);
+      const body = await readBody(req, BODY_LIMIT);
+      if (path === "/api/cards/answer") return act(res, () => bridge.answer(answerOf(body)));
+      if (path === "/api/cards/done") return act(res, () => bridge.done(text(body.key, 500)));
+      if (path === "/api/chat/send") return act(res, () => bridge.send(sendOf(body)));
+      if (path === "/api/logout") {
+        signIn.revoke(session.id);
+        res.writeHead(204, { ...API_HEADERS, "Set-Cookie": cookieOf("", 0) });
+        res.end();
+        return closeDead();
+      }
+      return refuse(res, 404);
+    }
+
+    if (path.startsWith("/api/")) {
+      // A card's frame is same-site, so its requests may carry the cookie. Its origin is opaque.
+      if (site !== undefined && site !== "same-origin") return refuse(res, 403);
+      if (path === "/api/events") {
+        res.writeHead(200, {
+          ...API_HEADERS,
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "X-Accel-Buffering": "no",
+        });
+        res.socket?.setNoDelay(true);
+        return hold(session.id, res, events.add(res));
+      }
+      if (path === "/api/chat") {
+        const before = new URLSearchParams(query).get("before");
+        if (before !== null && before.length > 1000) return refuse(res, 400);
+        return json(res, 200, await (before ? bridge.chatBefore(before) : bridge.chat()));
+      }
+      if (path.startsWith("/api/voice/")) return voice(req, res, path, query, session.id);
+      return refuse(res, 404);
+    }
+
+    const card = /^\/card\/([^/]+)\/([^/]+)$/.exec(path);
+    if (card) {
+      const framed = site === "same-origin" && req.headers["sec-fetch-dest"] === "iframe";
+      const opened = site === "none" && req.headers["sec-fetch-dest"] === "document";
+      if (!framed && !opened) return refuse(res, 403);
+      const [environment, page] = [card[1], card[2]].map((part) => decoded(part!));
+      const html = await bridge.cardPage(environment!, page!);
+      if (html === null) return refuse(res, 404);
+      res.writeHead(200, CARD_HEADERS);
+      return res.end(html);
+    }
+
+    if (FAKE) web = filesOf(WEB, "/");
+    if (path !== "/") {
+      const hashed = path.startsWith("/assets/");
+      const headers = hashed
+        ? { ...PAGE_HEADERS, "Cache-Control": "private, max-age=31536000, immutable" }
+        : PAGE_HEADERS;
+      return file(res, web.get(path), headers);
+    }
+    // The page load is what keeps the cookie of a used session young.
+    if (token !== undefined && !OPEN)
+      res.setHeader("Set-Cookie", cookieOf(token, SESSION_LIFE / 1000));
+    return file(res, web.get("/index.html"), PAGE_HEADERS);
+  };
+
+  const decoded = (part: string): string => {
+    try {
+      const value = decodeURIComponent(part);
+      if (/^[\w:.-]{1,300}$/.test(value) && !value.includes("..")) return value;
+    } catch {
+      // Refused below.
+    }
+    throw new Refusal(404);
+  };
+
+  const voice = (
+    req: NodeHttp.IncomingMessage,
+    res: NodeHttp.ServerResponse,
+    path: string,
+    query: string,
+    session: string,
+  ) => {
+    const own = path.slice("/api/voice".length);
+    if (!/^(\/[\w-][\w.-]*)+$/.test(own)) return refuse(res, 404);
+    hold(session, res, () => res.destroy());
+    toVoice(req, res, query === "" ? own : `${own}?${query}`);
+  };
+
+  return {
+    handle(req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) {
+      handle(req, res).catch((error: unknown) => {
+        if (!(error instanceof Refusal) && !req.destroyed) console.error("a request failed", error);
+        if (res.headersSent) return void res.destroy();
+        refuse(res, error instanceof Refusal ? error.status : 500);
+      });
+    },
+    close() {
+      clearInterval(watch);
+      clearInterval(renewal);
+      held.forEach((closers) => closers.forEach((close) => close()));
+    },
+  };
+}

@@ -1,0 +1,470 @@
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- a plain Node program, with no Effect runtime
+/** Rich data with no T3 behind it, for the page and for tests of the server. */
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
+
+import type {
+  ActionResult,
+  Bridge,
+  ChatEntry,
+  ChatState,
+  DeskCard,
+  DeskEvent,
+  DeskState,
+} from "../shared/protocol.ts";
+
+const MAC = "e7431f1f-45fb-4985-891f-d97d152fa9c1";
+const BOX = "92e69d66-cdae-4e47-a04d-77514ecbcc79";
+const OPTIMUS = "mcp:4afe8bbb-ee3e-4b59-903d-56cb91c929eb";
+const LABELS: Record<string, string> = { [MAC]: "Mac", [BOX]: "cosmobox" };
+const run = NodeUtil.promisify(NodeChildProcess.execFile);
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+/** Arguments of `oui quick`, so that the fake cards are pages of the kind real agents publish. */
+const PAGES: Record<string, { readonly title: string; readonly args: readonly string[] }> = {
+  "fake-merge-html": {
+    title: "Злити оплату підписки?",
+    args: [
+      "--ask",
+      "Зливати зараз?",
+      "-b",
+      "Усі перевірки зелені. Клієнт чекає з ранку.",
+      "-d",
+      "Що змінилось|Картка списується один раз, навіть якщо людина натисне двічі. Старі підписки не змінюються.",
+      "-d",
+      "Ризик|Міграція бази триває 40 секунд. Відкотити можна однією командою.",
+      "-n",
+      "*Зливай|Перевірки зелені, відкат готовий",
+      "-n",
+      "Зачекай до вечора|Менше людей на сайті",
+      "-n",
+      "Покажи мені різницю",
+    ],
+  },
+  "fake-disk-html": {
+    title: "На cosmobox лишилось 4 % диска",
+    args: [
+      "--err",
+      "Збірки стануть за годину",
+      "-b",
+      "Кеш Docker займає 312 ГБ. Без місця зупиняться всі збірки.",
+      "--ask",
+      "Почистити кеш Docker?",
+      "--urgent",
+      "-n",
+      "*Почисти старше 7 днів|Звільнить близько 240 ГБ",
+      "-n",
+      "Нічого не чіпай",
+    ],
+  },
+  "fake-names-html": {
+    title: "Назва для нової сторінки",
+    args: [
+      "--ask",
+      "Яку назву ставимо?",
+      "-b",
+      "Назва стоїть у меню і в листах клієнтам.",
+      "-n",
+      "*Мої помічники|Коротко і зрозуміло",
+      "-n",
+      "Команда|Плутають зі списком людей",
+      "-n",
+      "Агенти|Слово для програмістів",
+      "-n",
+      "Свій варіант",
+    ],
+  },
+  "fake-report-html": {
+    title: "Витрати моделей за грудень",
+    args: [
+      "--ok",
+      "Витрати впали на 18 %",
+      "-b",
+      "Найбільше дав перехід перевірок на дешевшу модель.",
+      "--table",
+      "За проєктами|Проєкт|Листопад|Грудень\nMyRemotely|$412|$338\nCosmOS|$296|$241\nT3 Code|$120|$101",
+      "-d",
+      "Що далі|У січні те саме зробимо з нічними звітами.",
+      "-s",
+      "+ Перевірки коду\n> Нічні звіти\n- Дослідження",
+      "-n",
+      "*Роби нічні звіти|Ще мінус $30 на місяць",
+    ],
+  },
+  "fake-worktree-html": {
+    title: "Гілка готова до перевірки",
+    args: [
+      "--info",
+      "Екран розкладу працює на телефоні",
+      "-b",
+      "Перевірено на Pixel 6 і на iPad.",
+      "-d",
+      "Не зроблено|Темна тема для друку. Скажи, якщо вона потрібна.",
+    ],
+  },
+};
+
+const plainPage = (title: string) =>
+  `<!doctype html><meta charset="utf-8"><body style="font:16px system-ui;padding:16px"><h1>${title}</h1><button id="b">Так</button><script>
+const say=(m)=>parent.postMessage(m,"*");
+b.onclick=()=>say({jsonrpc:"2.0",id:1,method:"ui/message",params:{role:"user",content:[{type:"text",text:"✓ Так\\n— зі сторінки fake"}]}});
+new ResizeObserver(()=>say({jsonrpc:"2.0",method:"ui/notifications/size-changed",params:{height:document.documentElement.scrollHeight}})).observe(document.body);
+</script>`;
+
+async function drawPages(): Promise<Map<string, string>> {
+  const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "desk-fake-"));
+  const { injectHtmlRenderBootstrap } =
+    await import("../../../../packages/shared/src/htmlRender.ts");
+  const drawn = await Promise.all(
+    Object.entries(PAGES).map(async ([id, page]) => {
+      const file = NodePath.join(dir, `${id}.html`);
+      const html = await run("oui", ["quick", file, "-t", page.title, ...page.args], {
+        cwd: dir,
+        env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      })
+        .then(() => NodeFSP.readFile(file, "utf8"))
+        .catch((error: unknown) => {
+          console.error(`fake page ${id}: oui failed, a plain one is used`, String(error));
+          return plainPage(page.title);
+        });
+      return [id, injectHtmlRenderBootstrap(html)] as const;
+    }),
+  );
+  await NodeFSP.rm(dir, { recursive: true, force: true });
+  return new Map(drawn);
+}
+
+function card(
+  environmentId: string,
+  thread: string,
+  threadTitle: string,
+  minutes: number,
+  rest: Pick<DeskCard, "kind" | "title" | "pageId" | "plain" | "label">,
+): DeskCard {
+  return {
+    key: `${environmentId}:${thread}:${rest.pageId ?? "ask-1"}`,
+    environmentId,
+    environmentLabel: LABELS[environmentId]!,
+    threadId: thread,
+    threadTitle,
+    createdAt: ago(minutes),
+    ...rest,
+  };
+}
+const page = (pageId: string) => ({ pageId, title: PAGES[pageId]!.title, plain: null });
+
+const firstCards = (): DeskCard[] => [
+  card(BOX, "mcp:fake-disk", "Нагляд за cosmobox", 4, {
+    ...page("fake-disk-html"),
+    kind: "urgent",
+    label: "CosmOS",
+  }),
+  card(MAC, "mcp:fake-merge", "MR-2160 Оплата підписки", 26, {
+    ...page("fake-merge-html"),
+    kind: "decision",
+    label: "MyRemotely",
+  }),
+  card(BOX, "mcp:fake-plain", "Міграція черги листів", 41, {
+    kind: "decision",
+    label: "CosmOS",
+    title: "Агент питає про чергу листів",
+    pageId: null,
+    plain: {
+      body: "Стара черга ще має **214 листів**. Нова вже приймає листи.\n\n- Старі листи можна перенести за 3 хвилини.\n- Під час переносу листи не йдуть.",
+      questions: [
+        {
+          id: "move",
+          text: "Що робити зі старими листами?",
+          multiple: false,
+          freeText: true,
+          options: [
+            { id: "now", label: "Перенеси зараз", hint: "Пауза 3 хвилини", recommended: true },
+            { id: "night", label: "Перенеси вночі", hint: "О 03:00" },
+            { id: "drop", label: "Видали їх" },
+          ],
+        },
+        {
+          id: "tell",
+          text: "Кому написати після переносу?",
+          multiple: true,
+          freeText: false,
+          options: [
+            { id: "me", label: "Мені" },
+            { id: "support", label: "Підтримці" },
+            { id: "client", label: "Клієнту" },
+          ],
+        },
+      ],
+    },
+  }),
+  card(MAC, "mcp:fake-permission", "Прибирання старих гілок", 52, {
+    kind: "decision",
+    label: "T3 Code",
+    title: "Дозвіл на команду",
+    pageId: null,
+    plain: {
+      body: "Агент хоче виконати команду:\n\n```sh\ngit push origin --delete old/calendar-prototype\n```",
+      questions: [
+        {
+          id: "permission",
+          text: "Дозволити?",
+          multiple: false,
+          freeText: false,
+          options: [
+            { id: "allow", label: "Дозволити раз", recommended: true },
+            { id: "always", label: "Дозволяти в цьому треді" },
+            { id: "deny", label: "Відхилити" },
+          ],
+        },
+      ],
+    },
+  }),
+  card(MAC, "mcp:fake-names", "Нова сторінка помічників", 75, {
+    ...page("fake-names-html"),
+    kind: "decision",
+    label: "MyRemotely",
+  }),
+  card(BOX, "mcp:fake-failed", "Нічна збірка айпада", 130, {
+    kind: "alert",
+    label: "CosmOS",
+    title: "Хід зупинився",
+    pageId: null,
+    plain: {
+      body: "Провайдер не відповів 3 рази поспіль.\n\n`429 rate limit, try again at 18:40`",
+      questions: [],
+    },
+  }),
+  card(MAC, "mcp:fake-report", "Витрати на моделі", 190, {
+    ...page("fake-report-html"),
+    kind: "result",
+    label: "Нагляд",
+  }),
+  card(BOX, "mcp:fake-worktree", "Розклад на телефоні", 260, {
+    ...page("fake-worktree-html"),
+    kind: "result",
+    label: "MyRemotely",
+  }),
+];
+
+const TALK: readonly (readonly [ChatEntry["from"], string, string?])[] = [
+  ["tao", "Що там зранку? Коротко."],
+  [
+    "optimus",
+    "Чотири задачі закрито, дві чекають на тебе.\n\n| Проєкт | Стан |\n| --- | --- |\n| MyRemotely | оплата готова до злиття |\n| CosmOS | черга листів чекає на рішення |\n| T3 Code | тихо |",
+  ],
+  [
+    "agent",
+    "Збірка для айпада впала на підписі. Ключ прострочений, новий уже в сховищі. Перезапускаю.",
+    "Нічна збірка айпада",
+  ],
+  [
+    "optimus",
+    "Збірка айпада впала через старий ключ. Агент уже перезапустив її, від тебе нічого не треба.",
+  ],
+  ["tao", "Добре. А хто веде оплату?"],
+  [
+    "optimus",
+    "Тред «MR-2160 Оплата підписки» на Mac. Лишилось:\n\n1. Твоє «так» на злиття.\n2. Міграція бази, 40 секунд.\n3. Перевірка на тестовій картці.\n\nКоманда відкату: `pnpm db:rollback 0141`.",
+  ],
+  ["tao", "Нехай перевірить ще, що старі підписки не чіпає"],
+  ["optimus", "Передав. Повернуся з відповіддю."],
+  [
+    "agent",
+    "Старі підписки не змінюються: 1 204 записи до міграції, 1 204 після, суми ті самі.\n\n```sql\nselect count(*), sum(amount) from subscriptions where created_at < '2026-12-01';\n```",
+    "MR-2160 Оплата підписки",
+  ],
+];
+
+function longTalk(): ChatEntry[] {
+  const entries: ChatEntry[] = [];
+  for (let day = 5; day >= 0; day--) {
+    TALK.forEach(([from, text, name], index) => {
+      entries.push({
+        id: `fake-${day}-${index}`,
+        at: ago(day * 1440 + (TALK.length - index) * 11),
+        from,
+        ...(name === undefined ? {} : { name }),
+        text,
+        pages: [],
+        streaming: false,
+      });
+    });
+  }
+  entries.push({
+    id: "fake-last",
+    at: ago(3),
+    from: "optimus",
+    text: "Перевірка пройшла. Ось картка: скажи, чи зливати. Поруч звіт про витрати.",
+    pages: [
+      { ...pick("fake-merge-html"), cardKey: `${MAC}:mcp:fake-merge:fake-merge-html` },
+      { ...pick("fake-report-html"), cardKey: null },
+    ],
+    streaming: false,
+  });
+  return entries;
+}
+const pick = (pageId: string) => ({ pageId, title: PAGES[pageId]!.title });
+
+const PAGE_SIZE = 20;
+const REPLY =
+  "Почув. Передаю в роботу і повернуся з результатом.\n\n- Спершу подивлюся, хто вже веде цю справу.\n- Якщо ніхто, відкрию новий тред.";
+
+export async function startFakeBridge(): Promise<Bridge> {
+  const pages = await drawPages();
+  const listeners = new Set<(event: DeskEvent) => void>();
+  const timers = new Set<NodeJS.Timeout>();
+  const answered = new Map<string, ActionResult>();
+  let cards = firstCards();
+  let talk = longTalk();
+  let running = true;
+  let activity: string | null = "Читає тред «Міграція черги листів»";
+
+  const state = (): DeskState => ({
+    environments: [
+      { id: MAC, label: "Mac", online: true, problem: null },
+      { id: BOX, label: "cosmobox", online: true, problem: null },
+    ],
+    cards,
+    work: [
+      {
+        key: `${MAC}:mcp:fake-w1`,
+        environmentLabel: "Mac",
+        label: "MyRemotely",
+        text: "3 перевірки екрана входу в роботі, повернуся з одним висновком.",
+        since: ago(12),
+        state: "running",
+      },
+      {
+        key: `${BOX}:mcp:fake-w2`,
+        environmentLabel: "cosmobox",
+        label: "CosmOS",
+        text: "Чекаю на збірку для айпада.",
+        since: ago(34),
+        state: "waiting",
+      },
+      {
+        key: `${BOX}:mcp:fake-w3`,
+        environmentLabel: "cosmobox",
+        label: "Нагляд",
+        text: null,
+        since: ago(200),
+        state: "later",
+      },
+    ],
+  });
+  const chatFrom = (from: number): ChatState => ({
+    threadId: OPTIMUS,
+    environmentId: MAC,
+    running,
+    activity,
+    entries: talk.slice(Math.max(0, from)),
+    earlier: from > 0 ? String(from) : null,
+  });
+  const chat = () => chatFrom(talk.length - PAGE_SIZE);
+  const emit = (event: DeskEvent) => listeners.forEach((listener) => listener(event));
+  const emitState = () => emit({ type: "state", state: state() });
+  const emitChat = () => emit({ type: "chat", chat: chat() });
+  const later = (ms: number, act: () => void) => {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      act();
+    }, ms);
+    timers.add(timer);
+  };
+  const once = (requestId: string, act: () => ActionResult): Promise<ActionResult> => {
+    const known = answered.get(requestId);
+    const result = known ?? act();
+    answered.set(requestId, result);
+    return Promise.resolve(result);
+  };
+  const close = (key: string): ActionResult => {
+    if (!cards.some((entry) => entry.key === key))
+      return { ok: false, reason: "gone", message: "Цю картку вже закрито." };
+    cards = cards.filter((entry) => entry.key !== key);
+    emitState();
+    return { ok: true };
+  };
+  const reply = () => {
+    const id = `fake-reply-${talk.length}`;
+    const words = REPLY.split(/(?<= )/u);
+    const write = (count: number) => {
+      const streaming = count < words.length;
+      const entry: ChatEntry = {
+        id,
+        at: new Date().toISOString(),
+        from: "optimus",
+        text: words.slice(0, count).join(""),
+        pages: [],
+        streaming,
+      };
+      talk = [...talk.filter((other) => other.id !== id), entry];
+      running = streaming;
+      activity = streaming ? "Пише відповідь" : null;
+      emitChat();
+      if (streaming) later(120, () => write(count + 1));
+    };
+    write(1);
+  };
+
+  return {
+    state,
+    chat,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    chatBefore: (cursor) => {
+      const end = Math.min(talk.length, Math.max(0, Number(cursor) || 0));
+      const from = Math.max(0, end - PAGE_SIZE);
+      return Promise.resolve({ ...chatFrom(from), entries: talk.slice(from, end) });
+    },
+    cardPage: (_environmentId, pageId) => Promise.resolve(pages.get(pageId) ?? null),
+    answer: (input) => once(input.requestId, () => close(input.key)),
+    done: (key) => Promise.resolve(close(key)),
+    send: (input) =>
+      once(input.requestId, () => {
+        talk = [
+          ...talk,
+          {
+            id: input.requestId,
+            at: new Date().toISOString(),
+            from: "tao",
+            text: input.text,
+            pages: [],
+            streaming: false,
+          },
+        ];
+        running = true;
+        activity = "Думає";
+        emitChat();
+        later(1200, reply);
+        return { ok: true };
+      }),
+    findRemoteThreads: (words) =>
+      Promise.resolve(
+        [
+          { threadId: "mcp:fake-plain", title: "Міграція черги листів", status: "waiting" },
+          { threadId: "mcp:fake-disk", title: "Нагляд за cosmobox", status: "idle" },
+        ]
+          .filter(({ title }) =>
+            words
+              .toLowerCase()
+              .split(/\s+/u)
+              .some((word) => title.toLowerCase().includes(word)),
+          )
+          .map((thread) => ({ environmentId: BOX, updatedAt: ago(41), ...thread })),
+      ),
+    readRemoteThread: (_environmentId, _threadId, count) =>
+      Promise.resolve(
+        TALK.slice(-count).map(([from, text], index) => ({ at: ago(50 - index), from, text })),
+      ),
+    close: () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      listeners.clear();
+      return Promise.resolve();
+    },
+  };
+}
