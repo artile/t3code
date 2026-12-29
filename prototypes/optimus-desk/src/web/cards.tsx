@@ -610,6 +610,8 @@ export function Cards(props: { readonly visible: boolean }) {
   const onDesk = useStore(deskStore);
   const inSight = useStore(visibleStore) && visible;
   const [listOpen, setListOpen] = useState(false);
+  const [queueTab, setQueueTab] = useState<"queue" | "aside" | "done">("queue");
+  const activeQueueTab = queueTab === "aside" && aside.length === 0 ? "queue" : queueTab;
   const [swipeDx, setSwipeDx] = useState(0);
   const [swipeExit, setSwipeExit] = useState<"left" | "right" | null>(null);
   const swipeTouchRef = useRef<{ x: number; y: number; locked: boolean } | null>(null);
@@ -856,30 +858,74 @@ export function Cards(props: { readonly visible: boolean }) {
   const activeKeys = new Set(listed.map((card) => card.key));
   const closedList = closedCards.filter((card) => !activeKeys.has(card.key));
 
+  const queueTabs = [
+    { id: "queue" as const, label: "До розгляду", count: waiting.length },
+    ...(aside.length > 0
+      ? [{ id: "aside" as const, label: "Відкладені", count: aside.length }]
+      : []),
+    { id: "done" as const, label: "Розглянуті", count: closedList.length },
+  ];
+
   const rows = (after: () => void) => (
     <>
-      {waiting.map((card, index) => (
-        <StackRow
-          key={card.key}
-          card={card}
-          place={index + 1}
-          shown={card.key === shown?.key}
-          unseen={!seen.has(card.key)}
-          failed={failedOf(parcels, card.key) !== undefined}
-          now={now}
-          onOpen={() => {
-            showCard(card.key, "open");
-            after();
-          }}
-        />
-      ))}
-      <Fold
-        key={`aside-${shownIsAside}`}
-        title="Відкладені"
-        count={aside.length}
-        open={shownIsAside}
+      <div
+        role="tablist"
+        aria-label="Фільтр карток"
+        className="mb-1.5 flex shrink-0 gap-1 rounded-xl bg-muted/60 p-1"
       >
-        {aside.map((card) => (
+        {queueTabs.map((tab) => {
+          const selected = activeQueueTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => setQueueTab(tab.id)}
+              className={cn(
+                "flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-xs transition-colors",
+                selected
+                  ? "bg-background font-semibold text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span className="truncate">{tab.label}</span>
+              <span
+                className={cn(
+                  "shrink-0 rounded-full px-1.5 font-mono text-2xs tabular-nums",
+                  selected ? "bg-foreground/10 text-foreground" : "text-muted-foreground/80",
+                )}
+              >
+                {tab.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {activeQueueTab === "queue" ? (
+        waiting.length === 0 ? (
+          <p className="px-2.5 py-4 text-center text-muted-foreground text-xs">
+            Карток, що чекають, немає.
+          </p>
+        ) : (
+          waiting.map((card, index) => (
+            <StackRow
+              key={card.key}
+              card={card}
+              place={index + 1}
+              shown={card.key === shown?.key}
+              unseen={!seen.has(card.key)}
+              failed={failedOf(parcels, card.key) !== undefined}
+              now={now}
+              onOpen={() => {
+                showCard(card.key, "open");
+                after();
+              }}
+            />
+          ))
+        )
+      ) : activeQueueTab === "aside" ? (
+        aside.map((card) => (
           <StackRow
             key={card.key}
             card={card}
@@ -892,17 +938,14 @@ export function Cards(props: { readonly visible: boolean }) {
               after();
             }}
           />
-        ))}
-      </Fold>
-      <Fold title="Розглянуті" count={closedList.length} showWhenEmpty>
-        {closedList.length === 0 ? (
-          <p className="px-2.5 py-1.5 text-muted-foreground/80 text-xs">
-            Ще немає розглянутих карток у цій сесії.
-          </p>
-        ) : (
-          closedList.map((card) => <ClosedRow key={card.key} card={card} now={now} />)
-        )}
-      </Fold>
+        ))
+      ) : closedList.length === 0 ? (
+        <p className="px-2.5 py-4 text-center text-muted-foreground text-xs">
+          Ще немає розглянутих карток у цій сесії.
+        </p>
+      ) : (
+        closedList.map((card) => <ClosedRow key={card.key} card={card} now={now} />)
+      )}
     </>
   );
   const place = shownIsAside
@@ -918,9 +961,6 @@ export function Cards(props: { readonly visible: boolean }) {
         aria-label="Черга карток"
         className="hidden w-72 shrink-0 flex-col gap-1 overflow-y-auto border-border border-r p-2 md:flex"
       >
-        {waiting.length === 0 ? (
-          <p className="px-2.5 py-2 text-muted-foreground text-xs">Карток, що чекають, немає.</p>
-        ) : null}
         {rows(() => {})}
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
