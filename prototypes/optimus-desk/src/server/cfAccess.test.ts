@@ -252,6 +252,7 @@ const baseCfConfig: CloudflareAccessConfig = {
 describe("createCfAccessVerifier (unit)", () => {
   it("accepts a valid RS256 JWT with array aud and case-insensitive email", async () => {
     let clock = 1_800_000_000_000;
+    const expectedExp = (Math.floor(clock / 1000) + 3600) * 1000;
     let fetches = 0;
     const verifier = createCfAccessVerifier(baseCfConfig, {
       fetch: makeJwksFetch(
@@ -264,17 +265,18 @@ describe("createCfAccessVerifier (unit)", () => {
     });
     const token = signRs256(key1, makeValidPayload(clock, { email: "Dread9ko@GMAIL.com" }));
     const result = await verifier.verifyToken(token);
-    assert.deepEqual(result, { ok: true, email: "dread9ko@gmail.com" });
+    assert.deepEqual(result, { ok: true, email: "dread9ko@gmail.com", expiresAtMs: expectedExp });
     assert.equal(fetches, 1);
 
     // Second call uses cached JWKS without re-fetching.
     const second = await verifier.verifyToken(token);
-    assert.deepEqual(second, { ok: true, email: "dread9ko@gmail.com" });
+    assert.deepEqual(second, { ok: true, email: "dread9ko@gmail.com", expiresAtMs: expectedExp });
     assert.equal(fetches, 1);
   });
 
   it("accepts aud as a plain string and supports multiple configured emails", async () => {
     const clock = 1_800_000_000_000;
+    const expectedExp = (Math.floor(clock / 1000) + 3600) * 1000;
     const verifier = createCfAccessVerifier(
       { ...baseCfConfig, allowedEmails: ["dread9ko@gmail.com", "taras@myremotely.ai"] },
       { fetch: makeJwksFetch(() => [key1.jwk]), now: () => clock },
@@ -286,10 +288,11 @@ describe("createCfAccessVerifier (unit)", () => {
     assert.deepEqual(await verifier.verifyToken(token), {
       ok: true,
       email: "taras@myremotely.ai",
+      expiresAtMs: expectedExp,
     });
   });
 
-  it("rejects expired JWT, boundary exp === now, and future nbf", async () => {
+  it("enforces strict exp and mandatory nbf with zero default leeway", async () => {
     const clock = 1_800_000_000_000;
     const nowSec = Math.floor(clock / 1000);
     const verifier = createCfAccessVerifier(baseCfConfig, {
@@ -303,8 +306,21 @@ describe("createCfAccessVerifier (unit)", () => {
     const boundary = signRs256(key1, makeValidPayload(clock, { exp: nowSec }));
     assert.deepEqual(await verifier.verifyToken(boundary), { ok: false, reason: "expired" });
 
-    const futureNbf = signRs256(key1, makeValidPayload(clock, { nbf: nowSec + 60 }));
-    assert.deepEqual(await verifier.verifyToken(futureNbf), { ok: false, reason: "not-before" });
+    // Strict nbf: even +1s in the future is rejected; nbf === nowSec is accepted; missing nbf is rejected.
+    const oneSecFutureNbf = signRs256(key1, makeValidPayload(clock, { nbf: nowSec + 1 }));
+    assert.deepEqual(await verifier.verifyToken(oneSecFutureNbf), {
+      ok: false,
+      reason: "not-before",
+    });
+
+    const exactNowNbf = signRs256(key1, makeValidPayload(clock, { nbf: nowSec }));
+    assert.equal((await verifier.verifyToken(exactNowNbf)).ok, true);
+
+    const missingNbf = signRs256(key1, makeValidPayload(clock, { nbf: undefined }));
+    assert.deepEqual(await verifier.verifyToken(missingNbf), {
+      ok: false,
+      reason: "missing-nbf",
+    });
 
     const badNbfType = signRs256(key1, makeValidPayload(clock, { nbf: "soon" }));
     assert.deepEqual(await verifier.verifyToken(badNbfType), {
@@ -419,7 +435,9 @@ describe("createCfAccessVerifier (unit)", () => {
 
     // Advance past minRefreshIntervalMs (+30s): auto-refreshes and accepts kid-2!
     clock += 30_000;
-    assert.deepEqual(await verifier.verifyToken(t2), { ok: true, email: "dread9ko@gmail.com" });
+    const rotated = await verifier.verifyToken(t2);
+    assert.equal(rotated.ok, true);
+    assert.equal(rotated.email, "dread9ko@gmail.com");
     assert.equal(fetches, 2);
 
     // Attacker sends unknown kid while network is down: fails closed for unknown kid,
@@ -462,6 +480,98 @@ describe("createCfAccessVerifier (unit)", () => {
       reason: "jwks-unavailable",
     });
   });
+
+  it("coalesces concurrent JWKS refreshes and enforces timeout, redirect: error, and size limits", async () => {
+    const clock = 1_800_000_000_000;
+    const token = signRs256(key1, makeValidPayload(clock));
+
+    // Concurrent cold-start calls share a single in-flight fetch.
+    let fetches = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const coalesced = createCfAccessVerifier(baseCfConfig, {
+      now: () => clock,
+      fetch: async (_input, init) => {
+        fetches += 1;
+        assert.equal(init?.redirect, "error");
+        await gate;
+        return new Response(JSON.stringify({ keys: [key1.jwk] }), { status: 200 });
+      },
+    });
+    const pending = Promise.all([
+      coalesced.verifyToken(token),
+      coalesced.verifyToken(token),
+      coalesced.verifyToken(token),
+      coalesced.verifyToken(token),
+    ]);
+    release();
+    const results = await pending;
+    assert.equal(fetches, 1);
+    assert.ok(results.every((r) => r.ok));
+
+    // Timeout aborts hanging JWKS fetch and fails closed.
+    const slowVerifier = createCfAccessVerifier(baseCfConfig, {
+      now: () => clock,
+      fetchTimeoutMs: 30,
+      fetch: (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+        }),
+    });
+    assert.deepEqual(await slowVerifier.verifyToken(token), {
+      ok: false,
+      reason: "jwks-unavailable",
+    });
+
+    // Redirect rejection fails closed.
+    const redirectVerifier = createCfAccessVerifier(baseCfConfig, {
+      now: () => clock,
+      fetch: async (_input, init) => {
+        assert.equal(init?.redirect, "error");
+        throw new TypeError("redirect mode is set to error");
+      },
+    });
+    assert.deepEqual(await redirectVerifier.verifyToken(token), {
+      ok: false,
+      reason: "jwks-unavailable",
+    });
+
+    // Declared Content-Length exceeding maxJwksBytes fails closed.
+    const bigHeaderVerifier = createCfAccessVerifier(baseCfConfig, {
+      now: () => clock,
+      maxJwksBytes: 64,
+      fetch: async () =>
+        new Response(JSON.stringify({ keys: [key1.jwk] }), {
+          status: 200,
+          headers: { "Content-Length": "1024" },
+        }),
+    });
+    assert.deepEqual(await bigHeaderVerifier.verifyToken(token), {
+      ok: false,
+      reason: "jwks-unavailable",
+    });
+
+    // Streamed response without Content-Length exceeding maxJwksBytes fails closed.
+    const bigStreamVerifier = createCfAccessVerifier(baseCfConfig, {
+      now: () => clock,
+      maxJwksBytes: 64,
+      fetch: async () => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("x".repeat(128)));
+            controller.close();
+          },
+        });
+        return new Response(body, { status: 200 });
+      },
+    });
+    assert.deepEqual(await bigStreamVerifier.verifyToken(token), {
+      ok: false,
+      reason: "jwks-unavailable",
+    });
+  });
 });
 
 describe("openDesk Cloudflare Access HTTP integration", () => {
@@ -472,7 +582,7 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
   let signIn: ReturnType<typeof openSignIn>;
   let events: ReturnType<typeof openEvents>;
   let cfVerifier: CfAccessVerifier;
-  const nowMs = Date.now();
+  let deskClockMs = Date.now();
 
   before(async () => {
     stateDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "optimus-desk-cf-test-"));
@@ -486,12 +596,15 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
     };
     cfVerifier = createCfAccessVerifier(baseCfConfig, {
       fetch: makeJwksFetch(() => [key1.jwk]),
-      now: () => nowMs,
+      now: () => deskClockMs,
     });
     const bridge = stubBridge();
     signIn = openSignIn(stateDir);
     events = openEvents(bridge);
-    desk = openDesk(config, bridge, signIn, events, { cfAccess: cfVerifier });
+    desk = openDesk(config, bridge, signIn, events, {
+      cfAccess: cfVerifier,
+      now: () => deskClockMs,
+    });
     server = NodeHttp.createServer((req, res) => desk.handle(req, res));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     port = (server.address() as { port: number }).port;
@@ -506,7 +619,25 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
   });
 
   it("blocks missing/invalid CF JWT with 403 and supports full 2nd-factor login + SSE on optimus.warmdevs.com", async () => {
-    const validJwt = signRs256(key1, makeValidPayload(nowMs));
+    const validJwt = signRs256(key1, makeValidPayload(deskClockMs));
+
+    // /healthz on public CF host requires a valid CF JWT (403 without, 200 with),
+    // while local loopback healthz (desk status) still returns 200.
+    const cfHealthzNoJwt = await rawHttpRequest(port, { host: CF_HOST, path: "/healthz" });
+    assert.equal(cfHealthzNoJwt.status, 403);
+    const cfHealthzWithJwt = await rawHttpRequest(port, {
+      host: CF_HOST,
+      path: "/healthz",
+      headers: [["Cf-Access-Jwt-Assertion", validJwt]],
+    });
+    assert.equal(cfHealthzWithJwt.status, 200);
+    assert.equal(cfHealthzWithJwt.body, "ok");
+    const localHealthz = await rawHttpRequest(port, {
+      host: `127.0.0.1:${port}`,
+      path: "/healthz",
+    });
+    assert.equal(localHealthz.status, 200);
+    assert.equal(localHealthz.body, "ok");
 
     // Missing CF JWT -> 403 even before login.
     const noJwt = await rawHttpRequest(port, { host: CF_HOST, path: "/login" });
@@ -616,7 +747,7 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
       headers: [
         ["Sec-Fetch-Site", "same-origin"],
         ["Cookie", `${deskCookie}; CF_Authorization=${validJwt}`],
-        ["Cf-Access-Jwt-Assertion", signRs256(rogueKey, makeValidPayload(nowMs))],
+        ["Cf-Access-Jwt-Assertion", signRs256(rogueKey, makeValidPayload(deskClockMs))],
       ],
     });
     assert.equal(badHeaderGoodCookie.status, 403);
@@ -686,8 +817,120 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
     assert.match(sseResult.firstChunk, /^data: /);
   });
 
+  it("closes long-lived CF Access SSE streams when the JWT expires while tailnet SSE stays open", async () => {
+    const nowSec = Math.floor(deskClockMs / 1000);
+    const shortJwt = signRs256(key1, makeValidPayload(deskClockMs, { exp: nowSec + 60 }));
+    const code = signIn.newCode();
+    const loginRes = await rawHttpRequest(port, {
+      host: CF_HOST,
+      method: "POST",
+      path: "/api/login",
+      headers: [
+        ["Origin", `https://${CF_HOST}`],
+        ["Sec-Fetch-Site", "same-origin"],
+        ["Content-Type", "application/json"],
+        ["Cf-Access-Jwt-Assertion", shortJwt],
+      ],
+      body: JSON.stringify({ code }),
+    });
+    assert.equal(loginRes.status, 204);
+    const deskCookie = (loginRes.headers["set-cookie"]?.[0] ?? "").split(";")[0]!;
+
+    let cfClosed = false;
+    let cfBody = "";
+    let tailnetClosed = false;
+
+    const cfStreamReady = new Promise<NodeHttp.ClientRequest>((resolve, reject) => {
+      const req = NodeHttp.request(
+        {
+          host: "127.0.0.1",
+          port,
+          method: "GET",
+          path: "/api/events",
+          setHost: false,
+          headers: [
+            "Host",
+            CF_HOST,
+            "Sec-Fetch-Site",
+            "same-origin",
+            "Cookie",
+            deskCookie,
+            "Cf-Access-Jwt-Assertion",
+            shortJwt,
+          ],
+        },
+        (res) => {
+          assert.equal(res.statusCode, 200);
+          res.on("data", (chunk: Buffer) => {
+            cfBody += chunk.toString("utf8");
+          });
+          res.once("data", () => resolve(req));
+          res.on("end", () => {
+            cfClosed = true;
+          });
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+
+    const tailnetStreamReady = new Promise<NodeHttp.ClientRequest>((resolve, reject) => {
+      const req = NodeHttp.request(
+        {
+          host: "127.0.0.1",
+          port,
+          method: "GET",
+          path: "/api/events",
+          setHost: false,
+          headers: [
+            "Host",
+            TAILNET_HOST,
+            "Sec-Fetch-Site",
+            "same-origin",
+            "X-Forwarded-For",
+            "100.111.0.2",
+            "Cookie",
+            deskCookie,
+          ],
+        },
+        (res) => {
+          assert.equal(res.statusCode, 200);
+          res.once("data", () => resolve(req));
+          res.on("end", () => {
+            tailnetClosed = true;
+          });
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+
+    const [cfReq, tailnetReq] = await Promise.all([cfStreamReady, tailnetStreamReady]);
+    try {
+      // Advance clock past CF JWT exp (+61s): closeDead watchdog must terminate CF SSE only.
+      deskClockMs += 61_000;
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 2000;
+        const poll = () => {
+          if (cfClosed) return resolve();
+          if (Date.now() > deadline) return reject(new Error("CF SSE did not close after JWT exp"));
+          setTimeout(poll, 25);
+        };
+        poll();
+      });
+      assert.equal(cfClosed, true);
+      assert.match(cfBody, /"type":"signed-out"/);
+      assert.equal(tailnetClosed, false);
+    } finally {
+      cfReq.destroy();
+      tailnetReq.destroy();
+      // Restore clock for subsequent tests in this suite.
+      deskClockMs = Date.now();
+    }
+  });
+
   it("never lets optimus.warmdevs.com bypass CF Access via non-loopback peer IPs or Tailscale Serve", async () => {
-    const validJwt = signRs256(key1, makeValidPayload(nowMs));
+    const validJwt = signRs256(key1, makeValidPayload(deskClockMs));
 
     // Non-loopback remoteAddress (even an allowed tailnet peer WITH a valid CF JWT!) -> 403.
     const nonLoopback = await invokeDirect(desk.handle, {

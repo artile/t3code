@@ -183,6 +183,12 @@ function sendOf(body: Record<string, unknown>): SendInput {
 
 export interface DeskOptions {
   readonly cfAccess?: CfAccessVerifier;
+  readonly now?: () => number;
+}
+
+interface HeldConnection {
+  readonly close: () => void;
+  readonly expiresAtMs?: number;
 }
 
 export function openDesk(
@@ -197,27 +203,44 @@ export function openDesk(
   const cfAccess =
     options?.cfAccess ??
     (config.cloudflareAccess ? createCfAccessVerifier(config.cloudflareAccess) : null);
+  const now = options?.now ?? (() => Date.now());
   let web = filesOf(WEB);
   let open = filesOfLogin(web);
   /** What stays open for a session: event streams and calls to the voice. */
-  const held = new Map<string, Set<() => void>>();
+  const held = new Map<string, Set<HeldConnection>>();
   const failures: number[] = [];
 
-  const hold = (session: string, res: NodeHttp.ServerResponse, close: () => void) => {
-    const mine = held.get(session) ?? new Set();
-    held.set(session, mine.add(close));
+  const hold = (
+    session: string,
+    res: NodeHttp.ServerResponse,
+    close: () => void,
+    expiresAtMs?: number,
+  ) => {
+    const entry: HeldConnection = expiresAtMs === undefined ? { close } : { close, expiresAtMs };
+    const mine = held.get(session) ?? new Set<HeldConnection>();
+    held.set(session, mine.add(entry));
     res.on("close", () => {
-      mine.delete(close);
+      mine.delete(entry);
       if (mine.size === 0 && held.get(session) === mine) held.delete(session);
     });
   };
   /** Asked again after a body has come in: he may have signed that device out meanwhile. */
   const isLive = (session: string) => OPEN || signIn.isLive(session);
   const closeDead = () => {
-    for (const [session, closers] of held) {
-      if (isLive(session)) continue;
-      held.delete(session);
-      closers.forEach((close) => close());
+    const current = now();
+    for (const [session, entries] of held) {
+      if (!isLive(session)) {
+        held.delete(session);
+        entries.forEach((entry) => entry.close());
+        continue;
+      }
+      for (const entry of entries) {
+        if (entry.expiresAtMs !== undefined && current >= entry.expiresAtMs) {
+          entries.delete(entry);
+          entry.close();
+        }
+      }
+      if (entries.size === 0 && held.get(session) === entries) held.delete(session);
     }
   };
   const watch = setInterval(closeDead, 250);
@@ -287,23 +310,29 @@ export function openDesk(
   const handle = async (req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) => {
     const [path = "", query = ""] = (req.url ?? "").split(/\?(.*)/s, 2);
     const get = req.method === "GET";
-    if (path === "/healthz" && get) {
+    const hosts = req.rawHeaders.filter((name, at) => at % 2 === 0 && /^host$/i.test(name));
+    const host = hosts.length === 1 ? (req.headers.host ?? "").toLowerCase() : "";
+    if (path === "/healthz" && get && hosts.length === 1 && !cfAccess?.isProtectedHost(host)) {
       res.writeHead(200, { ...API_HEADERS, "Content-Type": "text/plain" });
       return res.end("ok");
     }
-    const hosts = req.rawHeaders.filter((name, at) => at % 2 === 0 && /^host$/i.test(name));
-    const host = hosts.length === 1 ? (req.headers.host ?? "").toLowerCase() : "";
     const origin = host !== "" ? originOf.get(host) : undefined;
     if (origin === undefined) return refuse(res, 421);
+    let cfExpiresAtMs: number | undefined;
     if (cfAccess?.isProtectedHost(host)) {
       const verified = await cfAccess.verifyRequest(req);
       if (!verified.ok) {
         console.error(new Date().toISOString(), "cf-access refused:", verified.reason);
         return refuse(res, 403);
       }
+      cfExpiresAtMs = verified.expiresAtMs;
     } else {
       if (cfAccess !== null && hasCloudflareEdgeHeaders(req)) return refuse(res, 403);
       if (!peers.has(peerOf(req))) return refuse(res, 403);
+    }
+    if (path === "/healthz" && get) {
+      res.writeHead(200, { ...API_HEADERS, "Content-Type": "text/plain" });
+      return res.end("ok");
     }
     if (!path.startsWith("/")) return refuse(res, 400);
     if (!get && req.method !== "POST") return refuse(res, 405);
@@ -343,7 +372,8 @@ export function openDesk(
 
     if (!get) {
       if (path === "/api/transcribe") return await transcribe(req, res, session.id);
-      if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
+      if (path.startsWith("/api/voice/"))
+        return await voice(req, res, path, query, session.id, cfExpiresAtMs);
       const allowsAttachments = path === "/api/chat/send" || path === "/api/cards/answer";
       const bodyLimit = allowsAttachments ? MAX_ATTACH_BODY_BYTES : BODY_LIMIT;
       const rawLength = req.headers["content-length"];
@@ -388,14 +418,15 @@ export function openDesk(
           "X-Accel-Buffering": "no",
         });
         res.socket?.setNoDelay(true);
-        return hold(session.id, res, events.add(res));
+        return hold(session.id, res, events.add(res), cfExpiresAtMs);
       }
       if (path === "/api/chat") {
         const before = new URLSearchParams(query).get("before");
         if (before !== null && before.length > 1000) return refuse(res, 400);
         return json(res, 200, await (before ? bridge.chatBefore(before) : bridge.chat()));
       }
-      if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
+      if (path.startsWith("/api/voice/"))
+        return await voice(req, res, path, query, session.id, cfExpiresAtMs);
       return refuse(res, 404);
     }
 
@@ -504,10 +535,11 @@ export function openDesk(
     path: string,
     query: string,
     session: string,
+    expiresAtMs?: number,
   ) => {
     const own = path.slice("/api/voice".length);
     if (!/^(\/[\w-][\w.-]*)+$/.test(own)) return refuse(res, 404);
-    hold(session, res, () => res.destroy());
+    hold(session, res, () => res.destroy(), expiresAtMs);
     const body = req.method === "POST" ? await readBytes(req, BODY_LIMIT) : null;
     if (!isLive(session)) return refuse(res, 401);
     toVoice(res, query === "" ? own : `${own}?${query}`, body);
@@ -531,7 +563,7 @@ export function openDesk(
     close() {
       clearInterval(watch);
       clearInterval(renewal);
-      held.forEach((closers) => closers.forEach((close) => close()));
+      held.forEach((entries) => entries.forEach((entry) => entry.close()));
     },
   };
 }

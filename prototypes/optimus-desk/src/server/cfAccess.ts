@@ -9,7 +9,7 @@ const DEFAULT_CACHE_TTL_MS = 4 * 60 * 60 * 1000;
 const DEFAULT_MIN_REFRESH_INTERVAL_MS = 30_000;
 const DEFAULT_FETCH_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_JWKS_BYTES = 256 * 1024;
-const DEFAULT_NBF_LEEWAY_SEC = 5;
+const DEFAULT_NBF_LEEWAY_SEC = 0;
 const MIN_RSA_MODULUS_BITS = 2048;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const CF_JWT_HEADER_RE = /^cf-access-jwt-assertion$/i;
@@ -17,11 +17,16 @@ const COOKIE_HEADER_RE = /^cookie$/i;
 const CF_AUTH_COOKIE = "CF_Authorization";
 
 export type CfAccessResult =
-  | { readonly ok: true; readonly email: string; readonly source: "header" | "cookie" }
+  | {
+      readonly ok: true;
+      readonly email: string;
+      readonly source: "header" | "cookie";
+      readonly expiresAtMs: number;
+    }
   | { readonly ok: false; readonly reason: string };
 
 export type CfAccessTokenResult =
-  | { readonly ok: true; readonly email: string }
+  | { readonly ok: true; readonly email: string; readonly expiresAtMs: number }
   | { readonly ok: false; readonly reason: string };
 
 export interface CfAccessVerifier {
@@ -336,12 +341,11 @@ export function createCfAccessVerifier(
     }
     if (nowSec >= payload.exp) return { ok: false, reason: "expired" };
 
-    if (payload.nbf !== undefined) {
-      if (typeof payload.nbf !== "number" || !Number.isFinite(payload.nbf)) {
-        return { ok: false, reason: "invalid-nbf" };
-      }
-      if (payload.nbf > nowSec + nbfLeewaySec) return { ok: false, reason: "not-before" };
+    if (payload.nbf === undefined) return { ok: false, reason: "missing-nbf" };
+    if (typeof payload.nbf !== "number" || !Number.isFinite(payload.nbf)) {
+      return { ok: false, reason: "invalid-nbf" };
     }
+    if (payload.nbf > nowSec + nbfLeewaySec) return { ok: false, reason: "not-before" };
     if (
       payload.iat !== undefined &&
       (typeof payload.iat !== "number" || !Number.isFinite(payload.iat))
@@ -355,7 +359,7 @@ export function createCfAccessVerifier(
     const email = payload.email.toLowerCase();
     if (!allowedEmails.has(email)) return { ok: false, reason: "email-not-allowed" };
 
-    return { ok: true, email };
+    return { ok: true, email, expiresAtMs: payload.exp * 1000 };
   };
 
   return {
@@ -375,7 +379,12 @@ export function createCfAccessVerifier(
       if (!extracted.ok) return extracted;
       const verified = await verifyToken(extracted.token);
       if (!verified.ok) return verified;
-      return { ok: true, email: verified.email, source: extracted.source };
+      return {
+        ok: true,
+        email: verified.email,
+        source: extracted.source,
+        expiresAtMs: verified.expiresAtMs,
+      };
     },
   };
 }
