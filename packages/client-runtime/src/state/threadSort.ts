@@ -1,13 +1,24 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import {
+  FRONT_THREAD_PIN_ORDER_KEY,
+  firstRegularPinOrderKey,
   generateSpreadPinOrderKeys,
+  isFrontThreadPinOrderKey,
   LEADING_ORDER_TIER,
   pinOrderKeyBetween,
+  topOfPinnedRunOrderKey,
 } from "@t3tools/shared/pinOrderKey";
 import type { EnvironmentThreadShell } from "./models.ts";
 
-export { generateSpreadPinOrderKeys, pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
+export {
+  FRONT_THREAD_PIN_ORDER_KEY,
+  firstRegularPinOrderKey,
+  generateSpreadPinOrderKeys,
+  isFrontThreadPinOrderKey,
+  pinOrderKeyBetween,
+  topOfPinnedRunOrderKey,
+};
 
 export interface ThreadSortInput {
   readonly createdAt: string;
@@ -235,10 +246,12 @@ export function planPinnedReorder(input: {
   );
   const movedIndex = orderedIds.indexOf(movedId);
   if (movedIndex === -1) return [];
+  if (isFrontThreadPinOrderKey(keysById.get(movedId))) return [];
   const beforeId = movedIndex > 0 ? orderedIds[movedIndex - 1] : null;
   const afterId = movedIndex < orderedIds.length - 1 ? orderedIds[movedIndex + 1] : null;
   const beforeKey = beforeId != null ? (keysById.get(beforeId) ?? null) : null;
   const afterKey = afterId != null ? (keysById.get(afterId) ?? null) : null;
+  if (isFrontThreadPinOrderKey(afterKey)) return [];
   const beforeUsable = beforeId === null || beforeKey != null;
   const afterUsable = afterId === null || afterKey != null;
   const between = (before: string | null, after: string | null) => {
@@ -279,10 +292,11 @@ export function planPinnedReorder(input: {
       if (assignments.length === end - start + 1) return assignments;
     }
   }
-  const keys = generateSpreadPinOrderKeys(orderedIds.length + reservedKeys.size)
+  const movableIds = orderedIds.filter((id) => !isFrontThreadPinOrderKey(keysById.get(id)));
+  const keys = generateSpreadPinOrderKeys(movableIds.length + reservedKeys.size)
     .filter((key) => !reservedKeys.has(key))
-    .slice(0, orderedIds.length);
-  return orderedIds.flatMap((id, index) => {
+    .slice(0, movableIds.length);
+  return movableIds.flatMap((id, index) => {
     const key = keys[index]!;
     return keysById.get(id) === key ? [] : [{ id, orderKey: key }];
   });

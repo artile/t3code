@@ -16,7 +16,11 @@ import { withThreadDismissal } from "./thread-dismissal";
 import * as Dialog from "../../components/ui/Dialog";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
-import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  firstRegularPinOrderKey,
+  pinOrderKeyBetween,
+  topOfPinnedRunOrderKey,
+} from "@t3tools/client-runtime/state/thread-sort";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
@@ -634,14 +638,11 @@ export function useThreadListActions(): {
     }
     selectionHaptic();
     const shells = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
-    let firstKey: string | null = null;
-    for (const shell of shells) {
-      if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-      if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
-    }
     const orderKey =
       restoreOrderKey === undefined
-        ? (pinOrderKeyBetween(null, firstKey) ?? undefined)
+        ? (topOfPinnedRunOrderKey(
+            shells.map((shell) => (shell.pinnedAt == null ? null : shell.pinOrderKey)),
+          ) ?? undefined)
         : (restoreOrderKey ?? undefined);
     ThreadUndo.invalidate("pin", scopedThreadKey(thread.environmentId, thread.id));
     // Pinning clears snooze, so older Settled or Snoozed undos would fight this pin.
@@ -1302,14 +1303,11 @@ export function useThreadListActions(): {
     }
     if (eligible.length > 0) selectionHaptic();
     const shells = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
-    let firstKey: string | null = null;
-    for (const shell of shells) {
-      if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-      if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
-    }
     // Assign descending order keys from last to first so selected order is preserved at the top.
     const orderKeys = new Map<string, string | undefined>();
-    let cursor = firstKey;
+    let cursor = firstRegularPinOrderKey(
+      shells.map((shell) => (shell.pinnedAt == null ? null : shell.pinOrderKey)),
+    );
     for (let index = eligible.length - 1; index >= 0; index -= 1) {
       const thread = eligible[index]!;
       const nextKey = pinOrderKeyBetween(null, cursor);

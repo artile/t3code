@@ -925,6 +925,12 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "pin-front-thread-top",
+    title: msg("Keep front thread pinned at top"),
+    to: "/settings/general",
+    searchTerms: [msg("pin front thread optimus sidebar top first locked mobile")],
+  },
+  {
     id: "notifications-only-when-needed",
     title: msg("Only when a thread needs you"),
     to: "/settings/general",
@@ -1867,7 +1873,13 @@ const SETTINGS_SUBSECTIONS = {
   },
   sidebar: {
     title: msg("Sidebar"),
-    rows: ["navigation-entries", "project-grouping", "project-order", "working-shelf"],
+    rows: [
+      "navigation-entries",
+      "project-grouping",
+      "project-order",
+      "working-shelf",
+      "pin-front-thread-top",
+    ],
   },
   confirmations: {
     title: msg("Confirmations"),

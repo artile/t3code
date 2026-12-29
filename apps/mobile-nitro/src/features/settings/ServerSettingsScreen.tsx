@@ -740,6 +740,19 @@ export function ServerSettingsScreen() {
               )}
             </GroupedSection>
             {!projectSelected && autoSettleRef !== null ? (
+              <GroupedSection title={m(msg("Pinned"))}>
+                {toggle(
+                  "pinFrontThreadTop",
+                  m(msg("Keep front thread pinned at top")),
+                  m(
+                    msg(
+                      "Keep the server's configured front thread pinned at #1 on desktop and mobile.",
+                    ),
+                  ),
+                )}
+              </GroupedSection>
+            ) : null}
+            {!projectSelected && autoSettleRef !== null ? (
               <GroupedSection title={m(msg("Usage limits"))}>
                 {toggle(
                   "autoResumeLimitedThreads",

@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { editedThreadGroup, groupDraft, threadGroupEdits } from "../threadGroupEditor.ts";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { threadGroupEditTargets } from "./threadGroups.ts";
-import { sortActiveThreadsByOrderKey } from "./threadSort.ts";
+import { FRONT_THREAD_PIN_ORDER_KEY, sortActiveThreadsByOrderKey } from "./threadSort.ts";
+import { computeThreadMoveAvailability } from "./threadOrder.ts";
 // Import through the same entry as the apps so threadList.ts initializes before threadListLayout.ts.
 import {
   buildThreadListItems,
@@ -474,5 +475,67 @@ describe("buildThreadListRowItems time labels", () => {
       before.map((row) => (row.type === "list-thread" ? row.snoozeWakeLabelText : "")),
     ).toEqual([undefined, "5m"]);
     expect(invalidatedRows(before, after)).toBe(2);
+  });
+
+  it("keeps front-thread pinned #1 in mobile thread lists and locks its arrangement row", () => {
+    const localEnv = EnvironmentId.make("env-mac");
+    const remoteEnv = EnvironmentId.make("env-vps");
+    const optimus = {
+      ...pinned!,
+      environmentId: localEnv,
+      id: ThreadId.make("mcp:4afe8bbb-ee3e-4b59-903d-56cb91c929eb"),
+      title: "Optimus",
+      pinnedAt: "2026-06-01T10:00:00.000Z",
+      pinOrderKey: FRONT_THREAD_PIN_ORDER_KEY,
+      updatedAt: "2026-06-01T23:50:00.000Z",
+    };
+    const coopMal = {
+      ...pinned!,
+      environmentId: remoteEnv,
+      id: ThreadId.make("aaa-coop-mal"),
+      title: "coop MAL",
+      pinnedAt: "2026-06-01T23:59:00.000Z",
+      pinOrderKey: "aaab",
+      updatedAt: "2026-06-01T23:59:59.000Z",
+    };
+    const otherLocal = {
+      ...pinned!,
+      environmentId: localEnv,
+      id: ThreadId.make("bbb-local"),
+      title: "Local pinned",
+      pinnedAt: "2026-06-01T23:58:00.000Z",
+      pinOrderKey: "e",
+      updatedAt: "2026-06-01T23:58:00.000Z",
+    };
+
+    const layout = buildThreadListItems({
+      threads: [coopMal, otherLocal, optimus],
+      environmentId: null,
+      now: NOW,
+      searchQuery: "",
+    });
+    expect(layout.items.map((item) => item.thread.title)).toEqual([
+      "Optimus",
+      "coop MAL",
+      "Local pinned",
+    ]);
+
+    const availability = computeThreadMoveAvailability({
+      ordered: layout.items.map((item) => item.thread),
+      section: "pinned",
+      reorderableEnvironmentIds: new Set([localEnv, remoteEnv]),
+    });
+    expect(availability.get(`${localEnv}:${optimus.id}`)).toEqual({
+      canMoveUp: false,
+      canMoveDown: false,
+    });
+    expect(availability.get(`${remoteEnv}:${coopMal.id}`)).toEqual({
+      canMoveUp: false,
+      canMoveDown: true,
+    });
+    expect(availability.get(`${localEnv}:${otherLocal.id}`)).toEqual({
+      canMoveUp: true,
+      canMoveDown: false,
+    });
   });
 });

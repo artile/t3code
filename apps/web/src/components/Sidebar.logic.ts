@@ -36,9 +36,11 @@ import {
 import {
   activeOrderKeyAt,
   getThreadSortTimestamp,
+  isFrontThreadPinOrderKey,
   pinOrderKeyBetween,
   planPinnedReorder,
   toSortableTimestamp,
+  topOfPinnedRunOrderKey,
   type ThreadSortInput,
 } from "@t3tools/client-runtime/state/thread-sort";
 import type { SidebarThreadSummary, Thread } from "../types";
@@ -497,7 +499,11 @@ export function sidebarThreadKeyAtY(list: HTMLElement, y: number): string | null
 }
 
 export function resolveSidebarReorderableThreadKeys(input: {
-  readonly threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>;
+  readonly threads: ReadonlyArray<
+    Pick<SidebarThreadSummary, "environmentId" | "id"> & {
+      readonly pinOrderKey?: string | null | undefined;
+    }
+  >;
   readonly serverConfigs: ReadonlySet<EnvironmentId>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
 }) {
@@ -508,7 +514,8 @@ export function resolveSidebarReorderableThreadKeys(input: {
     // Config is cached for offline rendering, so its presence does not make a row writable.
     if (
       !connectedEnvironmentIds.has(thread.environmentId) ||
-      !input.serverConfigs.has(thread.environmentId)
+      !input.serverConfigs.has(thread.environmentId) ||
+      isFrontThreadPinOrderKey(thread.pinOrderKey)
     ) {
       continue;
     }
@@ -596,7 +603,13 @@ export function planSidebarThreadDrop(input: {
   } = input;
   // An unpinned member of a pinned group has a section other than its row's. Without this, a
   // drop back on its own place would pin it.
-  if (activeSection === "working" || target.stays) return { kind: "none" };
+  if (
+    activeSection === "working" ||
+    target.stays ||
+    isFrontThreadPinOrderKey(pinnedKeysById.get(activeKey))
+  ) {
+    return { kind: "none" };
+  }
   if (input.supportsSettlement === false && (target.section === "settled" || activeSettled)) {
     return { kind: "none" };
   }
@@ -729,6 +742,16 @@ export function planSidebarThreadDrop(input: {
       return activeSection === "settled" ? { kind: "none" } : { kind: "settle" };
     case "pinned": {
       const order = target.pinnedOrder;
+      if (
+        (target.bounds?.after != null &&
+          isFrontThreadPinOrderKey(pinnedKeysById.get(target.bounds.after))) ||
+        (target.bounds === undefined &&
+          order[0] === activeKey &&
+          pinnedOrder[0] !== undefined &&
+          isFrontThreadPinOrderKey(pinnedKeysById.get(pinnedOrder[0])))
+      ) {
+        return { kind: "none" };
+      }
       if (
         activeSection === "pinned" &&
         target.heir === undefined &&
@@ -1219,7 +1242,7 @@ export type SidebarTopStatusKind =
   | "woke"
   | "working";
 
-export { pinOrderKeyBetween };
+export { pinOrderKeyBetween, topOfPinnedRunOrderKey };
 export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@t3tools/client-runtime/state/thread-sort";
 
 export function pullRequestMatchesSearchQuery(

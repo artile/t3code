@@ -35,6 +35,7 @@ import {
   type CardPriorityKind,
 } from "@t3tools/shared/cardPriority";
 import { FAILURE_GRACE_MS, isQuestion, type RingingCard } from "@t3tools/shared/cardAlerts";
+import { isFrontThreadPinOrderKey } from "@t3tools/shared/pinOrderKey";
 import {
   ANSWER_SIGNATURE,
   answeredPageNames,
@@ -185,6 +186,7 @@ export const settlesThread = (
   { waiting, aside }: Pick<CardStack, "waiting" | "aside">,
 ) =>
   !isThreadActivelyRunning(item.thread) &&
+  !isFrontThreadPinOrderKey(item.thread.pinOrderKey) &&
   ![...waiting, ...aside].some((other) => other.key !== item.key && sameThread(other, item));
 
 /**
@@ -195,6 +197,7 @@ export const settlesThread = (
 export const snoozesThread = (item: StackItem, { waiting }: Pick<CardStack, "waiting">) =>
   item.cardId !== null &&
   !isThreadActivelyRunning(item.thread) &&
+  !isFrontThreadPinOrderKey(item.thread.pinOrderKey) &&
   !waiting.some((other) => other.key !== item.key && sameThread(other, item));
 
 export interface WorkingThread {

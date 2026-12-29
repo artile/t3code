@@ -1097,4 +1097,39 @@ describe("applySidebarThreadDrop", () => {
       ),
     ).toEqual(["b1", "a2"]);
   });
+
+  it("keeps the front thread locked at #1 in sidebar drag planning", () => {
+    const env = EnvironmentId.make("local");
+    const front = { environmentId: env, id: ThreadId.make("optimus"), pinOrderKey: "!" };
+    const other = { environmentId: env, id: ThreadId.make("coop"), pinOrderKey: "h" };
+    const reorderable = resolveSidebarReorderableThreadKeys({
+      threads: [front, other],
+      serverConfigs: new Set([env]),
+      connectedEnvironmentIds: [env],
+    });
+    expect(reorderable.has("local:optimus")).toBe(false);
+    expect(reorderable.has("local:coop")).toBe(true);
+
+    const pinnedKeysById = new Map<string, string | null>([
+      ["local:optimus", "!"],
+      ["local:coop", "h"],
+    ]);
+    expect(
+      planSidebarThreadDrop({
+        activeKey: "local:coop",
+        activeSection: "pinned",
+        target: {
+          section: "pinned",
+          pinnedOrder: ["local:coop", "local:optimus"],
+          activeOrder: [],
+          bounds: { before: null, after: "local:optimus" },
+        },
+        pinnedOrder: ["local:optimus", "local:coop"],
+        pinnedKeysById,
+        reorderableKeys: reorderable,
+        activeOrder: [],
+        activeKeysById: new Map(),
+      }),
+    ).toEqual({ kind: "none" });
+  });
 });

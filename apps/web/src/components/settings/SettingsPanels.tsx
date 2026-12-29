@@ -551,6 +551,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt`Working section`]
       : []),
+    ...(settings.pinFrontThreadTop !== DEFAULT_UNIFIED_SETTINGS.pinFrontThreadTop
+      ? [gt`Keep front thread pinned at top`]
+      : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt`Auto-settle inactive threads`]
       : []),
@@ -769,6 +772,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+      pinFrontThreadTop: DEFAULT_UNIFIED_SETTINGS.pinFrontThreadTop,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
@@ -1066,6 +1070,7 @@ export function GeneralSettingsPanel() {
                 onClick={() =>
                   updateSettings({
                     sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+                    pinFrontThreadTop: DEFAULT_UNIFIED_SETTINGS.pinFrontThreadTop,
                   })
                 }
               />
@@ -1078,6 +1083,22 @@ export function GeneralSettingsPanel() {
                 updateSettings({ sidebarWorkingShelfEnabled: Boolean(checked) })
               }
               aria-label={gt`Working section`}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("pin-front-thread-top")}
+          description={
+            <T>
+              Keep the configured front thread pinned at #1 on desktop and mobile. Prevents
+              settling, unpinning, or newer pins from displacing it.
+            </T>
+          }
+          control={
+            <Switch
+              checked={settings.pinFrontThreadTop}
+              onCheckedChange={(checked) => updateSettings({ pinFrontThreadTop: Boolean(checked) })}
+              aria-label={gt`Keep front thread pinned at top`}
             />
           }
         />

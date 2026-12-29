@@ -143,6 +143,14 @@ import { outputRequestProblem, wasCutOwingOutput } from "./runOutput.ts";
 import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { waitingQuestionCards } from "../cosmos/highlightQuestions.ts";
 import { signedPageNames } from "../cosmos/waitingCards.ts";
+import { readLocalFrontThreadId } from "../cosmos/FrontThreadPin.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  FRONT_THREAD_PIN_ORDER_KEY,
+  isFrontThreadPinOrderKey,
+  topOfPinnedRunOrderKey,
+} from "@t3tools/shared/pinOrderKey";
 import { signed, withoutSignature } from "@t3tools/shared/cardSignature";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
@@ -2205,12 +2213,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const serverConfig = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerConfig.ServerConfig),
+  );
+  const serverEnvironment = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment),
+  );
+  const serverEnvironmentIdentity = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerEnvironment.ServerEnvironmentIdentity),
+  );
   const providerAdapters = yield* ProviderAdapterRegistryV2;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const resolveLocalFrontThreadId = Effect.fn("Orchestrator.resolveLocalFrontThreadId")(
+    function* () {
+      if (serverConfig === undefined) return null;
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+      if (settings === null || !settings.pinFrontThreadTop) return null;
+      const hereId =
+        serverEnvironment !== undefined
+          ? yield* serverEnvironment.getEnvironmentId
+          : serverEnvironmentIdentity !== undefined
+            ? yield* serverEnvironmentIdentity.getEnvironmentId
+            : null;
+      return yield* readLocalFrontThreadId({
+        fs: fileSystem,
+        path,
+        stateDir: serverConfig.stateDir,
+        hereId,
+      });
+    },
+  );
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -6139,6 +6175,45 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
+    if (
+      (command.type === "thread.settle" ||
+        command.type === "thread.unpin" ||
+        command.type === "thread.snooze" ||
+        command.type === "thread.pin.reorder") &&
+      thread.deletedAt === null &&
+      thread.archivedAt === null
+    ) {
+      const frontThreadId = yield* resolveLocalFrontThreadId();
+      if (frontThreadId === thread.id) {
+        const now = yield* DateTime.now;
+        const alreadyLocked =
+          thread.pinnedAt != null &&
+          isFrontThreadPinOrderKey(thread.pinOrderKey) &&
+          thread.settledOverride !== "settled" &&
+          thread.snoozedUntil == null;
+        const lockedThread: OrchestrationV2AppThread = {
+          ...thread,
+          pinnedAt: thread.pinnedAt ?? now,
+          pinOrderKey: FRONT_THREAD_PIN_ORDER_KEY,
+          settledOverride: thread.settledOverride === "settled" ? "active" : thread.settledOverride,
+          settledAt: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          updatedAt: alreadyLocked ? thread.updatedAt : now,
+        };
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.pinned",
+          threadId: command.threadId,
+          providerInstanceId: lockedThread.providerInstanceId,
+          occurredAt: now,
+          payload: lockedThread,
+        });
+        return;
+      }
+    }
     if (command.type === "thread.settle") {
       const projection = yield* loadProjectionForCommand(
         command,
@@ -6633,6 +6708,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestResultAt, { milliseconds: 1 });
     }
+    let resolvedPinOrderKey: string | undefined =
+      command.type === "thread.pin" || command.type === "thread.pin.reorder"
+        ? command.orderKey
+        : undefined;
+    if (
+      (command.type === "thread.pin" || command.type === "thread.pin.reorder") &&
+      thread.deletedAt === null &&
+      thread.archivedAt === null
+    ) {
+      const frontThreadId = yield* resolveLocalFrontThreadId();
+      if (frontThreadId === thread.id) {
+        resolvedPinOrderKey = FRONT_THREAD_PIN_ORDER_KEY;
+      } else if (
+        isFrontThreadPinOrderKey(resolvedPinOrderKey) ||
+        (command.type === "thread.pin" &&
+          resolvedPinOrderKey === undefined &&
+          thread.pinnedAt == null &&
+          frontThreadId !== null)
+      ) {
+        const index = yield* projectionStore
+          .listActiveShellIndex()
+          .pipe(Effect.orElseSucceed(() => null));
+        if (index !== null) {
+          const pinnedKeys = index.flatMap((entry) =>
+            entry.pinnedAt == null ? [] : [entry.pinOrderKey],
+          );
+          resolvedPinOrderKey = topOfPinnedRunOrderKey(pinnedKeys) ?? undefined;
+        } else if (isFrontThreadPinOrderKey(resolvedPinOrderKey)) {
+          resolvedPinOrderKey = undefined;
+        }
+      }
+    }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -6726,13 +6833,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.pin": {
           const alreadyPinned = thread.pinnedAt != null;
+          const upgradesFrontKey =
+            isFrontThreadPinOrderKey(resolvedPinOrderKey) &&
+            !isFrontThreadPinOrderKey(thread.pinOrderKey);
           const promotes = thread.settledOverride === "settled" || thread.snoozedUntil != null;
           return {
             ...thread,
             pinnedAt: alreadyPinned ? thread.pinnedAt : now,
-            ...(alreadyPinned || command.orderKey === undefined
-              ? {}
-              : { pinOrderKey: command.orderKey }),
+            ...(upgradesFrontKey
+              ? { pinOrderKey: resolvedPinOrderKey }
+              : alreadyPinned || resolvedPinOrderKey === undefined
+                ? {}
+                : { pinOrderKey: resolvedPinOrderKey }),
             settledOverride:
               thread.settledOverride === "settled" ? "active" : thread.settledOverride,
             settledAt: thread.settledOverride === "settled" ? null : thread.settledAt,
@@ -6740,7 +6852,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             snoozedUntil: null,
             snoozedAt: null,
             lastSnoozeWakeAt: thread.snoozedUntil == null ? thread.lastSnoozeWakeAt : now,
-            updatedAt: alreadyPinned && !promotes ? thread.updatedAt : now,
+            updatedAt: alreadyPinned && !promotes && !upgradesFrontKey ? thread.updatedAt : now,
           };
         }
         case "thread.unpin": {
@@ -6753,10 +6865,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
         }
         case "thread.pin.reorder": {
-          const keyUnchanged = thread.pinOrderKey === command.orderKey;
+          const nextOrderKey = resolvedPinOrderKey ?? thread.pinOrderKey;
+          const keyUnchanged = thread.pinOrderKey === nextOrderKey;
           return {
             ...thread,
-            pinOrderKey: command.orderKey,
+            pinOrderKey: nextOrderKey,
             updatedAt: keyUnchanged ? thread.updatedAt : now,
           };
         }

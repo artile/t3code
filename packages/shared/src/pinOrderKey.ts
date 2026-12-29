@@ -6,6 +6,15 @@
 const PIN_ORDER_DIGITS = "abcdefghijklmnopqrstuvwxyz";
 /** Prefix of a tier that sorts before every plain key (see `activeThreadSortKey`). */
 export const LEADING_ORDER_TIER = "0";
+/**
+ * Reserved pin order key for the server-pinned front thread. Sorts strictly before every normal
+ * (`a`–`z`) and leading-tier (`0…`) key across all environments and unmodified clients.
+ */
+export const FRONT_THREAD_PIN_ORDER_KEY = "!";
+
+export function isFrontThreadPinOrderKey(key: string | null | undefined): boolean {
+  return key === FRONT_THREAD_PIN_ORDER_KEY;
+}
 
 function isValidPinOrderKey(key: string): boolean {
   if (key.startsWith(LEADING_ORDER_TIER)) key = key.slice(LEADING_ORDER_TIER.length);
@@ -41,7 +50,7 @@ function pinOrderMidpoint(a: string, b: string): string {
     throwing when existing keys are corrupt or out of order — callers fall
     back to rewriting the section. */
 export function pinOrderKeyBetween(before: string | null, after: string | null): string | null {
-  const a = before ?? "";
+  const a = before === null || before === FRONT_THREAD_PIN_ORDER_KEY ? "" : before;
   const b = after ?? "";
   if (a !== "" && !isValidPinOrderKey(a)) return null;
   if (b !== "" && !isValidPinOrderKey(b)) return null;
@@ -53,18 +62,25 @@ export function pinOrderKeyBetween(before: string | null, after: string | null):
   return pinOrderMidpoint(a, b);
 }
 
-/** Key for a newly pinned thread at the top of the pinned run: before the
-    smallest existing key, or a fresh key when there is none. Null when the
-    smallest key is corrupt; callers then send no key. */
-export function topOfPinnedRunOrderKey(
+/** Smallest regular pin order key among `existingKeys`, ignoring the reserved front-thread slot. */
+export function firstRegularPinOrderKey(
   existingKeys: Iterable<string | null | undefined>,
 ): string | null {
   let firstKey: string | null = null;
   for (const key of existingKeys) {
-    if (key == null) continue;
+    if (key == null || key === FRONT_THREAD_PIN_ORDER_KEY) continue;
     if (firstKey === null || key < firstKey) firstKey = key;
   }
-  return pinOrderKeyBetween(null, firstKey);
+  return firstKey;
+}
+
+/** Key for a newly pinned thread at the top of the pinned run: before the
+    smallest existing regular key, or a fresh key when there is none. Null when
+    the smallest key is corrupt; callers then send no key. */
+export function topOfPinnedRunOrderKey(
+  existingKeys: Iterable<string | null | undefined>,
+): string | null {
+  return pinOrderKeyBetween(null, firstRegularPinOrderKey(existingKeys));
 }
 
 export function generateSpreadPinOrderKeys(count: number): string[] {

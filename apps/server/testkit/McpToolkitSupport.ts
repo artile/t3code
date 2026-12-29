@@ -183,6 +183,7 @@ export const makeMcpTestBaseLayer = (options?: {
   readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
   readonly runEffectWorker?: boolean;
   readonly recoverOnStartup?: boolean;
+  readonly shareOrchestratorConfig?: boolean;
   readonly databaseLayer?: ProviderReplayHarness.ProviderReplayLayerOptions["databaseLayer"];
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
   readonly providerRegistry?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
@@ -198,6 +199,10 @@ export const makeMcpTestBaseLayer = (options?: {
     EventStore.layer,
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer)),
   ).pipe(Layer.provideMerge(layerDatabase));
+  const layerManagedPolicy = ManagedPolicy.layerTest(options?.managedPolicy);
+  const layerSettings = ServerSettings.layerTest(options?.settings).pipe(
+    Layer.provide(layerManagedPolicy),
+  );
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: options?.name ?? "mcp-test" },
     layerAdapters,
@@ -208,6 +213,12 @@ export const makeMcpTestBaseLayer = (options?: {
         : { runEffectWorker: options?.runEffectWorker ?? false }),
       ...(options?.managedPolicy !== undefined ? { managedPolicy: options.managedPolicy } : {}),
       ...(options?.settings !== undefined ? { settings: options.settings } : {}),
+      ...(options?.shareOrchestratorConfig === true
+        ? {
+            serverConfigLayer: layerConfig.pipe(Layer.orDie),
+            serverSettingsLayer: layerSettings.pipe(Layer.orDie),
+          }
+        : {}),
       continuationRequests: Layer.succeed(
         ProviderContinuationRequests.ProviderContinuationRequests,
         { offer: () => Effect.void, take: Effect.never },
@@ -217,10 +228,6 @@ export const makeMcpTestBaseLayer = (options?: {
   const layerSecrets = ServerSecretStore.layer.pipe(
     Layer.provideMerge(layerConfig),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
-  const layerManagedPolicy = ManagedPolicy.layerTest(options?.managedPolicy);
-  const layerSettings = ServerSettings.layerTest(options?.settings).pipe(
-    Layer.provide(layerManagedPolicy),
   );
   const layerThreads = ThreadManagementService.layer.pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),

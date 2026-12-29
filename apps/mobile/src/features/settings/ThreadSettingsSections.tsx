@@ -174,6 +174,7 @@ export function AutoSettleSettingsRows(props: {
     patch: Partial<AutoSettleSettings> & {
       autoResumeLimitedThreads?: boolean;
       snoozeLimitedThreads?: boolean;
+      pinFrontThreadTop?: boolean;
     },
   ) => props.write(patch);
 
@@ -198,6 +199,18 @@ export function AutoSettleSettingsRows(props: {
 
   return (
     <View className="gap-6">
+      {!projectSelected ? (
+        <SettingsSection title={gt`Pinned`}>
+          <SettingsSwitchRow
+            icon="pin"
+            label={gt`Keep front thread pinned at top`}
+            subtitle={gt`Keep the server's configured front thread pinned at #1 on desktop and mobile.`}
+            value={uniformMobileSetting(displayTargets, "pinFrontThreadTop")}
+            disabled={disabledFor("pinFrontThreadTop")}
+            onValueChange={(value) => writeToAll({ pinFrontThreadTop: value })}
+          />
+        </SettingsSection>
+      ) : null}
       {!projectSelected ? (
         <SettingsSection title={gt`Usage limits`}>
           <SettingsSwitchRow

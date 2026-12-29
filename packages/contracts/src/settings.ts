@@ -1644,6 +1644,8 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Fork: sounds and notifications, on this machine and the phone, only when a new card waits. */
   notifyForCardsOnly: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Fork: keep the configured front-thread (`front-thread`) pinned at #1 across clients. */
+  pinFrontThreadTop: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   modelFallbackGroups: Schema.Array(ModelFallbackGroup).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -2457,6 +2459,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   notifyForCardsOnly: Schema.optionalKey(Schema.Boolean),
+  pinFrontThreadTop: Schema.optionalKey(Schema.Boolean),
   modelFallbackGroups: Schema.optionalKey(Schema.Array(ModelFallbackGroup)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(

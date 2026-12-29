@@ -10,7 +10,11 @@ import {
   type ThreadMoveDestination,
 } from "@t3tools/client-runtime/state/thread-order";
 import { canSnooze, resolveCustomSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  firstRegularPinOrderKey,
+  pinOrderKeyBetween,
+  topOfPinnedRunOrderKey,
+} from "@t3tools/client-runtime/state/thread-sort";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import * as Cause from "effect/Cause";
@@ -543,14 +547,13 @@ export async function pinThread(input: Thread, restoreOrderKey?: string | null) 
     return false;
   }
   impactHaptic();
-  let firstKey: string | null = null;
-  for (const shell of appAtomRegistry.get(environmentThreadShells.threadShellsAtom)) {
-    if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-    if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
-  }
   const orderKey =
     restoreOrderKey === undefined
-      ? (pinOrderKeyBetween(null, firstKey) ?? undefined)
+      ? (topOfPinnedRunOrderKey(
+          appAtomRegistry
+            .get(environmentThreadShells.threadShellsAtom)
+            .map((shell) => (shell.pinnedAt == null ? null : shell.pinOrderKey)),
+        ) ?? undefined)
       : (restoreOrderKey ?? undefined);
   const key = threadKey(thread);
   // Pinning clears snooze, so older Settled or Snoozed undos would fight this pin.
@@ -1230,13 +1233,12 @@ export async function pinThreads(inputThreads: ReadonlyArray<Thread>): Promise<n
     eligible.push(thread);
   }
   if (eligible.length > 0) impactHaptic();
-  let firstKey: string | null = null;
-  for (const shell of appAtomRegistry.get(environmentThreadShells.threadShellsAtom)) {
-    if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-    if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
-  }
   const orderKeys = new Map<string, string | undefined>();
-  let cursor = firstKey;
+  let cursor = firstRegularPinOrderKey(
+    appAtomRegistry
+      .get(environmentThreadShells.threadShellsAtom)
+      .map((shell) => (shell.pinnedAt == null ? null : shell.pinOrderKey)),
+  );
   for (let index = eligible.length - 1; index >= 0; index -= 1) {
     const thread = eligible[index]!;
     const nextKey = pinOrderKeyBetween(null, cursor);

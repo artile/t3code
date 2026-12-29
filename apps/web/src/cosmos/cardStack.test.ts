@@ -8,6 +8,7 @@ import {
 } from "@t3tools/client-runtime/card-edits";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { FRONT_THREAD_PIN_ORDER_KEY } from "@t3tools/shared/pinOrderKey";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
@@ -434,27 +435,47 @@ describe("snoozesThread", () => {
     createdAt: "2026-12-28T09:30:00.000Z",
   };
   it.each([
-    ["the last card of an idle thread", { waitingCards: [page] }, true],
-    ["a card with others beside it", { waitingCards: [page, { ...page, id: "b-html" }] }, false],
-    ["the last card while the agent works", { waitingCards: [page], activeRunId: "run-1" }, false],
-  ])("for %s", (_name, source, expected) => {
-    const stack = buildCardStack([shell("t", source)], NONE, NONE, NOW);
+    ["the last card of an idle thread", { waitingCards: [page] }, {}, true],
+    [
+      "a card with others beside it",
+      { waitingCards: [page, { ...page, id: "b-html" }] },
+      {},
+      false,
+    ],
+    [
+      "the last card while the agent works",
+      { waitingCards: [page], activeRunId: "run-1" },
+      {},
+      false,
+    ],
+    [
+      "the last card of the locked front thread",
+      { waitingCards: [page] },
+      { pinnedAt: NOW, pinOrderKey: FRONT_THREAD_PIN_ORDER_KEY },
+      false,
+    ],
+  ] as const)("for %s", (_name, source, facts, expected) => {
+    const stack = buildCardStack([shell("t", source, facts)], NONE, NONE, NOW);
 
     expect(snoozesThread(stack.waiting[0]!, stack)).toBe(expected);
   });
 });
 
 describe("settlesThread", () => {
-  const cards = (names: readonly string[], source: object = {}) =>
-    shell("t", {
-      ...source,
-      waitingCards: names.map((name) => ({
-        id: `${name}-html`,
-        kind: "decision",
-        title: name,
-        createdAt: "2026-12-28T09:30:00.000Z",
-      })),
-    });
+  const cards = (names: readonly string[], source: object = {}, facts: object = {}) =>
+    shell(
+      "t",
+      {
+        ...source,
+        waitingCards: names.map((name) => ({
+          id: `${name}-html`,
+          kind: "decision",
+          title: name,
+          createdAt: "2026-12-28T09:30:00.000Z",
+        })),
+      },
+      facts,
+    );
 
   it.each([
     ["the last card of an idle thread", cards(["a"]), NONE, true],
@@ -466,6 +487,12 @@ describe("settlesThread", () => {
       false,
     ],
     ["the last card while the agent works", cards(["a"], { activeRunId: "run-1" }), NONE, false],
+    [
+      "the last card of the locked front thread",
+      cards(["a"], {}, { pinnedAt: NOW, pinOrderKey: FRONT_THREAD_PIN_ORDER_KEY }),
+      NONE,
+      false,
+    ],
   ])("for %s", (_name, thread, aside, expected) => {
     const stack = buildCardStack([thread, ...threads], aside, NONE, NOW);
     const card = stack.waiting.find((item) => item.summary === "a")!;

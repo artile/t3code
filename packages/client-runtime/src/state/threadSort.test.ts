@@ -2,6 +2,7 @@ import { RunId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  FRONT_THREAD_PIN_ORDER_KEY,
   activeSortKeys,
   activeThreadSortKey,
   generateSpreadPinOrderKeys,
@@ -9,8 +10,10 @@ import {
   planPinnedReorder,
   resolveSettledThreadTimestamp,
   sortActiveThreadsByOrderKey,
+  sortPinnedThreadsByOrderKey,
   sortSettledThreads,
   sortThreads,
+  topOfPinnedRunOrderKey,
   type SettledThreadTimestampInput,
   type ThreadSortInput,
 } from "./threadSort.ts";
@@ -235,5 +238,63 @@ describe("sortActiveThreadsByOrderKey", () => {
         movedD,
       ]).map((thread) => thread.id),
     ).toEqual(["b", "d", "c"]);
+  });
+});
+
+describe("front-thread top pin ordering", () => {
+  it("keeps the front thread #1 above newer and remote pinned threads", () => {
+    const optimus = {
+      id: "mcp:4afe8bbb-ee3e-4b59-903d-56cb91c929eb",
+      environmentId: "env-mac",
+      createdAt: "2026-12-28T23:18:05.000Z",
+      pinOrderKey: FRONT_THREAD_PIN_ORDER_KEY,
+    };
+    const coopMal = {
+      id: "aaa-remote-coop-mal",
+      environmentId: "env-vps",
+      createdAt: "2026-12-29T18:50:00.000Z",
+      pinOrderKey: "aaab",
+    };
+    const leadingTier = {
+      id: "000-leading-tier",
+      environmentId: "env-vps",
+      createdAt: "2026-12-29T18:51:00.000Z",
+      pinOrderKey: "0ab",
+    };
+
+    expect(
+      sortPinnedThreadsByOrderKey([coopMal, leadingTier, optimus]).map((thread) => thread.id),
+    ).toEqual([optimus.id, leadingTier.id, coopMal.id]);
+  });
+
+  it("places new pins right below the front thread and blocks dragging above it", () => {
+    const newKey = topOfPinnedRunOrderKey([FRONT_THREAD_PIN_ORDER_KEY, "h"]);
+    expect(newKey).not.toBeNull();
+    expect(FRONT_THREAD_PIN_ORDER_KEY < newKey!).toBe(true);
+    expect(newKey! < "h").toBe(true);
+
+    const keysById = new Map<string, string | null>([
+      ["optimus", FRONT_THREAD_PIN_ORDER_KEY],
+      ["b", "e"],
+      ["c", "n"],
+    ]);
+    // Moving another thread above Optimus is refused.
+    expect(
+      planPinnedReorder({ orderedIds: ["c", "optimus", "b"], keysById, movedId: "c" }),
+    ).toEqual([]);
+    // Moving Optimus down is refused.
+    expect(
+      planPinnedReorder({ orderedIds: ["b", "optimus", "c"], keysById, movedId: "optimus" }),
+    ).toEqual([]);
+    // Moving c right below Optimus succeeds with a key between "!" and "e".
+    const movedBelow = planPinnedReorder({
+      orderedIds: ["optimus", "c", "b"],
+      keysById,
+      movedId: "c",
+    });
+    expect(movedBelow).toHaveLength(1);
+    expect(movedBelow[0]?.id).toBe("c");
+    expect(FRONT_THREAD_PIN_ORDER_KEY < movedBelow[0]!.orderKey).toBe(true);
+    expect(movedBelow[0]!.orderKey < "e").toBe(true);
   });
 });

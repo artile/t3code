@@ -9,6 +9,7 @@ import {
   activeOrderKeyAt,
   activeSortKeys,
   generateSpreadPinOrderKeys,
+  isFrontThreadPinOrderKey,
   pinOrderKeyBetween,
   planPinnedReorder,
   sortActiveThreadsByOrderKey,
@@ -275,7 +276,10 @@ export function computeThreadMoveAvailability(input: {
   for (const row of rows) {
     const movedId = rowId(row);
     const denied = { canMoveUp: false, canMoveDown: false };
-    if (!writableIds.has(movedId)) {
+    if (
+      !writableIds.has(movedId) ||
+      (input.section === "pinned" && isFrontThreadPinOrderKey(row.pinOrderKey))
+    ) {
       result.set(movedId, denied);
       continue;
     }
@@ -296,6 +300,7 @@ export function computeThreadMoveAvailability(input: {
       const after = to < from ? to : to + 1;
       const beforeKey = currentKeys[before] ?? null;
       const afterKey = currentKeys[after] ?? null;
+      if (input.section === "pinned" && isFrontThreadPinOrderKey(afterKey)) return false;
       if (
         (before < 0 || beforeKey !== null) &&
         (after >= rows.length || afterKey !== null) &&

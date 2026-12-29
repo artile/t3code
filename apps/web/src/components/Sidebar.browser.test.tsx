@@ -12,7 +12,10 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
-import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  FRONT_THREAD_PIN_ORDER_KEY,
+  sortSettledThreads,
+} from "@t3tools/client-runtime/state/thread-sort";
 import * as shelfHooks from "../state/olderSettledShelf";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -1813,5 +1816,55 @@ describe("sidebar thread project name", () => {
     await expect
       .element(screen.getByRole("button", { name: "Thread 0, storefront" }))
       .toBeInTheDocument();
+  });
+
+  it("renders front-thread pinned at #1 above a newer remote pinned thread", async () => {
+    const localProject = project("Optimus");
+    const remoteEnv = EnvironmentId.make("env-vps");
+    const remoteProject = {
+      ...project("MAL"),
+      id: ProjectId.make("project-remote-mal"),
+      environmentId: remoteEnv,
+      workspaceRoot: "/remote/mal",
+    };
+    const optimus = makeThreadFixture({
+      environmentId: localProject.environmentId,
+      id: ThreadId.make("mcp:4afe8bbb-ee3e-4b59-903d-56cb91c929eb"),
+      projectId: localProject.id,
+      title: "Optimus",
+      pinnedAt: "2026-12-28T23:55:10.000Z",
+      pinOrderKey: FRONT_THREAD_PIN_ORDER_KEY,
+      updatedAt: "2026-12-29T18:45:00.000Z",
+    });
+    const coopMal = makeThreadFixture({
+      environmentId: remoteEnv,
+      id: ThreadId.make("aaa-coop-mal"),
+      projectId: remoteProject.id,
+      title: "coop MAL",
+      pinnedAt: "2026-12-29T18:49:00.000Z",
+      pinOrderKey: "aaab",
+      updatedAt: "2026-12-29T18:50:00.000Z",
+    });
+
+    vi.mocked(useProjects).mockReturnValue([localProject, remoteProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([coopMal, optimus]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await expect.element(screen.getByText("Optimus").first()).toBeVisible();
+    await expect.element(screen.getByText("coop MAL").first()).toBeVisible();
+
+    const orderedKeys = Array.from(
+      document.querySelectorAll<HTMLElement>("li[data-thread-item]"),
+    ).map((row) => row.dataset.threadItem);
+    expect(orderedKeys).toEqual([
+      `${localProject.environmentId}:${optimus.id}`,
+      `${remoteEnv}:${coopMal.id}`,
+    ]);
   });
 });
