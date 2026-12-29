@@ -3,14 +3,28 @@
 export const ANSWER_SIGNATURE = "— зі сторінки ";
 const ANSWERED_PAGE = new RegExp(`^\\s*${ANSWER_SIGNATURE}(\\S(?:.*\\S)?)\\s*$`, "gm");
 
+const NO_CARD = "page|t3-question|t3-suggestion";
+const NO_CARD_NAME = new RegExp(`^(?:${NO_CARD})$`, "i");
+/**
+ * Names that sign an agent's words in a message of the reader but stand for no card, so they close
+ * nothing. A program that takes only the reader's own words as a decision needs the line.
+ */
+export const isNoCardName = (name: string) => NO_CARD_NAME.test(name);
+
 /** The pages a message answers: a card signs each answer with its own name. */
 export const answeredPageNames = (text: string) =>
-  [...text.matchAll(ANSWERED_PAGE)].map((match) => match[1]!);
+  [...text.matchAll(ANSWERED_PAGE)].map((match) => match[1]!).filter((name) => !isNoCardName(name));
 
 /** Words of an agent that go into a message of the reader. A line of their own could sign it. */
 export const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, " ").trim();
 
-const SIGNATURE_LINE = /^(?=[^\p{L}\p{N}\n]*зі\s+сторінки\s)/gimu;
+export const signed = (text: string, name: string) =>
+  `${text.trimEnd()}\n\n${ANSWER_SIGNATURE}${name}`.trimStart();
+
+const SIGNATURE_LINE = new RegExp(
+  `^(?!\\s*${ANSWER_SIGNATURE}(?:${NO_CARD})\\s*$)(?=[^\\p{L}\\p{N}\\n]*зі\\s+сторінки\\s)`,
+  "gimu",
+);
 /**
  * The same text, but with each line that signs, or looks so, as a quote. For messages that hold
  * words of an agent, such as a plan, a suggestion or a quoted review, and answer no page.
@@ -35,28 +49,35 @@ export interface NamedPage {
   readonly name?: string | undefined;
 }
 
+interface KnownCards {
+  /** What the server lists as waiting. */
+  readonly waiting: ReadonlyArray<NamedPage> | undefined;
+  /** The pages in the thread as this client shows it, by what their tool calls say. */
+  readonly shown: ReadonlyArray<NamedPage>;
+}
+interface SendingPage {
+  readonly attachmentId?: string | undefined;
+  readonly cardName?: string | undefined;
+}
+
 /**
- * Whether a message that a page wants to send signs for a card that is not this page. The reader's
- * click on any page would else answer any question, also a letter to a client that waits for a yes.
  * What a tool call says of a page's name is not enough for a name that only Aplink gives: the page
  * must be the card that the server lists under it.
  */
-export function signsForOtherCard(
-  text: string,
-  page: { readonly attachmentId?: string | undefined; readonly cardName?: string | undefined },
-  cards: {
-    /** What the server lists as waiting. */
-    readonly waiting: ReadonlyArray<NamedPage> | undefined;
-    /** The pages in the thread as this client shows it, by what their tool calls say. */
-    readonly shown: ReadonlyArray<NamedPage>;
-  },
-): boolean {
-  const { waiting = [], shown } = cards;
+function ownName(page: SendingPage, { waiting = [], shown }: KnownCards): string | undefined {
   const nameIn = (pages: ReadonlyArray<NamedPage>) =>
     pages.find(({ id }) => id === page.attachmentId)?.name;
   const said = page.cardName ?? nameIn(shown);
-  const own =
-    nameIn(waiting) ?? (said !== undefined && !isReservedCardName(said) ? said : undefined);
+  return nameIn(waiting) ?? (said !== undefined && !isReservedCardName(said) ? said : undefined);
+}
+
+/**
+ * Whether a message that a page wants to send signs for a card that is not this page. The reader's
+ * click on any page would else answer any question, also a letter to a client that waits for a yes.
+ */
+export function signsForOtherCard(text: string, page: SendingPage, cards: KnownCards): boolean {
+  const { waiting = [], shown } = cards;
+  const own = ownName(page, cards);
   // Pages from before T3 kept their names, and pages that it cannot read, still answer for
   // themselves, but with no name of another card.
   const isOthers = (name: string) =>
@@ -70,3 +91,13 @@ export function signsForOtherCard(
     )
   );
 }
+
+/**
+ * A page's message with exactly one signature, as its last line. Only for a message that does not
+ * sign for another card.
+ */
+export const signedByPage = (text: string, page: SendingPage, cards: KnownCards) =>
+  signed(
+    text.replace(ANSWERED_PAGE, ""),
+    answeredPageNames(text).at(-1) ?? (oneLine(ownName(page, cards) ?? "") || "page"),
+  );

@@ -9,7 +9,7 @@ import type {
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { oneLine } from "@t3tools/shared/cardSignature";
+import { oneLine, signed } from "@t3tools/shared/cardSignature";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -252,9 +252,8 @@ export function formatDecisionReplyText(
   const lines: string[] = [];
   for (const opt of picked) lines.push(`✓ ${oneLine(opt.label)}`);
   const custom = draft?.customText.trim() ?? "";
-  if (custom.length > 0) {
-    lines.push(picked.length > 0 ? `Коментар: ${custom}` : custom);
-  }
+  if (custom.length > 0 && picked.length === 0) return custom;
+  if (custom.length > 0) lines.push(`Коментар: ${custom}`);
   if (lines.length === 0) {
     const fallback = decision.options.find((opt) => opt.recommended) ?? decision.options[0];
     if (fallback !== undefined) {
@@ -263,7 +262,7 @@ export function formatDecisionReplyText(
       lines.push("Підтверджено");
     }
   }
-  return lines.join("\n");
+  return signed(lines.join("\n"), "t3-question");
 }
 
 function toIsoString(value: DateTime.Utc | string | null | undefined, fallback: string): string {

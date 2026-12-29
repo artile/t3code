@@ -335,6 +335,7 @@ it.effect("takes no name or option that spans lines, and no option without words
       expect(yield* show(input)).toMatchObject({
         reason: { _tag: "ToolParameterValidationError" },
       });
+    expect(yield* show({ name: "page" })).toMatchObject({ code: "orchestration_error" });
     expect((yield* show({ options: [{ label: "Так 👩‍💻" }] })).shown).toBe(true);
   }).pipe(Effect.provide(layerTest)),
 );
@@ -522,8 +523,9 @@ it.effect("keeps Aplink's names, and a caller's limits, from agents", () =>
         localImages: true,
       });
     expect((yield* table("prices.oui")).card).toEqual({ name: "prices" });
-    expect((yield* table(`${GATE}.oui`).pipe(Effect.flip))._tag).toBe(
-      "HtmlRenderReservedNameError",
-    );
+    for (const name of [GATE, "page", "t3-question", "T3-Suggestion"])
+      expect((yield* table(`${name}.oui`).pipe(Effect.flip))._tag, name).toBe(
+        "HtmlRenderReservedNameError",
+      );
   }).pipe(Effect.provide(layerTest)),
 );

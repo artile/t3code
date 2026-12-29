@@ -105,7 +105,7 @@ describe("html_render thread messages", () => {
     await page.frameLocator(screen.getByTitle("Choice")).getByRole("button").click();
 
     await vi.waitFor(() => expect(replies).toEqual([expect.objectContaining({ result: {} })]));
-    expect(view.send).toHaveBeenCalledExactlyOnceWith("Pick option B");
+    expect(view.send).toHaveBeenCalledExactlyOnceWith("Pick option B\n\n— зі сторінки page");
     expect(view.state.prompt).toBe("my draft");
   });
 
@@ -195,7 +195,7 @@ describe("html_render thread messages", () => {
     );
 
     await vi.waitFor(() => expect(replies).toEqual([expect.objectContaining({ result: {} })]));
-    expect(view.send).toHaveBeenCalledExactlyOnceWith("Answer A");
+    expect(view.send).toHaveBeenCalledExactlyOnceWith("Answer A\n\n— зі сторінки page");
   });
 
   it("adds composed text on a new line after the draft", async () => {

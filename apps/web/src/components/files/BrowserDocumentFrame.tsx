@@ -37,7 +37,7 @@ import {
   readHtmlRenderThreadMessageRequest,
 } from "@t3tools/shared/htmlRender";
 import { shownCards } from "@t3tools/client-runtime/html-render-cards";
-import { signsForOtherCard } from "@t3tools/shared/cardSignature";
+import { signedByPage, signsForOtherCard } from "@t3tools/shared/cardSignature";
 import {
   isMacPlatform,
   matchesKeybindingShortcut,
@@ -702,7 +702,10 @@ export function HtmlRenderDocument(props: {
         frame,
         threadRef: props.threadRef,
         kind: threadRequest.kind,
-        text: threadRequest.text,
+        text:
+          threadRequest.kind === "send"
+            ? signedByPage(threadRequest.text, props, cards)
+            : threadRequest.text,
         reply,
       };
       const claimed = !window.dispatchEvent(

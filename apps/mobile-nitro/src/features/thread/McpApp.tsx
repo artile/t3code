@@ -19,6 +19,7 @@ import {
   mcpAppReferencesEqual,
   type McpAppReference,
 } from "@t3tools/shared/mcpApp";
+import { signed } from "@t3tools/shared/cardSignature";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Predicate from "effect/Predicate";
@@ -424,7 +425,7 @@ export function McpAppFrame(props: {
         const result = await sendMessage({
           environmentId: latest.current.props.environmentId,
           threadId: latest.current.props.conversationThreadId,
-          text,
+          text: signed(text, "t3-suggestion"),
           followUp: "queue",
         });
         if (result === null) throw new McpAppHostRefusal({ message: "Request failed." });

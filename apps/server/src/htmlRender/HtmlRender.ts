@@ -4,7 +4,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
 import { isNetworkPath } from "@t3tools/shared/path";
-import { isReservedCardName } from "@t3tools/shared/cardSignature";
+import { isNoCardName, isReservedCardName } from "@t3tools/shared/cardSignature";
 import {
   clampHtmlRenderHeight,
   HTML_RENDER_COLUMN_WIDTH,
@@ -204,7 +204,7 @@ export class HtmlRenderReservedNameError extends Schema.TaggedError<HtmlRenderRe
   { cardName: Schema.String },
 ) {
   override get message(): string {
-    return `The page is named ${this.cardName}, and names that start with gate-- or ask- and 32 hex digits belong to Aplink's questions. Give the page's file another name.`;
+    return `The page is named ${this.cardName}. T3 keeps the names page, t3-question and t3-suggestion, and names that start with gate-- or ask- and 32 hex digits belong to Aplink's questions. Give the page's file another name.`;
   }
 }
 
@@ -762,7 +762,11 @@ const make = Effect.gen(function* () {
       createdAt: "",
     })?.card;
     const named = readOuiName(source);
-    if (input.drawnHere === undefined && named !== null && isReservedCardName(named.name)) {
+    if (
+      named !== null &&
+      (isNoCardName(named.name) ||
+        (input.drawnHere === undefined && isReservedCardName(named.name)))
+    ) {
       return yield* new HtmlRenderReservedNameError({ cardName: named.name });
     }
     const html = yield* prepare(source, input.localImages);

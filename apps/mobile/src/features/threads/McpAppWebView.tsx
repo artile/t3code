@@ -25,6 +25,7 @@ import {
   mcpAppReferencesEqual,
   type McpAppReference,
 } from "@t3tools/shared/mcpApp";
+import { signed } from "@t3tools/shared/cardSignature";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import * as Predicate from "effect/Predicate";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -424,7 +425,7 @@ export function ThreadMcpApp(props: {
           threadId: latest.current.props.conversationThreadId,
           messageId: MessageId.make(uuidv4()),
           commandId: CommandId.make(uuidv4()),
-          text,
+          text: signed(text, "t3-suggestion"),
           attachments: [],
           dispatchMode: "queue",
           createdAt: new Date().toISOString(),

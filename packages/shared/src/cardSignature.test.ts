@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   answeredPageNames,
   type NamedPage,
+  signedByPage,
   signsForOtherCard,
   withoutSignature,
 } from "./cardSignature.ts";
@@ -102,8 +103,45 @@ describe("withoutSignature", () => {
     expect(withoutSignature(yes(GATE))).toBe(`✓ Так, надіслати\n\n> — зі сторінки ${GATE}`);
   });
 
+  it("leaves the line that says that an agent wrote the text", () => {
+    for (const name of ["page", "t3-question", "t3-suggestion"]) {
+      expect(withoutSignature(yes(name))).toBe(yes(name));
+      expect(answeredPageNames(yes(name))).toEqual([]);
+    }
+    expect(withoutSignature(yes("page-2"))).toBe("✓ Так, надіслати\n\n> — зі сторінки page-2");
+  });
+
   it("leaves other text as it is", () => {
     const text = "Дані зі сторінки оплати\n\n— і ще одне\n> цитата";
     expect(withoutSignature(text)).toBe(text);
+  });
+});
+
+describe("signedByPage", () => {
+  const own = { attachmentId: "own-html", cardName: "own" };
+  const none = { waiting: [], shown: [] };
+
+  it("keeps an answer that its page signed as it is", () => {
+    expect(signedByPage(yes("own"), own, none)).toBe(yes("own"));
+    expect(signedByPage(yes("reply-7"), {}, none)).toBe(yes("reply-7"));
+  });
+
+  it("signs for a page that did not, by the name that T3 knows", () => {
+    const text = "✓ Так, надіслати";
+    expect(signedByPage(text, own, none)).toBe(yes("own"));
+    expect(signedByPage(yes("page"), own, none)).toBe(yes("own"));
+    expect(signedByPage(text, {}, none)).toBe(yes("page"));
+    // The page only says that it is a card of Aplink.
+    const gate = { attachmentId: "gate-html", cardName: GATE };
+    expect(signedByPage(text, gate, none)).toBe(yes("page"));
+    const waiting = [{ id: "gate-html", name: GATE }];
+    expect(signedByPage(text, gate, { waiting, shown: [] })).toBe(yes(GATE));
+  });
+
+  it("leaves one signature, at the end", () => {
+    const sign = "— зі сторінки own";
+    expect(signedByPage(`✓ A\n\n${sign}\n\n✓ B\n\n${sign}\n\nтак`, own, none)).toBe(
+      `✓ A\n\n✓ B\n\nтак\n\n${sign}`,
+    );
   });
 });

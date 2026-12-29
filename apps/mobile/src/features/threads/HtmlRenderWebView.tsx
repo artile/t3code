@@ -27,6 +27,7 @@ import {
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
+import { signedByPage } from "@t3tools/shared/cardSignature";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT } from "gt-react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -331,14 +332,14 @@ export function HtmlRenderWebView(props: {
                 refuse(request.error);
                 return;
               }
+              const cards = {
+                waiting: thread === null ? undefined : readThreadShell(thread)?.source.waitingCards,
+                shown: thread === null ? [] : shownCards(readThreadTurnItems(thread)),
+              };
               const refusal = refusePhonePageMessage({
                 text: request.text,
                 page: props,
-                cards: {
-                  waiting:
-                    thread === null ? undefined : readThreadShell(thread)?.source.waitingCards,
-                  shown: thread === null ? [] : shownCards(readThreadTurnItems(thread)),
-                },
+                cards,
                 touchedAt: touchedAt.current,
                 now: Date.now(),
               });
@@ -358,7 +359,7 @@ export function HtmlRenderWebView(props: {
               }
               // One touch is one message.
               touchedAt.current = null;
-              const text = request.text.trim();
+              const text = signedByPage(request.text.trim(), props, cards);
               const prefsResult = appAtomRegistry.get(mobilePreferencesAtom);
               const followUpBehavior = AsyncResult.isSuccess(prefsResult)
                 ? (prefsResult.value.followUpBehavior ?? DEFAULT_FOLLOW_UP_BEHAVIOR)

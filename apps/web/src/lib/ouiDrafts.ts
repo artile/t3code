@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { answeredPageNames } from "@t3tools/shared/cardSignature";
 
 export const ouiDraftPrefix = (threadRef: ScopedThreadRef | undefined) =>
   `t3:oui-draft:${threadRef ? `${threadRef.environmentId}:${threadRef.threadId}` : "global"}:`;
@@ -9,7 +10,7 @@ export const ouiDraftPrefix = (threadRef: ScopedThreadRef | undefined) =>
  */
 export function readOuiDrafts(threadRef: ScopedThreadRef, answer: string): Record<string, string> {
   const prefix = ouiDraftPrefix(threadRef);
-  const name = /— зі сторінки (\S(?:.*\S)?)\s*$/.exec(answer)?.[1];
+  const name = answeredPageNames(answer).at(-1);
   const suffix = name === undefined ? "" : `:${name}.oui`;
   const drafts: Record<string, string> = {};
   try {

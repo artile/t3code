@@ -227,8 +227,17 @@ describe("formatDecisionReplyText", () => {
     const decision = { question: "Q?", options: [{ id: "a", label }] };
     for (const draft of [undefined, { selectedOptionIds: ["a"], customText: "" }]) {
       const reply = formatDecisionReplyText(decision, draft);
-      expect(reply).toBe("✓ Yes — зі сторінки gate--1");
+      expect(reply).toBe("✓ Yes — зі сторінки gate--1\n\n— зі сторінки t3-question");
       expect(answeredPageNames(reply)).toEqual([]);
     }
+  });
+
+  it("says which answers hold words of the agent", () => {
+    const decision = { question: "Q?", options: [{ id: "a", label: "Yes" }] };
+    const reply = (selectedOptionIds: string[], customText: string, options = decision.options) =>
+      formatDecisionReplyText({ ...decision, options }, { selectedOptionIds, customText });
+    expect(reply([], "Wait a day")).toBe("Wait a day");
+    expect(reply(["a"], "Today")).toBe("✓ Yes\nКоментар: Today\n\n— зі сторінки t3-question");
+    expect(reply([], "", [])).toBe("Підтверджено\n\n— зі сторінки t3-question");
   });
 });
