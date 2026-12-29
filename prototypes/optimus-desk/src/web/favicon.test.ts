@@ -1,12 +1,7 @@
 import * as assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 
-import {
-  buildFaviconSvg,
-  formatFaviconCount,
-  resetFaviconMemoForTest,
-  syncFavicon,
-} from "./favicon.ts";
+import { formatFaviconCount, resetFaviconMemoForTest, syncFavicon } from "./favicon.ts";
 
 describe("optimus-desk dynamic favicon", () => {
   beforeEach(() => {
@@ -23,28 +18,13 @@ describe("optimus-desk dynamic favicon", () => {
     assert.equal(formatFaviconCount(142), "99+");
   });
 
-  it("builds unbadged SVG at 0 and scales pill geometry cleanly for 1, 2, and 3+ digits", () => {
-    const empty = buildFaviconSvg(0);
-    assert.ok(empty.includes('viewBox="0 0 100 100"'));
-    assert.ok(!empty.includes("<text"));
-
-    const one = buildFaviconSvg(3);
-    assert.ok(one.includes(">3</text>"));
-    assert.ok(one.includes('fill="#2563eb"'));
-
-    const two = buildFaviconSvg(18);
-    assert.ok(two.includes(">18</text>"));
-
-    const cap = buildFaviconSvg(120);
-    assert.ok(cap.includes(">99+</text>"));
-  });
-
-  it("updates the primary SVG icon link, removes competing PNG links, and resets cleanly at 0", () => {
+  it("updates link[rel=icon] to an inline 64x64 PNG data URI, removes competing links, and memoizes updates", () => {
     let removed = false;
+    let renderCalls = 0;
     const svgLink = {
       rel: "icon",
       type: "image/svg+xml",
-      sizes: "",
+      sizes: "any",
       href: "/favicon.svg?v=2",
       remove() {},
     };
@@ -57,24 +37,56 @@ describe("optimus-desk dynamic favicon", () => {
         removed = true;
       },
     };
-    const links = [svgLink, pngLink];
     const fakeDoc = {
       head: {
-        querySelectorAll: () => (removed ? [svgLink] : links),
+        querySelectorAll: () => (removed ? [svgLink] : [svgLink, pngLink]),
         appendChild: () => {},
       },
       createElement: () => svgLink,
     } as unknown as Document;
 
-    syncFavicon(4, fakeDoc);
-    assert.equal(removed, true);
-    assert.equal(svgLink.type, "image/svg+xml");
-    assert.equal(svgLink.sizes, "any");
-    assert.ok(svgLink.href.startsWith("data:image/svg+xml,"));
-    assert.ok(decodeURIComponent(svgLink.href).includes(">4</text>"));
+    const fakeRender = (count: number) => {
+      renderCalls += 1;
+      return `data:image/png;base64,FAKE_${count}`;
+    };
 
-    // Reset back to static SVG when queue clears.
-    syncFavicon(0, fakeDoc);
-    assert.equal(svgLink.href, "/favicon.svg?v=2");
+    syncFavicon(4, fakeDoc, fakeRender);
+    assert.equal(removed, true);
+    assert.equal(svgLink.type, "image/png");
+    assert.equal(svgLink.sizes, "64x64");
+    assert.equal(svgLink.href, "data:image/png;base64,FAKE_4");
+    assert.equal(renderCalls, 1);
+
+    // Same count is a no-op.
+    syncFavicon(4, fakeDoc, fakeRender);
+    assert.equal(renderCalls, 1);
+
+    // Clearing back to 0 renders the clean unbadged PNG data URI (still inline, bypassing CF Access).
+    syncFavicon(0, fakeDoc, fakeRender);
+    assert.equal(svgLink.type, "image/png");
+    assert.equal(svgLink.href, "data:image/png;base64,FAKE_0");
+    assert.equal(renderCalls, 2);
+  });
+
+  it("falls back to static /favicon.svg?v=2 when canvas rendering is unavailable", () => {
+    const link = {
+      rel: "icon",
+      type: "image/svg+xml",
+      sizes: "",
+      href: "",
+      remove() {},
+    };
+    const fakeDoc = {
+      head: {
+        querySelectorAll: () => [link],
+        appendChild: () => {},
+      },
+      createElement: () => link,
+    } as unknown as Document;
+
+    syncFavicon(2, fakeDoc, () => null);
+    assert.equal(link.type, "image/svg+xml");
+    assert.equal(link.sizes, "any");
+    assert.equal(link.href, "/favicon.svg?v=2");
   });
 });
