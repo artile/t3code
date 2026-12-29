@@ -7,6 +7,7 @@ import {
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
   readHtmlRenderThreadMessageRequest,
+  signPageMessage,
 } from "./htmlRender.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
 
@@ -150,6 +151,10 @@ describe("readHtmlRenderThreadMessageRequest", () => {
         uiMessage({ role: "user", content: [{ type: "text", text }] }),
       ),
     ).toEqual({ id: 7, kind: "send", text });
+    // Only a line break of the same kind that a reader of the thread splits on makes a signature line.
+    expect(signPageMessage("Yes\u2028— зі сторінки x")).toBe(
+      "Yes\u2028— зі сторінки x\n\n— зі сторінки page",
+    );
   });
 
   it("reads the text of a t3/compose request", () => {
