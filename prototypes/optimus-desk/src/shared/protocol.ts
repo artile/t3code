@@ -1,0 +1,165 @@
+/** What the desk server and its page say to each other, and the seam between the server's parts. */
+
+export type CardKind = "urgent" | "decision" | "alert" | "result";
+
+/** One choice of a card that has no page: an agent's question, a permission, a plan, a failure. */
+export interface PlainOption {
+  readonly id: string;
+  readonly label: string;
+  readonly hint?: string;
+  readonly recommended?: boolean;
+}
+export interface PlainQuestion {
+  readonly id: string;
+  readonly text: string;
+  readonly options: readonly PlainOption[];
+  readonly multiple: boolean;
+  readonly freeText: boolean;
+}
+
+export interface DeskCard {
+  /** `${environmentId}:${threadId}:${cardId or plain id}`, the key T3's own card stack uses. */
+  readonly key: string;
+  readonly environmentId: string;
+  readonly environmentLabel: string;
+  readonly threadId: string;
+  readonly threadTitle: string;
+  readonly label: string;
+  readonly kind: CardKind;
+  readonly title: string;
+  readonly createdAt: string;
+  /** The page's attachment id; its HTML is at `cardPagePath`. Null: draw `plain`. */
+  readonly pageId: string | null;
+  readonly plain: { readonly body: string; readonly questions: readonly PlainQuestion[] } | null;
+}
+export interface DeskWork {
+  readonly key: string;
+  readonly environmentLabel: string;
+  readonly label: string;
+  readonly text: string | null;
+  readonly since: string;
+  readonly state: "running" | "waiting" | "later";
+}
+export interface DeskEnvironment {
+  readonly id: string;
+  readonly label: string;
+  readonly online: boolean;
+  /** Why it is offline, in Ukrainian, for Tao. */
+  readonly problem: string | null;
+}
+
+/** Whole state each time: small, and a lost event cannot leave the page wrong. */
+export interface DeskState {
+  readonly environments: readonly DeskEnvironment[];
+  /** In T3's stack order. */
+  readonly cards: readonly DeskCard[];
+  readonly work: readonly DeskWork[];
+}
+
+export interface ChatPage {
+  readonly pageId: string;
+  readonly title: string;
+  /** Null when it is not a card that waits now. */
+  readonly cardKey: string | null;
+}
+export interface ChatEntry {
+  readonly id: string;
+  readonly at: string;
+  readonly from: "tao" | "optimus" | "agent";
+  /** Name of the other agent or thread when `from` is "agent". */
+  readonly name?: string;
+  /** Markdown. Empty when the entry is only pages. */
+  readonly text: string;
+  readonly pages: readonly ChatPage[];
+  readonly streaming: boolean;
+}
+export interface ChatState {
+  readonly threadId: string;
+  readonly environmentId: string;
+  readonly running: boolean;
+  /** What he does now, one short line. */
+  readonly activity: string | null;
+  /** Oldest first; the newest part of the thread. */
+  readonly entries: readonly ChatEntry[];
+  /** Pass to `Bridge.chatBefore` for older entries; null at the start of the thread. */
+  readonly earlier: string | null;
+}
+
+/** GET /api/events, one JSON object per SSE `data:` line. Voice events come from /api/voice/events. */
+export type DeskEvent =
+  | { readonly type: "state"; readonly state: DeskState }
+  | { readonly type: "chat"; readonly chat: ChatState }
+  /** Sent before the server closes the stream of a signed-out session. */
+  | { readonly type: "signed-out" };
+
+/** `requestId` is a UUID made once per answer, so a repeated POST reaches the thread once. */
+export interface AnswerInput {
+  readonly requestId: string;
+  readonly key: string;
+  /** For a page: the exact text its `ui/message` carries, signature line included. */
+  readonly text: string;
+  /** For `plain` cards: option ids and free text by question id. */
+  readonly picks?: Readonly<
+    Record<string, { readonly options: readonly string[]; readonly text: string }>
+  >;
+}
+export interface SendInput {
+  readonly requestId: string;
+  readonly text: string;
+}
+/** `gone`: answered or closed elsewhere meanwhile. `refused`: `message` says why, in Ukrainian. */
+export type ActionResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: "gone" | "refused" | "offline";
+      readonly message: string;
+    };
+
+export const cardPagePath = (environmentId: string, pageId: string) =>
+  `/card/${encodeURIComponent(environmentId)}/${encodeURIComponent(pageId)}`;
+
+/** The seam between src/server (HTTP, sign-in) and src/bridge (T3). */
+export interface Bridge {
+  readonly state: () => DeskState;
+  readonly chat: () => ChatState;
+  /** Called with each new state or chat. Returns the way out. */
+  readonly subscribe: (listener: (event: DeskEvent) => void) => () => void;
+  readonly chatBefore: (cursor: string) => Promise<ChatState>;
+  /** Null: no such page in a thread this desk may show. */
+  readonly cardPage: (environmentId: string, pageId: string) => Promise<string | null>;
+  readonly answer: (input: AnswerInput) => Promise<ActionResult>;
+  readonly done: (key: string) => Promise<ActionResult>;
+  readonly send: (input: SendInput) => Promise<ActionResult>;
+  /** Read only, for the voice: threads of the linked machine by words of the title, and one thread's last messages. */
+  readonly findRemoteThreads: (
+    words: string,
+  ) => Promise<
+    readonly {
+      readonly environmentId: string;
+      readonly threadId: string;
+      readonly title: string;
+      readonly status: string;
+      readonly updatedAt: string;
+    }[]
+  >;
+  readonly readRemoteThread: (
+    environmentId: string,
+    threadId: string,
+    count: number,
+  ) => Promise<readonly { readonly at: string; readonly from: string; readonly text: string }[]>;
+  readonly close: () => Promise<void>;
+}
+
+export interface BridgeConfig {
+  readonly environments: readonly {
+    readonly id: string;
+    readonly label: string;
+    /** http(s) origin of the T3 server. */
+    readonly origin: string;
+    /** File that holds the bearer token. Never log its text. */
+    readonly tokenFile: string;
+  }[];
+  readonly optimus: { readonly environmentId: string; readonly threadId: string };
+}
+/** src/bridge/index.ts exports `startBridge: (config: BridgeConfig) => Promise<Bridge>`. */

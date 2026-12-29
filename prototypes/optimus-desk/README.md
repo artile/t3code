@@ -1,0 +1,29 @@
+# Optimus desk (prototype)
+
+Tao's own page on the tailnet: the cards that wait for him, the talk with Optimus, and a call to him. T3 stays the only store; this app keeps no copy.
+
+- `src/server`: HTTP, sign-in, live events. The only process that listens on the network, on `100.111.0.1:4470` and `127.0.0.1:4470`.
+- `src/bridge`: two T3 servers over their own WebSocket API, with one bearer token each.
+- `src/web`: the page.
+- `voice/`: the call, over a unix socket, with the ElevenLabs key.
+- State, tokens and sign-in secrets: `~/.local/state/optimus-desk/` (0700, files 0600).
+
+Every other host on the tailnet is a stranger here: no address and no proxy header signs anybody in.
+
+## Routes
+
+All but /healthz, /login, /api/login and the static files of the sign-in page need the session cookie. Every POST needs the page's own Origin and `Content-Type: application/json`.
+
+```
+GET  /healthz                 200 "ok", any Host, says nothing else
+GET  /login                   sign-in page; a one-time link carries its code in the fragment
+POST /api/login               { code } → 204 + cookie
+POST /api/logout              204
+GET  /api/events              SSE of DeskEvent; `state` and `chat` first
+GET  /api/chat?before=        ChatState with older entries
+GET  /card/:env/:page         the card's HTML, for a sandboxed frame only
+POST /api/cards/answer        AnswerInput → ActionResult
+POST /api/cards/done          { key } → ActionResult, T3's "mark done"
+POST /api/chat/send           SendInput → ActionResult
+*    /api/voice/*             to voice/server.py over its unix socket, path minus /api/voice
+```
