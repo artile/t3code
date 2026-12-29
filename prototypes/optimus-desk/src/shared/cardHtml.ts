@@ -10,9 +10,10 @@ const CARD_HEAD =
   "html{padding:0!important}" +
   "#oui-shell,body.oui-kbd-armed #oui-shell,body.oui-kbd-active #oui-shell{" +
   "border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;" +
-  "padding:14px 14px 10px!important" +
+  "padding:14px 14px 4px!important" +
   "}" +
-  "@media (min-width:768px){#oui-shell{padding:16px 18px 12px!important}}" +
+  ".openui-callout{background:transparent!important;border-radius:0!important;border-left-width:2.5px!important;padding:2px 0 2px 12px!important}" +
+  "@media (min-width:768px){#oui-shell{padding:16px 18px 6px!important}}" +
   "@media (max-width:520px){" +
   "#oui-bar{margin-top:6px;padding-bottom:2px;gap:4px}" +
   "#oui-send-row{gap:6px}" +

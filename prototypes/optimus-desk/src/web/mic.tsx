@@ -45,7 +45,7 @@ export function DictationBar(props: {
 }) {
   const state = useStore(dictationStore);
   if (state.owner !== props.owner || state.phase === "idle") return null;
-  const btnSize = props.compact ? "size-8 pointer-coarse:size-8" : "size-9 pointer-coarse:size-10";
+  const btnSize = props.compact ? "size-7 pointer-coarse:size-7" : "size-9 pointer-coarse:size-10";
 
   if (state.phase === "transcribing") {
     return (
@@ -103,11 +103,17 @@ export function DictationBar(props: {
         onPointerDown={(event) => event.preventDefault()}
         onClick={stopDictation}
         className={cn(
-          "flex shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive text-white transition-opacity hover:opacity-90",
-          btnSize,
+          "flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-90",
+          props.compact ? "size-8" : cn("bg-destructive text-white", btnSize),
         )}
       >
-        <SquareIcon className={cn("fill-current", props.compact ? "size-3" : "size-3.5")} />
+        {props.compact ? (
+          <span className="flex size-5.5 items-center justify-center rounded-full bg-destructive text-white">
+            <SquareIcon className="size-2 fill-current" />
+          </span>
+        ) : (
+          <SquareIcon className="size-3.5 fill-current" />
+        )}
       </button>
     </div>
   );
@@ -168,7 +174,7 @@ export function CardVoiceBar(props: {
   return (
     <div
       data-card-voice-bar={props.owner}
-      className="flex min-h-10 items-center gap-1.5 border-border/50 border-t px-2.5 py-1 md:px-3"
+      className="flex min-h-8 items-center gap-1.5 px-3.5 pt-0 pb-2 md:px-4.5"
     >
       {isMine ? (
         <DictationBar owner={props.owner} compact />

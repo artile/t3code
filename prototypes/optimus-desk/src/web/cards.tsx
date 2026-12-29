@@ -509,7 +509,7 @@ function CardPageBox(props: {
             }}
           />
         ) : isShown ? (
-          <div className="border-border/50 border-t px-3 py-2 md:hidden">
+          <div className="px-3.5 pt-0.5 pb-2.5 md:hidden">
             <CardMeta card={card} failed={props.failed} now={props.now} />
           </div>
         ) : null}
@@ -953,7 +953,7 @@ export function Cards(props: { readonly visible: boolean }) {
                       onSend={(text, picks) => answer(shown, text, picks)}
                       onDone={finish}
                     />
-                    <div className="mt-2 border-border/50 border-t px-1 pt-2 md:hidden">
+                    <div className="mt-1.5 px-1 md:hidden">
                       <CardMeta card={shown} failed={failed !== undefined} now={now} />
                     </div>
                   </div>
