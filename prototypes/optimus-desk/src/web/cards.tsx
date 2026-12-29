@@ -400,25 +400,74 @@ function CardMeta(props: {
   );
 }
 
-function SwipeHint({ dx, aside }: { readonly dx: number; readonly aside: boolean }) {
-  if (Math.abs(dx) < 18) return null;
-  const right = dx > 0;
-  const armed = Math.abs(dx) >= 80;
+const SWIPE_REVEAL = 40;
+const SWIPE_ARM = 92;
+
+/** Progressive rubber-band damping so the card clings gently until committed past SWIPE_ARM. */
+function rubberBand(rawDx: number): number {
+  const abs = Math.abs(rawDx);
+  if (abs === 0) return 0;
+  const damped = abs <= SWIPE_ARM ? abs * 0.62 : SWIPE_ARM * 0.62 + (abs - SWIPE_ARM) * 0.32;
+  return Math.sign(rawDx) * Math.min(130, damped);
+}
+
+function swipeCardStyle(rawDx: number, exit: "left" | "right" | null) {
+  if (exit !== null) {
+    const sign = exit === "right" ? 1 : -1;
+    return {
+      transform: `translate3d(${sign * 115}%, 0, 0) rotate(${sign * 6}deg)`,
+      opacity: 0,
+      transition: "transform 210ms cubic-bezier(0.32, 0, 0.67, 0), opacity 180ms ease-out",
+    } as const;
+  }
+  const offset = rubberBand(rawDx);
+  if (offset !== 0) {
+    return {
+      transform: `translate3d(${offset}px, 0, 0) rotate(${offset * 0.025}deg)`,
+      transition: "none",
+    } as const;
+  }
+  return {
+    transform: "translate3d(0, 0, 0) rotate(0deg)",
+    transition: "transform 380ms cubic-bezier(0.22, 1.32, 0.36, 1)",
+  } as const;
+}
+
+function SwipeHint({
+  dx,
+  aside,
+  exit,
+}: {
+  readonly dx: number;
+  readonly aside: boolean;
+  readonly exit: "left" | "right" | null;
+}) {
+  const abs = exit ? SWIPE_ARM : Math.abs(dx);
+  if (abs < SWIPE_REVEAL) return null;
+  const right = exit ? exit === "right" : dx > 0;
+  const armed = abs >= SWIPE_ARM;
+  const progress = Math.min(1, (abs - SWIPE_REVEAL) / (SWIPE_ARM - SWIPE_REVEAL));
   return (
     <div
       aria-hidden="true"
       className={cn(
-        "pointer-events-none absolute inset-0 flex items-center rounded-2xl px-5 transition-opacity md:hidden",
-        right ? "justify-start bg-success/12" : "justify-end bg-warning/12",
+        "pointer-events-none absolute inset-0 flex items-center rounded-2xl px-5 transition-colors duration-150 md:hidden",
+        right ? "justify-start" : "justify-end",
+        armed ? (right ? "bg-success/12" : "bg-warning/12") : "bg-transparent",
       )}
     >
       <span
+        style={{
+          opacity: armed ? 1 : progress * 0.85,
+          transform: `scale(${armed ? 1.04 : 0.84 + progress * 0.14})`,
+        }}
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-medium text-xs transition-transform",
-          right
-            ? "border-success/40 bg-success/20 text-success-foreground"
-            : "border-warning/40 bg-warning/20 text-warning-foreground",
-          armed ? "scale-105 opacity-100" : "scale-95 opacity-75",
+          "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-medium text-xs transition-[background-color,border-color,color] duration-150",
+          armed
+            ? right
+              ? "border-success/50 bg-success/20 text-success-foreground"
+              : "border-warning/50 bg-warning/20 text-warning-foreground"
+            : "border-border/80 bg-card/80 text-muted-foreground",
         )}
       >
         {right ? (
@@ -448,6 +497,7 @@ function CardPageBox(props: {
   readonly now: number;
   readonly shownIsAside: boolean;
   readonly swipeDx: number;
+  readonly swipeExit: "left" | "right" | null;
   readonly cardRef: React.RefObject<HTMLDivElement | null>;
   readonly scrollerRef: React.RefObject<HTMLDivElement | null>;
   readonly onAnswer: (
@@ -469,7 +519,7 @@ function CardPageBox(props: {
   };
   const removePhoto = (index: number) => removeScopePhotoAt(card.key, index);
   const dx = isShown ? props.swipeDx : 0;
-  const clampedDx = Math.max(-130, Math.min(130, dx));
+  const exit = isShown ? props.swipeExit : null;
 
   return (
     <div
@@ -482,17 +532,10 @@ function CardPageBox(props: {
           : "invisible absolute inset-x-2 top-0 h-0 overflow-hidden md:inset-x-6",
       )}
     >
-      {isShown && !closed ? <SwipeHint dx={clampedDx} aside={props.shownIsAside} /> : null}
+      {isShown && !closed ? <SwipeHint dx={dx} aside={props.shownIsAside} exit={exit} /> : null}
       <div
-        className="overflow-hidden rounded-2xl border border-border bg-card/55 shadow-lg"
-        style={
-          clampedDx !== 0
-            ? {
-                transform: `translate3d(${clampedDx}px, 0, 0) rotate(${clampedDx * 0.015}deg)`,
-                transition: "none",
-              }
-            : { transition: "transform 180ms cubic-bezier(0.2, 0, 0, 1)" }
-        }
+        className="overflow-hidden rounded-2xl border border-border bg-card/55 shadow-lg will-change-transform"
+        style={swipeCardStyle(dx, exit)}
       >
         <PageFrame
           environmentId={card.environmentId}
@@ -576,7 +619,10 @@ export function Cards(props: { readonly visible: boolean }) {
   const inSight = useStore(visibleStore) && visible;
   const [listOpen, setListOpen] = useState(false);
   const [swipeDx, setSwipeDx] = useState(0);
+  const [swipeExit, setSwipeExit] = useState<"left" | "right" | null>(null);
   const swipeTouchRef = useRef<{ x: number; y: number; locked: boolean } | null>(null);
+  const swipeArmedRef = useRef(false);
+  const swipeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pickedKeys = useStore(pickedStore);
   const cardRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -624,12 +670,16 @@ export function Cards(props: { readonly visible: boolean }) {
 
   const frontKey = shown?.key ?? null;
   useLayoutEffect(() => {
+    clearTimeout(swipeTimerRef.current);
     setSwipeDx(0);
+    setSwipeExit(null);
+    swipeArmedRef.current = false;
     swipeTouchRef.current = null;
     if (!visible || frontKey === null) return;
     if (cardRef.current) playArrival(cardRef.current);
     scrollerRef.current?.scrollTo({ top: 0 });
   }, [frontKey, visible]);
+  useEffect(() => () => clearTimeout(swipeTimerRef.current), []);
   useLayoutEffect(() => {
     const inFront = visible && frontKey !== null;
     setFront(inFront ? (cardRef.current?.querySelector("iframe") ?? null) : null);
@@ -686,18 +736,36 @@ export function Cards(props: { readonly visible: boolean }) {
     markDone(shown);
     move(next);
   };
-  const handleSwipe = (direction: "left" | "right") => {
-    setSwipeDx(0);
+  const updateSwipeDx = (dx: number) => {
+    const armed = Math.abs(dx) >= SWIPE_ARM;
+    if (armed && !swipeArmedRef.current) navigator.vibrate?.(10);
+    swipeArmedRef.current = armed;
+    setSwipeDx(dx);
+  };
+  const cancelSwipe = () => {
+    swipeArmedRef.current = false;
     swipeTouchRef.current = null;
-    if (closed) return;
-    if (direction === "right") finish();
-    else toggleAside();
+    setSwipeDx(0);
+  };
+  const handleSwipe = (direction: "left" | "right") => {
+    swipeArmedRef.current = false;
+    swipeTouchRef.current = null;
+    if (closed || swipeExit !== null) return;
+    setSwipeExit(direction);
+    setSwipeDx(0);
+    clearTimeout(swipeTimerRef.current);
+    swipeTimerRef.current = setTimeout(() => {
+      setSwipeExit(null);
+      if (direction === "right") finish();
+      else toggleAside();
+    }, 190);
   };
   const onCardTouchStart = (event: React.TouchEvent) => {
-    if (closed || event.touches.length !== 1) return;
+    if (closed || swipeExit !== null || event.touches.length !== 1) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest("input, textarea, select, pre")) return;
     const touch = event.touches[0]!;
+    swipeArmedRef.current = false;
     swipeTouchRef.current = { x: touch.screenX, y: touch.screenY, locked: false };
   };
   const onCardTouchMove = (event: React.TouchEvent) => {
@@ -714,7 +782,7 @@ export function Cards(props: { readonly visible: boolean }) {
       if (Math.abs(dx) < 16 || Math.abs(dx) < Math.abs(dy) * 1.35) return;
       start.locked = true;
     }
-    setSwipeDx(dx);
+    updateSwipeDx(dx);
   };
   const onCardTouchEnd = (event: React.TouchEvent) => {
     const start = swipeTouchRef.current;
@@ -723,10 +791,10 @@ export function Cards(props: { readonly visible: boolean }) {
     const touch = event.changedTouches[0];
     const dx = touch ? touch.screenX - start.x : 0;
     const dy = touch ? touch.screenY - start.y : 0;
-    if (Math.abs(dx) >= 80 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+    if (Math.abs(dx) >= SWIPE_ARM && Math.abs(dx) > Math.abs(dy) * 1.4) {
       handleSwipe(dx > 0 ? "right" : "left");
     } else {
-      setSwipeDx(0);
+      cancelSwipe();
     }
   };
   const leaveClosed = () => {
@@ -864,7 +932,7 @@ export function Cards(props: { readonly visible: boolean }) {
         <div
           ref={scrollerRef}
           data-card-scroller
-          className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2 py-3 scrollbar-gutter-both md:px-6 md:py-6"
+          className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2 py-3 md:px-6 md:py-6"
         >
           {state.environments.some((machine) => !machine.online) ? (
             <div className="mx-auto mb-3 flex w-full max-w-240 flex-col gap-2">
@@ -967,13 +1035,14 @@ export function Cards(props: { readonly visible: boolean }) {
                   now={now}
                   shownIsAside={shownIsAside}
                   swipeDx={swipeDx}
+                  swipeExit={swipeExit}
                   cardRef={cardRef}
                   scrollerRef={scrollerRef}
                   onAnswer={(text, attachments) => answer(card, text, undefined, attachments)}
                   onPicked={(picked) => setPicked(card.key, picked)}
                   onSwipe={handleSwipe}
-                  onSwipeMove={setSwipeDx}
-                  onSwipeEnd={() => setSwipeDx(0)}
+                  onSwipeMove={updateSwipeDx}
+                  onSwipeEnd={cancelSwipe}
                 />
               ))}
               {shown.pageId === null ? (
@@ -983,25 +1052,13 @@ export function Cards(props: { readonly visible: boolean }) {
                   onTouchStart={onCardTouchStart}
                   onTouchMove={onCardTouchMove}
                   onTouchEnd={onCardTouchEnd}
-                  onTouchCancel={() => {
-                    swipeTouchRef.current = null;
-                    setSwipeDx(0);
-                  }}
+                  onTouchCancel={cancelSwipe}
                   className="relative isolate mx-auto w-full max-w-240"
                 >
-                  {closed ? null : (
-                    <SwipeHint dx={Math.max(-130, Math.min(130, swipeDx))} aside={shownIsAside} />
-                  )}
+                  {closed ? null : <SwipeHint dx={swipeDx} aside={shownIsAside} exit={swipeExit} />}
                   <div
-                    className="overflow-hidden rounded-2xl border border-border bg-card/55 p-3 shadow-lg"
-                    style={
-                      swipeDx !== 0
-                        ? {
-                            transform: `translate3d(${Math.max(-130, Math.min(130, swipeDx))}px, 0, 0) rotate(${Math.max(-130, Math.min(130, swipeDx)) * 0.015}deg)`,
-                            transition: "none",
-                          }
-                        : { transition: "transform 180ms cubic-bezier(0.2, 0, 0, 1)" }
-                    }
+                    className="overflow-hidden rounded-2xl border border-border bg-card/55 p-3 shadow-lg will-change-transform"
+                    style={swipeCardStyle(swipeDx, swipeExit)}
                   >
                     <PlainCard
                       card={shown}

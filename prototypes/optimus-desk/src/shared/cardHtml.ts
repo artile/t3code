@@ -58,7 +58,7 @@ const CARD_HEAD =
   "},{passive:false});" +
   "function finish(dx,dy){" +
   "var wasLocked=locked;active=false;locked=false;if(raf){cancelAnimationFrame(raf);raf=0;}" +
-  "if(wasLocked&&Math.abs(dx)>=80&&Math.abs(dx)>Math.abs(dy)*1.4){" +
+  "if(wasLocked&&Math.abs(dx)>=92&&Math.abs(dx)>Math.abs(dy)*1.4){" +
   "emit('oui/nav-swipe',{direction:dx>0?'right':'left'});" +
   "}else if(wasLocked){" +
   "emit('oui/nav-swipe-end',{});" +
