@@ -208,14 +208,11 @@ export function openDesk(
   let open = filesOfLogin(web);
   /** What stays open for a session: event streams and calls to the voice. */
   const held = new Map<string, Set<HeldConnection>>();
+  const cfExpiry = new WeakMap<NodeHttp.ServerResponse, number>();
   const failures: number[] = [];
 
-  const hold = (
-    session: string,
-    res: NodeHttp.ServerResponse,
-    close: () => void,
-    expiresAtMs?: number,
-  ) => {
+  const hold = (session: string, res: NodeHttp.ServerResponse, close: () => void) => {
+    const expiresAtMs = cfExpiry.get(res);
     const entry: HeldConnection = expiresAtMs === undefined ? { close } : { close, expiresAtMs };
     const mine = held.get(session) ?? new Set<HeldConnection>();
     held.set(session, mine.add(entry));
@@ -318,14 +315,13 @@ export function openDesk(
     }
     const origin = host !== "" ? originOf.get(host) : undefined;
     if (origin === undefined) return refuse(res, 421);
-    let cfExpiresAtMs: number | undefined;
     if (cfAccess?.isProtectedHost(host)) {
       const verified = await cfAccess.verifyRequest(req);
       if (!verified.ok) {
         console.error(new Date().toISOString(), "cf-access refused:", verified.reason);
         return refuse(res, 403);
       }
-      cfExpiresAtMs = verified.expiresAtMs;
+      cfExpiry.set(res, verified.expiresAtMs);
     } else {
       if (cfAccess !== null && hasCloudflareEdgeHeaders(req)) return refuse(res, 403);
       if (!peers.has(peerOf(req))) return refuse(res, 403);
@@ -372,8 +368,7 @@ export function openDesk(
 
     if (!get) {
       if (path === "/api/transcribe") return await transcribe(req, res, session.id);
-      if (path.startsWith("/api/voice/"))
-        return await voice(req, res, path, query, session.id, cfExpiresAtMs);
+      if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
       const allowsAttachments = path === "/api/chat/send" || path === "/api/cards/answer";
       const bodyLimit = allowsAttachments ? MAX_ATTACH_BODY_BYTES : BODY_LIMIT;
       const rawLength = req.headers["content-length"];
@@ -418,15 +413,14 @@ export function openDesk(
           "X-Accel-Buffering": "no",
         });
         res.socket?.setNoDelay(true);
-        return hold(session.id, res, events.add(res), cfExpiresAtMs);
+        return hold(session.id, res, events.add(res));
       }
       if (path === "/api/chat") {
         const before = new URLSearchParams(query).get("before");
         if (before !== null && before.length > 1000) return refuse(res, 400);
         return json(res, 200, await (before ? bridge.chatBefore(before) : bridge.chat()));
       }
-      if (path.startsWith("/api/voice/"))
-        return await voice(req, res, path, query, session.id, cfExpiresAtMs);
+      if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
       return refuse(res, 404);
     }
 
@@ -535,11 +529,10 @@ export function openDesk(
     path: string,
     query: string,
     session: string,
-    expiresAtMs?: number,
   ) => {
     const own = path.slice("/api/voice".length);
     if (!/^(\/[\w-][\w.-]*)+$/.test(own)) return refuse(res, 404);
-    hold(session, res, () => res.destroy(), expiresAtMs);
+    hold(session, res, () => res.destroy());
     const body = req.method === "POST" ? await readBytes(req, BODY_LIMIT) : null;
     if (!isLive(session)) return refuse(res, 401);
     toVoice(res, query === "" ? own : `${own}?${query}`, body);
