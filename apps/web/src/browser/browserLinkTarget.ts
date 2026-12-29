@@ -1,10 +1,7 @@
-import { AuthPreviewOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { BrowserLinkTarget } from "@t3tools/contracts/settings";
 
 import { ensureClientSettingsHydrated, getClientSettings } from "~/hooks/useSettings";
-import { readEnvironmentScope } from "~/state/session";
-import { isPreviewAvailableFor } from "./previewRuntime";
 import { isWebUrl } from "@t3tools/shared/url";
 
 export { isWebUrl };
@@ -22,19 +19,9 @@ export interface ResolveLinkTargetInput {
   readonly canOpenInApp: boolean;
 }
 
-export function resolveLinkTarget(input: ResolveLinkTargetInput): BrowserLinkTarget {
-  if (
-    input.event.metaKey ||
-    input.event.ctrlKey ||
-    input.event.shiftKey ||
-    input.event.altKey ||
-    input.event.button === 1
-  )
-    return "system";
-  if (input.preference !== "app") return "system";
-  if (!input.canOpenInApp) return "system";
-  if (!isWebUrl(input.url)) return "system";
-  return "app";
+// Fork: built-in URL preview is disabled for all URLs (including localhost); every http(s) link opens in the system browser.
+export function resolveLinkTarget(_input: ResolveLinkTargetInput): BrowserLinkTarget {
+  return "system";
 }
 
 /** Before hydration, the default "system" would ignore a saved "app" link target. */
@@ -43,10 +30,6 @@ export async function resolveBrowserLinkTargetPreference(): Promise<BrowserLinkT
   return getClientSettings().browserLinkTarget;
 }
 
-export function canOpenLinksInApp(threadRef: ScopedThreadRef | null | undefined): boolean {
-  return (
-    threadRef != null &&
-    readEnvironmentScope(threadRef.environmentId, AuthPreviewOperateScope) &&
-    isPreviewAvailableFor(threadRef.environmentId)
-  );
+export function canOpenLinksInApp(_threadRef: ScopedThreadRef | null | undefined): boolean {
+  return false;
 }

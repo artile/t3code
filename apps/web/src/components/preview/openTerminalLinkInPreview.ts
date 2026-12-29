@@ -1,14 +1,7 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import * as Schema from "effect/Schema";
 
-import { resolveBrowserDefaults } from "~/browser/browserDefaults";
-import { isWebUrl, resolveBrowserLinkTargetPreference } from "~/browser/browserLinkTarget";
 import type { OpenPreviewMutation } from "~/browser/openFileInPreview";
-import { isPreviewAvailableFor, previewRuntimeFor } from "~/browser/previewRuntime";
-import { recordVisitForThread } from "~/browserHistoryStore";
-import { applyPreviewServerSnapshot } from "~/previewStateStore";
-import { startPanelOpen, useRightPanelStore } from "~/rightPanelStore";
 
 const terminalLinkErrorContext = {
   environmentId: Schema.String,
@@ -34,56 +27,9 @@ interface OpenTerminalLinkInPreviewInput<E> {
   readonly forceBrowser: boolean;
 }
 
+// Fork: built-in URL preview is disabled for all URLs (including localhost); terminal links always open in the system browser.
 export async function openTerminalLinkInPreview<E>(
   input: OpenTerminalLinkInPreviewInput<E>,
 ): Promise<void> {
-  const openPanel = startPanelOpen();
-  const supportsPreview =
-    !input.forceBrowser &&
-    isWebUrl(input.url) &&
-    isPreviewAvailableFor(input.threadRef.environmentId) &&
-    input.threadRef.threadId.length > 0 &&
-    (await resolveBrowserLinkTargetPreference()) === "app";
-
-  if (!supportsPreview) {
-    input.fallbackToBrowser();
-    return;
-  }
-
-  const errorContext = {
-    environmentId: input.threadRef.environmentId,
-    threadId: input.threadRef.threadId,
-    targetOrigin: new URL(input.url).origin,
-  };
-
-  const defaults = await resolveBrowserDefaults();
-  const runtime = previewRuntimeFor(input.threadRef.environmentId);
-  const result = await input.openPreview({
-    environmentId: input.threadRef.environmentId,
-    input: {
-      threadId: input.threadRef.threadId,
-      url: input.url,
-      viewport: defaults.viewport,
-      profileId: defaults.profileId,
-      ...(runtime === undefined
-        ? {}
-        : { runtime, zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }),
-    },
-  });
-  if (result._tag === "Failure") {
-    if (isAtomCommandInterrupted(result)) {
-      return;
-    }
-    console.error(
-      new TerminalLinkPreviewOpenError({
-        ...errorContext,
-        cause: result.cause,
-      }),
-    );
-    input.fallbackToBrowser();
-    return;
-  }
-  recordVisitForThread(input.threadRef, input.url);
-  applyPreviewServerSnapshot(input.threadRef, result.value);
-  openPanel(() => useRightPanelStore.getState().openBrowser(input.threadRef, result.value.tabId));
+  input.fallbackToBrowser();
 }

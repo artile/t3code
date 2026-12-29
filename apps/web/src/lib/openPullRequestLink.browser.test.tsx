@@ -41,7 +41,7 @@ import { __setClientSettingsForTests } from "../hooks/useSettings";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useDiffPanelStore } from "../diffPanelStore";
-import { useOpenChangeRequestLink } from "./openPullRequestLink";
+import { useOpenChangeRequestLink, useOpenPrLink } from "./openPullRequestLink";
 
 const environmentId = EnvironmentId.make("local");
 const threadRef = scopeThreadRef(environmentId, ThreadId.make("thread"));
@@ -72,18 +72,30 @@ function CommitLink({
 }) {
   const open = useOpenChangeRequestLink(targetRef);
   return (
-    <a href={url} onClick={(event) => open(event, url)}>
+    <a
+      href={url}
+      onClick={(event) => {
+        if (!open(event, url)) event.preventDefault();
+      }}
+      onAuxClick={(event) => {
+        if (event.button === 1 && !open(event, url)) event.preventDefault();
+      }}
+    >
       Commit
     </a>
   );
 }
 
-function ThreadPullRequestLink() {
-  const open = useOpenChangeRequestLink(threadRef);
+function ThreadPullRequestButton() {
+  const openPr = useOpenPrLink(threadRef);
   return (
-    <a href={pullRequestUrl} onClick={(event) => open(event, pullRequestUrl)}>
+    <button
+      type="button"
+      onClick={(event) => openPr(event, pullRequestUrl)}
+      onAuxClick={(event) => openPr(event, pullRequestUrl)}
+    >
       Pull request
-    </a>
+    </button>
   );
 }
 
@@ -95,7 +107,7 @@ function setup() {
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     pullRequestLinksOpenInApp: true,
-    browserLinkTarget: "system",
+    browserLinkTarget: "app",
   });
   useDiffPanelStore.setState({
     byThreadKey: {},
@@ -104,7 +116,7 @@ function setup() {
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
 }
 
-it("opens an available commit in the closed Diff pane without the pane resetting it", async () => {
+it("does not hijack GitHub commit clicks into the in-app Diff pane on normal or middle click", async () => {
   setup();
   const sha = "a".repeat(40);
   state.preview.mockResolvedValue(
@@ -115,26 +127,34 @@ it("opens an available commit in the closed Diff pane without the pane resetting
       <CommitLink />
     </AppAtomRegistryProvider>,
   );
-  await screen.getByRole("link", { name: "Commit" }).click();
-  await vi.waitFor(() =>
-    expect(useDiffPanelStore.getState().byThreadKey).toEqual({
-      [scopedThreadKey(threadRef)]: { kind: "commit", sha, baseRef: null },
-    }),
-  );
+  const link = screen.getByRole("link", { name: "Commit" });
+  await link.click();
+  await link.click({ button: "middle" });
+  expect(state.preview).not.toHaveBeenCalled();
+  expect(useDiffPanelStore.getState().byThreadKey).toEqual({});
+  expect(useRightPanelStore.getState().byThreadKey).toEqual({});
 });
 
-it("opens a thread's pull request beside it when its project is a folder with no remote", async () => {
+it("opens a GitHub pull request externally via openLink on both normal and middle click", async () => {
   setup();
-  state.projects = [{ ...project, repositoryIdentity: null }];
   await using screen = await render(
     <AppAtomRegistryProvider>
-      <ThreadPullRequestLink />
+      <ThreadPullRequestButton />
     </AppAtomRegistryProvider>,
   );
-  await screen.getByRole("link", { name: "Pull request" }).click();
-  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)]).toMatchObject({
-    isOpen: true,
-    surfaces: [{ kind: "pull-request", projectId: "project", number: 86 }],
-  });
-  expect(state.openLink).not.toHaveBeenCalled();
+  const button = screen.getByRole("button", { name: "Pull request" });
+  await button.click();
+  await vi.waitFor(() =>
+    expect(state.openLink).toHaveBeenCalledWith(pullRequestUrl, expect.objectContaining({})),
+  );
+  state.openLink.mockClear();
+
+  await button.click({ button: "middle" });
+  await vi.waitFor(() =>
+    expect(state.openLink).toHaveBeenCalledWith(
+      pullRequestUrl,
+      expect.objectContaining({ event: expect.objectContaining({ button: 1 }) }),
+    ),
+  );
+  expect(useRightPanelStore.getState().byThreadKey).toEqual({});
 });

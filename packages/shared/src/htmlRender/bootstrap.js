@@ -57,43 +57,49 @@ function installTheme(sheet, highlightCard) {
 
 function listenForLinks(inertLinks) {
   let nextId = 0;
-  document.addEventListener(
-    "click",
-    (event) => {
-      if (!event.isTrusted) return;
-      const link = event.composedPath().find((node) => node.matches?.("a[href]"));
-      if (!link) return;
-      let url;
-      try {
-        url = new URL(link.getAttribute("href"), document.baseURI);
-      } catch {
-        return;
-      }
-      // A desktop frame shows an error page in place of the report for a scheme its policy blocks.
-      if (inertLinks && !/^(?:https?|blob|javascript):$/.test(url.protocol)) {
-        event.preventDefault();
-        return;
-      }
-      if (!/^https?:$/.test(url.protocol) || url.href.split("#")[0] === location.href.split("#")[0])
-        return;
-      if (window.parent === window) {
-        link.setAttribute("target", "_blank");
-        link.setAttribute("rel", "noopener");
-        return;
-      }
+  function handleLinkEvent(event) {
+    if (!event.isTrusted) return;
+    if (event.type === "auxclick" && event.button !== 1) return;
+    const link = event.composedPath().find((node) => node.matches?.("a[href]"));
+    if (!link) return;
+    let url;
+    try {
+      url = new URL(link.getAttribute("href"), document.baseURI);
+    } catch {
+      return;
+    }
+    // A desktop frame shows an error page in place of the report for a scheme its policy blocks.
+    if (inertLinks && !/^(?:https?|blob|javascript):$/.test(url.protocol)) {
       event.preventDefault();
-      window.parent.postMessage(
-        {
-          jsonrpc: "2.0",
-          id: "t3-link-" + ++nextId,
-          method: OPEN_LINK_METHOD,
-          params: { url: url.href, metaKey: event.metaKey, ctrlKey: event.ctrlKey },
+      return;
+    }
+    if (!/^https?:$/.test(url.protocol) || url.href.split("#")[0] === location.href.split("#")[0])
+      return;
+    if (window.parent === window) {
+      link.setAttribute("target", "_blank");
+      link.setAttribute("rel", "noopener");
+      return;
+    }
+    event.preventDefault();
+    // Middle-clicking an unfocused iframe does not always focus it before posting to the parent.
+    if (event.type === "auxclick") window.focus();
+    window.parent.postMessage(
+      {
+        jsonrpc: "2.0",
+        id: "t3-link-" + ++nextId,
+        method: OPEN_LINK_METHOD,
+        params: {
+          url: url.href,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          ...(event.button === 1 ? { button: 1 } : {}),
         },
-        "*",
-      );
-    },
-    true,
-  );
+      },
+      "*",
+    );
+  }
+  document.addEventListener("click", handleLinkEvent, true);
+  document.addEventListener("auxclick", handleLinkEvent, true);
 }
 
 function reportSize() {

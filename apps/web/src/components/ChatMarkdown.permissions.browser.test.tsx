@@ -7,6 +7,8 @@ import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { __setClientSettingsForTests } from "../hooks/useSettings";
 import { useRightPanelStore } from "../rightPanelStore";
 
 const state = vi.hoisted(() => ({
@@ -328,4 +330,76 @@ it("opens an IPv6 loopback link in the system browser through a forward", async 
     expect(state.openExternal).toHaveBeenCalledWith("http://localhost:45000/docs?x=1#top"),
   );
   expect(state.openExternal).not.toHaveBeenCalledWith("http://[::1]:5173/docs?x=1#top");
+});
+
+it.each([
+  [
+    "GitHub PR",
+    "https://github.com/example/repo/pull/42",
+    "https://github.com/example/repo/pull/42",
+  ],
+  [
+    "GitHub Issue",
+    "https://github.com/example/repo/issues/7",
+    "https://github.com/example/repo/issues/7",
+  ],
+  ["Linear Issue", "https://linear.app/team/issue/ENG-42", "https://linear.app/team/issue/ENG-42"],
+  ["Todoer Issue", "https://todoer.myremo.ai/COSM-42", "https://todoer.myremo.ai/COSM-42"],
+  ["external https URL", "https://example.com/docs", "https://example.com/docs"],
+  ["localhost URL", "http://localhost:3000/app", "http://localhost:45000/app"],
+])(
+  "opens %s in the system browser on both normal click and middle-click, ignoring app preview preference",
+  async (_label, url, expectedExternalUrl) => {
+    using _setup = setup();
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      browserLinkTarget: "app",
+      pullRequestLinksOpenInApp: true,
+    });
+    const openPullRequest = vi.fn();
+    const openIssue = vi.fn();
+    const openBrowser = vi.fn();
+    const prev = useRightPanelStore.getState();
+    useRightPanelStore.setState({ openPullRequest, openIssue, openBrowser });
+    try {
+      await using screen = await renderMarkdown(`[Target](${url})`);
+      const anchor = screen.anchor();
+
+      await userEvent.click(anchor);
+      await vi.waitFor(() => expect(state.openExternal).toHaveBeenCalledWith(expectedExternalUrl));
+
+      state.openExternal.mockClear();
+      await act(async () => {
+        anchor.dispatchEvent(
+          new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+        );
+      });
+      await vi.waitFor(() => expect(state.openExternal).toHaveBeenCalledWith(expectedExternalUrl));
+
+      expect(openPullRequest).not.toHaveBeenCalled();
+      expect(openIssue).not.toHaveBeenCalled();
+      expect(openBrowser).not.toHaveBeenCalled();
+    } finally {
+      useRightPanelStore.setState({
+        openPullRequest: prev.openPullRequest,
+        openIssue: prev.openIssue,
+        openBrowser: prev.openBrowser,
+      });
+    }
+  },
+);
+
+it("keeps t3-thread:// links and local file:// workspace links inside T3", async () => {
+  using _setup = setup();
+  await using screen = await renderMarkdown(
+    "[Thread](t3-thread://v2/selected/thread-2) and [Local](file:///work/docs/readme.md)",
+  );
+  expect(screen.container.querySelector('a[href^="t3-thread://"]')).toBeNull();
+  const fileLink = screen.container.querySelector(
+    'a[href="/work/docs/readme.md"]',
+  ) as HTMLAnchorElement;
+  expect(fileLink).not.toBeNull();
+  await act(async () => fileLink.click());
+  expect(state.openFile).toHaveBeenCalledWith(threadRef, "docs/readme.md", undefined);
+  expect(state.openExternal).not.toHaveBeenCalled();
 });

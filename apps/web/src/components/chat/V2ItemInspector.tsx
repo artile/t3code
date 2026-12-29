@@ -23,10 +23,9 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { ExternalLinkIcon } from "lucide-react";
 import { memo, type ReactNode, Suspense, use } from "react";
 
-import { canOpenLinksInApp, resolveLinkTarget } from "../../browser/browserLinkTarget";
+import { loopbackWebPort } from "../../browser/useOpenInSystemBrowser";
 import { useOpenLink } from "../../browser/useOpenLink";
 import { isElectron } from "../../env";
-import { useClientSettings } from "../../hooks/useSettings";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
 import { useDiffThemeName } from "../../lib/diffRendering";
@@ -303,8 +302,6 @@ function WebSearchResultLink(props: {
   readonly children: ReactNode;
 }) {
   const openLink = useOpenLink(props.threadRef);
-  // Subscribe so the synchronous _blank decision sees hydrated settings, as ChatMarkdown does.
-  const linkTargetPreference = useClientSettings((settings) => settings.browserLinkTarget);
   return (
     <a
       href={props.href}
@@ -312,19 +309,16 @@ function WebSearchResultLink(props: {
       rel="noreferrer"
       className="inline-flex items-center gap-1 font-medium text-foreground hover:underline"
       onClick={(event) => {
-        if (
-          resolveLinkTarget({
-            url: props.href,
-            event,
-            preference: linkTargetPreference,
-            canOpenInApp: canOpenLinksInApp(props.threadRef),
-          }) !== "app" &&
-          // Chromium downloads Alt-clicked links, so desktop sends them to the system browser itself.
-          !(isElectron && event.altKey)
-        ) {
-          return;
-        }
+        if (!isElectron && loopbackWebPort(props.href) === null) return;
         event.preventDefault();
+        event.stopPropagation();
+        void openLink(props.href, { event }).catch(console.error);
+      }}
+      onAuxClick={(event) => {
+        if (event.button !== 1) return;
+        if (!isElectron && loopbackWebPort(props.href) === null) return;
+        event.preventDefault();
+        event.stopPropagation();
         void openLink(props.href, { event }).catch(console.error);
       }}
     >

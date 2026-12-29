@@ -6,6 +6,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as browserDefaults from "~/browser/browserDefaults";
+import { canOpenLinksInApp, resolveLinkTarget } from "~/browser/browserLinkTarget";
 import {
   BrowserSettingsReadError,
   openFileInPreview,
@@ -26,6 +27,7 @@ import {
 
 import { addBrowserSurface } from "./addBrowserSurface";
 import { openPreviewSession } from "./openPreviewSession";
+import { openTerminalLinkInPreview } from "./openTerminalLinkInPreview";
 
 const threadRef = {
   environmentId: "local" as ScopedThreadRef["environmentId"],
@@ -208,5 +210,54 @@ describe("openUrlInPreview from a link", () => {
     const state = readThreadPreviewState(threadRef);
     expect(state.activeTabId).toBe("tab-current");
     expect(Object.keys(state.sessions).toSorted()).toEqual(["tab-1", "tab-current"]);
+  });
+});
+
+describe("browserLinkTarget and openTerminalLinkInPreview", () => {
+  it("always resolves URL links (including localhost) to the system browser even when app preference is saved", () => {
+    for (const url of [
+      "https://example.com/docs",
+      "https://github.com/pingdotgg/t3code/pull/42",
+      "http://localhost:3000/app",
+      "http://127.0.0.1:5173",
+    ]) {
+      expect(
+        resolveLinkTarget({
+          url,
+          event: { metaKey: false, ctrlKey: false, button: 0 },
+          preference: "app",
+          canOpenInApp: true,
+        }),
+      ).toBe("system");
+      expect(
+        resolveLinkTarget({
+          url,
+          event: { metaKey: false, ctrlKey: false, button: 1 },
+          preference: "app",
+          canOpenInApp: true,
+        }),
+      ).toBe("system");
+    }
+    expect(canOpenLinksInApp(threadRef)).toBe(false);
+  });
+
+  it("opens terminal links in the system browser instead of built-in preview for all URLs including localhost", async () => {
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, browserLinkTarget: "app" });
+    vi.spyOn(previewRuntime, "isPreviewAvailableFor").mockReturnValue(true);
+    const openPreview = vi.fn(async () => AsyncResult.success(snapshot));
+    const fallbackToBrowser = vi.fn();
+
+    for (const url of ["http://localhost:3000", "https://example.com/docs"]) {
+      fallbackToBrowser.mockClear();
+      await openTerminalLinkInPreview({
+        url,
+        threadRef,
+        openPreview,
+        fallbackToBrowser,
+        forceBrowser: false,
+      });
+      expect(fallbackToBrowser).toHaveBeenCalledOnce();
+      expect(openPreview).not.toHaveBeenCalled();
+    }
   });
 });

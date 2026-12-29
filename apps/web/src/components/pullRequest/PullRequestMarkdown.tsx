@@ -7,10 +7,18 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { SOURCE_CONTROL_MEDIA_ASSET, type AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { createContext, useContext, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
 
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
+import { loopbackWebPort, useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
+import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
 import { PULL_REQUESTS_PANEL_REF } from "~/rightPanelStore";
 
@@ -184,6 +192,7 @@ function PullRequestBodySegmentView({
     const fallback = (
       <PullRequestAttachmentLink
         attachmentUrl={segment.url}
+        environmentId={environmentId}
         sourceControlHostLabel={hostMedia?.definition.label}
         label={segment.label}
       />
@@ -231,19 +240,31 @@ function PullRequestBodySegmentView({
 
 function PullRequestAttachmentLink({
   attachmentUrl,
+  environmentId,
   sourceControlHostLabel,
   label,
 }: {
   attachmentUrl: string;
+  environmentId: EnvironmentId;
   sourceControlHostLabel: string | undefined;
   label: string | undefined;
 }) {
+  const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
+  const openInBrowser = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (!isElectron && loopbackWebPort(attachmentUrl) === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void openInSystemBrowser(attachmentUrl).catch(console.error);
+  };
   return (
-    // Desktop converts blocked _blank navigation to openExternal.
     <a
       href={attachmentUrl}
       rel="noreferrer noopener"
       target="_blank"
+      onClick={openInBrowser}
+      onAuxClick={(event) => {
+        if (event.button === 1) openInBrowser(event);
+      }}
       className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-sm hover:bg-muted/60"
     >
       <PaperclipIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
