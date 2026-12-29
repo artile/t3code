@@ -4,7 +4,10 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "fake": "OPTIMUS_DESK_FAKE=1 node src/server/main.ts"
+    "fake": "OPTIMUS_DESK_FAKE=1 node src/server/main.ts",
+    "proto": "node src/proto/serve.ts",
+    "proto:up": "node src/proto/up.ts",
+    "proto:down": "node src/proto/down.ts"
   },
   "dependencies": {
     "@elevenlabs/client": "latest",
