@@ -49,7 +49,6 @@ function InlinePage(props: {
   const state = useStore(deskStateStore);
   const parcels = useStore(parcelsStore);
   const open = useStore(reachStore) === page.pageId;
-  const onDesk = useStore(deskStore);
   const stopped = useStore(thievesStore).includes(page.pageId);
   const boxRef = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
@@ -125,7 +124,10 @@ function InlinePage(props: {
               if (event.pointerType === "mouse") reachPage(page.pageId, true);
             }}
             // A finger that comes down may only want to scroll.
-            onClick={() => onDesk || reachPage(page.pageId, true)}
+            onClick={({ nativeEvent }) => {
+              if ((nativeEvent as PointerEvent).pointerType !== "mouse")
+                reachPage(page.pageId, true);
+            }}
           />
         ) : null}
       </div>
