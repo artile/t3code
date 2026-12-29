@@ -144,7 +144,7 @@ html,body{margin:0;padding:0;height:100dvh;overflow:hidden;background:#0e0e0e;fo
 .dp-toast{position:fixed;left:50%;bottom:62px;transform:translateX(-50%);max-width:min(480px,calc(100vw - 20px));display:none;flex-direction:column;gap:3px;padding:9px 13px;border-radius:12px;background:rgba(24,24,27,.96);border:1px solid #2f6f45;box-shadow:0 8px 24px rgba(0,0,0,.5);color:#ececef;font:13px/1.35 system-ui;cursor:pointer;z-index:40}
 .dp-toast[data-show="1"]{display:flex}
 
-.dp-fab{position:fixed;right:10px;top:60px;height:34px;padding:0 10px;border-radius:999px;background:rgba(24,24,27,.88);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.15);box-shadow:0 6px 20px rgba(0,0,0,.45);color:#e4e4e7;display:none;align-items:center;gap:6px;cursor:pointer;z-index:25;font:600 12px/1 system-ui;touch-action:none;user-select:none;-webkit-tap-highlight-color:transparent}
+.dp-fab{position:fixed;right:10px;bottom:72px;height:34px;padding:0 10px;border-radius:999px;background:rgba(24,24,27,.88);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.15);box-shadow:0 6px 20px rgba(0,0,0,.45);color:#e4e4e7;display:none;align-items:center;gap:6px;cursor:pointer;z-index:25;font:600 12px/1 system-ui;touch-action:none;user-select:none;-webkit-tap-highlight-color:transparent}
 .dp-fab[data-show="1"]{display:inline-flex}
 .dp-fab-dot{width:7px;height:7px;border-radius:999px;background:#5fd38d}
 .dp-fab-dot[data-unbound="1"]{background:#e5a93c}
@@ -239,6 +239,7 @@ function mountHost(): void {
     const savedY = Number(localStorage.getItem(FAB_Y_KEY));
     if (Number.isFinite(savedY) && savedY >= 12 && savedY <= window.innerHeight - 56) {
       fab.style.top = `${savedY}px`;
+      fab.style.bottom = "auto";
     }
   } catch {}
 
@@ -257,6 +258,7 @@ function mountHost(): void {
     if (Math.abs(dy) > 6) dragged = true;
     if (!dragged) return;
     const nextTop = Math.max(12, Math.min(window.innerHeight - 56, dragStartTop + dy));
+    fab.style.bottom = "auto";
     fab.style.top = `${nextTop}px`;
   });
   fab.addEventListener("pointerup", (event) => {
@@ -359,7 +361,7 @@ function mountHost(): void {
   });
 
   const spacer = el("span", "dp-spacer");
-  tools.append(markBtn, photoBtn, dataBtn, resetBtn, tasksBtn, noThreadBadge, spacer, collapseBtn);
+  tools.append(markBtn, photoBtn, dataBtn, resetBtn, tasksBtn, noThreadBadge, spacer);
 
   // Target chip (visible when an element is selected)
   const targetChip = el("div", "dp-target-chip");
@@ -374,7 +376,7 @@ function mountHost(): void {
   const inputRow = el("div", "dp-input-row");
   const note = el("textarea", "dp-note");
   note.rows = 1;
-  note.placeholder = "Нотатка агенту… (Cmd+V для скріну)";
+  note.placeholder = isPhone() ? "Нотатка агенту…" : "Нотатка агенту… (Cmd+V для скріну)";
   note.setAttribute("autocomplete", "off");
   note.setAttribute("autocorrect", "on");
   note.setAttribute("enterkeyhint", "send");
@@ -389,7 +391,12 @@ function mountHost(): void {
   sendBtn.addEventListener("click", () => void sendNote());
   inputRow.append(note, sendBtn);
 
-  bar.append(tools, targetChip, inputRow, fileInput);
+  if (isPhone()) {
+    tools.append(collapseBtn);
+    bar.append(tools, targetChip, inputRow, fileInput);
+  } else {
+    bar.append(tools, targetChip, inputRow, collapseBtn, fileInput);
+  }
 
   // Tasks popover panel
   const panel = el("div", "dp-panel");

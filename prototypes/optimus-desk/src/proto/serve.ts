@@ -73,16 +73,24 @@ const controller = createDeskProtoController({
 });
 
 const allowedHosts = ["localhost", "127.0.0.1", ...(live ? [live.tailnetHost] : [])];
+const reactDir = NodePath.dirname(fromAppWeb.resolve("react/package.json"));
+const reactDomDir = NodePath.dirname(fromAppWeb.resolve("react-dom/package.json"));
 
 const server = await createServer({
   root: webRoot,
   configFile: false,
+  cacheDir: NodePath.join(repoRoot, ".scratch/optimus-desk-proto/vite-cache"),
   mode: "development",
   logLevel: "warn",
   publicDir: NodePath.join(webRoot, "public"),
   plugins: [controller.plugin(), borrow, react(), tailwindcss()],
   resolve: {
+    dedupe: ["react", "react-dom"],
     alias: [
+      { find: /^react$/, replacement: reactDir },
+      { find: /^react\/(.+)$/, replacement: `${reactDir}/$1` },
+      { find: /^react-dom$/, replacement: reactDomDir },
+      { find: /^react-dom\/(.+)$/, replacement: `${reactDomDir}/$1` },
       { find: /^~\/lib\/utils$/, replacement: NodePath.join(webRoot, "cn.ts") },
       { find: /^~\//, replacement: `${NodePath.join(appWebDir, "src")}/` },
     ],
