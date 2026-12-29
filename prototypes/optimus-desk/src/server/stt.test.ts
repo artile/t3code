@@ -88,12 +88,16 @@ describe("optimus-desk /api/transcribe", () => {
   let origin: string;
   let hostHeader: string;
   let cookie: string;
+  let signIn: ReturnType<typeof openSignIn>;
   let desk: ReturnType<typeof openDesk>;
   let events: ReturnType<typeof openEvents>;
   let mockStt: NodeHttp.Server;
   let mockSttUrl: string;
   let lastSttFilename = "";
   let lastSttWavLen = 0;
+  let mockMode: "ok" | "redirect" | "hold" = "ok";
+  const heldResponses: (() => void)[] = [];
+  let onMockHit: (() => void) | null = null;
 
   before(async () => {
     stateDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "optimus-desk-stt-test-"));
@@ -106,6 +110,22 @@ describe("optimus-desk /api/transcribe", () => {
         const fn = /filename="([^"]+)"/.exec(text);
         lastSttFilename = fn?.[1] ?? "";
         lastSttWavLen = body.length;
+        onMockHit?.();
+        if (mockMode === "redirect") {
+          res.writeHead(302, { Location: "https://evil.example/steal" });
+          res.end();
+          return;
+        }
+        if (mockMode === "hold") {
+          const finish = () => {
+            if (!res.writableEnded) {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ text: "Після паузи", language: "uk", duration: 1.0 }));
+            }
+          };
+          heldResponses.push(finish);
+          return;
+        }
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({ text: "Тестова транскрипція з MacBook", language: "uk", duration: 1.0 }),
@@ -117,7 +137,7 @@ describe("optimus-desk /api/transcribe", () => {
     mockSttUrl = `http://127.0.0.1:${mockAddr.port}/v1/audio/transcriptions`;
     process.env.OPTIMUS_DESK_STT_URL = mockSttUrl;
 
-    const signIn = openSignIn(stateDir);
+    signIn = openSignIn(stateDir);
     const bridge = stubBridge();
     events = openEvents(bridge);
 
@@ -435,6 +455,179 @@ describe("optimus-desk /api/transcribe", () => {
       assert.equal(res.status, 500);
     } finally {
       process.env.OPTIMUS_DESK_STT_URL = mockSttUrl;
+    }
+  });
+
+  it("refuses upstream HTTP redirects from STT endpoint with 502", async () => {
+    const wavPath = NodePath.join(stateDir, "redir.wav");
+    await execFile(FFMPEG, [
+      "-nostdin",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:duration=0.3",
+      "-ac",
+      "1",
+      "-ar",
+      "16000",
+      "-c:a",
+      "pcm_s16le",
+      wavPath,
+    ]);
+    const wav = await NodeFSP.readFile(wavPath);
+    mockMode = "redirect";
+    try {
+      const res = await rawRequest({
+        port,
+        method: "POST",
+        path: "/api/transcribe",
+        headers: {
+          Host: hostHeader,
+          Origin: origin,
+          "Sec-Fetch-Site": "same-origin",
+          "Content-Type": "audio/wav",
+          Cookie: cookie,
+        },
+        body: wav,
+      });
+      assert.equal(res.status, 502);
+    } finally {
+      mockMode = "ok";
+    }
+  });
+
+  it("enforces concurrency cap (429) and terminates promptly on session revocation (401)", async () => {
+    const wavPath = NodePath.join(stateDir, "hold.wav");
+    await execFile(FFMPEG, [
+      "-nostdin",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:duration=0.3",
+      "-ac",
+      "1",
+      "-ar",
+      "16000",
+      "-c:a",
+      "pcm_s16le",
+      wavPath,
+    ]);
+    const wav = await NodeFSP.readFile(wavPath);
+
+    mockMode = "hold";
+    let hits = 0;
+    const bothInFlight = new Promise<void>((resolve) => {
+      onMockHit = () => {
+        hits += 1;
+        if (hits >= 2) resolve();
+      };
+    });
+    const req1 = rawRequest({
+      port,
+      method: "POST",
+      path: "/api/transcribe",
+      headers: {
+        Host: hostHeader,
+        Origin: origin,
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "audio/wav",
+        Cookie: cookie,
+      },
+      body: wav,
+    });
+    const req2 = rawRequest({
+      port,
+      method: "POST",
+      path: "/api/transcribe",
+      headers: {
+        Host: hostHeader,
+        Origin: origin,
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "audio/wav",
+        Cookie: cookie,
+      },
+      body: wav,
+    });
+    try {
+      await bothInFlight;
+      const req3 = await rawRequest({
+        port,
+        method: "POST",
+        path: "/api/transcribe",
+        headers: {
+          Host: hostHeader,
+          Origin: origin,
+          "Sec-Fetch-Site": "same-origin",
+          "Content-Type": "audio/wav",
+          Cookie: cookie,
+        },
+        body: wav,
+      });
+      assert.equal(req3.status, 429);
+    } finally {
+      onMockHit = null;
+      for (const finish of heldResponses.splice(0)) finish();
+      const [r1, r2] = await Promise.all([req1, req2]);
+      assert.equal(r1.status, 200);
+      assert.equal(r2.status, 200);
+      mockMode = "ok";
+    }
+
+    const extraCode = signIn.newCode();
+    const extraLogin = await rawRequest({
+      port,
+      method: "POST",
+      path: "/api/login",
+      headers: {
+        Host: hostHeader,
+        Origin: origin,
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+      },
+      body: Buffer.from(JSON.stringify({ code: extraCode })),
+    });
+    assert.equal(extraLogin.status, 204);
+    const extraCookie = (extraLogin.headers["set-cookie"]?.[0] ?? "").split(";")[0]!;
+    const extraSession = signIn.find(extraCookie.slice("__Host-optimus_desk=".length));
+    assert.ok(extraSession);
+
+    mockMode = "hold";
+    const started = new Promise<void>((resolve) => {
+      onMockHit = () => resolve();
+    });
+    const inFlight = rawRequest({
+      port,
+      method: "POST",
+      path: "/api/transcribe",
+      headers: {
+        Host: hostHeader,
+        Origin: origin,
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "audio/wav",
+        Cookie: extraCookie,
+      },
+      body: wav,
+    });
+    try {
+      await started;
+      signIn.revoke(extraSession.id);
+      const res = await Promise.race([
+        inFlight,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("revoked request hung")), 3_000),
+        ),
+      ]);
+      assert.equal(res.status, 401);
+    } finally {
+      onMockHit = null;
+      for (const finish of heldResponses.splice(0)) finish();
+      mockMode = "ok";
     }
   });
 });

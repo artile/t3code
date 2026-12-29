@@ -54,8 +54,17 @@ function InlinePage(props: {
   const stopped = useStore(thievesStore).includes(page.pageId);
   const boxRef = useRef<HTMLDivElement>(null);
   const commentRef = useRef<((text: string) => void) | null>(null);
+  const pendingCommentsRef = useRef<string[]>([]);
   const [canComment, setCanComment] = useState(false);
+  const frameReadyRef = useRef(false);
   const [near, setNear] = useState(false);
+  const handleCanComment = (can: boolean) => {
+    frameReadyRef.current = can;
+    if (can) setCanComment(true);
+    if (can && reachStore.get() === page.pageId && pendingCommentsRef.current.length > 0) {
+      for (const spoken of pendingCommentsRef.current.splice(0)) commentRef.current?.(spoken);
+    }
+  };
   const [height, setHeight] = useState<number>();
   const [answered, setAnswered] = useState(false);
   const card = state?.cards.find((it) => it.key === page.cardKey);
@@ -114,7 +123,7 @@ function InlinePage(props: {
                     }
                   : undefined
               }
-              onCanComment={setCanComment}
+              onCanComment={handleCanComment}
               commentRef={commentRef}
             />
           </div>
@@ -141,10 +150,19 @@ function InlinePage(props: {
         <CardVoiceBar
           owner={`inline:${page.pageId}`}
           active={visible && live && !stopped && !sent}
-          onBeforeStart={() => reachPage(page.pageId, true)}
+          onBeforeStart={() => {
+            if (reachStore.get() !== page.pageId) reachPage(page.pageId, true);
+          }}
           onText={(spoken) => {
-            reachPage(page.pageId, true);
-            commentRef.current?.(spoken);
+            if (reachStore.get() !== page.pageId) reachPage(page.pageId, true);
+            if (frameReadyRef.current) {
+              requestAnimationFrame(() => {
+                if (frameReadyRef.current) commentRef.current?.(spoken);
+                else pendingCommentsRef.current.push(spoken);
+              });
+            } else {
+              pendingCommentsRef.current.push(spoken);
+            }
           }}
         />
       ) : null}

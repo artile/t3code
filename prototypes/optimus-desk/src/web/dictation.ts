@@ -181,6 +181,7 @@ async function uploadAndDeliver(
       readonly text?: unknown;
       readonly error?: unknown;
     } | null;
+    if (session.cancelled || active !== session) return;
     if (!response.ok) {
       const msg =
         typeof data?.error === "string" && data.error.trim()
@@ -314,14 +315,21 @@ export async function startDictation(owner: string, onText: (text: string) => vo
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (AudioCtx) {
       const ctx = new AudioCtx();
+      session.audioCtx = ctx;
       const source = ctx.createMediaStreamSource(stream);
       analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       source.connect(analyser);
       samples = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
-      session.audioCtx = ctx;
     }
   } catch {
+    if (session.audioCtx !== null) {
+      const leaked = session.audioCtx;
+      session.audioCtx = null;
+      void leaked.close().catch(() => {});
+    }
+    analyser = null;
+    samples = null;
     // Metering is optional; recording works without AudioContext.
   }
 

@@ -17,7 +17,14 @@ import {
   refuse,
 } from "./replies.ts";
 import { SESSION_LIFE, type SignIn } from "./signIn.ts";
-import { MAX_AUDIO_BYTES, parseAudioContentType, SttError, transcribeAudio } from "./stt.ts";
+import {
+  acquireTranscribeSlot,
+  MAX_AUDIO_BYTES,
+  parseAudioContentType,
+  STT_BUSY_MESSAGE,
+  SttError,
+  transcribeAudio,
+} from "./stt.ts";
 import { toVoice } from "./voice.ts";
 
 const COOKIE = "__Host-optimus_desk";
@@ -372,26 +379,57 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       if (declared === 0) return refuse(res, 400, "Запис порожній. Спробуй записати ще раз.");
       if (declared > MAX_AUDIO_BYTES) return refuse(res, 413, "Аудіофайл завеликий.");
     }
-    const bytes = await readBytes(req, MAX_AUDIO_BYTES);
-    if (!isLive(session)) return refuse(res, 401);
+    const releaseSlot = acquireTranscribeSlot();
+    if (releaseSlot === null) return refuse(res, 429, STT_BUSY_MESSAGE);
+
+    let revoked = false;
     const controller = new AbortController();
-    hold(session, res, () => controller.abort());
+    hold(session, res, () => {
+      revoked = true;
+      controller.abort();
+      if (!res.writableEnded && !res.destroyed) {
+        if (!res.headersSent) refuse(res, 401);
+        else res.destroy();
+      }
+      req.destroy();
+    });
     res.on("close", () => {
       if (!res.writableFinished) controller.abort();
     });
     try {
-      const result = await transcribeAudio(bytes, req.headers["content-type"], controller.signal);
-      if (!isLive(session)) return refuse(res, 401);
+      const bytes = await readBytes(req, MAX_AUDIO_BYTES);
+      if (revoked || !isLive(session)) {
+        if (!res.headersSent && !res.destroyed) refuse(res, 401);
+        return;
+      }
+      const result = await transcribeAudio(bytes, req.headers["content-type"], controller.signal, {
+        slotReserved: true,
+      });
+      if (revoked || !isLive(session)) {
+        if (!res.headersSent && !res.destroyed) refuse(res, 401);
+        return;
+      }
       if (!res.writableEnded && !res.destroyed) json(res, 200, result);
     } catch (error) {
       if (res.writableEnded || res.destroyed) return;
+      if (revoked || !isLive(session)) {
+        if (!res.headersSent) refuse(res, 401);
+        else res.destroy();
+        return;
+      }
+      if (error instanceof Refusal) throw error;
       if (error instanceof SttError) {
-        if (error.status === 499) return;
+        if (error.status === 499) {
+          res.destroy();
+          return;
+        }
         if (error.status >= 500) console.error("transcription failed:", brief(error));
         return json(res, error.status, { error: error.publicMessage });
       }
       console.error("transcription failed:", brief(error));
       return json(res, 502, { error: "Сервіс розпізнавання на MacBook зараз недоступний." });
+    } finally {
+      releaseSlot();
     }
   };
 

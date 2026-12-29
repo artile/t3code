@@ -117,6 +117,7 @@ export function PageFrame(props: {
   const again = () => {
     setTries((count) => count + 1);
     setState("loading");
+    props.onCanComment?.(false);
   };
   const [lastOnline, setLastOnline] = useState(online);
   if (online !== lastOnline) {

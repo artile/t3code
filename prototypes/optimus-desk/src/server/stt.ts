@@ -226,6 +226,20 @@ async function decodeToWav(
 
 let inflight = 0;
 
+/** Reserves a transcription slot before buffering the request body; null when busy. */
+export function acquireTranscribeSlot(): (() => void) | null {
+  if (inflight >= MAX_INFLIGHT) return null;
+  inflight += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    inflight -= 1;
+  };
+}
+
+export const STT_BUSY_MESSAGE = "Попередній запис ще розпізнається. Зачекай кілька секунд.";
+
 /**
  * Decodes browser MediaRecorder audio to 16 kHz mono s16le WAV via ffmpeg and sends it to the
  * MacBook's local fv-stt service (same Fluid Speech Pro model & fine-tuned vocab as T3 mobile).
@@ -234,18 +248,17 @@ export async function transcribeAudio(
   bytes: Buffer,
   contentType: string | undefined,
   signal: AbortSignal,
+  options?: { readonly slotReserved?: boolean },
 ): Promise<TranscribeResult> {
   if (bytes.length === 0) throw new SttError(400, "Запис порожній. Спробуй записати ще раз.");
   if (bytes.length > MAX_AUDIO_BYTES) throw new SttError(413, "Аудіофайл завеликий.");
   const format = parseAudioContentType(contentType);
   if (format === null) throw new SttError(415, "Непідтримуваний формат аудіо.");
-  if (inflight >= MAX_INFLIGHT) {
-    throw new SttError(429, "Попередній запис ще розпізнається. Зачекай кілька секунд.");
-  }
+  const release = options?.slotReserved ? () => {} : acquireTranscribeSlot();
+  if (release === null) throw new SttError(429, STT_BUSY_MESSAGE);
 
-  const sttUrl = resolveSttUrl();
-  inflight += 1;
   try {
+    const sttUrl = resolveSttUrl();
     const { wav, durationSec } = await decodeToWav(bytes, format.ext, signal);
     if (signal.aborted) throw new SttError(499, "Запис скасовано.");
 
@@ -263,6 +276,7 @@ export async function transcribeAudio(
       response = await fetch(sttUrl, {
         method: "POST",
         body: form,
+        redirect: "error",
         signal: AbortSignal.any([signal, AbortSignal.timeout(STT_TIMEOUT_MS)]),
       });
     } catch (error) {
@@ -303,6 +317,6 @@ export async function transcribeAudio(
           : Math.round(durationSec * 100) / 100,
     };
   } finally {
-    inflight -= 1;
+    release();
   }
 }
