@@ -1009,7 +1009,7 @@ describe("BrowserDocumentFrame", () => {
       </div>,
     );
     await vi.waitFor(() =>
-      expect(states.at(-1)).toEqual({ stamp: "Відповіли", answeredAttr: "true", animated: true }),
+      expect(states.at(-1)).toEqual({ stamp: "Файно", answeredAttr: "true", animated: true }),
     );
     expect(loads).toBe(1);
 
@@ -1069,7 +1069,7 @@ describe("BrowserDocumentFrame", () => {
       </div>,
     );
     await vi.waitFor(() =>
-      expect(states.at(-1)).toEqual({ stamp: "Відповіли", answeredAttr: "true", animated: false }),
+      expect(states.at(-1)).toEqual({ stamp: "Файно", answeredAttr: "true", animated: false }),
     );
   });
 });

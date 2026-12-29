@@ -121,7 +121,7 @@ function createStamp(mode, animate) {
   svg.append(path);
 
   const label = document.createElement("span");
-  label.textContent = "Відповіли";
+  label.textContent = "Файно";
   inner.append(svg, label);
 
   const grain = document.createElementNS(svgNs, "svg");
