@@ -1,4 +1,11 @@
-import type { ChatEntry, ChatState, DeskCard, DeskEvent, DeskState } from "../shared/protocol.ts";
+import type {
+  ChatEntry,
+  ChatState,
+  DeskCard,
+  DeskEvent,
+  DeskImageAttachment,
+  DeskState,
+} from "../shared/protocol.ts";
 import type { Drafts } from "./drafts.ts";
 import { call, listen } from "./net.ts";
 import { createKeptStore, createStore } from "./store.ts";
@@ -44,14 +51,26 @@ export interface ClosedCard {
   readonly action: "answered" | "done" | "seen" | "closed";
 }
 
+/** In-memory snapshot of photos sent with reviewed cards (avoids blowing localStorage quota). */
+const closedPhotos = new Map<string, readonly DeskImageAttachment[]>();
+export const closedPhotosOf = (key: string): readonly DeskImageAttachment[] =>
+  closedPhotos.get(key) ?? [];
+
 /** Cards closed on this device or seen disappearing from the live stack (latest 30). */
 export const closedCardsStore = createKeptStore<readonly ClosedCard[]>("desk:closed", []);
 const KEPT_CLOSED = 30;
 export function recordClosedCard(
   card: DeskCard,
   action: ClosedCard["action"],
-  extra?: { readonly sentText?: string; readonly drafts?: Drafts },
+  extra?: {
+    readonly sentText?: string;
+    readonly drafts?: Drafts;
+    readonly attachments?: readonly DeskImageAttachment[];
+  },
 ) {
+  if (extra?.attachments && extra.attachments.length > 0) {
+    closedPhotos.set(card.key, extra.attachments);
+  }
   closedCardsStore.set((items) =>
     [
       {

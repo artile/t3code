@@ -45,6 +45,7 @@ import {
   asideStore,
   type ClosedCard,
   closedCardsStore,
+  closedPhotosOf,
   deskStateStore,
   frontStore,
   goTo,
@@ -82,6 +83,8 @@ import {
   PhotoStrip,
   readScopePhotos,
   removeScopePhotoAt,
+  removeScopePhotoById,
+  restoreScopePhotos,
   useScopePhotos,
 } from "./photos.tsx";
 import { hasPlainPicks, PlainCard } from "./plain.tsx";
@@ -337,27 +340,27 @@ function ClosedCardView(props: {
   const href = t3ThreadHref(card.environmentId, card.threadId);
   const photoScope = `closed:${card.key}`;
   const { photos } = useScopePhotos(photoScope);
+  const commentRef = useRef<((spoken: string) => void) | null>(null);
+  const [canComment, setCanComment] = useState(false);
   const [text, setText] = useState(() => (card.sentText ? stripPageFooter(card.sentText) : ""));
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [sentNotice, setSentNotice] = useState(false);
 
   useEffect(() => {
     setText(card.sentText ? stripPageFooter(card.sentText) : "");
     setProblem(null);
-    setSentNotice(false);
-  }, [card.key, card.sentText]);
+    const saved = closedPhotosOf(card.key);
+    if (saved.length > 0 && readScopePhotos(photoScope).length === 0) {
+      restoreScopePhotos(photoScope, saved);
+    }
+  }, [card.key, card.sentText, photoScope]);
 
   const sendAgain = async (bodyText: string, attachments?: readonly DeskImageAttachment[]) => {
     setSending(true);
     setProblem(null);
     try {
       const result = await replyClosedCard(card, bodyText, attachments);
-      if (result.ok) {
-        clearScopePhotos(photoScope);
-        setSentNotice(true);
-        return undefined;
-      }
+      if (result.ok) return undefined;
       setProblem(result.message);
       return result.message;
     } catch (error) {
@@ -369,9 +372,32 @@ function ClosedCardView(props: {
     }
   };
 
+  // Recover pageId from legacy stored ClosedCard keys (`env:thread:pageId`) when needed.
+  const effectivePageId =
+    card.pageId ??
+    (() => {
+      const parts = card.key.split(":");
+      const tail = parts.at(-1);
+      return parts.length >= 3 && tail && !tail.startsWith("plain-") ? tail : null;
+    })();
+
+  const deskCardShape: DeskCard = {
+    key: card.key,
+    environmentId: card.environmentId,
+    environmentLabel: card.environmentLabel,
+    threadId: card.threadId,
+    threadTitle: card.threadTitle,
+    label: card.label ?? card.threadTitle,
+    kind: card.kind,
+    title: card.title,
+    createdAt: card.createdAt ?? card.closedAt,
+    pageId: effectivePageId,
+    plain: card.plain ?? null,
+  };
+
   return (
-    <div className="my-auto mx-auto flex w-full max-w-240 flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card/60 px-3 py-2 text-xs">
+    <div className="my-auto mx-auto flex w-full max-w-240 flex-col gap-2.5">
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card/60 px-3 py-1.5 text-xs">
         <span className="inline-flex items-center gap-1.5 font-medium text-success-foreground">
           <CheckIcon className="size-3.5" strokeWidth={2.5} />
           {CLOSED_ACTION[card.action]}
@@ -392,16 +418,6 @@ function ClosedCardView(props: {
           До черги
         </Button>
       </div>
-      {card.sentText ? (
-        <div className="rounded-xl border border-border/70 bg-muted/35 px-3 py-2 text-xs">
-          <p className="mb-1 text-2xs text-muted-foreground">
-            {sentNotice ? "Оновлена відповідь надіслана:" : "Надіслано раніше:"}
-          </p>
-          <p className="line-clamp-4 whitespace-pre-wrap text-foreground/90">
-            {stripPageFooter(card.sentText)}
-          </p>
-        </div>
-      ) : null}
       {problem ? (
         <p
           role="alert"
@@ -411,31 +427,65 @@ function ClosedCardView(props: {
         </p>
       ) : null}
       <div className="rounded-2xl border border-border bg-card shadow-xs">
-        {card.pageId ? (
-          <PageFrame
-            key={`closed:${card.key}`}
-            environmentId={card.environmentId}
-            pageId={card.pageId}
-            title={card.title}
-            front={props.visible}
-            keys={false}
-            imageIds={photos.map((photo) => photo.id)}
-            onAddImages={(files) => void addPhotosToScope(photoScope, files)}
-            onRemoveImage={(index) => removeScopePhotoAt(photoScope, index)}
-            onAnswer={(replyText) => {
-              if (sending) return "Надсилаю…";
-              if (isScopePreparingPhotos(photoScope)) return "Зачекай, фото ще готуються.";
-              const attachments = readScopePhotos(photoScope);
-              void sendAgain(replyText, attachments);
-              return undefined;
-            }}
-          />
+        {effectivePageId ? (
+          <>
+            <PageFrame
+              key={`closed:${card.key}`}
+              environmentId={card.environmentId}
+              pageId={effectivePageId}
+              title={card.title}
+              front={props.visible}
+              keys={false}
+              imageIds={photos.map((photo) => photo.id)}
+              onAddImages={(files) => void addPhotosToScope(photoScope, files)}
+              onRemoveImage={(index) => removeScopePhotoAt(photoScope, index)}
+              onCommentChannel={(sendComment) => {
+                commentRef.current = sendComment;
+                setCanComment(sendComment !== null);
+              }}
+              onAnswer={(replyText) => {
+                if (sending) return "Надсилаю…";
+                if (isScopePreparingPhotos(photoScope)) return "Зачекай, фото ще готуються.";
+                const attachments = readScopePhotos(photoScope);
+                void sendAgain(replyText, attachments);
+                return undefined;
+              }}
+            />
+            {photos.length > 0 ? (
+              <PhotoStrip
+                photos={photos}
+                numbered
+                onRemove={(id) => removeScopePhotoById(photoScope, id)}
+                className="px-3.5 pt-1 pb-2"
+              />
+            ) : null}
+            {canComment ? (
+              <CardVoiceBar
+                owner={`closed:${card.key}`}
+                onText={(spoken) => commentRef.current?.(spoken)}
+                onAddPhotos={(files) => void addPhotosToScope(photoScope, files)}
+                className="px-3.5 pb-1.5"
+              />
+            ) : null}
+          </>
+        ) : card.plain ? (
+          <div className="p-3.5">
+            <PlainCard
+              card={deskCardShape}
+              closed={false}
+              onAnswer={(replyText, _picks, attachments) => {
+                if (sending) return "Надсилаю…";
+                void sendAgain(replyText, attachments);
+                return undefined;
+              }}
+            />
+          </div>
         ) : (
           <div className="flex flex-col gap-3 p-4">
             <h3 className="font-semibold text-base leading-snug">{card.title}</h3>
-            {card.plain?.body ? (
-              <p className="whitespace-pre-wrap text-muted-foreground text-sm leading-relaxed">
-                {card.plain.body}
+            {card.sentText ? (
+              <p className="rounded-lg bg-muted/40 px-3 py-2 whitespace-pre-wrap text-muted-foreground text-xs">
+                {stripPageFooter(card.sentText)}
               </p>
             ) : null}
             <textarea
@@ -457,25 +507,7 @@ function ClosedCardView(props: {
           </div>
         )}
         <div className="px-3.5 pb-2.5 md:hidden">
-          <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
-            <Badge {...KIND[card.kind]} />
-            {href ? (
-              <a
-                href={href}
-                target="_top"
-                rel="noreferrer"
-                className="min-w-0 flex-1 truncate underline-offset-2 hover:text-foreground hover:underline"
-              >
-                {card.threadTitle}
-              </a>
-            ) : (
-              <span className="min-w-0 flex-1 truncate">{card.threadTitle}</span>
-            )}
-            <span className="flex shrink-0 items-center gap-1 opacity-80">
-              <EnvIcon label={card.environmentLabel} className="size-3" />
-              <span className="tabular-nums">{ageOf(card.closedAt, props.now)}</span>
-            </span>
-          </div>
+          <CardMeta card={deskCardShape} failed={false} now={props.now} />
         </div>
       </div>
     </div>

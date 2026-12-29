@@ -269,7 +269,11 @@ export function answerCard(
     ...(picks ? { picks } : {}),
     ...(attachments && attachments.length > 0 ? { attachments } : {}),
   });
-  recordClosedCard(card, "answered", { sentText: text, drafts });
+  recordClosedCard(card, "answered", {
+    sentText: text,
+    drafts,
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
+  });
   return true;
 }
 
@@ -278,6 +282,9 @@ export async function replyClosedCard(
   text: string,
   attachments?: readonly DeskImageAttachment[],
 ): Promise<ActionResult> {
+  const scope = card.pageId ? pageScope(card.environmentId, card.pageId) : plainScope(card.key);
+  const drafts = takeDrafts(scope);
+  putDrafts(drafts);
   const result = await call<ActionResult>("/api/threads/reply", {
     requestId: newId(),
     environmentId: card.environmentId,
@@ -286,12 +293,26 @@ export async function replyClosedCard(
     ...(attachments && attachments.length > 0 ? { attachments } : {}),
   } satisfies ReplyThreadInput);
   if (result.ok) {
-    closedCardsStore.set((items) =>
-      items.map((item) =>
-        item.key === card.key
-          ? { ...item, sentText: text, action: "answered", closedAt: new Date().toISOString() }
-          : item,
-      ),
+    recordClosedCard(
+      {
+        key: card.key,
+        environmentId: card.environmentId,
+        environmentLabel: card.environmentLabel,
+        threadId: card.threadId,
+        threadTitle: card.threadTitle,
+        label: card.label ?? card.threadTitle,
+        kind: card.kind,
+        title: card.title,
+        createdAt: card.createdAt ?? card.closedAt,
+        pageId: card.pageId ?? null,
+        plain: card.plain ?? null,
+      },
+      "answered",
+      {
+        sentText: text,
+        drafts,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      },
     );
     showSent();
   }
