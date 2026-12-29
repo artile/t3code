@@ -1,4 +1,12 @@
 // oxlint-disable effecttsgo/crypto-random-uuid, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- a plain page, with no Effect runtime
+import {
+  createStore,
+  deskBucketGroupKey,
+  plainScope,
+  restoreScopePhotos,
+  say,
+  showSent,
+} from "@t3tools/optimus-desk-ui";
 import { cardBucketOf } from "@t3tools/shared/cardPriority";
 import type {
   ActionResult,
@@ -6,13 +14,18 @@ import type {
   ChatEntry,
   DeskCard,
   DeskImageAttachment,
+  ReopenCardInput,
   ReplyThreadInput,
   SendInput,
 } from "../shared/protocol.ts";
 import {
   chatStore,
+  clearCardAsideEdit,
   type ClosedCard,
+  closedCardsStore,
+  collapsedGroupsStore,
   deskStateStore,
+  effectivePageIdOf,
   goTo,
   recordClosedCard,
   setAside,
@@ -20,9 +33,8 @@ import {
 } from "./desk.ts";
 import { type Drafts, pageScope, putDrafts, takeDrafts } from "./drafts.ts";
 import { call, HttpError } from "./net.ts";
-import { restoreScopePhotos } from "./photos.tsx";
-import { createStore } from "./store.ts";
-import { say, showSent } from "./toast.tsx";
+
+export { plainScope };
 
 export type Picks = NonNullable<AnswerInput["picks"]>;
 
@@ -300,6 +312,7 @@ export async function replyClosedCard(
         label: card.label ?? card.threadTitle,
         createdAt: card.createdAt ?? card.closedAt,
         pageId: card.pageId ?? null,
+        ...(card.cardId ? { cardId: card.cardId } : {}),
         plain: card.plain ?? null,
       },
       "answered",
@@ -313,7 +326,47 @@ export async function replyClosedCard(
   }
   return result;
 }
-export const plainScope = (key: string) => `plain:${key}`;
+
+export async function reopenCard(card: ClosedCard): Promise<ActionResult> {
+  const effectivePageId = effectivePageIdOf(card);
+  if (!effectivePageId) {
+    return {
+      ok: false,
+      reason: "refused",
+      message: "Цю картку не можна повернути в чергу.",
+    };
+  }
+  try {
+    const result = await call<ActionResult>("/api/cards/reopen", {
+      environmentId: card.environmentId,
+      threadId: card.threadId,
+      cardId: effectivePageId,
+      visitedAt: card.createdAt ?? card.closedAt,
+    } satisfies ReopenCardInput);
+    if (result.ok) {
+      for (const parcel of parcelsStore.get()) {
+        if (parcel.kind !== "chat" && parcel.key === card.key) forget(parcel.requestId);
+      }
+      setAside(card.key, false);
+      clearCardAsideEdit(card.key);
+      closedCardsStore.set((items) => items.filter((item) => item.key !== card.key));
+      collapsedGroupsStore.expand("waiting", deskBucketGroupKey(card));
+      showCard(card.key, "open");
+    }
+    return result;
+  } catch (error) {
+    const status = error instanceof HttpError ? error.status : 0;
+    return {
+      ok: false,
+      reason: status === 0 ? "offline" : "refused",
+      message:
+        error instanceof Error && error.message
+          ? error.message
+          : "Не вдалося повернути картку в чергу.",
+    };
+  }
+}
+
 export function markDone(card: DeskCard) {
   if (isLeft(card.key)) return;
   sendAway(card, { kind: "done", text: "", drafts: {} });

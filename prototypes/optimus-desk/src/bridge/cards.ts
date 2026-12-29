@@ -266,9 +266,17 @@ export function deskCard(
     title: item.summary,
     createdAt: item.createdAt,
     pageId: item.cardId,
+    ...(item.name === undefined ? {} : { name: item.name }),
     plain: readPlain(item, request),
   };
 }
+
+const workSinceOf = (timing: WorkingThread["timing"]): string => {
+  if ("since" in timing) return timing.since;
+  if ("at" in timing) return timing.at;
+  if ("retryAt" in timing && timing.retryAt !== null) return timing.retryAt;
+  return "";
+};
 
 export const deskWork = (
   thread: WorkingThread,
@@ -281,7 +289,7 @@ export const deskWork = (
   environmentLabel,
   label: thread.label,
   text: thread.text,
-  since: "since" in thread.timing ? thread.timing.since : null,
+  since: workSinceOf(thread.timing),
   state,
 });
 

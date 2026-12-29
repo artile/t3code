@@ -4,6 +4,7 @@
 @source "../../../../apps/web/src/components/ui/kbd.tsx";
 @source "../../../../apps/web/src/components/ui/select.tsx";
 @source "../../../../apps/web/src/components/cosmos/CardMetadata.tsx";
+@source "../../../../packages/optimus-desk-ui/src";
 
 html,
 body {

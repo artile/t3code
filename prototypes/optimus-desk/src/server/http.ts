@@ -9,6 +9,7 @@ import type {
   ActionResult,
   AnswerInput,
   Bridge,
+  ReopenCardInput,
   ReplyThreadInput,
   SendInput,
 } from "../shared/protocol.ts";
@@ -198,6 +199,16 @@ function replyThreadOf(body: Record<string, unknown>): ReplyThreadInput {
     threadId: text(body.threadId, 200),
     text: own,
     ...(attachments ? { attachments } : {}),
+  };
+}
+function reopenCardOf(body: Record<string, unknown>): ReopenCardInput {
+  const visitedAt = text(body.visitedAt, 100);
+  if (Number.isNaN(Date.parse(visitedAt))) throw new Refusal(400);
+  return {
+    environmentId: text(body.environmentId, 200),
+    threadId: text(body.threadId, 200),
+    cardId: text(body.cardId, 300),
+    visitedAt,
   };
 }
 
@@ -446,6 +457,8 @@ export function openDesk(
           if (!update) throw new Refusal(400);
           return await act(res, () => bridge.updateCard(text(body.key, 500), update));
         }
+        if (path === "/api/cards/reopen")
+          return await act(res, () => bridge.reopen(reopenCardOf(body)));
         if (path === "/api/chat/send") return await act(res, () => bridge.send(sendOf(body)));
         if (path === "/api/threads/reply")
           return await act(res, () => bridge.replyThread(replyThreadOf(body)));
@@ -492,6 +505,7 @@ export function openDesk(
         if (before !== null && before.length > 1000) return refuse(res, 400);
         return json(res, 200, await (before ? bridge.chatBefore(before) : bridge.chat()));
       }
+      if (path === "/api/skills") return json(res, 200, bridge.skills());
       if (path === "/api/push/config") {
         if (!push) return refuse(res, 503);
         const endpoint = new URLSearchParams(query).get("endpoint");

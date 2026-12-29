@@ -1,4 +1,4 @@
-// oxlint-disable t3code/no-manual-effect-runtime-in-tests, effecttsgo/any-unknown-in-error-context -- standalone node:test suite outside the workspace vitest runner
+// oxlint-disable t3code/no-manual-effect-runtime-in-tests, effecttsgo/any-unknown-in-error-context, effecttsgo/global-error-in-effect-failure -- standalone node:test suite outside the workspace vitest runner
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 
@@ -26,15 +26,28 @@ import {
 } from "../../../../packages/client-runtime/src/connection/model.ts";
 import * as EnvironmentSupervisor from "../../../../packages/client-runtime/src/connection/supervisor.ts";
 import { RpcPermissionGuard } from "../../../../packages/client-runtime/src/rpc/client.ts";
+import {
+  dispatchedDecisionKeysAtom,
+  doneCardKeysAtom,
+  markCardDone,
+  markDecisionDispatched,
+} from "../../../../apps/web/src/cosmos/cosmosDecisions.ts";
 import { makeActions } from "./actions.ts";
 import { deskCard, listMachines, pruneConfirmedKeys, putShells, readStack } from "./cards.ts";
 import type { Host, Reach } from "./host.ts";
+import { appAtomRegistry } from "./web-seam/atomRegistry.ts";
 
 const ENV_ID = EnvironmentId.make("env-mac");
 const THREAD_ID = ThreadId.make("mcp:test-thread");
 const AT = DateTime.makeUnsafe("2026-12-29T15:43:13.000Z");
 
-function makeSnapshot(waitingCards: readonly CosmosWaitingCard[]): OrchestrationV2ShellSnapshot {
+function makeSnapshot(
+  waitingCards: readonly CosmosWaitingCard[],
+  options?: {
+    readonly settledOverride?: "settled" | "active" | null;
+    readonly settledAt?: typeof AT | null;
+  },
+): OrchestrationV2ShellSnapshot {
   return {
     schemaVersion: 1,
     snapshotSequence: 1,
@@ -68,8 +81,8 @@ function makeSnapshot(waitingCards: readonly CosmosWaitingCard[]): Orchestration
         createdAt: AT,
         updatedAt: AT,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
+        settledOverride: options?.settledOverride ?? null,
+        settledAt: options?.settledAt ?? null,
         lastVisitedAt: AT,
         deletedAt: null,
         waitingCards,
@@ -156,7 +169,7 @@ function makeFakeHost(
     prepared: supervisor.prepared,
     run: Effect.void,
   };
-  const host: Host = { machine: machine as never, shells: snapshot, problem: null };
+  const host: Host = { machine: machine as never, shells: snapshot, config: null, problem: null };
   const run: Reach["run"] = (_host, command) =>
     Effect.runPromise(
       command.pipe(
@@ -277,6 +290,102 @@ NodeTest.describe("optimus-desk bridge actions card-signature and sync parity", 
       NodeAssert.equal(chatCmd.type, "message.dispatch");
       NodeAssert.deepEqual(answeredPageNames(chatCmd.text), []);
       NodeAssert.ok(chatCmd.text.includes("> — зі сторінки gate--11223344"));
+
+      // Clean up local state
+      putShells(machine as never, makeSnapshot([]), true);
+      pruneConfirmedKeys();
+    },
+  );
+
+  NodeTest.it(
+    "reopens a closed card, clears local done/dispatched keys, unsettles settled threads, and exposes card name",
+    async () => {
+      const card = {
+        id: "reply-9-html",
+        name: "reply-9",
+        kind: "decision" as const,
+        title: "Повернути картку?",
+        createdAt: "2026-12-29T15:43:13.000Z",
+      };
+      const snap = makeSnapshot([card], { settledOverride: "settled", settledAt: AT });
+      const { host, machine, reach, dispatched } = makeFakeHost(snap);
+      const hosts = new Map<string, Host>([[ENV_ID, host]]);
+      const actions = makeActions({
+        hosts,
+        reach,
+        optimus: { environmentId: ENV_ID, threadId: THREAD_ID },
+        refresh: () => {},
+        onChange: () => {},
+        optimusThread: () => snap.threads[0],
+      });
+      const key = `${ENV_ID}:${THREAD_ID}:reply-9-html`;
+
+      // Mark locally done + dispatched so the card is hidden
+      markCardDone(key);
+      markDecisionDispatched(key);
+      NodeAssert.equal(appAtomRegistry.get(doneCardKeysAtom).has(key), true);
+      NodeAssert.equal(appAtomRegistry.get(dispatchedDecisionKeysAtom).has(key), true);
+
+      // Reopen dispatches thread.visit(reopenCards) + thread.unsettle(reason: "user") and clears local keys
+      const res = await actions.reopen({
+        environmentId: ENV_ID,
+        threadId: THREAD_ID,
+        cardId: "reply-9-html",
+        visitedAt: "2026-12-29T15:43:13.000Z",
+      });
+      NodeAssert.equal(res.ok, true);
+      NodeAssert.equal(dispatched.length, 2);
+      const visitCmd = dispatched[0]!;
+      NodeAssert.equal(visitCmd.type, "thread.visit");
+      NodeAssert.deepEqual(visitCmd.reopenCards, ["reply-9-html"]);
+      NodeAssert.equal(visitCmd.visitedAt, "2026-12-29T15:43:13.000Z");
+      const unsettleCmd = dispatched[1]!;
+      NodeAssert.equal(unsettleCmd.type, "thread.unsettle");
+      NodeAssert.equal(unsettleCmd.reason, "user");
+      NodeAssert.equal(appAtomRegistry.get(doneCardKeysAtom).has(key), false);
+      NodeAssert.equal(appAtomRegistry.get(dispatchedDecisionKeysAtom).has(key), false);
+
+      // When unsettled thread reopens, it only dispatches thread.visit (no thread.unsettle)
+      dispatched.length = 0;
+      const activeSnap = makeSnapshot([card]);
+      host.shells = activeSnap;
+      putShells(machine as never, activeSnap, true);
+      const activeItem = readStack().waiting.find((item) => item.key === key);
+      NodeAssert.ok(activeItem !== undefined);
+      const projected = deskCard(activeItem, "Mac", undefined);
+      NodeAssert.equal(projected.name, "reply-9");
+      NodeAssert.equal(projected.pageId, "reply-9-html");
+
+      const activeRes = await actions.reopen({
+        environmentId: ENV_ID,
+        threadId: THREAD_ID,
+        cardId: "reply-9-html",
+        visitedAt: "2026-12-29T15:43:13.000Z",
+      });
+      NodeAssert.equal(activeRes.ok, true);
+      NodeAssert.equal(dispatched.length, 1);
+      NodeAssert.equal(dispatched[0]!.type, "thread.visit");
+
+      // Offline host returns offline reason
+      host.problem = "unreachable";
+      const offlineRes = await actions.reopen({
+        environmentId: ENV_ID,
+        threadId: THREAD_ID,
+        cardId: "reply-9-html",
+        visitedAt: "2026-12-29T15:43:13.000Z",
+      });
+      NodeAssert.equal(offlineRes.ok, false);
+      NodeAssert.equal(offlineRes.reason, "offline");
+
+      // Unknown host returns refused
+      const missingRes = await actions.reopen({
+        environmentId: "env-missing",
+        threadId: THREAD_ID,
+        cardId: "reply-9-html",
+        visitedAt: "2026-12-29T15:43:13.000Z",
+      });
+      NodeAssert.equal(missingRes.ok, false);
+      NodeAssert.equal(missingRes.reason, "refused");
 
       // Clean up local state
       putShells(machine as never, makeSnapshot([]), true);

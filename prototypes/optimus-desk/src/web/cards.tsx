@@ -1,28 +1,63 @@
-// oxlint-disable effecttsgo/global-timers -- swipe animation in the browser
+// oxlint-disable effecttsgo/global-timers -- plain browser page without Effect runtime
+import {
+  addPhotosToScope,
+  ageOf,
+  appendDictatedText,
+  cancelDictation,
+  CardVoiceBar,
+  clearScopePhotos,
+  CollapsedQueueHint,
+  DESK_KIND,
+  DeskBadge,
+  DeskButton,
+  type DeskCard as UiDeskCard,
+  DeskCardsSidebar,
+  type DeskClosedCard,
+  DeskEnvIcon,
+  type DeskGroupScope,
+  DeskKbd,
+  deskBucketGroupKey,
+  deskGroupKey,
+  deskStore,
+  DictationBar,
+  dictationStore,
+  findCollapsedDeskGroupIdFor,
+  groupDeskItems,
+  hasPlainPicks,
+  isScopePreparingPhotos,
+  MicButton,
+  minuteStore,
+  NOT_SENT,
+  PhotoPickButton,
+  PhotoStrip,
+  PlainCard,
+  readScopePhotos,
+  removeScopePhotoAt,
+  removeScopePhotoById,
+  restoreScopePhotos,
+  Sheet,
+  SlashCommandMenu,
+  t3ThreadHref,
+  useScopePhotos,
+  useSlashCommandMenu,
+  useStore,
+  visibleDeskGroupItems,
+  visibleStore,
+} from "@t3tools/optimus-desk-ui";
+import { cardBucketOf, selectNextCard } from "@t3tools/shared/cardPriority";
 import {
   ArchiveRestoreIcon,
-  OctagonPauseIcon,
   CheckIcon,
-  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  CircleAlertIcon,
-  CircleCheckIcon,
   CircleHelpIcon,
   ClockIcon,
-  LaptopIcon,
   ListIcon,
-  MonitorIcon,
-  ScaleIcon,
-  ServerIcon,
-  SirenIcon,
-  TriangleAlertIcon,
-  type LucideIcon,
+  RotateCcwIcon,
 } from "lucide-react";
 import {
   Fragment,
   lazy,
-  type ReactNode,
   Suspense,
   useEffect,
   useEffectEvent,
@@ -30,22 +65,20 @@ import {
   useRef,
   useState,
 } from "react";
-import { selectNextCard, cardBucketOf } from "@t3tools/shared/cardPriority";
-import { splitCardQueue } from "../../../../packages/client-runtime/src/cardEdits.ts";
-import { CardMetadata } from "~/components/cosmos/CardMetadata";
-import { Button } from "~/components/ui/button";
-import { Kbd } from "~/components/ui/kbd";
 
-import type { DeskCard, DeskImageAttachment, DeskState, DeskWork } from "../shared/protocol.ts";
+import { CardMetadata } from "~/components/cosmos/CardMetadata";
+import { splitCardQueue } from "../../../../packages/client-runtime/src/cardEdits.ts";
+import type { DeskCard, DeskImageAttachment, DeskState } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
-import { t3ThreadHref, workThreadHref } from "./deeplink.ts";
 import {
-  ageOf,
   asideStore,
+  changeCard,
   type ClosedCard,
   closedCardsStore,
   closedPhotosOf,
+  collapsedGroupsStore,
   deskStateStore,
+  effectivePageIdOf,
   frontStore,
   goTo,
   isMachineOff,
@@ -53,13 +86,12 @@ import {
   onlineStore,
   pickedStore,
   seenStore,
-  changeCard,
-  reopenCard,
   setPicked,
   showCard,
+  skillsStore,
   talkPagesStore,
 } from "./desk.ts";
-import { putDrafts } from "./drafts.ts";
+import { getDraft, putDrafts, setDraft } from "./drafts.ts";
 import { helpStore } from "./help.tsx";
 import { driveCards, isResting, noteAdvance, noteSwap, setFront } from "./keys.ts";
 import {
@@ -68,203 +100,18 @@ import {
   leftKeys,
   markDone,
   parcelsStore,
+  reopenCard,
   replyClosedCard,
 } from "./outbox.ts";
-import { CardVoiceBar } from "./mic.tsx";
 import { PageFrame } from "./page.tsx";
-import {
-  addPhotosToScope,
-  clearScopePhotos,
-  isScopePreparingPhotos,
-  PhotoPickButton,
-  PhotoStrip,
-  readScopePhotos,
-  removeScopePhotoAt,
-  removeScopePhotoById,
-  restoreScopePhotos,
-  useScopePhotos,
-} from "./photos.tsx";
-import { hasPlainPicks, PlainCard } from "./plain.tsx";
-import { Sheet } from "./sheet.tsx";
-import { deskStore, minuteStore, useStore, visibleStore } from "./store.ts";
 
 const EmptyHead = lazy(() => import("./head.tsx"));
 
-export const KIND = {
-  urgent: {
-    label: "Терміново",
-    className: "text-destructive-foreground",
-    Icon: SirenIcon,
-  },
-  blocker: {
-    label: "Блокер руху",
-    className: "text-orange-700 dark:text-orange-300",
-    Icon: OctagonPauseIcon,
-  },
-  decision: {
-    label: "Рішення",
-    className: "text-info-foreground",
-    Icon: ScaleIcon,
-  },
-  alert: {
-    label: "Увага",
-    className: "text-warning-foreground",
-    Icon: TriangleAlertIcon,
-  },
-  result: {
-    label: "Результат",
-    className: "text-success-foreground",
-    Icon: CircleCheckIcon,
-  },
-} as const;
-const NOT_SENT = {
-  label: "Не надіслано",
-  className: "text-destructive-foreground",
-  Icon: CircleAlertIcon,
-};
-
-export const Badge = ({
-  label,
-  className,
-  Icon,
-}: {
-  label: string;
-  className: string;
-  Icon: LucideIcon;
-}) => (
-  <span
-    role="img"
-    aria-label={label}
-    className={cn("inline-flex shrink-0 items-center justify-center", className)}
-  >
-    <Icon className="size-3.5" strokeWidth={2.25} aria-hidden="true" />
-  </span>
-);
-
-export const EnvIcon = ({ label, className }: { label: string; className?: string }) => {
-  const name = label.toLowerCase();
-  const Icon = name.includes("mac")
-    ? LaptopIcon
-    : /cosmobox|server|linux/.test(name)
-      ? ServerIcon
-      : MonitorIcon;
-  return (
-    <span
-      role="img"
-      aria-label={label}
-      className={cn("inline-flex shrink-0 items-center", className)}
-    >
-      <Icon className="size-full" aria-hidden="true" />
-    </span>
-  );
-};
-
-function StackRow(props: {
-  readonly card: DeskCard;
-  readonly shown: boolean;
-  readonly unseen: boolean;
-  readonly failed: boolean;
-  readonly now: number;
-  readonly place?: number | undefined;
-  readonly onOpen: () => void;
-}) {
-  const { card } = props;
-  return (
-    <button
-      type="button"
-      aria-current={props.shown}
-      ref={(row) => {
-        if (props.shown) row?.scrollIntoView({ block: "nearest" });
-      }}
-      onClick={props.onOpen}
-      className={cn(
-        "flex w-full cursor-pointer flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
-        props.shown ? "border-border bg-muted/70" : "border-transparent hover:bg-muted/50",
-      )}
-    >
-      <span className="flex w-full items-center gap-1.5 text-xs">
-        {props.unseen ? <span className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
-        <span className="min-w-0 truncate font-semibold">{card.threadTitle}</span>
-        <span className="flex-1" />
-        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-          {ageOf(card.createdAt, props.now)}
-        </span>
-      </span>
-      <span className="line-clamp-2 w-full text-foreground/90 text-sm leading-snug">
-        {card.title}
-      </span>
-      <span className="flex w-full items-center gap-1.5 text-2xs text-muted-foreground">
-        <Badge {...(props.failed ? NOT_SENT : KIND[card.kind])} />
-        <span>{props.failed ? NOT_SENT.label : KIND[card.kind].label}</span>
-        <EnvIcon label={card.environmentLabel} className="size-3.5" />
-        <span className="flex-1" />
-        {props.place !== undefined && props.place <= 9 ? (
-          <span className="font-mono text-muted-foreground/70 max-md:hidden">⌘{props.place}</span>
-        ) : null}
-      </span>
-    </button>
-  );
-}
-
-export function Fold(props: {
-  readonly title: string;
-  readonly count: number;
-  readonly open?: boolean;
-  readonly showWhenEmpty?: boolean;
-  readonly children: ReactNode;
-}) {
-  const [open, setOpen] = useState(props.open ?? false);
-  if (props.count === 0 && !props.showWhenEmpty) return null;
-  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
-  return (
-    <>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="mt-2 flex cursor-pointer items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground pointer-coarse:min-h-11"
-      >
-        <Chevron className="size-3.5" />
-        {props.title} {props.count}
-      </button>
-      {open ? props.children : null}
-    </>
-  );
-}
-
-/** Threads that need nothing from him: the agent runs (a solid dot) or waits (a ring). */
-export function WorkRow({ work, now }: { readonly work: DeskWork; readonly now: number }) {
-  const running = work.state === "running";
-  const href = workThreadHref(work);
-  const body = (
-    <>
-      <span className="flex w-full items-center gap-1.5">
-        <span
-          className={cn(
-            "size-1.5 shrink-0 rounded-full",
-            running ? "bg-info" : "border border-muted-foreground",
-          )}
-        />
-        <span className={cn("min-w-0 flex-1 truncate font-semibold", running && "text-foreground")}>
-          {work.label}
-        </span>
-        {work.since ? (
-          <span className="shrink-0 font-mono text-2xs tabular-nums">{ageOf(work.since, now)}</span>
-        ) : null}
-      </span>
-      {work.text === null ? null : <span className="line-clamp-2 pl-3">{work.text}</span>}
-      <EnvIcon label={work.environmentLabel} className="ml-3 size-3.5 opacity-80" />
-    </>
-  );
-  const cls =
-    "flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground text-xs transition-colors hover:bg-muted";
-  return href ? (
-    <a href={href} target="_top" rel="noreferrer" className={cls}>
-      {body}
-    </a>
-  ) : (
-    <div className={cls}>{body}</div>
-  );
+function toUiCard(card: DeskCard): UiDeskCard {
+  return {
+    ...card,
+    ...(card.cardId === undefined ? {} : { hubCardId: card.cardId }),
+  };
 }
 
 const CLOSED_ACTION: Readonly<Record<ClosedCard["action"], string>> = {
@@ -274,44 +121,6 @@ const CLOSED_ACTION: Readonly<Record<ClosedCard["action"], string>> = {
   closed: "Закрито",
 };
 
-function ClosedRow(props: {
-  readonly card: ClosedCard;
-  readonly selected: boolean;
-  readonly now: number;
-  readonly onOpen: () => void;
-}) {
-  const { card } = props;
-  return (
-    <button
-      type="button"
-      aria-current={props.selected}
-      onClick={props.onOpen}
-      className={cn(
-        "flex w-full cursor-pointer flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition-colors",
-        props.selected
-          ? "border-border bg-muted/70 opacity-100"
-          : "border-transparent opacity-80 hover:bg-muted/50 hover:opacity-100",
-      )}
-    >
-      <span className="flex w-full items-center gap-1.5 text-xs">
-        <span className="min-w-0 truncate font-medium text-foreground/90">{card.threadTitle}</span>
-        <span className="flex-1" />
-        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-          {ageOf(card.closedAt, props.now)}
-        </span>
-      </span>
-      <span className="line-clamp-2 w-full text-muted-foreground text-xs leading-snug">
-        {card.title}
-      </span>
-      <span className="flex w-full items-center gap-1.5 text-2xs text-muted-foreground/80">
-        <Badge {...KIND[card.kind]} />
-        <EnvIcon label={card.environmentLabel} className="size-3" />
-        <span>{CLOSED_ACTION[card.action]}</span>
-      </span>
-    </button>
-  );
-}
-
 const stripPageFooter = (text: string) => text.replace(/\n+— зі сторінки \S+\s*$/, "").trim();
 
 function ClosedCardView(props: {
@@ -319,16 +128,44 @@ function ClosedCardView(props: {
   readonly now: number;
   readonly visible: boolean;
   readonly onBack: () => void;
+  readonly onReopened: () => void;
 }) {
   const { card } = props;
+  const skills = useStore(skillsStore);
+  const dictation = useStore(dictationStore);
   const href = t3ThreadHref(card.environmentId, card.threadId);
   const photoScope = `closed:${card.key}`;
+  const dictationOwner = `closed-reply:${card.key}`;
   const { photos } = useScopePhotos(photoScope);
   const commentRef = useRef<((spoken: string) => void) | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [canComment, setCanComment] = useState(false);
   const [text, setText] = useState(() => (card.sentText ? stripPageFooter(card.sentText) : ""));
+  const [cursor, setCursor] = useState(() =>
+    card.sentText ? stripPageFooter(card.sentText).length : 0,
+  );
   const [sending, setSending] = useState(false);
+  const [reopening, setReopening] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+
+  const recordingFallback = dictation.owner === dictationOwner && dictation.phase !== "idle";
+
+  const slashMenu = useSlashCommandMenu({
+    text,
+    cursor,
+    catalog: skills,
+    enabled: props.visible && !recordingFallback,
+    onApply: (next) => {
+      setText(next.text);
+      setCursor(next.cursor);
+      requestAnimationFrame(() => {
+        const field = textareaRef.current;
+        if (!field) return;
+        field.focus({ preventScroll: true });
+        field.setSelectionRange(next.cursor, next.cursor);
+      });
+    },
+  });
 
   useEffect(() => {
     const saved = closedPhotosOf(card.key);
@@ -336,6 +173,11 @@ function ClosedCardView(props: {
       restoreScopePhotos(photoScope, saved);
     }
   }, [card.key, photoScope]);
+
+  useEffect(() => {
+    if (!props.visible) cancelDictation(dictationOwner);
+  }, [props.visible, dictationOwner]);
+  useEffect(() => () => cancelDictation(dictationOwner), [dictationOwner]);
 
   const sendAgain = async (bodyText: string, attachments?: readonly DeskImageAttachment[]) => {
     setSending(true);
@@ -354,31 +196,24 @@ function ClosedCardView(props: {
     }
   };
 
-  // Recover pageId from legacy stored ClosedCard keys (`env:thread:pageId`) when needed.
-  const effectivePageId =
-    card.pageId ??
-    (() => {
-      const parts = card.key.split(":");
-      const tail = parts.at(-1);
-      return parts.length >= 3 && tail && !tail.startsWith("plain-") ? tail : null;
-    })();
-
-  const reopen = async () => {
-    setSending(true);
+  const handleReopen = async () => {
+    if (reopening) return;
+    setReopening(true);
+    setProblem(null);
     try {
-      const result = await reopenCard(card.key);
-      if (!result.ok) {
-        setProblem(result.message);
+      const result = await reopenCard(card);
+      if (result.ok) {
+        props.onReopened();
         return;
       }
-      props.onBack();
-      showCard(card.key, "open");
-    } catch {
-      setProblem("Не вдалося повернути картку. Перевір зв’язок.");
+      setProblem(result.message);
     } finally {
-      setSending(false);
+      setReopening(false);
     }
   };
+
+  const effectivePageId = effectivePageIdOf(card);
+  const canReopen = effectivePageId !== null && card.canReopen !== false;
   const deskCardShape: DeskCard = {
     ...card,
     bucket: card.bucket ?? cardBucketOf(card),
@@ -397,6 +232,17 @@ function ClosedCardView(props: {
         </span>
         <span className="text-muted-foreground">· {ageOf(card.closedAt, props.now)}</span>
         <span className="flex-1" />
+        {canReopen ? (
+          <DeskButton
+            variant="outline"
+            size="xs"
+            disabled={reopening}
+            onClick={() => void handleReopen()}
+          >
+            <RotateCcwIcon className="size-3.5" />
+            {reopening ? "Повертаю…" : "Повернути в чергу"}
+          </DeskButton>
+        ) : null}
         {href ? (
           <a
             href={href}
@@ -407,14 +253,9 @@ function ClosedCardView(props: {
             У T3
           </a>
         ) : null}
-        {card.pageId && card.action !== "answered" ? (
-          <Button variant="outline" size="xs" disabled={sending} onClick={() => void reopen()}>
-            Повернути
-          </Button>
-        ) : null}
-        <Button variant="ghost" size="xs" onClick={props.onBack}>
+        <DeskButton variant="ghost" size="xs" onClick={props.onBack}>
           До черги
-        </Button>
+        </DeskButton>
       </div>
       <CardMetadata
         cardId={card.cardId}
@@ -464,7 +305,6 @@ function ClosedCardView(props: {
             {canComment ? (
               <CardVoiceBar
                 owner={`closed:${card.key}`}
-                onText={(spoken) => commentRef.current?.(spoken)}
                 active={props.visible}
                 leading={
                   <PhotoPickButton
@@ -473,19 +313,24 @@ function ClosedCardView(props: {
                     className="size-8 rounded-lg hover:bg-muted pointer-coarse:size-9"
                   />
                 }
+                onText={(spoken) => commentRef.current?.(spoken)}
+                className="px-3.5 pb-1.5"
               />
             ) : null}
           </>
         ) : card.plain ? (
           <div className="p-3.5">
             <PlainCard
-              card={deskCardShape}
-              closed={false}
+              card={toUiCard(deskCardShape)}
               front={props.visible}
-              onDone={props.onBack}
+              closed={false}
+              slashCatalog={skills}
+              readDraft={getDraft}
+              writeDraft={setDraft}
               onSend={(replyText) => {
                 if (!sending) void sendAgain(replyText);
               }}
+              onDone={props.onBack}
             />
           </div>
         ) : (
@@ -496,21 +341,69 @@ function ClosedCardView(props: {
                 {stripPageFooter(card.sentText)}
               </p>
             ) : null}
-            <textarea
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-              placeholder="Уточнити або надіслати відповідь ще раз…"
-              rows={3}
-              className="w-full resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm focus:border-foreground/40 focus:outline-none"
-            />
+            <div className="relative flex flex-col gap-2">
+              <SlashCommandMenu controller={slashMenu} />
+              <div className="flex items-end gap-1.5">
+                <textarea
+                  ref={textareaRef}
+                  aria-label="Уточнення або повторна відповідь"
+                  aria-controls={slashMenu.open ? slashMenu.listboxId : undefined}
+                  aria-expanded={slashMenu.open || undefined}
+                  value={text}
+                  onChange={(event) => {
+                    setText(event.target.value);
+                    setCursor(event.target.selectionStart ?? event.target.value.length);
+                  }}
+                  onClick={(event) => {
+                    setCursor(
+                      event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                    );
+                  }}
+                  onKeyUp={(event) => {
+                    setCursor(
+                      event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                    );
+                  }}
+                  onSelect={(event) => {
+                    setCursor(
+                      event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                    );
+                  }}
+                  onKeyDown={(event) => {
+                    slashMenu.onKeyDown(event);
+                  }}
+                  placeholder="Уточнити або надіслати відповідь ще раз…"
+                  rows={3}
+                  className="min-w-0 flex-1 resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm focus:border-foreground/40 focus:outline-none"
+                />
+                {recordingFallback ? null : (
+                  <MicButton
+                    owner={dictationOwner}
+                    label="Надиктувати відповідь"
+                    onText={(spoken) => {
+                      setText((prev) => {
+                        const next = appendDictatedText(prev, spoken);
+                        setCursor(next.length);
+                        return next;
+                      });
+                    }}
+                  />
+                )}
+              </div>
+              {recordingFallback ? (
+                <div className="flex items-center rounded-xl border border-border bg-muted/40 px-1.5 py-1">
+                  <DictationBar owner={dictationOwner} />
+                </div>
+              ) : null}
+            </div>
             <div className="flex justify-end">
-              <Button
+              <DeskButton
                 size="sm"
                 disabled={sending || text.trim() === ""}
                 onClick={() => void sendAgain(text.trim())}
               >
                 {sending ? "Надсилаю…" : "Надіслати ще раз"}
-              </Button>
+              </DeskButton>
             </div>
           </div>
         )}
@@ -573,7 +466,7 @@ function CardMeta(props: {
 }) {
   const { card } = props;
   const href = t3ThreadHref(card.environmentId, card.threadId);
-  const badge = props.failed ? NOT_SENT : KIND[card.kind];
+  const badge = props.failed ? NOT_SENT : DESK_KIND[card.kind];
   return (
     <div
       className={cn(
@@ -581,12 +474,13 @@ function CardMeta(props: {
         props.className,
       )}
     >
-      <Badge {...badge} />
+      <DeskBadge {...badge} />
       {href ? (
         <a
           href={href}
           target="_top"
           rel="noreferrer"
+          aria-label={`Відкрити в T3: ${card.threadTitle}`}
           className="min-w-0 flex-1 truncate underline-offset-2 hover:text-foreground hover:underline"
         >
           {card.threadTitle}
@@ -595,7 +489,7 @@ function CardMeta(props: {
         <span className="min-w-0 flex-1 truncate">{card.threadTitle}</span>
       )}
       <span className="flex shrink-0 items-center gap-1 opacity-80">
-        <EnvIcon label={card.environmentLabel} className="size-3" />
+        <DeskEnvIcon label={card.environmentLabel} className="size-3" />
         <span className="tabular-nums">{ageOf(card.createdAt, props.now)}</span>
       </span>
     </div>
@@ -809,10 +703,12 @@ function CardPageBox(props: {
 export function Cards(props: { readonly visible: boolean }) {
   const { visible } = props;
   const state = useStore(deskStateStore);
+  const skills = useStore(skillsStore);
   const parcels = useStore(parcelsStore);
   const asideKeys = useStore(asideStore);
   const seenKeys = useStore(seenStore);
   const closedCards = useStore(closedCardsStore);
+  const collapsedGroups = useStore(collapsedGroupsStore.store);
   const front = useStore(frontStore);
   const talkPages = useStore(talkPagesStore);
   const now = useStore(minuteStore);
@@ -820,10 +716,13 @@ export function Cards(props: { readonly visible: boolean }) {
   const onDesk = useStore(deskStore);
   const inSight = useStore(visibleStore) && visible;
   const [listOpen, setListOpen] = useState(false);
-  const [queueTab, setQueueTab] = useState<"queue" | "aside" | "done">("queue");
+  const [sidebarTab, setSidebarTab] = useState<"waiting" | "closed">("waiting");
   const [viewingClosedKey, setViewingClosedKey] = useState<string | null>(null);
-  const [swipeDx, setSwipeDx] = useState(0);
-  const [swipeExit, setSwipeExit] = useState<"left" | "right" | null>(null);
+  const [swipe, setSwipe] = useState<{
+    readonly key: string | null;
+    readonly dx: number;
+    readonly exit: "left" | "right" | null;
+  }>({ key: null, dx: 0, exit: null });
   const swipeTouchRef = useRef<{ x: number; y: number; locked: boolean } | null>(null);
   const swipeArmedRef = useRef(false);
   const swipeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -835,36 +734,73 @@ export function Cards(props: { readonly visible: boolean }) {
   const left = leftKeys(parcels);
   const listed = (state?.cards ?? []).filter((card) => !left.has(card.key));
   const { waiting, aside } = splitCardQueue(listed, new Set(asideKeys));
-  const activeQueueTab = queueTab === "aside" && aside.length === 0 ? "queue" : queueTab;
-  const seen = new Set(seenKeys);
+  const seen = new Set([
+    ...seenKeys,
+    ...listed.filter((card) => card.seenAt !== undefined).map((card) => card.key),
+  ]);
+  const failedKeys = new Set(
+    parcels
+      .filter((parcel) => parcel.kind !== "chat" && parcel.failed !== undefined)
+      .map((p) => p.key),
+  );
+
+  const waitingGroups = groupDeskItems(waiting, deskBucketGroupKey);
+  const visibleWaiting = visibleDeskGroupItems(waitingGroups, "waiting", collapsedGroups);
+  const allWaitingCollapsed = waiting.length > 0 && visibleWaiting.length === 0;
 
   const activeKeys = new Set(listed.map((card) => card.key));
   const closedList = closedCards.filter((card) => !activeKeys.has(card.key));
-  const viewingClosed =
-    viewingClosedKey === null
-      ? null
-      : (closedList.find((card) => card.key === viewingClosedKey) ?? null);
+  const closedGroups = groupDeskItems(closedList, deskGroupKey);
+  const visibleClosed = visibleDeskGroupItems(closedGroups, "closed", collapsedGroups);
+  const allClosedCollapsed = closedList.length > 0 && visibleClosed.length === 0;
 
-  const found = listed.find((card) => card.key === front.key) ?? null;
+  const viewingClosed =
+    sidebarTab === "closed"
+      ? (visibleClosed.find((card) => card.key === viewingClosedKey) ?? visibleClosed[0] ?? null)
+      : viewingClosedKey === null
+        ? null
+        : (closedList.find((card) => card.key === viewingClosedKey) ?? null);
+
+  const foundInListed = listed.find((card) => card.key === front.key) ?? null;
+  const foundInAside =
+    foundInListed !== null && aside.some((card) => card.key === foundInListed.key);
+  const foundVisible =
+    foundInListed !== null &&
+    (foundInAside || visibleWaiting.some((card) => card.key === foundInListed.key))
+      ? foundInListed
+      : null;
+
+  // An explicit open jump targeting a card in a collapsed waiting group expands that group.
+  useEffect(() => {
+    if (front.move !== "open" || foundInListed === null || foundInAside) return;
+    const collapsedId = findCollapsedDeskGroupIdFor(
+      waitingGroups,
+      "waiting",
+      deskBucketGroupKey(foundInListed),
+      collapsedGroups,
+    );
+    if (collapsedId !== null) collapsedGroupsStore.expandById(collapsedId);
+  }, [front.move, foundInListed, foundInAside, waitingGroups, collapsedGroups]);
+
   const hasPicks = (card: DeskCard) =>
     card.pageId === null ? hasPlainPicks(card.key) : pickedKeys.includes(card.key);
   // Closed elsewhere with his picks in it: it stays until he has read that.
   const closed =
-    found === null &&
+    foundInListed === null &&
     last !== null &&
     last.key === front.key &&
     !left.has(last.key) &&
     hasPicks(last);
   const shown =
-    found ??
+    foundVisible ??
     (closed
       ? last
       : last !== null && last.key === front.key
-        ? (selectNextCard(waiting, last) ?? null)
-        : (waiting[0] ?? null));
-  const shownIndex = waiting.findIndex((card) => card.key === shown?.key);
+        ? (selectNextCard(visibleWaiting, last) ?? null)
+        : (visibleWaiting[0] ?? null));
+  const shownIndex = visibleWaiting.findIndex((card) => card.key === shown?.key);
   const shownIsAside = shown !== null && !closed && shownIndex === -1;
-  if (found !== null && last !== found) setLast(found);
+  if (foundVisible !== null && last !== foundVisible) setLast(foundVisible);
 
   useLayoutEffect(() => {
     if (shown === null || shown.key === front.key) return;
@@ -872,13 +808,9 @@ export function Cards(props: { readonly visible: boolean }) {
     showCard(shown.key, front.key === null ? "open" : "advance");
   }, [shown, front.key]);
 
-  const frontKey = shown?.key ?? null;
-  const [swipeKey, setSwipeKey] = useState(frontKey);
-  if (frontKey !== swipeKey) {
-    setSwipeKey(frontKey);
-    setSwipeDx(0);
-    setSwipeExit(null);
-  }
+  const frontKey = viewingClosed === null ? (shown?.key ?? null) : null;
+  const swipeDx = swipe.key === frontKey ? swipe.dx : 0;
+  const swipeExit = swipe.key === frontKey ? swipe.exit : null;
   useLayoutEffect(() => {
     clearTimeout(swipeTimerRef.current);
     swipeArmedRef.current = false;
@@ -901,47 +833,85 @@ export function Cards(props: { readonly visible: boolean }) {
     showCard(card?.key ?? null, "advance");
   };
   const step = (by: -1 | 1) => {
-    if (waiting.length === 0) return;
+    if (visibleWaiting.length === 0) return;
+    setSidebarTab("waiting");
+    setViewingClosedKey(null);
     const from = shownIndex === -1 ? (by === 1 ? -1 : 0) : shownIndex;
-    const next = waiting[(from + by + waiting.length) % waiting.length]!;
+    const next = visibleWaiting[(from + by + visibleWaiting.length) % visibleWaiting.length]!;
     if (next.key !== shown?.key || closed) showCard(next.key, by === 1 ? "next" : "previous");
   };
   const jump = (index: number) => {
-    const card = waiting[index];
-    if (card && card.key !== shown?.key)
-      showCard(card.key, index > shownIndex ? "next" : "previous");
+    const card = visibleWaiting[index];
+    if (!card) return;
+    setSidebarTab("waiting");
+    setViewingClosedKey(null);
+    if (card.key !== shown?.key) showCard(card.key, index > shownIndex ? "next" : "previous");
   };
   const toggleAside = () => {
-    if (shown === null || closed) return;
-    if (!shownIsAside) move(selectNextCard(waiting, shown) ?? null);
+    if (shown === null || closed || viewingClosed !== null) return;
+    if (!shownIsAside) move(selectNextCard(visibleWaiting, shown) ?? null);
     changeCard(shown, { status: shownIsAside ? "open" : "aside" });
   };
   const finish = () => {
-    if (shown === null || closed || isResting()) return;
-    const next = selectNextCard(waiting, shown) ?? null;
+    if (shown === null || closed || viewingClosed !== null || isResting()) return;
+    const next = selectNextCard(visibleWaiting, shown) ?? null;
     markDone(shown);
     move(next);
   };
+  const handleDoneCard = (uiCard: UiDeskCard) => {
+    const card = listed.find((candidate) => candidate.key === uiCard.key);
+    if (!card) return;
+    const isActive = viewingClosed === null && shown?.key === card.key;
+    if (isActive) {
+      if (closed || isResting()) return;
+      const next = selectNextCard(visibleWaiting, card) ?? null;
+      markDone(card);
+      move(next);
+    } else {
+      markDone(card);
+    }
+  };
+  const handleToggleGroup = (scope: DeskGroupScope, groupKey: string) => {
+    collapsedGroupsStore.toggle(scope, groupKey);
+    const updated = collapsedGroupsStore.store.get();
+    if (
+      scope === "waiting" &&
+      shown !== null &&
+      !shownIsAside &&
+      deskBucketGroupKey(shown) === groupKey
+    ) {
+      const nextVisible = visibleDeskGroupItems(waitingGroups, "waiting", updated);
+      const nextCard = selectNextCard(nextVisible, shown) ?? null;
+      showCard(nextCard?.key ?? null, "advance");
+    } else if (
+      scope === "closed" &&
+      viewingClosed !== null &&
+      deskGroupKey(viewingClosed) === groupKey
+    ) {
+      const nextVisible = visibleDeskGroupItems(closedGroups, "closed", updated);
+      setViewingClosedKey(nextVisible[0]?.key ?? null);
+    }
+  };
+
   const updateSwipeDx = (dx: number) => {
     const armed = Math.abs(dx) >= SWIPE_ARM;
     if (armed && !swipeArmedRef.current) navigator.vibrate?.(10);
     swipeArmedRef.current = armed;
-    setSwipeDx(dx);
+    setSwipe({ key: frontKey, dx, exit: null });
   };
   const cancelSwipe = () => {
     swipeArmedRef.current = false;
     swipeTouchRef.current = null;
-    setSwipeDx(0);
+    setSwipe({ key: frontKey, dx: 0, exit: null });
   };
   const handleSwipe = (direction: "left" | "right") => {
     swipeArmedRef.current = false;
     swipeTouchRef.current = null;
     if (closed || swipeExit !== null) return;
-    setSwipeExit(direction);
-    setSwipeDx(0);
+    setSwipe({ key: frontKey, dx: 0, exit: direction });
     clearTimeout(swipeTimerRef.current);
     swipeTimerRef.current = setTimeout(() => {
-      setSwipeExit(null);
+      setSwipe({ key: frontKey, dx: 0, exit: null });
       if (direction === "right") finish();
       else toggleAside();
     }, 190);
@@ -986,7 +956,7 @@ export function Cards(props: { readonly visible: boolean }) {
   const leaveClosed = () => {
     if (last === null) return;
     setPicked(last.key, false);
-    move(selectNextCard(waiting, last) ?? null);
+    move(selectNextCard(visibleWaiting, last) ?? null);
   };
   const answer = (
     card: DeskCard,
@@ -996,7 +966,7 @@ export function Cards(props: { readonly visible: boolean }) {
   ) => {
     if (closed) return "Картку вже закрито.";
     if (isResting()) return "Ця картка щойно вийшла наперед. Натисни ще раз.";
-    const next = selectNextCard(waiting, card) ?? null;
+    const next = selectNextCard(visibleWaiting, card) ?? null;
     if (!answerCard(card, text, picks, attachments)) return "Відповідь уже пішла.";
     setPicked(card.key, false);
     if (card.key === shown?.key) move(next);
@@ -1026,12 +996,12 @@ export function Cards(props: { readonly visible: boolean }) {
       </p>
     );
 
-  const upcoming = shown ? (selectNextCard(waiting, shown) ?? null) : null;
+  const upcoming = shown ? (selectNextCard(visibleWaiting, shown) ?? null) : null;
   const afterUpcoming = upcoming
-    ? selectNextCard(
-        waiting.filter((card) => card.key !== shown?.key),
+    ? (selectNextCard(
+        visibleWaiting.filter((card) => card.key !== shown?.key),
         upcoming,
-      )
+      ) ?? null)
     : null;
   // The next two pages load behind the shown one. Sorted by key, so no frame ever moves in the DOM
   // and loads again.
@@ -1046,138 +1016,128 @@ export function Cards(props: { readonly visible: boolean }) {
     .toSorted((a, b) => (a.key < b.key ? -1 : 1));
   const failed = shown === null ? undefined : failedOf(parcels, shown.key);
 
-  const queueTabs = [
-    { id: "queue" as const, label: "До розгляду", count: waiting.length },
-    ...(aside.length > 0
-      ? [{ id: "aside" as const, label: "Відкладені", count: aside.length }]
-      : []),
-    { id: "done" as const, label: "Розглянуті", count: closedList.length },
-  ];
+  const uiWaiting = waiting.map(toUiCard);
+  const uiAside = aside.map(toUiCard);
+  const working = state.work.filter((item) => item.state !== "later");
+  const later = state.work.filter((item) => item.state === "later");
 
-  const rows = (after: () => void) => (
-    <>
-      <div
-        role="tablist"
-        aria-label="Фільтр карток"
-        className="mb-1.5 flex shrink-0 gap-1 rounded-xl bg-muted/60 p-1"
-      >
-        {queueTabs.map((tab) => {
-          const selected = activeQueueTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              onClick={() => setQueueTab(tab.id)}
-              className={cn(
-                "flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-xs transition-colors",
-                selected
-                  ? "bg-background font-semibold text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <span className="truncate">{tab.label}</span>
-              <span
-                className={cn(
-                  "shrink-0 rounded-full px-1.5 font-mono text-2xs tabular-nums",
-                  selected ? "bg-foreground/10 text-foreground" : "text-muted-foreground/80",
-                )}
-              >
-                {tab.count}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      {activeQueueTab !== "done" ? (
-        activeQueueTab === "queue" && waiting.length === 0 ? (
-          <p className="px-2.5 py-4 text-center text-muted-foreground text-xs">
-            Карток, що чекають, немає.
-          </p>
-        ) : (
-          (activeQueueTab === "aside" ? aside : waiting).map((card, index, list) => (
-            <Fragment key={card.key}>
-              {index > 0 && card.kind === "result" && list[index - 1]?.kind !== "result" ? (
-                <h3 className="mx-2 mt-3 border-t border-border pt-2 text-xs font-semibold text-muted-foreground">
-                  Результати
-                </h3>
-              ) : null}
-              <StackRow
-                card={card}
-                place={activeQueueTab === "queue" ? index + 1 : undefined}
-                shown={viewingClosed === null && card.key === shown?.key}
-                unseen={
-                  activeQueueTab === "queue" && card.seenAt === undefined && !seen.has(card.key)
-                }
-                failed={failedOf(parcels, card.key) !== undefined}
-                now={now}
-                onOpen={() => {
-                  setViewingClosedKey(null);
-                  showCard(card.key, "open");
-                  after();
-                }}
-              />
-            </Fragment>
-          ))
-        )
-      ) : closedList.length === 0 ? (
-        <p className="px-2.5 py-4 text-center text-muted-foreground text-xs">
-          Ще немає розглянутих карток у цій сесії.
-        </p>
-      ) : (
-        closedList.map((card) => (
-          <ClosedRow
-            key={card.key}
-            card={card}
-            selected={viewingClosed?.key === card.key}
-            now={now}
-            onOpen={() => {
-              if (card.drafts) putDrafts(card.drafts);
-              setViewingClosedKey(card.key);
-              after();
-            }}
-          />
-        ))
-      )}
-    </>
-  );
+  const openFromSidebar = (uiCard: UiDeskCard, after: () => void) => {
+    const card = listed.find((candidate) => candidate.key === uiCard.key);
+    if (!card) return;
+    const scope: DeskGroupScope = aside.some((c) => c.key === card.key) ? "aside" : "waiting";
+    collapsedGroupsStore.expand(scope, deskBucketGroupKey(card));
+    setSidebarTab("waiting");
+    setViewingClosedKey(null);
+    showCard(card.key, "open");
+    after();
+  };
+
+  const openClosedFromSidebar = (closedItem: DeskClosedCard, after: () => void) => {
+    const found = closedList.find((item) => item.key === closedItem.key);
+    if (!found) return;
+    if (found.drafts) putDrafts(found.drafts);
+    collapsedGroupsStore.expand("closed", deskGroupKey(found));
+    setSidebarTab("closed");
+    setViewingClosedKey(found.key);
+    after();
+  };
+
+  const handleTabChange = (tab: "waiting" | "closed") => {
+    setSidebarTab(tab);
+    if (tab === "waiting") {
+      setViewingClosedKey(null);
+    } else if (tab === "closed") {
+      const target =
+        visibleClosed.find((item) => item.key === viewingClosedKey) ?? visibleClosed[0] ?? null;
+      if (target?.drafts) putDrafts(target.drafts);
+      setViewingClosedKey(target?.key ?? null);
+    }
+  };
+
+  const sidebarProps = {
+    waiting: uiWaiting,
+    aside: uiAside,
+    closed: closedList,
+    working,
+    later,
+    activeTab: sidebarTab,
+    onTabChange: handleTabChange,
+    shownKey:
+      sidebarTab === "closed"
+        ? (viewingClosed?.key ?? null)
+        : viewingClosed !== null
+          ? viewingClosed.key
+          : (shown?.key ?? null),
+    seenKeys: seen,
+    failedKeys,
+    collapsedGroups,
+    onToggleGroup: handleToggleGroup,
+    onDoneCard: handleDoneCard,
+    now,
+  };
   const place = shownIsAside
     ? "Відкладена"
     : closed
       ? "Закрита"
-      : `${shownIndex + 1} з ${waiting.length}`;
+      : `${shownIndex + 1} з ${visibleWaiting.length}`;
   const t3Href = shown ? t3ThreadHref(shown.environmentId, shown.threadId) : null;
 
   return (
     <div className="flex min-h-0 flex-1">
-      <nav
-        aria-label="Черга карток"
-        className="hidden w-72 shrink-0 flex-col gap-1 overflow-y-auto border-border border-r p-2 md:flex"
-      >
-        {rows(() => {})}
-      </nav>
+      <DeskCardsSidebar
+        {...sidebarProps}
+        onOpenCard={(card) => openFromSidebar(card, () => {})}
+        onOpenClosedCard={(card) => openClosedFromSidebar(card, () => {})}
+        className="w-72"
+      />
       <div className="flex min-w-0 flex-1 flex-col">
         <div
           ref={scrollerRef}
           data-card-scroller
-          className="scrollbar-gutter-both relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2 py-3 md:px-6 md:py-6"
+          className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2 py-3 scrollbar-gutter-both md:px-6 md:py-6"
         >
           {state.environments.some((machine) => !machine.online) ? (
             <div className="mx-auto mb-3 flex w-full max-w-240 flex-col gap-2">
               <OffMachines state={state} />
             </div>
           ) : null}
-          {viewingClosed !== null ? (
+          {sidebarTab === "closed" && allClosedCollapsed ? (
+            <CollapsedQueueHint
+              scope="closed"
+              cardCount={closedList.length}
+              groupCount={closedGroups.length}
+              onExpandAll={() => collapsedGroupsStore.expandScope("closed")}
+            />
+          ) : viewingClosed !== null ? (
             <ClosedCardView
               key={viewingClosed.key}
               card={viewingClosed}
               now={now}
               visible={visible}
               onBack={() => {
+                setSidebarTab("waiting");
                 setViewingClosedKey(null);
-                setQueueTab("queue");
               }}
+              onReopened={() => {
+                setSidebarTab("waiting");
+                setViewingClosedKey(null);
+              }}
+            />
+          ) : sidebarTab === "closed" ? (
+            <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
+              <p className="text-muted-foreground text-sm">
+                Поки немає закритих або вирішених карток.
+              </p>
+              <DeskButton variant="outline" size="sm" onClick={() => setSidebarTab("waiting")}>
+                До черги
+              </DeskButton>
+            </div>
+          ) : shown === null && allWaitingCollapsed ? (
+            <CollapsedQueueHint
+              scope="waiting"
+              cardCount={waiting.length}
+              groupCount={waitingGroups.length}
+              onExpandAll={() => collapsedGroupsStore.expandScope("waiting")}
             />
           ) : shown === null ? (
             <Empty state={state} aside={aside} now={now} visible={visible} />
@@ -1185,12 +1145,13 @@ export function Cards(props: { readonly visible: boolean }) {
             <div className="my-auto w-full">
               <header className="mx-auto mb-3 hidden w-full max-w-240 items-center gap-2 px-1.5 md:flex">
                 <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm">
-                  <Badge {...(failed ? NOT_SENT : KIND[shown.kind])} />
+                  <DeskBadge {...(failed ? NOT_SENT : DESK_KIND[shown.kind])} />
                   {t3Href ? (
                     <a
                       href={t3Href}
                       target="_top"
                       rel="noreferrer"
+                      aria-label={`Відкрити в T3: ${shown.threadTitle}`}
                       className="min-w-0 cursor-pointer truncate font-semibold underline-offset-2 hover:underline"
                     >
                       {shown.threadTitle}
@@ -1200,7 +1161,7 @@ export function Cards(props: { readonly visible: boolean }) {
                   )}
                   <span className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
                     <span>·</span>
-                    <EnvIcon label={shown.environmentLabel} className="size-3" />
+                    <DeskEnvIcon label={shown.environmentLabel} className="size-3" />
                     <span>{ageOf(shown.createdAt, now)}</span>
                   </span>
                 </h2>
@@ -1208,12 +1169,12 @@ export function Cards(props: { readonly visible: boolean }) {
                   <span className="mr-1 text-muted-foreground text-sm tabular-nums">{place}</span>
                   {closed ? null : (
                     <span className="flex items-center">
-                      <Button variant="ghost" size="xs" onClick={finish}>
-                        <CheckIcon className="size-3.5" /> Виконано <Kbd>⇧⌘S</Kbd>
-                      </Button>
-                      <Button variant="ghost" size="xs" onClick={toggleAside}>
-                        {shownIsAside ? "Повернути" : "Відкласти"} <Kbd>⌫</Kbd>
-                      </Button>
+                      <DeskButton variant="ghost" size="xs" onClick={finish}>
+                        <CheckIcon className="size-3.5" /> Виконано <DeskKbd>⇧⌘S</DeskKbd>
+                      </DeskButton>
+                      <DeskButton variant="ghost" size="xs" onClick={toggleAside}>
+                        {shownIsAside ? "Повернути" : "Відкласти"} <DeskKbd>⌫</DeskKbd>
+                      </DeskButton>
                     </span>
                   )}
                 </div>
@@ -1246,9 +1207,9 @@ export function Cards(props: { readonly visible: boolean }) {
                       ? "Твій вибір збережено тут. Картка повернеться разом із машиною."
                       : "Твій вибір не надіслано."}
                   </p>
-                  <Button size="sm" className="pointer-coarse:h-11" onClick={leaveClosed}>
+                  <DeskButton size="sm" className="pointer-coarse:h-11" onClick={leaveClosed}>
                     Далі
-                  </Button>
+                  </DeskButton>
                 </div>
               ) : null}
               {failed ? (
@@ -1313,9 +1274,12 @@ export function Cards(props: { readonly visible: boolean }) {
                     style={swipeCardStyle(swipeDx, swipeExit)}
                   >
                     <PlainCard
-                      card={shown}
+                      card={toUiCard(shown)}
                       front={visible}
                       closed={closed}
+                      slashCatalog={skills}
+                      readDraft={getDraft}
+                      writeDraft={setDraft}
                       onSend={(text, picks) => answer(shown, text, picks)}
                       onDone={finish}
                     />
@@ -1329,87 +1293,108 @@ export function Cards(props: { readonly visible: boolean }) {
           )}
         </div>
 
-        {shown === null || viewingClosed !== null ? (
-          <div className="flex justify-center border-t border-border p-2 md:hidden">
-            <Button variant="ghost" size="sm" onClick={() => setListOpen(true)}>
-              <ListIcon /> Черга карток
-            </Button>
-          </div>
-        ) : (
-          <>
-            <footer className="flex shrink-0 border-border border-t bg-background pb-[env(safe-area-inset-bottom)] md:hidden [@media(max-height:26rem)]:hidden">
-              <button
-                type="button"
-                className={BAR_BUTTON}
-                disabled={waiting.length < 2 && shownIndex !== -1}
-                onClick={() => step(-1)}
-              >
-                <ChevronLeftIcon /> Попередня
-              </button>
-              <button type="button" className={BAR_BUTTON} disabled={closed} onClick={toggleAside}>
-                {shownIsAside ? <ArchiveRestoreIcon /> : <ClockIcon />}
-                {shownIsAside ? "Повернути" : "Відкласти"}
-              </button>
-              <button
-                type="button"
-                className={BAR_BUTTON}
-                aria-label={`${place}. Відкрити список`}
-                onClick={() => setListOpen(true)}
-              >
-                <ListIcon /> Список
-              </button>
-              <button type="button" className={BAR_BUTTON} disabled={closed} onClick={finish}>
-                <CheckIcon /> Виконано
-              </button>
-              <button
-                type="button"
-                className={BAR_BUTTON}
-                disabled={waiting.length < 2 && shownIndex !== -1}
-                onClick={() => step(1)}
-              >
-                <ChevronRightIcon /> Наступна
-              </button>
-            </footer>
-            <footer className="hidden h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs md:flex">
-              {waiting.length > 1 ? (
-                <span className="flex shrink-0 items-center gap-1">
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    aria-label="Попередня картка"
-                    onClick={() => step(-1)}
-                  >
-                    <Kbd>←</Kbd>
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    aria-label="Наступна картка"
-                    onClick={() => step(1)}
-                  >
-                    <Kbd>→</Kbd>
-                  </Button>
-                  картки
-                </span>
-              ) : null}
-              {PAGE_KEYS.map(([keys, label]) => (
-                <span key={label} className="hidden shrink-0 items-center gap-1 lg:flex">
-                  {keys.map((key) => (
-                    <Kbd key={key}>{key}</Kbd>
-                  ))}
-                  {label}
-                </span>
-              ))}
-              <span className="flex-1" />
-              <Button variant="ghost" size="xs" onClick={() => helpStore.set(true)}>
-                <CircleHelpIcon className="size-3.5" /> Клавіші <Kbd>?</Kbd>
-              </Button>
-            </footer>
-          </>
+        {shown !== null ||
+        allWaitingCollapsed ||
+        viewingClosed !== null ||
+        closedList.length > 0 ? (
+          <footer className="flex shrink-0 border-border border-t bg-background pb-[env(safe-area-inset-bottom)] md:hidden [@media(max-height:26rem)]:hidden">
+            <button
+              type="button"
+              className={BAR_BUTTON}
+              disabled={
+                viewingClosed !== null ||
+                shown === null ||
+                (visibleWaiting.length < 2 && shownIndex !== -1)
+              }
+              onClick={() => step(-1)}
+            >
+              <ChevronLeftIcon /> Попередня
+            </button>
+            <button
+              type="button"
+              className={BAR_BUTTON}
+              disabled={viewingClosed !== null || shown === null || closed}
+              onClick={toggleAside}
+            >
+              {shownIsAside ? <ArchiveRestoreIcon /> : <ClockIcon />}
+              {shownIsAside ? "Повернути" : "Відкласти"}
+            </button>
+            <button
+              type="button"
+              className={BAR_BUTTON}
+              aria-label={shown !== null ? `${place}. Відкрити список` : "Відкрити список"}
+              onClick={() => setListOpen(true)}
+            >
+              <ListIcon /> Список
+            </button>
+            <button
+              type="button"
+              className={BAR_BUTTON}
+              disabled={viewingClosed !== null || shown === null || closed}
+              onClick={finish}
+            >
+              <CheckIcon /> Виконано
+            </button>
+            <button
+              type="button"
+              className={BAR_BUTTON}
+              disabled={
+                viewingClosed !== null ||
+                shown === null ||
+                (visibleWaiting.length < 2 && shownIndex !== -1)
+              }
+              onClick={() => step(1)}
+            >
+              <ChevronRightIcon /> Наступна
+            </button>
+          </footer>
+        ) : null}
+        {shown === null || viewingClosed !== null ? null : (
+          <footer className="hidden h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs md:flex">
+            {visibleWaiting.length > 1 ? (
+              <span className="flex shrink-0 items-center gap-1">
+                <DeskButton
+                  variant="ghost"
+                  size="xs"
+                  aria-label="Попередня картка"
+                  onClick={() => step(-1)}
+                >
+                  <DeskKbd>←</DeskKbd>
+                </DeskButton>
+                <DeskButton
+                  variant="ghost"
+                  size="xs"
+                  aria-label="Наступна картка"
+                  onClick={() => step(1)}
+                >
+                  <DeskKbd>→</DeskKbd>
+                </DeskButton>
+                картки
+              </span>
+            ) : null}
+            {PAGE_KEYS.map(([keys, label]) => (
+              <span key={label} className="hidden shrink-0 items-center gap-1 lg:flex">
+                {keys.map((key) => (
+                  <DeskKbd key={key}>{key}</DeskKbd>
+                ))}
+                {label}
+              </span>
+            ))}
+            <span className="flex-1" />
+            <DeskButton variant="ghost" size="xs" onClick={() => helpStore.set(true)}>
+              <CircleHelpIcon className="size-3.5" /> Клавіші <DeskKbd>?</DeskKbd>
+            </DeskButton>
+          </footer>
         )}
       </div>
       <Sheet open={listOpen} title="Черга карток" onClose={() => setListOpen(false)}>
-        {rows(() => setListOpen(false))}
+        <DeskCardsSidebar
+          {...sidebarProps}
+          asList
+          showPlaces={false}
+          onOpenCard={(card) => openFromSidebar(card, () => setListOpen(false))}
+          onOpenClosedCard={(card) => openClosedFromSidebar(card, () => setListOpen(false))}
+        />
       </Sheet>
     </div>
   );
@@ -1445,17 +1430,17 @@ function Empty(props: {
         </p>
         <div className="mt-1 flex flex-wrap justify-center gap-2">
           {aside.length > 0 ? (
-            <Button
+            <DeskButton
               variant="outline"
               className="pointer-coarse:h-11"
               onClick={() => showCard(aside[0]!.key, "open")}
             >
               Показати відкладені
-            </Button>
+            </DeskButton>
           ) : null}
-          <Button className="pointer-coarse:h-11" onClick={() => goTo("chat")}>
+          <DeskButton className="pointer-coarse:h-11" onClick={() => goTo("chat")}>
             Написати Optimus
-          </Button>
+          </DeskButton>
         </div>
       </div>
     </Fragment>

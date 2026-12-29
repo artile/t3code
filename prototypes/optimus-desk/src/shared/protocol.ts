@@ -1,7 +1,8 @@
 /** What the desk server and its page say to each other, and the seam between the server's parts. */
 
-import type { CardTier, CardPriorityKind } from "../../../../packages/shared/src/cardPriority.ts";
+import type { CardPriorityKind, CardTier } from "../../../../packages/shared/src/cardPriority.ts";
 
+export type { CardTier };
 export type CardKind = Exclude<CardPriorityKind, "current">;
 export type CardUpdate =
   | { readonly action: "seen" | "aside" | "unaside" | "reopened" }
@@ -58,6 +59,7 @@ export interface DeskCard {
   /** The page's attachment id; its HTML is at `cardPagePath`. Null: draw `plain`. */
   readonly pageId: string | null;
   readonly plain: { readonly body: string; readonly questions: readonly PlainQuestion[] } | null;
+  readonly name?: string | undefined;
 }
 export interface DeskWork {
   readonly key: string;
@@ -66,7 +68,7 @@ export interface DeskWork {
   readonly environmentLabel: string;
   readonly label: string;
   readonly text: string | null;
-  readonly since: string | null;
+  readonly since: string;
   readonly state: "running" | "waiting" | "later";
 }
 export interface DeskEnvironment {
@@ -114,10 +116,36 @@ export interface ChatState {
   readonly earlier: string | null;
 }
 
+export interface DeskSlashCommand {
+  readonly name: string;
+  readonly description?: string;
+  readonly hint?: string;
+}
+export interface DeskSkill {
+  readonly name: string;
+  readonly displayName?: string;
+  readonly description?: string;
+  readonly shortDescription?: string;
+  readonly scope?: string;
+}
+export interface DeskSlashCatalog {
+  readonly slashCommands: readonly DeskSlashCommand[];
+  readonly skills: readonly DeskSkill[];
+  readonly loading?: boolean;
+}
+
+export interface ReopenCardInput {
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly cardId: string;
+  readonly visitedAt: string;
+}
+
 /** GET /api/events, one JSON object per SSE `data:` line. Voice events come from /api/voice/events. */
 export type DeskEvent =
   | { readonly type: "state"; readonly state: DeskState }
   | { readonly type: "chat"; readonly chat: ChatState }
+  | { readonly type: "skills"; readonly skills: DeskSlashCatalog }
   /** Sent before the server closes the stream of a signed-out session. */
   | { readonly type: "signed-out" };
 
@@ -170,7 +198,8 @@ export const cardPagePath = (environmentId: string, pageId: string) =>
 export interface Bridge {
   readonly state: () => DeskState;
   readonly chat: () => ChatState;
-  /** Called with each new state or chat. Returns the way out. */
+  readonly skills: () => DeskSlashCatalog;
+  /** Called with each new state, chat, or skills catalog. Returns the way out. */
   readonly subscribe: (listener: (event: DeskEvent) => void) => () => void;
   readonly chatBefore: (cursor: string) => Promise<ChatState>;
   /** Null: no such page in a thread this desk may show. */
@@ -178,6 +207,7 @@ export interface Bridge {
   readonly answer: (input: AnswerInput) => Promise<ActionResult>;
   readonly done: (key: string) => Promise<ActionResult>;
   readonly updateCard: (key: string, update: CardUpdate) => Promise<ActionResult>;
+  readonly reopen: (input: ReopenCardInput) => Promise<ActionResult>;
   readonly send: (input: SendInput) => Promise<ActionResult>;
   readonly replyThread: (input: ReplyThreadInput) => Promise<ActionResult>;
   /** Read only, for the voice: threads of the linked machine by words of the title, and one thread's last messages. */

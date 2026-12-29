@@ -5,23 +5,25 @@ import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { SyncCardState } from "@t3tools/contracts/cosmosConsole";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { signedByPage, signsForOtherCard } from "@t3tools/shared/cardSignature";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { settlesThread, type StackItem } from "../../../../apps/web/src/cosmos/cardStack.ts";
 import {
+  bringBackKey,
   isThreadSettled,
   markCardDone,
   markDecisionDispatched,
-  unmarkDecisionDispatched,
   unmarkCardDone,
+  unmarkDecisionDispatched,
 } from "../../../../apps/web/src/cosmos/cosmosDecisions.ts";
 import {
   respondToThreadApproval,
   respondToThreadUserInput,
   settleThread,
-  unsettleThread,
   startThreadTurn,
   type StartThreadTurnInput,
+  unsettleThread,
   visitThread,
 } from "../../../../packages/client-runtime/src/operations/commands.ts";
 import type {
@@ -30,6 +32,7 @@ import type {
   BridgeConfig,
   CardUpdate,
   DeskImageAttachment,
+  ReopenCardInput,
   ReplyThreadInput,
   SendInput,
 } from "../shared/protocol.ts";
@@ -123,6 +126,24 @@ function plainCommand(
     decision: answer.decision,
     ...(answer.feedback === undefined ? {} : { feedback: answer.feedback }),
   });
+}
+
+const toEpochMs = (value: DateTime.Utc | string | null | undefined): number | null => {
+  if (value == null) return null;
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+    return Number.isNaN(ms) ? null : ms;
+  }
+  return DateTime.toEpochMillis(value);
+};
+
+function isRawThreadSettled(raw: NonNullable<Host["shells"]>["threads"][number]): boolean {
+  if (raw.settledOverride === "settled") return true;
+  if (raw.settledOverride === "active") return false;
+  const settledMs = toEpochMs(raw.settledAt);
+  if (settledMs === null) return false;
+  const unsettledMs = toEpochMs(raw.unsettledAt);
+  return unsettledMs === null || settledMs >= unsettledMs;
 }
 
 type Send = () => Promise<ActionResult>;
@@ -290,10 +311,11 @@ export function makeActions(input: {
     const confirmed = threadConfirmed.get(threadKey) ?? new Map<string, "open" | "closed">();
     threadConfirmed.set(threadKey, confirmed);
     const prev = threadOps.get(threadKey) ?? Promise.resolve();
-    const next = prev
+    const isTail = (): boolean => threadOps.get(threadKey) === next;
+    const next: Promise<T> = prev
       .then(
-        () => task({ isTail: () => threadOps.get(threadKey) === next, confirmed }),
-        () => task({ isTail: () => threadOps.get(threadKey) === next, confirmed }),
+        () => task({ isTail, confirmed }),
+        () => task({ isTail, confirmed }),
       )
       .finally(() => {
         if (threadOps.get(threadKey) === next) {
@@ -450,6 +472,71 @@ export function makeActions(input: {
     return sync(host, item, update);
   }
 
+  async function reopen(reopenInput: ReopenCardInput): Promise<ActionResult> {
+    const host = hosts.get(reopenInput.environmentId);
+    if (host === undefined) return refused("Машини немає в налаштуваннях.");
+    if (host.problem !== null) return offline(host.machine.label);
+    refresh();
+    const threadId = ThreadId.make(reopenInput.threadId);
+    const key = `${reopenInput.environmentId}:${reopenInput.threadId}:${reopenInput.cardId}`;
+    const threadKey = threadKeyOf(host, threadId);
+    const page = recent.get(key);
+    seedConfirmedState(threadKey, key, "closed");
+    return enqueueThreadOp(threadKey, async ({ isTail, confirmed }) => {
+      if (confirmed.get(key) === "open") {
+        unmarkCardDone(key);
+        unmarkDecisionDispatched(key);
+        bringBackKey(key);
+        onChange();
+        return { ok: true };
+      }
+      const visited = await reach.operate(
+        host,
+        visitThread({
+          threadId,
+          visitedAt: reopenInput.visitedAt,
+          reopenCards: [reopenInput.cardId],
+        }),
+      );
+      if (!visited.ok) {
+        if (page) await maybeSettleThread(host, page.item, threadKey, isTail, confirmed);
+        return visited;
+      }
+
+      confirmed.set(key, "open");
+      let reopenedForThread = pendingReopened.get(threadKey);
+      if (reopenedForThread === undefined) {
+        reopenedForThread = new Map();
+        pendingReopened.set(threadKey, reopenedForThread);
+      }
+      reopenedForThread.set(key, reopenInput.cardId);
+      unmarkCardDone(key);
+      unmarkDecisionDispatched(key);
+      bringBackKey(key);
+      if (page) await sync(host, page, { action: "reopened" });
+      onChange();
+
+      const envThread = readThreadShell(host.machine.environmentId, threadId);
+      const rawThread = host.shells?.threads.find((thread) => thread.id === threadId);
+      const wasRecentlySettled = recentlySettledThreads.delete(threadKey);
+      const settled =
+        wasRecentlySettled ||
+        (envThread !== undefined
+          ? isThreadSettled(envThread)
+          : rawThread !== undefined && isRawThreadSettled(rawThread));
+      if (settled) {
+        const unsettled = await reach.operate(host, unsettleThread({ threadId, reason: "user" }));
+        if (!unsettled.ok) {
+          return {
+            ...unsettled,
+            message: `Картку повернуто, а тред ні. ${unsettled.message}`,
+          };
+        }
+      }
+      return { ok: true };
+    });
+  }
+
   async function prepareMessage({ requestId, text, attachments }: SendInput) {
     const host = hosts.get(input.optimus.environmentId);
     if (host === undefined) return refused("Машини Optimus немає в налаштуваннях.");
@@ -490,6 +577,7 @@ export function makeActions(input: {
     answer: (answer: AnswerInput) => once(answer.requestId, () => prepareAnswer(answer)),
     done,
     updateCard,
+    reopen,
     rememberPage,
     send: (message: SendInput) => once(message.requestId, () => prepareMessage(message)),
     replyThread: (reply: ReplyThreadInput) =>

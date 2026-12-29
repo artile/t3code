@@ -1,0 +1,4 @@
+{
+  "extends": "../server/tsconfig.json",
+  "include": ["serve.ts", "backend.ts", "comments.ts", "deliver.ts", "board.ts", "up.ts", "down.ts"]
+}

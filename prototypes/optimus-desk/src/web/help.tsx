@@ -1,7 +1,4 @@
-import { Kbd } from "~/components/ui/kbd";
-
-import { Sheet } from "./sheet.tsx";
-import { createStore, useStore } from "./store.ts";
+import { createStore, DeskKbd, Sheet, useStore } from "@t3tools/optimus-desk-ui";
 
 export const helpStore = createStore(false);
 
@@ -12,10 +9,11 @@ const KEYS = [
   [["Space"], "позначити варіант"],
   [["Enter"], "надіслати відповідь"],
   [["c"], "коментар; просто друкуй або диктуй, текст піде туди ж"],
+  [["/", "$"], "команди й скіли в чаті та коментарях"],
   [["1", "2"], "розгорнути деталі й прогрес; у простій картці це номер варіанта"],
   [["⌥↑", "⌥↓"], "гортати довгу картку, також PageUp і PageDown"],
   [["⌫"], "відкласти картку або повернути її"],
-  [["⇧⌘S"], "виконано"],
+  [["⌘W", "⇧⌘S"], "виконано (або середня кнопка миші по картці у списку)"],
   [["n"], "написати Optimus"],
   [["⌘G"], "картки або розмова"],
   [["⌘1", "⌘9"], "картка за номером, у вікні застосунку"],
@@ -31,7 +29,7 @@ export function Help() {
           <div key={label} className="contents">
             <dt className="flex justify-end gap-1">
               {keys.map((key) => (
-                <Kbd key={key}>{key}</Kbd>
+                <DeskKbd key={key}>{key}</DeskKbd>
               ))}
             </dt>
             <dd>{label}</dd>

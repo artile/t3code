@@ -3,7 +3,14 @@ import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 
-import type { Bridge, BridgeConfig, ChatState, DeskEvent, DeskState } from "../shared/protocol.ts";
+import type {
+  Bridge,
+  BridgeConfig,
+  ChatState,
+  DeskEvent,
+  DeskSlashCatalog,
+  DeskState,
+} from "../shared/protocol.ts";
 import { makeActions } from "./actions.ts";
 import {
   type CardRequest,
@@ -18,10 +25,17 @@ import {
 } from "./cards.ts";
 import { makeChat } from "./chat.ts";
 import { type Host, makeReach } from "./host.ts";
-import { makeMachine, type MachineProblem, request } from "./machine.ts";
+import { makeMachine, type MachineProblem, request, requestGuarded } from "./machine.ts";
 import { makePageCache } from "./pages.ts";
 import { findThreads } from "./remote.ts";
 import { makeBridgeRuntime } from "./runtime.ts";
+import {
+  buildDeskSlashCatalog,
+  hasCompleteWorkspaceSnapshot,
+  mergeRefreshedProviders,
+  resolveThreadCwd,
+  resolveThreadProvider,
+} from "./skills.ts";
 import { type EntryNames, followThread } from "./thread.ts";
 
 /** At most five updates a second. */
@@ -30,6 +44,8 @@ const PUBLISH_MS = 200;
 const LOST_GRACE_MS = 3_000;
 const FIRST_STATE_MS = 6_000;
 const ASK_AGAIN_MS = 5_000;
+const SKILLS_REFRESH_COOLDOWN_MS = 10_000;
+const SKILLS_REFRESH_MAX_ATTEMPTS = 3;
 const REMOTE_ANSWER_MS = 5_000;
 
 const PROBLEM: Readonly<Record<MachineProblem, string>> = {
@@ -101,8 +117,25 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     };
   }
 
+  let skillsRefreshing = false;
+  const skillsRefreshAttempts = new Map<string, number>();
+  const currentOptimusThread = () =>
+    optimusHost()?.shells?.threads.find(({ id }) => id === optimusId) ?? chat.thread();
+
+  function buildSkills(): DeskSlashCatalog {
+    const host = optimusHost();
+    return buildDeskSlashCatalog(
+      host?.config ?? null,
+      currentOptimusThread(),
+      host?.shells?.projects,
+      {
+        loading: skillsRefreshing,
+      },
+    );
+  }
+
   const listeners = new Set<(event: DeskEvent) => void>();
-  const makeFeed = <A extends DeskState | ChatState>(
+  const makeFeed = <A extends DeskState | ChatState | DeskSlashCatalog>(
     read: () => A,
     eventOf: (value: A) => DeskEvent,
   ) => {
@@ -122,6 +155,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
   };
   const stateFeed = makeFeed(buildState, (state) => ({ type: "state", state }));
   const chatFeed = makeFeed(chat.current, (state) => ({ type: "chat", chat: state }));
+  const skillsFeed = makeFeed(buildSkills, (skills) => ({ type: "skills", skills }));
 
   const changed = new Set<Host>();
   const refresh = () => {
@@ -170,6 +204,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     readMissing();
     stateFeed.publish();
     chatFeed.publish();
+    skillsFeed.publish();
     // Its own changes to the stack are in what it just sent.
     publishTimer = undefined;
   };
@@ -183,18 +218,17 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     optimus: config.optimus,
     refresh,
     onChange: schedule,
-    optimusThread: () =>
-      optimusHost()?.shells?.threads.find(({ id }) => id === optimusId) ?? chat.thread(),
+    optimusThread: currentOptimusThread,
     recentThread: (environmentId, threadId) => recentThreads.get(`${environmentId}:${threadId}`),
   });
 
   const asked = new Set<string>();
-  const ask = (key: string, reading: () => Promise<void>) => {
+  const ask = (key: string, reading: () => Promise<void>, cooldownMs = ASK_AGAIN_MS) => {
     if (asked.has(key)) return;
     asked.add(key);
     reading()
       .then(schedule, () => undefined)
-      .finally(() => setTimeout(() => asked.delete(key), ASK_AGAIN_MS).unref());
+      .finally(() => setTimeout(() => asked.delete(key), cooldownMs).unref());
   };
   /** What the shells leave out: every question of a request, whole plans, titles of old threads. */
   function readMissing() {
@@ -213,6 +247,44 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     if (host === undefined || host.problem !== null) return;
     const threadIds = chat.unnamedSenders();
     if (threadIds.length > 0) ask(threadIds.join(), () => readTitles(host, threadIds));
+
+    const thread = currentOptimusThread();
+    const provider = resolveThreadProvider(host.config, thread);
+    const cwd = resolveThreadCwd(thread, host.shells?.projects);
+    if (provider !== undefined && cwd !== null && !hasCompleteWorkspaceSnapshot(provider, cwd)) {
+      const refreshKey = `skills:${provider.instanceId}:${cwd}`;
+      const attempts = skillsRefreshAttempts.get(refreshKey) ?? 0;
+      if (attempts < SKILLS_REFRESH_MAX_ATTEMPTS && !asked.has(refreshKey)) {
+        skillsRefreshAttempts.set(refreshKey, attempts + 1);
+        skillsRefreshing = true;
+        ask(
+          refreshKey,
+          async () => {
+            try {
+              const refreshed = await reach.run(
+                host,
+                requestGuarded(WS_METHODS.serverRefreshProviders, {
+                  instanceId: provider.instanceId,
+                  cwd,
+                  workspaceSnapshotsOnDemand: true,
+                }),
+              );
+              if (host.config !== null) {
+                host.config = {
+                  ...host.config,
+                  providers: mergeRefreshedProviders(host.config.providers, refreshed.providers),
+                };
+              }
+            } catch {
+              // Cooldown + attempt cap govern retries; clear loading via finally + schedule.
+            } finally {
+              skillsRefreshing = false;
+            }
+          },
+          SKILLS_REFRESH_COOLDOWN_MS,
+        );
+      }
+    }
   }
 
   const notAnswering = (host: Host | undefined) =>
@@ -255,6 +327,11 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
           changed.add(host);
           schedule();
         },
+        onConfig: (serverConfig) => {
+          host.config = serverConfig;
+          if (environment.id === config.optimus.environmentId) skillsRefreshAttempts.clear();
+          schedule();
+        },
         onProblem: (problem) => setProblem(host, problem),
         ...(environment.id === config.optimus.environmentId
           ? {
@@ -267,7 +344,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
           : {}),
       }),
     );
-    const host: Host = { machine, shells: null, problem: "connecting" };
+    const host: Host = { machine, shells: null, config: null, problem: "connecting" };
     hosts.set(environment.id, host);
   }
   listMachines([...hosts.values()].map(({ machine }) => machine));
@@ -285,6 +362,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
   return {
     state: stateFeed.value,
     chat: chatFeed.value,
+    skills: skillsFeed.value,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -310,6 +388,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     answer: actions.answer,
     done: actions.done,
     updateCard: actions.updateCard,
+    reopen: actions.reopen,
     send: actions.send,
     replyThread: actions.replyThread,
     findRemoteThreads: async (words) => {

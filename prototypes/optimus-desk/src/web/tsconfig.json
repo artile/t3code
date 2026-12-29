@@ -12,6 +12,11 @@
       "~/lib/utils": ["./cn.ts"],
       "~/*": ["../../../../apps/web/src/*"],
       "@elevenlabs/client": ["../../node_modules/@elevenlabs/client"],
+      "@t3tools/optimus-desk-ui": ["../../../../packages/optimus-desk-ui/src/index.ts"],
+      "@t3tools/optimus-desk-ui/*": [
+        "../../../../packages/optimus-desk-ui/src/*.ts",
+        "../../../../packages/optimus-desk-ui/src/*.tsx"
+      ],
       "@t3tools/shared/*": ["../../../../packages/shared/src/*.ts"],
       "hast": ["../../../../apps/web/node_modules/@types/hast"],
       "react": ["../../../../apps/web/node_modules/@types/react"],
@@ -21,5 +26,6 @@
       "*": ["../../../../apps/web/node_modules/*", "../../../../packages/shared/node_modules/*"]
     }
   },
-  "include": ["."]
+  "include": ["."],
+  "exclude": ["*.test.ts"]
 }

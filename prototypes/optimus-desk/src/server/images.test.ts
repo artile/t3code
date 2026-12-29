@@ -86,6 +86,7 @@ describe("optimus-desk photo attachments", () => {
     const bridge: Bridge = {
       state: () => emptyState,
       chat: () => emptyChat,
+      skills: () => ({ slashCommands: [], skills: [] }),
       subscribe: () => () => {},
       chatBefore: async () => emptyChat,
       cardPage: async () => null,
@@ -95,11 +96,12 @@ describe("optimus-desk photo attachments", () => {
       },
       done: async () => ({ ok: true }),
       updateCard: async () => ({ ok: true }),
-      replyThread: async () => ({ ok: true }),
+      reopen: async () => ({ ok: true }),
       send: async (input) => {
         lastSent = input;
         return { ok: true };
       },
+      replyThread: async () => ({ ok: true }),
       findRemoteThreads: async () => [],
       readRemoteThread: async () => [],
       close: async () => {},

@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/any-unknown-in-error-context, effecttsgo/global-timers -- where T3's Effect client meets the desk's Promises
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -21,6 +22,7 @@ const LOST_CHECK_MS = 200;
 export interface Host {
   readonly machine: Machine;
   shells: OrchestrationV2ShellSnapshot | null;
+  config: ServerConfig | null;
   problem: MachineProblem | null;
 }
 export type Hosts = ReadonlyMap<string, Host>;

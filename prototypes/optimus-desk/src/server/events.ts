@@ -8,8 +8,8 @@ const DEAD_AFTER = 45_000;
 /** Words of a streamed answer arrive one by one; one write per frame or two is enough. */
 const GATHER = 50;
 
-type Kind = "state" | "chat";
-const KINDS: readonly Kind[] = ["state", "chat"];
+type Kind = "state" | "chat" | "skills";
+const KINDS: readonly Kind[] = ["state", "chat", "skills"];
 
 interface Client {
   readonly res: NodeHttp.ServerResponse;
@@ -20,13 +20,14 @@ interface Client {
 /** Each client gets the newest whole state when it can take it; nothing waits in a queue. */
 export function openEvents(bridge: Bridge) {
   const clients = new Set<Client>();
-  const newest: Record<Kind, string> = { state: "", chat: "" };
+  const newest: Record<Kind, string> = { state: "", chat: "", skills: "" };
   let gathering: NodeJS.Timeout | null = null;
 
   const line = (event: DeskEvent) => `data: ${JSON.stringify(event)}\n\n`;
   const refresh = () => {
     newest.state = line({ type: "state", state: bridge.state() });
     newest.chat = line({ type: "chat", chat: bridge.chat() });
+    newest.skills = line({ type: "skills", skills: bridge.skills() });
   };
   const flush = (client: Client) => {
     for (const kind of KINDS) {
@@ -59,7 +60,7 @@ export function openEvents(bridge: Bridge) {
   return {
     /** Returns the way to close the stream of a signed-out session. */
     add(res: NodeHttp.ServerResponse): () => void {
-      const client: Client = { res, sent: { state: "", chat: "" }, stuckSince: null };
+      const client: Client = { res, sent: { state: "", chat: "", skills: "" }, stuckSince: null };
       res.on("drain", () => {
         client.stuckSince = null;
         flush(client);

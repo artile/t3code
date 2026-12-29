@@ -1,14 +1,24 @@
 // oxlint-disable effecttsgo/global-date -- plain browser stores outside an Effect runtime
-import { cardBucketOf } from "@t3tools/shared/cardPriority";
 import {
+  ageOf,
+  createCollapsedGroupsStore,
+  createKeptStore,
+  createStore,
+  type DeskSlashCatalog,
+  keep,
+  readKept,
+} from "@t3tools/optimus-desk-ui";
+import { cardBucketOf } from "@t3tools/shared/cardPriority";
+
+import {
+  type CardEdit,
+  type CardEdits,
   confirmCardEdits,
   editCard,
   orderedCardWrites,
   readCardEdits,
   replayCardEdits,
   withCardEdits,
-  type CardEdit,
-  type CardEdits,
 } from "../../../../packages/client-runtime/src/cardEdits.ts";
 import type {
   ActionResult,
@@ -22,7 +32,8 @@ import type {
 } from "../shared/protocol.ts";
 import type { Drafts } from "./drafts.ts";
 import { call, listen } from "./net.ts";
-import { createKeptStore, createStore, keep, readKept } from "./store.ts";
+
+export { ageOf };
 
 export type View = "cards" | "chat" | "call";
 const readView = (): View => {
@@ -38,6 +49,8 @@ export const goTo = (view: View) => {
 /** Null until the first event: the page must not say "no cards" before it knows. */
 export const deskStateStore = createStore<DeskState | null>(null);
 export const chatStore = createStore<ChatState | null>(null);
+export const skillsStore = createStore<DeskSlashCatalog | null>(null);
+export const collapsedGroupsStore = createCollapsedGroupsStore("desk:collapsed-groups");
 
 /** The card in front, and the way it came there. */
 export interface Front {
@@ -65,6 +78,15 @@ export interface ClosedCard extends Partial<
   readonly drafts?: Drafts;
   readonly closedAt: string;
   readonly action: "answered" | "done" | "seen" | "closed";
+  readonly canReopen?: boolean;
+}
+
+/** Recovers the page attachment ID from ClosedCard.pageId or legacy `env:thread:pageId` keys. */
+export function effectivePageIdOf(card: Pick<ClosedCard, "pageId" | "key">): string | null {
+  if (typeof card.pageId === "string" && card.pageId.trim() !== "") return card.pageId;
+  const parts = card.key.split(":");
+  const tail = parts.at(-1);
+  return parts.length >= 3 && tail && !tail.startsWith("plain-") ? tail : null;
 }
 
 /** In-memory snapshot of photos sent with reviewed cards (avoids blowing localStorage quota). */
@@ -161,10 +183,8 @@ function sendCardEdit(card: DeskCard, change: CardEdit | "seen") {
     if (!result || (!result.ok && result.reason === "offline")) missed.add(key);
   });
 }
-export async function reopenCard(key: string) {
-  const result = await update(key, { action: "reopened" });
-  if (result.ok && edits.get(key)?.status) saveEdits(editCard(edits, key, { status: "open" }));
-  return result;
+export function clearCardAsideEdit(key: string) {
+  if (edits.get(key)?.status) saveEdits(editCard(edits, key, { status: "open" }));
 }
 
 export const asideStore = createKeptStore<readonly string[]>("desk:aside", []);
@@ -283,24 +303,28 @@ const stream = listen("/api/events", (data) => {
     for (const card of retry) missed.delete(card.key);
     replayCardEdits(retry, edits, new Set(seenStore.get()), sendCardEdit);
     deskStateStore.set(project(event.state));
-  } else if (event.type === "chat") chatStore.set((before) => mergeChat(before, event.chat));
+  } else if (event.type === "chat") {
+    chatStore.set((before) => mergeChat(before, event.chat));
+  } else if (event.type === "skills") {
+    skillsStore.set(event.skills);
+  }
   // `signed-out` also comes when the server stops. The next try tells: only a 401 leads to /login.
 });
 export const onlineStore = stream.online;
 
+let skillsFallbackRequested = false;
+onlineStore.subscribe(() => {
+  if (onlineStore.get() && skillsStore.get() === null && !skillsFallbackRequested) {
+    skillsFallbackRequested = true;
+    void call<DeskSlashCatalog>("/api/skills")
+      .then((catalog) => {
+        if (skillsStore.get() === null) skillsStore.set(catalog);
+      })
+      .catch(() => {
+        skillsFallbackRequested = false;
+      });
+  }
+});
+
 export const isMachineOff = (state: DeskState, card: Pick<DeskCard, "environmentId">) =>
   state.environments.some((it) => it.id === card.environmentId && !it.online);
-
-const KIND_AGE = [
-  [60, "хв"],
-  [24, "год"],
-] as const;
-export function ageOf(iso: string, now: number) {
-  let value = Math.floor((now - Date.parse(iso)) / 60_000);
-  if (!(value >= 1)) return "щойно";
-  for (const [size, unit] of KIND_AGE) {
-    if (value < size) return `${value} ${unit}`;
-    value = Math.floor(value / size);
-  }
-  return `${value} дн`;
-}

@@ -1,8 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- plain Node dev proto server, never bundled in production
 import * as NodeFS from "node:fs";
+import type * as NodeHttp from "node:http";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import type * as NodeStream from "node:stream";
 import * as NodeURL from "node:url";
 
 import { createDeskProtoController, readLiveDeskTarget } from "./backend.ts";
@@ -13,6 +15,7 @@ const deskRoot = NodePath.resolve(protoDir, "../..");
 const webRoot = NodePath.join(deskRoot, "src/web");
 const repoRoot = NodePath.resolve(deskRoot, "../..");
 const appWebDir = NodePath.join(repoRoot, "apps/web");
+const deskUiDir = NodePath.join(repoRoot, "packages/optimus-desk-ui");
 
 const fromAppWeb = NodeModule.createRequire(NodePath.join(appWebDir, "package.json"));
 const loadFromAppWeb = (name: string) =>
@@ -46,7 +49,13 @@ const borrow = {
     importer: string | undefined,
     options: Record<string, unknown>,
   ) {
-    if (!importer?.startsWith(webRoot) || !/^[@a-z]/.test(id) || id.startsWith("@elevenlabs/")) {
+    const owned =
+      importer !== undefined &&
+      (importer.startsWith(`${webRoot}${NodePath.sep}`) ||
+        importer === webRoot ||
+        importer.startsWith(`${deskUiDir}${NodePath.sep}`) ||
+        importer === deskUiDir);
+    if (!owned || !/^[@a-z]/.test(id) || id.startsWith("@elevenlabs/")) {
       return null;
     }
     for (const owner of [
@@ -93,6 +102,10 @@ const server = await createServer({
       { find: /^react-dom\/(.+)$/, replacement: `${reactDomDir}/$1` },
       { find: /^~\/lib\/utils$/, replacement: NodePath.join(webRoot, "cn.ts") },
       { find: /^~\//, replacement: `${NodePath.join(appWebDir, "src")}/` },
+      {
+        find: /^@t3tools\/optimus-desk-ui$/,
+        replacement: NodePath.join(deskUiDir, "src/index.ts"),
+      },
     ],
   },
   server: {
@@ -112,21 +125,24 @@ const server = await createServer({
 if (server.httpServer) {
   const originalListeners = server.httpServer.listeners("upgrade").slice();
   server.httpServer.removeAllListeners("upgrade");
-  server.httpServer.on("upgrade", (req, socket, head) => {
-    if (!controller.authorizeUpgrade(req)) {
-      socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
-      socket.destroy();
-      return;
-    }
-    for (const listener of originalListeners) {
-      (listener as (r: unknown, s: unknown, h: unknown) => void).call(
-        server.httpServer,
-        req,
-        socket,
-        head,
-      );
-    }
-  });
+  server.httpServer.on(
+    "upgrade",
+    (req: NodeHttp.IncomingMessage, socket: NodeStream.Duplex, head: Buffer) => {
+      if (!controller.authorizeUpgrade(req)) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      for (const listener of originalListeners) {
+        (listener as (r: unknown, s: unknown, h: unknown) => void).call(
+          server.httpServer,
+          req,
+          socket,
+          head,
+        );
+      }
+    },
+  );
 }
 
 await server.listen();

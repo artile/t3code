@@ -60,6 +60,8 @@ export type MachineProblem = "connecting" | "unreachable" | "refused" | "version
 
 export interface MachineEvents {
   readonly onShell: (snapshot: OrchestrationV2ShellSnapshot) => void;
+  /** Called once initialConfig arrives on each connected session. */
+  readonly onConfig?: (config: ServerConfig) => void;
   /** Null: connected, and the shells are live. */
   readonly onProblem: (problem: MachineProblem | null) => void;
   /** Runs beside the shells, for as long as each session lives. */
@@ -228,6 +230,7 @@ export const makeMachine = Effect.fn("bridge.makeMachine")(function* (
         yield* SubscriptionRef.set(prepared, Option.some(connection));
         yield* SubscriptionRef.set(session, Option.some(next));
         yield* setPhase("connected");
+        events.onConfig?.(serverConfig);
         return yield* Effect.raceAllFirst([
           next.closed,
           failAfterSleep(next),

@@ -18,7 +18,9 @@ import type {
   ChatState,
   DeskCard,
   DeskEvent,
+  DeskSlashCatalog,
   DeskState,
+  ReopenCardInput,
 } from "../shared/protocol.ts";
 
 const MAC = "e7431f1f-45fb-4985-891f-d97d152fa9c1";
@@ -322,6 +324,54 @@ const PAGE_SIZE = 20;
 const REPLY =
   "Почув. Передаю в роботу і повернуся з результатом.\n\n- Спершу подивлюся, хто вже веде цю справу.\n- Якщо ніхто, відкрию новий тред.";
 
+const FAKE_SKILLS: DeskSlashCatalog = {
+  slashCommands: [
+    { name: "compact", description: "Стиснути контекст розмови" },
+    { name: "clear", description: "Почати чисту сесію" },
+    { name: "ff", description: "Виконати задачу до кінця без зупинок", hint: "<задача>" },
+    { name: "no-mistakes", description: "Прогнати перевірки, рев'ю та закомітити" },
+    { name: "grill-me", description: "Провести інтерв'ю для узгодження дизайну" },
+  ],
+  skills: [
+    {
+      name: "full-force",
+      displayName: "Full Force",
+      shortDescription: "Виконати задачу автономно від коду до пушу",
+      scope: "personal",
+    },
+    {
+      name: "no-mistakes",
+      displayName: "No Mistakes",
+      shortDescription: "Перевірка змін: рев'ю, тести, лінт, PR і CI",
+      scope: "personal",
+    },
+    {
+      name: "grill-me",
+      displayName: "Grill Me",
+      shortDescription: "Жорстке опитування перед рішенням або планом",
+      scope: "personal",
+    },
+    {
+      name: "todoer",
+      displayName: "Todoer",
+      shortDescription: "Робота з тікетами, епіками та фронтьєром",
+      scope: "personal",
+    },
+    {
+      name: "deep-research",
+      displayName: "Deep Research",
+      shortDescription: "Глибоке дослідження з перевіркою цитат",
+      scope: "personal",
+    },
+    {
+      name: "browser-use",
+      displayName: "Browser Use",
+      shortDescription: "Автоматизація браузера Ardia",
+      scope: "personal",
+    },
+  ],
+};
+
 export async function startFakeBridge(): Promise<Bridge> {
   const pages = await drawPages();
   const listeners = new Set<(event: DeskEvent) => void>();
@@ -398,13 +448,22 @@ export async function startFakeBridge(): Promise<Bridge> {
     return Promise.resolve(result);
   };
   const close = (key: string): ActionResult => {
-    if (!cards.some((entry) => entry.key === key))
+    const existing = cards.find((entry) => entry.key === key);
+    if (existing === undefined)
       return { ok: false, reason: "gone", message: "Цю картку вже закрито." };
-    closed.set(
-      key,
-      cards.find((entry) => entry.key === key)!,
-    );
+    closed.set(key, existing);
     cards = cards.filter((entry) => entry.key !== key);
+    emitState();
+    return { ok: true };
+  };
+  const reopen = (input: ReopenCardInput): ActionResult => {
+    const key = `${input.environmentId}:${input.threadId}:${input.cardId}`;
+    if (cards.some((entry) => entry.key === key)) return { ok: true };
+    const restored = closed.get(key);
+    if (restored === undefined)
+      return { ok: false, reason: "gone", message: "Картку не знайдено." };
+    closed.delete(key);
+    cards = sortCardsCanonical([...cards, restored]);
     emitState();
     return { ok: true };
   };
@@ -433,6 +492,7 @@ export async function startFakeBridge(): Promise<Bridge> {
   return {
     state,
     chat,
+    skills: () => FAKE_SKILLS,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -458,6 +518,7 @@ export async function startFakeBridge(): Promise<Bridge> {
       emitState();
       return { ok: true };
     },
+    reopen: (input) => Promise.resolve(reopen(input)),
     send: (input) =>
       once(input.requestId, () => {
         const files = input.attachments?.length ?? 0;
