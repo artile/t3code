@@ -663,14 +663,8 @@ export function CardStackOverlay() {
     const keepFocus = (event: FocusEvent) => {
       if (!(event.target instanceof HTMLElement)) return;
       if (!event.target.closest("[data-chat-composer-overlay]")) return;
-      const from = event.relatedTarget;
-      const field =
-        from instanceof HTMLElement && from.matches("[data-card-stack] :is(iframe, textarea)")
-          ? from
-          : null;
       requestAnimationFrame(() => {
         const target =
-          field ??
           inputRef.current ??
           document.querySelector<HTMLElement>("[data-optimus-input], [data-oui-plain]");
         target?.focus({ preventScroll: true });

@@ -290,6 +290,7 @@ import {
 import { claimHtmlRenderThreadMessage } from "./chat/htmlRenderThreadMessage";
 import { answerCard } from "../cosmos/cardAnswers";
 import { cardKey } from "../cosmos/cardStack";
+import { decisionOverlayOpenAtom } from "../cosmos/cosmosDecisions";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
@@ -649,6 +650,8 @@ export default function ChatView(props: ChatViewProps) {
   } = props;
   const embedded = parentPanel !== undefined;
   const view = useOwnerWindow();
+  // A composer that takes the focus here would take the caret out of the card for good.
+  const isBehindCards = useAtomValue(decisionOverlayOpenAtom) && view === window;
   // A thread pop-out draws the whole workspace in its own window. It is pinned to its thread:
   // only the main window's chat follows the app's route and takes app-wide actions.
   const poppedOut = !embedded && view !== window;
@@ -4535,7 +4538,7 @@ export default function ChatView(props: ChatViewProps) {
                 setComposerOverlayElement(overlay);
                 attachFollowComposerOverlay(overlay);
               }}
-              inert={isRevertingCheckpoint}
+              inert={isRevertingCheckpoint || isBehindCards}
               data-chat-composer-overlay="true"
               className={cn(
                 TIMELINE_SELECTION_DRAG_LOCK_CLASS,
