@@ -424,6 +424,7 @@ export async function startFakeBridge(): Promise<Bridge> {
     cardPage: (_environmentId, pageId) => Promise.resolve(pages.get(pageId) ?? null),
     answer: (input) => once(input.requestId, () => close(input.key)),
     done: (key) => Promise.resolve(close(key)),
+    seen: (key) => Promise.resolve(close(key)),
     send: (input) =>
       once(input.requestId, () => {
         talk = [

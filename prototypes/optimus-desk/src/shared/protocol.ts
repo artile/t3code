@@ -130,11 +130,11 @@ export interface Bridge {
   readonly cardPage: (environmentId: string, pageId: string) => Promise<string | null>;
   readonly answer: (input: AnswerInput) => Promise<ActionResult>;
   readonly done: (key: string) => Promise<ActionResult>;
+  /** He saw a result and went on: the card leaves T3's stack, its thread stays as it is. */
+  readonly seen: (key: string) => Promise<ActionResult>;
   readonly send: (input: SendInput) => Promise<ActionResult>;
   /** Read only, for the voice: threads of the linked machine by words of the title, and one thread's last messages. */
-  readonly findRemoteThreads: (
-    words: string,
-  ) => Promise<
+  readonly findRemoteThreads: (words: string) => Promise<
     readonly {
       readonly environmentId: string;
       readonly threadId: string;

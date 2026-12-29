@@ -22,7 +22,7 @@ import {
 import { Button } from "~/components/ui/button";
 import { Kbd } from "~/components/ui/kbd";
 
-import type { DeskCard, DeskState, DeskWork } from "../shared/protocol.ts";
+import type { ActionResult, DeskCard, DeskState, DeskWork } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
 import {
   ageOf,
@@ -34,18 +34,35 @@ import {
   markSeen,
   onlineStore,
   seenStore,
+  pickedStore,
   setAside,
+  setPicked,
   showCard,
   successorOf,
   talkPagesStore,
 } from "./desk.ts";
 import { helpStore } from "./help.tsx";
 import { driveCards, noteAdvance, setFront } from "./keys.ts";
+import { call } from "./net.ts";
 import { answerCard, failedOf, leftKeys, markDone, parcelsStore } from "./outbox.ts";
 import { PageFrame } from "./page.tsx";
 import { hasPlainPicks, PlainCard } from "./plain.tsx";
 import { Sheet } from "./sheet.tsx";
 import { deskStore, minuteStore, useStore, visibleStore } from "./store.ts";
+
+const reported = new Set<string>();
+/** A failure is no news for him: the next change of the list tries again. */
+function reportSeen(keys: readonly string[]) {
+  for (const key of keys) {
+    if (reported.has(key)) continue;
+    reported.add(key);
+    call<ActionResult>("/api/cards/seen", { key })
+      .then((result) => result.ok || result.reason === "gone")
+      .catch(() => false)
+      .then((through) => through || reported.delete(key))
+      .catch(() => undefined);
+  }
+}
 
 const EmptyHead = lazy(() => import("./head.tsx"));
 
@@ -250,7 +267,7 @@ export function Cards(props: { readonly visible: boolean }) {
   const onDesk = useStore(deskStore);
   const inSight = useStore(visibleStore) && visible;
   const [listOpen, setListOpen] = useState(false);
-  const [pickedKeys, setPickedKeys] = useState<ReadonlySet<string>>(new Set());
+  const pickedKeys = useStore(pickedStore);
   const cardRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   /** The shown card and the list as it was with it, for what comes after it. */
@@ -264,7 +281,7 @@ export function Cards(props: { readonly visible: boolean }) {
 
   const found = listed.find((card) => card.key === front.key) ?? null;
   const hasPicks = (card: DeskCard) =>
-    card.pageId === null ? hasPlainPicks(card.key) : pickedKeys.has(card.key);
+    card.pageId === null ? hasPlainPicks(card.key) : pickedKeys.includes(card.key);
   // Closed elsewhere with his picks in it: it stays until he has read that.
   const closed =
     found === null &&
@@ -307,6 +324,22 @@ export function Cards(props: { readonly visible: boolean }) {
   useEffect(() => {
     if (inSight && frontKey !== null) markSeen(frontKey);
   }, [inSight, frontKey]);
+  // As in T3, a result needs nothing more once he saw it and went on.
+  const over = waiting
+    .filter(
+      (card) =>
+        card.kind === "result" &&
+        card.pageId !== null &&
+        card.key !== frontKey &&
+        seen.has(card.key) &&
+        !hasPicks(card) &&
+        !parcels.some((parcel) => parcel.key === card.key),
+    )
+    .map((card) => card.key)
+    .join("\n");
+  useEffect(() => {
+    if (inSight && over !== "") reportSeen(over.split("\n"));
+  }, [inSight, over]);
 
   const move = (card: DeskCard | null) => {
     noteAdvance();
@@ -336,14 +369,14 @@ export function Cards(props: { readonly visible: boolean }) {
   };
   const leaveClosed = () => {
     if (last === null) return;
-    setPickedKeys((keys) => new Set([...keys].filter((key) => key !== last.card.key)));
+    setPicked(last.card.key, false);
     move(successorOf(waiting, last.order, last.card));
   };
   const answer = (card: DeskCard, text: string, picks?: Parameters<typeof answerCard>[2]) => {
     if (closed) return "Картку вже закрито.";
     const next = successorOf(waiting, waiting, card);
     if (!answerCard(card, text, picks)) return "Відповідь уже пішла.";
-    setPickedKeys((keys) => new Set([...keys].filter((key) => key !== card.key)));
+    setPicked(card.key, false);
     if (card.key === shown?.key) move(next);
     return undefined;
   };
@@ -569,15 +602,7 @@ export function Cards(props: { readonly visible: boolean }) {
                     front={isShown && visible}
                     keys
                     onAnswer={(text) => answer(card, text)}
-                    onPicked={(picked) =>
-                      setPickedKeys((keys) => {
-                        if (keys.has(card.key) === picked) return keys;
-                        const next = new Set(keys);
-                        if (picked) next.add(card.key);
-                        else next.delete(card.key);
-                        return next;
-                      })
-                    }
+                    onPicked={(picked) => setPicked(card.key, picked)}
                   />
                 </div>
               </div>

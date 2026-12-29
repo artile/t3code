@@ -24,6 +24,7 @@ GET  /api/chat?before=        ChatState with older entries
 GET  /card/:env/:page         the card's HTML, for a sandboxed frame only
 POST /api/cards/answer        AnswerInput → ActionResult
 POST /api/cards/done          { key } → ActionResult, T3's "mark done"
+POST /api/cards/seen          { key } → ActionResult, a result he saw and left
 POST /api/chat/send           SendInput → ActionResult
 *    /api/voice/*             to voice/server.py over its unix socket, path minus /api/voice
 ```

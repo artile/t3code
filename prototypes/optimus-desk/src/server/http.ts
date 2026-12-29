@@ -276,6 +276,7 @@ export function openDesk(config: DeskConfig, bridge: Bridge, signIn: SignIn, eve
       const body = await readBody(req, BODY_LIMIT);
       if (path === "/api/cards/answer") return act(res, () => bridge.answer(answerOf(body)));
       if (path === "/api/cards/done") return act(res, () => bridge.done(text(body.key, 500)));
+      if (path === "/api/cards/seen") return act(res, () => bridge.seen(text(body.key, 500)));
       if (path === "/api/chat/send") return act(res, () => bridge.send(sendOf(body)));
       if (path === "/api/logout") {
         signIn.revoke(session.id);

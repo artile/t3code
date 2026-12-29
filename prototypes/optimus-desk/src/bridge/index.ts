@@ -259,6 +259,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     },
     answer: actions.answer,
     done: actions.done,
+    seen: actions.seen,
     send: actions.send,
     findRemoteThreads: async (words) => {
       const remote = [...hosts.values()].filter((host) => host !== optimusHost());

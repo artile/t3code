@@ -31,6 +31,13 @@ export const seenStore = createKeptStore<readonly string[]>("desk:seen", []);
 const KEPT_KEYS = 300;
 export const markSeen = (key: string) =>
   seenStore.set((seen) => (seen.includes(key) ? seen : [...seen, key].slice(-KEPT_KEYS)));
+/** Cards that hold picks he has not sent. Kept, so that a reload closes none of them. */
+export const pickedStore = createKeptStore<readonly string[]>("desk:picked", []);
+export const setPicked = (key: string, on: boolean) =>
+  pickedStore.set((keys) => {
+    if (keys.includes(key) === on) return keys;
+    return on ? [...keys, key].slice(-KEPT_KEYS) : keys.filter((other) => other !== key);
+  });
 export const setAside = (key: string, on: boolean) =>
   asideStore.set((keys) => {
     const others = keys.filter((other) => other !== key);

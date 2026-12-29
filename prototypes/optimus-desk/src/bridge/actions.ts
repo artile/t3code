@@ -221,6 +221,22 @@ export function makeActions(input: {
       : { ...settled, message: `Картку закрито, а тред «${item.label}» ні. ${settled.message}` };
   }
 
+  /** What T3 tells the server of a result that its reader saw and left. */
+  async function seen(key: string): Promise<ActionResult> {
+    const host = hostOf(key);
+    if (host === undefined) return GONE;
+    if (host.problem !== null) return offline(host.machine.label);
+    refresh();
+    const item = readStack().waiting.find((candidate) => candidate.key === key);
+    if (item === undefined || item.cardId === null) return GONE;
+    if (item.kind !== "result") return refused("Ця картка чекає на відповідь.");
+    const { threadId, cardId, createdAt } = item;
+    return reach.operate(
+      host,
+      visitThread({ threadId, visitedAt: createdAt, closeCards: [cardId] }),
+    );
+  }
+
   async function prepareMessage({ requestId, text }: SendInput) {
     const host = hosts.get(input.optimus.environmentId);
     if (host === undefined) return refused("Машини Optimus немає в налаштуваннях.");
@@ -237,6 +253,7 @@ export function makeActions(input: {
     loadRequest,
     answer: (answer: AnswerInput) => once(answer.requestId, () => prepareAnswer(answer)),
     done,
+    seen,
     send: (message: SendInput) => once(message.requestId, () => prepareMessage(message)),
   };
 }
