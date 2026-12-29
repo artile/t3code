@@ -41,7 +41,7 @@ function textContainsUrl(text: string, url: string): boolean {
 /**
  * Formats shared title/text/url into a clean draft for the Optimus chat composer without duplicating
  * URLs (Android X, YouTube, Telegram, and Chrome frequently put the URL inside `text` as well).
- * Leaves a trailing newline so the user can immediately type or dictate a comment underneath.
+ * Leaves a trailing space so a typed or dictated comment never sticks to the link.
  */
 export function formatSharedDraft(fields: SharedFields): string {
   const title = (fields.title ?? "").trim();
@@ -62,7 +62,23 @@ export function formatSharedDraft(fields: SharedFields): string {
   if (text !== "") parts.push(text);
   if (includeUrl) parts.push(url);
   if (parts.length === 0) return "";
-  return `${parts.join("\n")}\n`;
+  return `${parts.join("\n")} `;
+}
+
+export interface FocusableTextField {
+  readonly value: string;
+  readonly scrollHeight: number;
+  scrollTop: number;
+  focus(): void;
+  setSelectionRange(start: number, end: number): void;
+}
+
+/** Focuses the composer field and moves the caret to the very end for an immediate comment. */
+export function focusTextareaAtEnd(field: FocusableTextField): void {
+  field.focus();
+  const end = field.value.length;
+  field.setSelectionRange(end, end);
+  field.scrollTop = field.scrollHeight;
 }
 
 /** Appends a formatted shared draft to any unsent composer text without clobbering it. */

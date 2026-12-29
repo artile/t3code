@@ -49,6 +49,7 @@ import {
   clearShareFromUrl,
   consumeSharedPayload,
   extractShareToken,
+  focusTextareaAtEnd,
   mergeSharedDraft,
 } from "./share.ts";
 import { createKeptStore, createStore, deskStore, useStore } from "./store.ts";
@@ -404,6 +405,7 @@ function Outgoing({ parcel, online }: { readonly parcel: Parcel; readonly online
 }
 
 const textStore = createKeptStore("desk:message", "");
+const shareFocusPendingStore = createStore(false);
 
 const CHAT_MIC_OWNER = "chat:composer";
 
@@ -411,6 +413,7 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
   const text = useStore(textStore);
   const onDesk = useStore(deskStore);
   const dictation = useStore(dictationStore);
+  const pendingShareFocus = useStore(shareFocusPendingStore);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const { photos, preparing } = useScopePhotos(CHAT_MIC_OWNER);
   const canSend = !preparing && (text.trim() !== "" || photos.length > 0);
@@ -423,6 +426,30 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
   useEffect(() => {
     if (visible && onDesk) fieldRef.current?.focus({ preventScroll: true });
   }, [visible, onDesk]);
+  // After receiving a Web Share Target payload, focus the composer at the end so Tao can add a comment right away.
+  useEffect(() => {
+    if (!visible || !pendingShareFocus || dictating) return;
+    let cancelled = false;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      const field = fieldRef.current;
+      if (!field) return;
+      focusTextareaAtEnd(field);
+      shareFocusPendingStore.set(false);
+      raf2 = requestAnimationFrame(() => {
+        if (cancelled || document.activeElement !== field) return;
+        const end = field.value.length;
+        field.setSelectionRange(end, end);
+        field.scrollTop = field.scrollHeight;
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [visible, pendingShareFocus, dictating]);
   // `inert` does not stop a page that he touched seconds ago. No honest page takes the caret, so
   // the first that does is closed.
   const leaveField = () =>
@@ -611,6 +638,10 @@ export function Chat({ visible }: { readonly visible: boolean }) {
       }
       if (payload.files.length > 0) {
         void addPhotosToScope(CHAT_MIC_OWNER, payload.files);
+      }
+      if (payload.draftText || payload.files.length > 0) {
+        cancelDictation(CHAT_MIC_OWNER);
+        shareFocusPendingStore.set(true);
       }
       if (payload.droppedCount > 0) {
         say(`Додано лише до 6 зображень (пропущено: ${payload.droppedCount}).`);
