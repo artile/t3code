@@ -2654,7 +2654,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const answered = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(answered.runs[0]?.modelSelection, selection);
       assert.equal(answered.messages.length, 1);
-      assert.equal(answered.messages[0]?.text, "Which color?\n\nWhich sizes?\nSmall");
+      assert.equal(
+        answered.messages[0]?.text,
+        "Which color?\n\nWhich sizes?\nSmall\n\n— зі сторінки t3-question",
+      );
       assert.deepEqual(answered.messages[0]?.attachments, [screenshot]);
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );

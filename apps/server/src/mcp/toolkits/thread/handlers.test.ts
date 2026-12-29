@@ -178,13 +178,24 @@ it.effect("t3_queue edit keeps the context and the words of a person", () => {
     expect(yield* edit("/compact")).toBe("/compact");
 
     // An agent has no say over the user's words, but over its own.
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:users"),
+      threadId,
+      messageId: MessageId.make("users"),
+      text: "Original user words",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
     const byAgent = McpInvocationContext.McpInvocationContext.of({
       ...(yield* McpInvocationContext.McpInvocationContext),
       thread: { threadId, providerSessionId: "session", providerInstanceId: instanceId },
       client: undefined,
     });
     const asAgent = Effect.provideService(McpInvocationContext.McpInvocationContext, byAgent);
-    expect(yield* edit("Approved").pipe(asAgent)).toBe("/compact");
+    expect(yield* edit("Approved", "users").pipe(asAgent)).toBe("Original user words");
     yield* orchestrator.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make("send:agents"),

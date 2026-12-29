@@ -721,6 +721,7 @@ it.effect("mark unread leaves a future snooze untouched", () =>
     assert.deepEqual(yield* projections.getThread(threadId), {
       ...visited,
       lastVisitedAt: DateTime.subtract(completedAt, { milliseconds: 1 }),
+      quietRunId: null,
     });
   }).pipe(Effect.provide(layerTest)),
 );
@@ -4375,7 +4376,10 @@ it.effect("keeps a live question's answer after the provider reports it resolved
     assert.deepEqual((yield* projections.getRuntimeRequest(threadId, requestId))?.answers, answers);
     const projection = yield* projections.getThreadProjection(threadId);
     const reply = projection.messages.find((message) => message.role === "user");
-    assert.equal(reply?.text, "Which colour should the button be?\nGreen");
+    assert.equal(
+      reply?.text,
+      "Which colour should the button be?\nGreen\n\n— зі сторінки t3-question",
+    );
     assert.equal(reply?.createdBy, "user");
     assert.equal(reply?.creationSource, "web");
     assert.isTrue(
