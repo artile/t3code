@@ -66,7 +66,13 @@ import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
 import { useHtmlRenderReveal } from "~/hooks/useHtmlRenderReveal";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
-import { cardJumpIndex, closeCardStack, isCardDoneKey, isComposeKey } from "~/cosmos/cardStack";
+import {
+  cardJumpIndex,
+  closeCardStack,
+  isCardDoneKey,
+  isComposeKey,
+  verifiedClosedCardsForThread,
+} from "~/cosmos/cardStack";
 import { resolveShortcutCommand, shortcutConflictKey } from "~/keybindings";
 import { normalizeModifierKey } from "~/shortcutModifierState";
 import {
@@ -694,6 +700,7 @@ export function HtmlRenderDocument(props: {
       const cards = {
         waiting: readThreadShell(props.threadRef)?.source?.waitingCards,
         shown: shownCards(readThreadTurnItems(props.threadRef)),
+        closed: verifiedClosedCardsForThread(props.threadRef),
       };
       if (signsForOtherCard(threadRequest.text, props, cards)) {
         reply(HTML_RENDER_THREAD_MESSAGE_ERRORS.otherCard);

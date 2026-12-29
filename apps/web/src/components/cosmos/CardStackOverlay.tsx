@@ -56,6 +56,7 @@ import {
   recentClosedRecordsAtom,
   recordClosedCard,
   reopenClosedCard,
+  reopenedCardRecordsAtom,
   sameThread,
   sessionClosedPlainAtom,
   settlesThread,
@@ -450,6 +451,7 @@ export function CardStackOverlay() {
   const composing = useAtomValue(composingAtom);
   const seen = useAtomValue(seenStackKeysAtom);
   const storedClosedRecords = useAtomValue(recentClosedRecordsAtom);
+  const reopenedRecords = useAtomValue(reopenedCardRecordsAtom);
   const sessionClosedPlain = useAtomValue(sessionClosedPlainAtom);
   const now = useNowMinute();
   const navigate = useNavigate();
@@ -620,6 +622,20 @@ export function CardStackOverlay() {
       () => markStackKeySeen(unseenInFront),
     );
   }, [unseenInFront]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops local reopened placeholders once the server lists the card again
+  useEffect(() => {
+    if (reopenedRecords.length === 0) return;
+    for (const record of reopenedRecords) {
+      const thread = threads.find(
+        (candidate) =>
+          candidate.id === record.threadId && candidate.environmentId === record.environmentId,
+      );
+      if (thread?.source?.waitingCards?.some((card) => card.id === record.cardId)) {
+        forgetReopenedCard(record.key);
+      }
+    }
+  }, [reopenedRecords, threads]);
 
   const unreported = useAtomValue(unreportedCardsAtom);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
@@ -802,13 +818,13 @@ export function CardStackOverlay() {
       toastManager.add({ type: "error", title: `Не вдалося закрити тред «${item.label}»` });
   };
 
-  const reopenClosed = async (item: StackItem) => {
+  const reopenClosed = async (item: StackItem, closedEntry?: ClosedStackItem | null) => {
     reopenClosedCard(item);
     if (item.cardId !== null) reportedRef.current.delete(item.cardId);
     setStackTab("waiting");
     showStackKey(item.key, "open");
     if (item.cardId !== null) {
-      void visitThread({
+      const visitResult = await visitThread({
         environmentId: item.environmentId,
         input: {
           threadId: item.threadId,
@@ -816,6 +832,21 @@ export function CardStackOverlay() {
           reopenCards: [item.cardId],
         },
       });
+      if (visitResult._tag === "Failure") {
+        forgetReopenedCard(item.key);
+        recordClosedCard(item, {
+          reason: closedEntry?.reason ?? "dismissed",
+          closedAt: closedEntry?.closedAt,
+          answerText: closedEntry?.answerText,
+          signature: closedEntry?.signature,
+        });
+        markCardDone(item.key);
+        toastManager.add({
+          type: "error",
+          title: `Не вдалося повернути картку «${item.label}» у чергу`,
+        });
+        return;
+      }
     }
     if (item.thread.settledOverride === "settled") {
       const result = await unsettleThread(refOf(item));
@@ -847,7 +878,7 @@ export function CardStackOverlay() {
     else if (request.type === "jump") jump(request.index);
     else if (shown !== null) {
       if (request.type === "aside") {
-        if (shownIsClosed) void reopenClosed(shown);
+        if (shownIsClosed) void reopenClosed(shown, shownClosed);
         else putAside(shown);
       } else if (request.type === "done") {
         if (!shownIsClosed) void markDone(shown);
@@ -997,7 +1028,11 @@ export function CardStackOverlay() {
         {shown ? (
           <>
             {shownIsClosed ? (
-              <Button variant="ghost" size="xs" onClick={() => void reopenClosed(shown)}>
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => void reopenClosed(shown, shownClosed)}
+              >
                 Повернути в чергу <Kbd className="hidden md:inline-flex">⌫</Kbd>
               </Button>
             ) : (

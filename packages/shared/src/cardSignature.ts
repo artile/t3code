@@ -56,6 +56,8 @@ const SIGNATURE_LIKE = /зі\s+сторінки[^\p{L}\p{N}]*([\w-]+)/giu;
 export interface NamedPage {
   readonly id: string;
   readonly name?: string | undefined;
+  /** True only for a server-drawn page (`runId === null`), never an agent tool call. */
+  readonly serverDrawn?: boolean | undefined;
 }
 
 interface KnownCards {
@@ -63,6 +65,8 @@ interface KnownCards {
   readonly waiting: ReadonlyArray<NamedPage> | undefined;
   /** The pages in the thread as this client shows it, by what their tool calls say. */
   readonly shown: ReadonlyArray<NamedPage>;
+  /** Server-verified closed cards for this thread (previously in `waitingCards` or `runId === null`). */
+  readonly closed?: ReadonlyArray<NamedPage> | undefined;
 }
 interface SendingPage {
   readonly attachmentId?: string | undefined;
@@ -71,13 +75,22 @@ interface SendingPage {
 
 /**
  * What a tool call says of a page's name is not enough for a name that only Aplink gives: the page
- * must be the card that the server lists under it.
+ * must be the card that the server lists under it, drew directly (`runId === null`), or verified
+ * before it closed.
  */
-function ownName(page: SendingPage, { waiting = [], shown }: KnownCards): string | undefined {
+function ownName(
+  page: SendingPage,
+  { waiting = [], shown, closed = [] }: KnownCards,
+): string | undefined {
   const nameIn = (pages: ReadonlyArray<NamedPage>) =>
     pages.find(({ id }) => id === page.attachmentId)?.name;
+  const serverDrawnName = shown.find(
+    ({ id, serverDrawn }) => id === page.attachmentId && serverDrawn === true,
+  )?.name;
+  const verified = nameIn(waiting) ?? serverDrawnName ?? nameIn(closed);
+  if (verified !== undefined) return verified;
   const said = page.cardName ?? nameIn(shown);
-  return nameIn(waiting) ?? (said !== undefined && !isReservedCardName(said) ? said : undefined);
+  return said !== undefined && !isReservedCardName(said) ? said : undefined;
 }
 
 /**

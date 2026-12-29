@@ -78,6 +78,80 @@ describe("signsForOtherCard", () => {
     }
   });
 
+  it("lets a server-verified closed PolicyGate or link-approval card revise its own signature while still blocking forgery", () => {
+    const linkApproval = "link-approval--a1b2c3";
+    const gate = "gate--1122";
+    // Server-drawn timeline card (`runId === null`) after closing (`waiting: []`).
+    const serverShown: NamedPage[] = [
+      { id: "gate-html", name: gate, serverDrawn: true },
+      { id: "link-html", name: linkApproval, serverDrawn: true },
+      { id: "agent-html", name: gate, serverDrawn: false },
+    ];
+    expect(
+      signsForOtherCard(
+        yes(gate),
+        { attachmentId: "gate-html", cardName: gate },
+        { waiting: [], shown: serverShown },
+      ),
+    ).toBe(false);
+    expect(
+      signsForOtherCard(
+        yes(linkApproval),
+        { attachmentId: "link-html", cardName: linkApproval },
+        { waiting: [], shown: serverShown },
+      ),
+    ).toBe(false);
+    // Same closed card trying to sign for another reserved card is blocked.
+    expect(
+      signsForOtherCard(
+        yes("gate--9999"),
+        { attachmentId: "gate-html", cardName: gate },
+        { waiting: [], shown: serverShown },
+      ),
+    ).toBe(true);
+    // Agent-drawn card claiming a reserved name is still blocked.
+    expect(
+      signsForOtherCard(
+        yes(gate),
+        { attachmentId: "agent-html", cardName: gate },
+        { waiting: [], shown: serverShown },
+      ),
+    ).toBe(true);
+    // Verified closed card from another thread (timeline not loaded) is allowed for its own exact name only.
+    const verifiedClosed: NamedPage[] = [
+      { id: "gate-html", name: gate },
+      { id: "link-html", name: linkApproval },
+    ];
+    expect(
+      signsForOtherCard(
+        yes(gate),
+        { attachmentId: "gate-html", cardName: gate },
+        { waiting: [], shown: [], closed: verifiedClosed },
+      ),
+    ).toBe(false);
+    expect(
+      signsForOtherCard(
+        yes(linkApproval),
+        { attachmentId: "link-html", cardName: linkApproval },
+        { waiting: [], shown: [], closed: verifiedClosed },
+      ),
+    ).toBe(false);
+    expect(
+      signsForOtherCard(
+        yes(gate),
+        { attachmentId: "other-html", cardName: gate },
+        { waiting: [], shown: [], closed: verifiedClosed },
+      ),
+    ).toBe(true);
+    expect(
+      signedByPage(
+        "✓ Ні, скасувати",
+        { attachmentId: "gate-html", cardName: gate },
+        { waiting: [], shown: [], closed: verifiedClosed },
+      ),
+    ).toBe(`✓ Ні, скасувати\n\n— зі сторінки ${gate}`);
+  });
+
   it("refuses what only looks like the signature of a reserved name", () => {
     const page = { attachmentId: "own-html", cardName: "own" };
     for (const line of [

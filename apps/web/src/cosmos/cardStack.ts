@@ -18,7 +18,11 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import { FAILURE_GRACE_MS, isQuestion, type RingingCard } from "@t3tools/shared/cardAlerts";
-import { answeredPageNames, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
+import {
+  answeredPageNames,
+  type NamedPage,
+  QUESTION_ANSWER_MESSAGE,
+} from "@t3tools/shared/cardSignature";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
@@ -737,6 +741,7 @@ export function selectClosedThreadCards(
         reason: "answered",
         answerText: body || matchingAnswer.text.trim(),
         ...(signature === undefined ? {} : { signature }),
+        ...(item.runId === null ? { serverVerified: true } : {}),
       });
     } else if (closedSet.has(card.attachmentId)) {
       records.push({
@@ -751,6 +756,7 @@ export function selectClosedThreadCards(
         createdAt,
         closedAt: createdAt,
         reason: "dismissed",
+        ...(item.runId === null ? { serverVerified: true } : {}),
       });
     }
   }
@@ -794,6 +800,8 @@ export interface ClosedCardRecord {
   readonly reason: ClosedCardReason;
   readonly answerText?: string | undefined;
   readonly signature?: string | undefined;
+  /** True when the server confirmed `(cardId, name)` via `waitingCards` or `runId === null`. */
+  readonly serverVerified?: boolean | undefined;
 }
 
 /** A resolved closed card shown in Highlight's «Закриті» tab. */
@@ -803,6 +811,8 @@ export interface ClosedStackItem {
   readonly reason: ClosedCardReason;
   readonly answerText?: string | undefined;
   readonly signature?: string | undefined;
+  /** True when the server confirmed `(cardId, name)` via `waitingCards` or `runId === null`. */
+  readonly serverVerified?: boolean | undefined;
 }
 
 const VALID_KINDS = new Set(["urgent", "decision", "alert", "result", "current"]);
@@ -849,6 +859,7 @@ function parseCardRecords(raw: string | null): ClosedCardRecord[] {
         reason,
         ...(typeof rec.answerText === "string" ? { answerText: rec.answerText } : {}),
         ...(typeof rec.signature === "string" ? { signature: rec.signature } : {}),
+        ...(rec.serverVerified === true ? { serverVerified: true } : {}),
       });
     }
     return out;
@@ -876,6 +887,7 @@ function recordFromItem(
     readonly closedAt: string;
     readonly answerText?: string | undefined;
     readonly signature?: string | undefined;
+    readonly serverVerified?: boolean | undefined;
   },
 ): ClosedCardRecord | null {
   if (item.cardId === null) return null;
@@ -885,6 +897,10 @@ function recordFromItem(
   const signature =
     info.signature ?? extracted?.signature ?? (name ? `— зі сторінки ${name}` : undefined);
   const answerText = extracted ? extracted.body || info.answerText?.trim() : info.answerText;
+  const serverVerified =
+    info.serverVerified === true ||
+    item.kind !== "current" ||
+    item.thread.source?.waitingCards?.some((card) => card.id === item.cardId) === true;
   return {
     key: item.key,
     cardId: item.cardId,
@@ -899,6 +915,7 @@ function recordFromItem(
     reason: info.reason,
     ...(answerText === undefined || answerText === "" ? {} : { answerText }),
     ...(signature === undefined ? {} : { signature }),
+    ...(serverVerified ? { serverVerified: true } : {}),
   };
 }
 
@@ -1016,6 +1033,7 @@ export function recordClosedCard(
     readonly closedAt?: string | undefined;
     readonly answerText?: string | undefined;
     readonly signature?: string | undefined;
+    readonly serverVerified?: boolean | undefined;
   },
 ) {
   const closedAt = info.closedAt ?? new Date().toISOString();
@@ -1025,6 +1043,7 @@ export function recordClosedCard(
     closedAt,
     answerText: info.answerText,
     signature: info.signature,
+    serverVerified: info.serverVerified,
   });
   if (record !== null) {
     appAtomRegistry.update(recentClosedRecordsAtom, (current) => {
@@ -1065,6 +1084,7 @@ export function recordInlineAnsweredCard(
   > & {
     readonly answerText: string;
     readonly closedAt?: string | undefined;
+    readonly serverVerified?: boolean | undefined;
   },
 ) {
   const closedAt = input.closedAt ?? new Date().toISOString();
@@ -1083,6 +1103,7 @@ export function recordInlineAnsweredCard(
     reason: "answered",
     ...(body ? { answerText: body } : {}),
     ...(signature === undefined ? {} : { signature }),
+    ...(input.serverVerified === true ? { serverVerified: true } : {}),
   };
   forgetReopenedCard(input.key);
   appAtomRegistry.update(recentClosedRecordsAtom, (current) => {
@@ -1093,6 +1114,22 @@ export function recordInlineAnsweredCard(
     storeCardRecords(CLOSED_KEY, next);
     return next;
   });
+}
+
+/** Server-verified closed cards for a thread, so a closed PolicyGate card may revise its own answer. */
+export function verifiedClosedCardsForThread(
+  threadRef: Pick<StackItem, "environmentId" | "threadId">,
+): NamedPage[] {
+  return appAtomRegistry
+    .get(recentClosedRecordsAtom)
+    .filter(
+      (record) =>
+        record.serverVerified === true &&
+        record.name !== undefined &&
+        record.environmentId === threadRef.environmentId &&
+        record.threadId === threadRef.threadId,
+    )
+    .map((record) => ({ id: record.cardId, name: record.name }));
 }
 
 export function forgetReopenedCard(key: string) {

@@ -2399,6 +2399,8 @@ export default function ChatView(props: ChatViewProps) {
         const { environmentId, threadId } = cardThreadRef;
         const modelSelection = composer?.getSendContext().selectedModelSelection;
         const key = cardKey(environmentId, threadId, card);
+        const serverVerified =
+          activeThread.source?.waitingCards?.some((entry) => entry.id === card) === true;
         recordInlineAnsweredCard({
           key,
           cardId: card,
@@ -2407,6 +2409,7 @@ export default function ChatView(props: ChatViewProps) {
           label: activeThread.title,
           summary: frame.title || activeThread.title,
           answerText: text,
+          serverVerified,
         });
         answerCard(
           {

@@ -7,5 +7,13 @@ import type { ThreadStructureVisibleTurnItem } from "./state/shell.ts";
 export const shownCards = (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>): NamedPage[] =>
   rows.flatMap(({ item }) => {
     const page = item.type === "dynamic_tool" ? htmlRenderFromToolItem(item) : undefined;
-    return page === undefined ? [] : [{ id: page.attachmentId, name: page.card?.name }];
+    return page === undefined
+      ? []
+      : [
+          {
+            id: page.attachmentId,
+            name: page.card?.name,
+            ...(item.runId === null ? { serverDrawn: true } : {}),
+          },
+        ];
   });

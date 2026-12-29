@@ -220,6 +220,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
       ).toBe("true"),
     );
     await expect.element(nav.getByRole("tab", { name: /Закриті 0/ })).toBeVisible();
+    await vi.waitFor(() => expect(appAtomRegistry.get(reopenedCardRecordsAtom)).toEqual([]));
   });
 
   it("lists answered cards in Закриті with recorded answer and sends a superseding PolicyGate-valid revision to the same thread", async () => {
