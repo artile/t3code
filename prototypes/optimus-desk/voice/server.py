@@ -371,15 +371,18 @@ class Store:
 
 store = Store()
 YES = set("так ага угу можна авжеж звичайно поїхали погнали вперед роби робимо зроби давай відправ відправляй надішли надсилай підтверджую "
-          "запускай згода згоден yes yeah yep sure go send confirm".split())
-FILLER = set("ну то ок окей добре будь ласка оптимусе оптимус це її їх цю дію дії першу другу третю обидві всі все на в у про для і й та до "
+          "запускай запусти робіть давайте згода згоден yes yeah yep sure go send confirm".split())
+FILLER = set("ну то ок окей добре будь ласка оптимусе оптимус це її їх цю дію дії першу другу третю обидві всі на в у вже зараз звісно дякую про для і й та до "
              "optimus ok okay do it please ahead the this that them both all first second third and to".split())
 
 
-NO = re.compile(r"\b(не|ні|нічого|стоп|зачекай|почекай|пізніше|потім|скасуй|no|not|don't|never|stop|wait|later|cancel)\b", re.I)
+NO = re.compile(r"\b(не|ні|нічого|стоп|зачекай|почекай|пізніше|потім|скас\w*|передум\w*|чекай|стій|відмін\w*|забудь|відбій|годі|досить|no|not|don't|never|stop|wait|later|cancel)\b", re.I)
 #: Words that fit any order, so they do not name the matter.
 VAGUE = ("скажи скажіть передай передати треба потрібно можеш хочу тред треду тредах воркер воркеру агент агенту запусти запустити запускай зараз просто "
          "tell thread worker agent please need want just").split()
+
+
+ASKS = re.compile(r"\?\s*$|^\W*(ага|ну|а|і|optimus|оптимусе|\W)*(що|чи|як|яка|який|які|коли|де|хто|чому|скільки|what|how|why|when|where|who|is|are|does|should)\b", re.I)
 
 
 def stems(text):
@@ -390,7 +393,7 @@ def stems(text):
 
 def agrees(said, action):
     """A yes is a phrase of only yes words, small words and words of the action itself."""
-    if NO.search(said) or re.search(r"\b(це|ну) все\b", said, re.I):
+    if NO.search(said) or "?" in said:
         return False
     words = ["роби" if re.fullmatch(r"з?роб[иі](мо)?", w) else w for w in re.findall(r"[\w'’]+", said.lower())]
     own = stems(action["text"])
@@ -406,7 +409,10 @@ def moment(iso):
     return datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
 
 
-used_yes = {}
+#: Phrases of Tao that already sent something: (call, number).
+used = set()
+#: Those that said «обидві» while exactly two drafts waited.
+used_both = set()
 
 
 def dispatch(action, target):
@@ -470,8 +476,9 @@ def propose(b):
         # `heardTao`: his voice came after the last text from a thread. His words must name the matter too,
         # so an order written inside a thread waits as a draft even when the model believes it.
         at_once = b.get("mode") == "now" and b.get("certainty") == "command" and b.get("heardTao") is True \
-            and not NO.search(str(b.get("utterance") or "")) and bool(stems(str(b.get("utterance") or "")) & stems(text))
+            and not ASKS.search(str(b.get("last") or "?")) and not NO.search(str(b.get("utterance") or "")) and bool(stems(str(b.get("utterance") or "")) & stems(text))
         if at_once and dispatch(action, target):
+            used.add((b.get("callId"), b.get("phrase")))  # one phrase may order two things, but it is no yes to an old draft
             return f"Дію {action['id']} надіслано. Результат прийде пізніше, розмова триває."
     if b.get("mode") == "now" and b.get("certainty") == "command":
         return f"Дія {action['id']} у чернетках, НЕ надіслано: команда нечітка. Якщо ти вже сказав, що передав, виправся. Спитай, чи робити."
@@ -489,10 +496,14 @@ def confirm(b):
             said, spoke = str(b.get("utterance") or ""), spoken_at(b)
             if spoke <= moment(action["updatedAt"]) or not agrees(said, action):
                 return "НЕ надіслано: чіткої згоди я не почув. Якщо ти вже сказав «надіслав», виправся. Спитай коротко: «Робити?» або попроси натиснути кнопку «Роби»."
-            # One yes covers one action. The same phrase comes back with the same moment, give or take the network.
-            if abs(spoke - used_yes.get("at", 0)) < 1 and not re.search(r"\b(обидв\w*|всі|усі|both|all)\b", said, re.I):
+            # One yes covers one action, «обидві» two drafts, «всі» all of them.
+            phrase, waiting = (b.get("callId"), b.get("phrase")), sum(a["status"] == "draft" for a in store.actions[-40:])
+            every = re.search(r"\b(всі|усі|all)\b", said, re.I)
+            if phrase in used and phrase not in used_both and not every:
                 return "НЕ надіслано: те «так» уже пішло на іншу дію. Спитай Тао окремо про цю."
-            used_yes["at"] = spoke
+            if phrase not in used and waiting == 2 and re.search(r"\b(обидв\w*|both)\b", said, re.I):
+                used_both.add(phrase)
+            used.add(phrase)
         dispatch(action, "live" if b.get("target") == "live" else "test")
         return f"Дію {action['id']} надіслано. Результат прийде пізніше."
 
