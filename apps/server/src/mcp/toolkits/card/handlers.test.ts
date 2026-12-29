@@ -215,6 +215,17 @@ it.effect("shows a card with no run, and the reader's answer takes it away", () 
     expect(yield* waiting).toHaveLength(1);
     yield* say("answer", `✓ Так, надіслати\n\n— зі сторінки ${GATE}`, "reader");
     expect(yield* waiting).toEqual([]);
+
+    // A card shown after the thread already has runs lands after the newest run, not at ordinal 1.
+    yield* TestClock.adjust("1 minute");
+    const afterRun = yield* show({ name: `gate--${"b2".repeat(16)}` });
+    expect(afterRun.shown).toBe(true);
+    const afterProjection = yield* threads.getThreadProjection(threadId);
+    const shownItem = afterProjection.turnItems.find(
+      (item) => item.id === `turn-item:page:${afterRun.attachmentId}`,
+    );
+    expect(shownItem).toBeDefined();
+    expect(shownItem!.ordinal).toBeGreaterThanOrEqual(1_000_000);
   }).pipe(Effect.provide(layerTest)),
 );
 

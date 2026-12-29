@@ -1,5 +1,6 @@
 import { RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -41,6 +42,27 @@ export class TurnItemPositionStoreV2 extends Context.Service<
   TurnItemPositionStoreV2,
   TurnItemPositionStoreV2Shape
 >()("t3/orchestration-v2/TurnItemPositionStore/TurnItemPositionStoreV2") {}
+
+/**
+ * Runless news (late background requests/replies and standalone shown pages) belongs after the
+ * newest non-queued run; otherwise it lands at ordinal 1 ahead of run 1.
+ */
+export function placementForTurnItem(item: OrchestrationV2TurnItem): "newest_run" | undefined {
+  if (item.runId !== null) return undefined;
+  if (
+    item.nodeId !== null &&
+    (item.type === "approval_request" ||
+      item.type === "user_input_request" ||
+      item.type === "user_message" ||
+      item.type === "error")
+  ) {
+    return "newest_run";
+  }
+  if (item.type === "dynamic_tool" && htmlRenderFromToolItem(item) !== undefined) {
+    return "newest_run";
+  }
+  return undefined;
+}
 
 // Standalone allocations and complete provider mutations use the same SQL.
 // Keep the range lookup inside SQLite so no writer waits on Node to choose an ordinal.
@@ -130,6 +152,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
       allocate,
       // Per-event normalization shares the enclosing orchestration span.
       normalize: Effect.fnUntraced(function* (item, runOrdinal, moveToEnd = false) {
+        const placement = placementForTurnItem(item);
         return yield* allocate({
           threadId: item.threadId,
           turnItemId: item.id,
@@ -138,17 +161,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           keepExisting: item.status === "pending",
           moveToEnd,
           ...(runOrdinal === undefined ? {} : { runOrdinal }),
-          // A request that belongs to no run, its reply, and a failed delivery of that reply are
-          // news. Clients would take a position ahead of the first run for history they have not
-          // loaded, and drop it.
-          ...(item.runId === null &&
-          item.nodeId !== null &&
-          (item.type === "approval_request" ||
-            item.type === "user_input_request" ||
-            item.type === "user_message" ||
-            item.type === "error")
-            ? { placement: "newest_run" as const }
-            : {}),
+          ...(placement === undefined ? {} : { placement }),
         }).pipe(Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })));
       }),
     });

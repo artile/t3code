@@ -923,6 +923,10 @@ const layerBase: Layer.Layer<
         projectionStore.prepareProgress &&
         Option.isNone(yield* Effect.serviceOption(sql.transactionService))
       ) {
+        const placement =
+          event.type === "turn-item.updated"
+            ? TurnItemPositionStore.placementForTurnItem(event.payload)
+            : undefined;
         const position =
           event.type === "turn-item.updated" &&
           (event.payload.type === "dynamic_tool" || event.payload.type === "command_execution") &&
@@ -932,6 +936,7 @@ const layerBase: Layer.Layer<
                 turnItemId: event.payload.id,
                 runId: event.payload.runId,
                 keepExisting: event.payload.status === "pending",
+                ...(placement === undefined ? {} : { placement }),
               })
             : undefined;
         // A complete snapshot has no dependent reads, answer merge or outbox work.

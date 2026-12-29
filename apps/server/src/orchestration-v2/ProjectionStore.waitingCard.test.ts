@@ -445,6 +445,178 @@ it.layer(layerTest)("a question with many newer pages", (it) => {
       assert.deepStrictEqual(yield* titles, ["price", `Page of ${gate}`]);
     }),
   );
+
+  it.effect(
+    "does not resurrect answered cards when a newer runless PolicyGate page sits at ordinal 1",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("zombie-flood");
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const base = DateTime.makeUnsafe("2026-12-28T20:00:00.000Z");
+        const atSec = (sec: number) => DateTime.add(base, { seconds: sec });
+        yield* TestClock.setTime(DateTime.toEpochMillis(atSec(50_000)));
+        yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+        yield* store.apply(
+          threadCreatedEvent(`${threadId}:created`, makeThread(threadId, atSec(0))),
+        );
+
+        const writePage = Effect.fn(function* (input: {
+          readonly id: string;
+          readonly name: string;
+          readonly ordinal: number;
+          readonly sec: number;
+          readonly asks?: true;
+          readonly runId?: RunId | null;
+          readonly title?: string;
+        }) {
+          const attachmentId = `${threadId}-${input.id}-html`;
+          const cfg = {
+            parts: input.asks
+              ? [
+                  {
+                    type: "questions",
+                    questions: [{ title: input.title ?? input.name, opts: [{ label: "Так" }] }],
+                  },
+                ]
+              : [{ type: "oui", text: `Callout("success", "${input.name}", "Done")` }],
+            reply: input.name,
+          };
+          yield* fs.writeFileString(
+            path.join(config.attachmentsDir, `${attachmentId}.html`),
+            `<script>const CFG = ${JSON.stringify(cfg)};\nconst OUI_SEVERAL_CARDS = true;</script>`,
+          );
+          yield* store.apply(
+            turnItemUpdatedEvent(
+              `${attachmentId}:shown`,
+              makeDynamicToolItem(
+                threadId,
+                TurnItemId.make(`turn-item:page:${attachmentId}`),
+                atSec(input.sec),
+                {
+                  ordinal: input.ordinal,
+                  runId: input.runId ?? null,
+                  toolName: "mcp__t3-code__html_render",
+                  output: {
+                    htmlRender: {
+                      attachmentId,
+                      title: input.title ?? input.name,
+                      height: 200,
+                      card: { name: input.name, ...(input.asks ? { asks: "decision" } : {}) },
+                    },
+                  },
+                },
+              ),
+            ),
+          );
+          return attachmentId;
+        });
+
+        const answer = (id: string, name: string, sec: number) =>
+          store.apply(
+            messageUpdatedEvent(
+              `${threadId}:answer:${id}`,
+              makeMessage(threadId, MessageId.make(`${threadId}:answer:${id}`), atSec(sec), {
+                role: "user",
+                createdBy: "user",
+                creationSource: "web",
+                text: `✓ Так\n\n— зі сторінки ${name}`,
+              }),
+            ),
+          );
+
+        // Pre-window answered question (before WAITING_CARD_PAGE_WINDOW) that must not resurrect.
+        yield* writePage({
+          id: "old-q",
+          name: "old-answered-q",
+          ordinal: 10_000_001,
+          sec: 10,
+          asks: true,
+          runId: RunId.make(`${threadId}:run:10`),
+        });
+        yield* answer("old-q", "old-answered-q", 15);
+
+        // Fill more than WAITING_CARD_PAGE_WINDOW (60) newer pages across runs, answering each decision.
+        for (let i = 1; i <= 65; i += 1) {
+          const isDecision = i % 5 === 0;
+          const name = isDecision ? `decision-${i}` : `report-${i}`;
+          const sec = 100 + i * 10;
+          yield* writePage({
+            id: `p-${i}`,
+            name,
+            ordinal: (100 + i) * 1_000_000 + 1,
+            sec,
+            ...(isDecision ? { asks: true as const } : {}),
+            runId: RunId.make(`${threadId}:run:${100 + i}`),
+          });
+          if (isDecision) {
+            yield* answer(`d-${i}`, name, sec + 5);
+          }
+        }
+
+        // Most recent answered agent decision card (like `mr3472-grant`, answered 11m ago).
+        yield* writePage({
+          id: "mr3472",
+          name: "mr3472-grant",
+          ordinal: 488_000_005,
+          sec: 2_000,
+          asks: true,
+          runId: RunId.make(`${threadId}:run:488`),
+        });
+        yield* answer("mr3472", "mr3472-grant", 2_060);
+
+        // Close all 65 reports so only unanswered decisions would remain in waitingCards.
+        const closedIds: string[] = [];
+        for (let i = 1; i <= 65; i += 1) {
+          if (i % 5 !== 0) closedIds.push(`${threadId}-p-${i}-html`);
+        }
+        yield* store.apply({
+          ...threadCreatedEvent(`${threadId}:seen`, makeThread(threadId, atSec(0))),
+          type: "thread.visit-recorded",
+          payload: { lastVisitedAt: null, closedCards: closedIds },
+        });
+
+        // Legacy runless PolicyGate card stored at ordinal 1 with a timestamp newer than every answer.
+        const gateName = `gate--${"d5".repeat(16)}`;
+        const gateAttachmentId = yield* writePage({
+          id: "gate",
+          name: gateName,
+          ordinal: 1,
+          sec: 2_700,
+          asks: true,
+          runId: null,
+          title: "Надіслати? Myremotely: лист",
+        });
+
+        const shell = yield* store.getThreadShell(threadId);
+        assert.deepStrictEqual(
+          (shell?.waitingCards ?? []).map(({ id, name, kind }) => ({ id, name, kind })),
+          [{ id: gateAttachmentId, name: gateName, kind: "decision" }],
+        );
+
+        // A legacy ordinal-1 page that replaces an older same-name card in the window also wins.
+        const replacedName = "mr3472-grant";
+        const newerGrantId = yield* writePage({
+          id: "mr3472-v2",
+          name: replacedName,
+          ordinal: 2,
+          sec: 2_800,
+          asks: true,
+          runId: null,
+          title: "Повторний запит GRANT",
+        });
+        const shellAfter = yield* store.getThreadShell(threadId);
+        assert.deepStrictEqual(
+          (shellAfter?.waitingCards ?? []).map(({ id, name }) => ({ id, name })),
+          [
+            { id: gateAttachmentId, name: gateName },
+            { id: newerGrantId, name: replacedName },
+          ],
+        );
+      }),
+  );
 });
 
 it.layer(layerTest)("a thread that promised to come back", (it) => {

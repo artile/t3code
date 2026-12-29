@@ -2053,6 +2053,11 @@ const decodeIdList = Schema.decodeSync(Schema.fromJsonString(Schema.Array(Schema
 const encodeThreadsFrom = Schema.encodeSync(
   Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, from: Schema.Number }))),
 );
+const encodeThreadsFromAfter = Schema.encodeSync(
+  Schema.fromJsonString(
+    Schema.Array(Schema.Struct({ id: Schema.String, from: Schema.Number, after: Schema.String })),
+  ),
+);
 const encodeThreadsAfter = Schema.encodeSync(
   Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, after: Schema.String }))),
 );
@@ -14980,13 +14985,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND m.role = 'assistant' AND m.streaming = 0
             ORDER BY m.created_at DESC, m.message_id DESC
           `;
-      const readSince = new Map(windowPageRows.map((row) => [row.thread_id, row.updated_at]));
-      for (const [id, questions] of oldQuestions) readSince.set(id, questions.at(-1)!.updated_at);
+      const readSince = new Map<string, string>();
+      const extendReadSince = (threadId: string, at: string) => {
+        const current = readSince.get(threadId);
+        if (current === undefined || at < current) readSince.set(threadId, at);
+      };
+      for (const row of windowPageRows) extendReadSince(row.thread_id, row.updated_at);
+      for (const [id, questions] of oldQuestions) {
+        for (const question of questions) extendReadSince(id, question.updated_at);
+      }
       for (const row of recentAgentMessageRows) {
         if (!row.text?.trimStart().startsWith("⏳")) continue;
-        const page = readSince.get(row.thread_id);
-        if (page === undefined || row.created_at < page)
-          readSince.set(row.thread_id, row.created_at);
+        extendReadSince(row.thread_id, row.created_at);
       }
       const readerMessageRows =
         readSince.size === 0
@@ -15029,7 +15039,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND NOT ${isIdleCompactionMessage("message")}
             `;
       // An old question that is still open brings back every page after it: one may have closed it.
-      const openSince = new Map<string, number>();
+      // Track both min ordinal and min updated_at so legacy out-of-order rows never pull in pages older than readSince.
+      const isNewerPage = (
+        left: { readonly updated_at: string; readonly ordinal: number },
+        right: { readonly updated_at: string; readonly ordinal: number },
+      ) =>
+        left.updated_at > right.updated_at ||
+        (left.updated_at === right.updated_at && left.ordinal > right.ordinal);
+      const openSince = new Map<string, { from: number; after: string }>();
       if (oldQuestions.size > 0) {
         const messages = Map.groupBy(readerMessageRows, (row) => row.thread_id);
         const newerPages = Map.groupBy(windowPageRows, (row) => row.thread_id);
@@ -15040,13 +15057,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               sentAt: created_at,
             })),
           );
-          const names = new Set(
-            (newerPages.get(id) ?? []).map((row) => shownPageOf(row.payload_json)?.card?.name),
-          );
-          for (const { name, updated_at, ordinal } of questions) {
-            if (!names.has(name) && (answers.get(name) ?? "") <= updated_at)
-              openSince.set(id, ordinal);
-            names.add(name);
+          const newestByName = new Map<string, { updated_at: string; ordinal: number }>();
+          for (const row of newerPages.get(id) ?? []) {
+            const name = shownPageOf(row.payload_json)?.card?.name;
+            if (name === undefined) continue;
+            const seen = newestByName.get(name);
+            if (seen === undefined || isNewerPage(row, seen)) {
+              newestByName.set(name, { updated_at: row.updated_at, ordinal: row.ordinal });
+            }
+          }
+          for (const question of questions) {
+            const { name, updated_at, ordinal } = question;
+            const seen = newestByName.get(name);
+            const replaced = seen !== undefined && isNewerPage(seen, question);
+            if (!replaced && (answers.get(name) ?? "") <= updated_at) {
+              const current = openSince.get(id);
+              openSince.set(id, {
+                from: current === undefined ? ordinal : Math.min(current.from, ordinal),
+                after:
+                  current === undefined || updated_at < current.after ? updated_at : current.after,
+              });
+            }
+            if (seen === undefined || isNewerPage(question, seen)) {
+              newestByName.set(name, { updated_at, ordinal });
+            }
           }
         }
       }
@@ -15055,9 +15089,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         openSince.size === 0
           ? []
           : (yield* readShownPages(
-              encodeThreadsFrom([...openSince].map(([id, from]) => ({ id, from }))),
+              encodeThreadsFromAfter(
+                [...openSince].map(([id, { from, after }]) => ({ id, from, after })),
+              ),
               sql`
-                ${pageItems} AND item.ordinal >= json_extract(wanted.value, '$.from')
+                ${pageItems}
+                  AND item.ordinal >= json_extract(wanted.value, '$.from')
+                  AND item.updated_at >= json_extract(wanted.value, '$.after')
                 ORDER BY item.ordinal DESC
               `,
             )).filter((row) => row.ordinal < (windowOrdinals.get(row.thread_id) ?? Infinity));
@@ -15386,7 +15424,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }
         const shownPages: Array<ShownPage> = [];
         const inWindow = new Set<string>();
-        for (const page of shownPagesByThread.get(row.thread_id) ?? []) {
+        const threadPages = (shownPagesByThread.get(row.thread_id) ?? []).toSorted((a, b) =>
+          a.updated_at === b.updated_at
+            ? b.ordinal - a.ordinal
+            : a.updated_at < b.updated_at
+              ? 1
+              : -1,
+        );
+        for (const page of threadPages) {
           const reference = shownPageOf(page.payload_json);
           if (reference === undefined) continue;
           if (!page.isOld) inWindow.add(reference.attachmentId);
