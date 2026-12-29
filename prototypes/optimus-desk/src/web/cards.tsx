@@ -229,20 +229,6 @@ const OffMachines = ({ state }: { readonly state: DeskState }) =>
       </p>
     ));
 
-/** The edges of the cards behind the shown one. */
-function StackPeeks({ count }: { readonly count: number }) {
-  return (
-    <>
-      {count > 2 ? (
-        <div className="-top-3.5 -z-10 absolute inset-x-3.5 h-6 rounded-t-2xl border border-border border-b-0 bg-card/50" />
-      ) : null}
-      {count > 1 ? (
-        <div className="-top-1.5 -z-10 absolute inset-x-1.5 h-6 rounded-t-2xl border border-border border-b-0 bg-card" />
-      ) : null}
-    </>
-  );
-}
-
 /** A step slides from its side; after an answer the next card comes forward from the stack. */
 function playArrival(card: HTMLElement) {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -277,8 +263,6 @@ function CardPageBox(props: {
   readonly isShown: boolean;
   readonly visible: boolean;
   readonly closed: boolean;
-  readonly waitingCount: number;
-  readonly shownIsAside: boolean;
   readonly cardRef: React.RefObject<HTMLDivElement | null>;
   readonly scrollerRef: React.RefObject<HTMLDivElement | null>;
   readonly onAnswer: (
@@ -308,7 +292,6 @@ function CardPageBox(props: {
           : "invisible absolute inset-x-2 top-0 h-0 overflow-hidden md:inset-x-6",
       )}
     >
-      {isShown && !props.shownIsAside ? <StackPeeks count={props.waitingCount} /> : null}
       <div className="rounded-2xl border border-border bg-background shadow-lg md:p-2">
         <PageFrame
           environmentId={card.environmentId}
@@ -613,7 +596,7 @@ export function Cards(props: { readonly visible: boolean }) {
             <Empty state={state} aside={aside} now={now} visible={visible} />
           ) : (
             <>
-              <header className="mx-auto mb-5 flex w-full max-w-240 items-center gap-2 px-1.5">
+              <header className="mx-auto mb-3 flex w-full max-w-240 items-center gap-2 px-1.5">
                 <div className="min-w-0 flex-1">
                   <h2 className="flex items-center gap-2 text-sm">
                     <Badge {...(failed ? NOT_SENT : KIND[shown.kind])} />
@@ -715,8 +698,6 @@ export function Cards(props: { readonly visible: boolean }) {
               isShown={card.key === shown?.key}
               visible={visible}
               closed={closed}
-              waitingCount={waiting.length}
-              shownIsAside={shownIsAside}
               cardRef={cardRef}
               scrollerRef={scrollerRef}
               onAnswer={(text, attachments) => answer(card, text, undefined, attachments)}
@@ -729,7 +710,6 @@ export function Cards(props: { readonly visible: boolean }) {
               ref={cardRef}
               className="relative isolate mx-auto w-full max-w-240"
             >
-              {shownIsAside ? null : <StackPeeks count={waiting.length} />}
               <div className="rounded-2xl border border-border bg-background p-2 shadow-lg">
                 <PlainCard
                   card={shown}
