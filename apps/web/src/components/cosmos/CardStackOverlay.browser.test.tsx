@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type * as Context from "effect/Context";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -32,6 +33,7 @@ import {
 } from "~/cosmos/cosmosDecisions";
 import {
   answerRpc,
+  CODEX_PROVIDER,
   dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -68,6 +70,10 @@ vi.mock(import("~/state/server"), async (original) => {
   ]);
   return { ...actual, primaryServerKeybindingsAtom: Atom.make(keybindings) };
 });
+
+class SimulatedRpcError extends Schema.TaggedError<SimulatedRpcError>()("SimulatedRpcError", {
+  message: Schema.String,
+}) {}
 
 function resetCardState() {
   localStorage.clear();
@@ -1028,6 +1034,76 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     await expect.element(nav.getByRole("tab", { name: /Закриті 1/ })).toBeVisible();
   });
 
+  it("renders unified DeskChatView with Optimus history, WorkTray, and live slash-command & skill autocomplete on Enter", async () => {
+    resetCardState();
+    const optimusThread: FakeThread = {
+      ...threadWithHistory("thread-optimus-chat", 1),
+      title: "Optimus",
+    };
+    const workerThread: FakeThread = {
+      ...threadWithHistory("thread-worker-running", 1),
+      title: "Worker lane",
+      status: "running",
+    };
+
+    const providerWithCatalog = {
+      ...CODEX_PROVIDER,
+      slashCommands: [
+        { name: "ff", description: "Run full-force end-to-end" },
+        { name: "compact", description: "Compact conversation" },
+      ],
+      skills: [
+        {
+          name: "deep-research",
+          displayName: "Deep Research",
+          description: "Run multi-source research",
+          path: "/skills/deep-research/SKILL.md",
+          scope: "user",
+          enabled: true,
+        },
+      ],
+    };
+
+    using _env = installFakeEnvironment([optimusThread, workerThread], {
+      acceptCommands: true,
+      project: { title: "Optimus" },
+      providers: [providerWithCatalog],
+    });
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${optimusThread.id}`);
+
+    openOptimus();
+
+    // Unified DeskChatView shows full Optimus chat history and WorkTray
+    const chatRegion = page.getByRole("region", { name: "Чат Optimus" });
+    const chatList = chatRegion.getByRole("list", { name: "Розмова з Optimus" });
+    await expect.element(chatList).toBeVisible();
+    await expect.element(chatList.getByText("thread-optimus-chat: question 0")).toBeVisible();
+    await expect.element(chatList.getByText(/Answer 0 for thread-optimus-chat/)).toBeVisible();
+    await expect.element(chatRegion.getByRole("button", { name: /У роботі 1/ })).toBeVisible();
+
+    // Typing /ff opens SlashCommandMenu listbox and inserts /ff on Enter
+    const composer = page.getByRole("textbox", { name: "Повідомлення для Optimus" });
+    await expect.element(composer).toBeVisible();
+    await userEvent.click(composer);
+    await userEvent.type(composer, "/ff");
+
+    const listbox = page.getByRole("listbox", { name: "Команди та скіли" });
+    await expect.element(listbox).toBeVisible();
+    await expect.element(listbox.getByRole("option", { name: /\/ff/ })).toBeVisible();
+
+    await userEvent.keyboard("{Enter}");
+    await expect.element(composer).toHaveValue("/ff ");
+
+    // Typing /deep finds provider skill and inserts $deep-research on Enter
+    await userEvent.type(composer, "/deep");
+    await expect.element(listbox).toBeVisible();
+    await expect.element(listbox.getByRole("option", { name: /\$deep-research/ })).toBeVisible();
+
+    await userEvent.keyboard("{Enter}");
+    await expect.element(composer).toHaveValue("/ff $deep-research ");
+  });
+
   it("persists closeCards before hub dismissal and settles the thread on the last card", async () => {
     resetCardState();
     const lastCardThread: FakeThread = {
@@ -1226,7 +1302,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
         }
         if (command.type === "thread.visit" && command.reopenCards?.includes("solo-reopen-html")) {
           order.push("reopen:fail");
-          return Effect.fail(new Error("reopen failed"));
+          return Effect.fail(new SimulatedRpcError({ message: "reopen failed" }));
         }
         if (command.type === "thread.settle" && command.threadId === soloThread.id) {
           order.push("settle");
@@ -1370,9 +1446,10 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
           command.closeCards?.includes("close-fail-reopen-html")
         ) {
           seenCommands.push("close:fail");
-          return Effect.callback<{ readonly sequence: number }, Error>((resume) => {
+          return Effect.callback<{ readonly sequence: number }, SimulatedRpcError>((resume) => {
             markCloseStarted?.();
-            releaseClose = () => resume(Effect.fail(new Error("close failed")));
+            releaseClose = () =>
+              resume(Effect.fail(new SimulatedRpcError({ message: "close failed" })));
           });
         }
         if (
@@ -1380,7 +1457,9 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
           command.reopenCards?.includes("close-fail-reopen-html")
         ) {
           seenCommands.push("reopen:unexpected");
-          return Effect.fail(new Error("reopen should not run when close failed"));
+          return Effect.fail(
+            new SimulatedRpcError({ message: "reopen should not run when close failed" }),
+          );
         }
         if (command.type === "thread.settle" && command.threadId === soloThread.id) {
           seenCommands.push("settle:unexpected");
@@ -1453,7 +1532,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
             });
           }
           order.push("close2:unexpected");
-          return Effect.fail(new Error("second close would fail"));
+          return Effect.fail(new SimulatedRpcError({ message: "second close would fail" }));
         }
         if (command.type === "thread.settle" && command.threadId === flipThread.id) {
           order.push("settle");

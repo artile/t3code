@@ -12,7 +12,18 @@ import {
   OctagonAlertIcon,
   SendIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import {
+  appendDictatedText,
+  cancelDictation,
+  type DeskSlashCatalog,
+  DictationBar,
+  dictationStore,
+  MicButton,
+  SlashCommandMenu,
+  useSlashCommandMenu,
+  useStore,
+} from "@t3tools/optimus-desk-ui";
+import { useEffect, useRef, useState } from "react";
 
 import { cardImagesAtom, IMAGES_ONLY } from "../../cosmos/cardImages";
 import type { StackItem } from "../../cosmos/cardStack";
@@ -259,6 +270,7 @@ function decisionOf(item: PlainItem): Omit<LiveDecisionItem, "source" | "decisio
 /** A waiting plan, permission or note that has no page of its own. */
 export function PlainStackItem(props: {
   readonly item: PlainItem;
+  readonly slashCatalog?: DeskSlashCatalog | null | undefined;
   readonly onSend: (text: string) => void;
 }) {
   const { item } = props;
@@ -278,13 +290,36 @@ export function PlainStackItem(props: {
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const commentText = draft?.customText ?? "";
+  const [caret, setCaret] = useState(commentText.length);
+  const dictationOwner = `plain:${item.key}`;
+  const dictation = useStore(dictationStore);
+  const recordingHere = dictation.owner === dictationOwner && dictation.phase !== "idle";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels active dictation when this plain card unmounts
+  useEffect(() => () => cancelDictation(dictationOwner), [dictationOwner]);
   const setText = (customText: string) =>
     updateDecisionDraft(item.key, (current) => ({ ...current, customText }));
   const onEdit = useImageTokens({
     cardKey: item.key,
-    text: draft?.customText ?? "",
+    text: commentText,
     onText: setText,
     fieldRef: inputRef,
+  });
+  const slashMenu = useSlashCommandMenu({
+    text: commentText,
+    cursor: caret,
+    catalog: props.slashCatalog,
+    enabled: !recordingHere,
+    onApply: (next) => {
+      setText(next.text);
+      setCaret(next.cursor);
+      requestAnimationFrame(() => {
+        const field = inputRef.current;
+        if (!field) return;
+        field.focus({ preventScroll: true });
+        field.setSelectionRange(next.cursor, next.cursor);
+      });
+    },
   });
   const toggle = (optionId: string) =>
     updateDecisionDraft(item.key, (current) => ({
@@ -306,6 +341,10 @@ export function PlainStackItem(props: {
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.nativeEvent.isComposing || event.altKey) return;
     const typing = event.target === inputRef.current;
+    if (typing && slashMenu.onKeyDown(event as React.KeyboardEvent<HTMLElement>)) {
+      event.stopPropagation();
+      return;
+    }
     const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
     if (event.key === "Enter" && !event.shiftKey) submit();
     else if (typing && event.key === "Escape") boxRef.current?.focus();
@@ -372,20 +411,54 @@ export function PlainStackItem(props: {
             />
           </div>
         ))}
-        <div className="mt-3 flex items-end gap-2">
-          <textarea
-            ref={inputRef}
-            aria-label="Коментар"
-            placeholder="Коментар"
-            rows={1}
-            value={draft?.customText ?? ""}
-            onChange={(event) => onEdit(event.target)}
-            className="min-w-0 flex-1 resize-y rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm focus:border-primary/70 focus:outline-none"
-          />
-          <Button size="sm" disabled={!canSend} onClick={submit}>
-            <SendIcon className="size-3.5" />
-            {ready ? "Надіслати" : "Прийняти рекомендоване"}
-          </Button>
+        <div className="relative mt-3 flex flex-col gap-2">
+          <SlashCommandMenu controller={slashMenu} />
+          <div className="flex items-end gap-2">
+            <textarea
+              ref={inputRef}
+              aria-label="Коментар"
+              aria-controls={slashMenu.open ? slashMenu.listboxId : undefined}
+              aria-expanded={slashMenu.open || undefined}
+              placeholder="Коментар"
+              rows={1}
+              value={commentText}
+              onChange={(event) => {
+                onEdit(event.target);
+                setCaret(event.target.selectionStart ?? event.target.value.length);
+              }}
+              onClick={(event) => {
+                setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+              }}
+              onKeyUp={(event) => {
+                setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+              }}
+              onSelect={(event) => {
+                setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+              }}
+              className="min-w-0 flex-1 resize-y rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm focus:border-primary/70 focus:outline-none"
+            />
+            {recordingHere ? null : (
+              <MicButton
+                owner={dictationOwner}
+                label="Надиктувати коментар"
+                className="size-8"
+                onText={(spoken) => {
+                  const next = appendDictatedText(commentText, spoken);
+                  setText(next);
+                  setCaret(next.length);
+                }}
+              />
+            )}
+            <Button size="sm" disabled={!canSend} onClick={submit}>
+              <SendIcon className="size-3.5" />
+              {ready ? "Надіслати" : "Прийняти рекомендоване"}
+            </Button>
+          </div>
+          {recordingHere ? (
+            <div className="flex items-center rounded-xl border border-border bg-muted/40 px-1.5 py-1">
+              <DictationBar owner={dictationOwner} />
+            </div>
+          ) : null}
         </div>
         <CardImageStrip cardKey={item.key} className="mt-3" />
       </div>

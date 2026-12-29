@@ -3,6 +3,8 @@
 @import "tailwindcss";
 /* The terminal surface builds its DOM with utility classes from the shared package. */
 @source "../../../packages/terminal-ghostty/src";
+/* The unified Optimus Desk UI builds its DOM with utility classes from the shared package. */
+@source "../../../packages/optimus-desk-ui/src";
 
 /* Resizing changes this value every frame. Only width consumers opt into inheriting it. */
 @property --resizable-width {

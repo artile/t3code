@@ -2,16 +2,36 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { selectNextCard } from "@t3tools/shared/cardPriority";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import type {
+  EnvironmentThreadShell,
   ThreadStructure,
   ThreadStructureVisibleTurnItem,
 } from "@t3tools/client-runtime/state/shell";
-import { useNavigate, useParams } from "@tanstack/react-router";
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import {
-  Fragment,
+  CardVoiceBar,
+  clearScopePhotos,
+  CollapsedQueueHint,
+  DeskCardsSidebar,
+  DeskChatView,
+  type DeskChatPage,
+  type DeskImageAttachment,
+  type DeskOutgoingMessage,
+  type DeskSlashCatalog,
+  type DeskView,
+  type DeskWork,
+  OptimusDeskShell,
+  PhotoPickButton,
+  photosByScopeStore,
+  showSent,
+  useStore,
+} from "@t3tools/optimus-desk-ui";
+import { useNavigate, useParams } from "@tanstack/react-router";
+import { CheckIcon, ExternalLinkIcon } from "lucide-react";
+import {
+  type ReactNode,
   type SyntheticEvent,
   useEffect,
   useEffectEvent,
@@ -23,6 +43,7 @@ import {
 import { useComposerDraftStore, useThreadHasUnsentDraft } from "../../composerDraftStore";
 import {
   answerCard,
+  type CardAnswer,
   isCardAnswered,
   resumeAnswers,
   reviseCardAnswer,
@@ -31,13 +52,18 @@ import {
   writeOptimusText,
 } from "../../cosmos/cardAnswers";
 import {
+  addCardImages,
+  cardImagesAtom,
+  dropCardImages,
+  imageFilesOf,
+  putCardImages,
+  readCardImages,
+} from "../../cosmos/cardImages";
+import {
   buildClosedStackItems,
   CARD_SHOWN_EVENT,
   CARD_STACK_EVENT,
   cardKey,
-  currentCardItem,
-  selectClosedThreadCards,
-  selectThreadCard,
   cardModeAtom,
   cardStackAtom,
   type CardStackRequest,
@@ -46,6 +72,7 @@ import {
   collapsedGroupId,
   collapsedStackGroupsAtom,
   composingAtom,
+  currentCardItem,
   expandCollapsedStackGroup,
   expandCollapsedStackScope,
   extractCardSignature,
@@ -60,9 +87,9 @@ import {
   listedCardStackAtom,
   confirmStackEdits,
   newerVersionOf,
+  openCardStack,
   OPTIMUS_KEY,
   optimusTextAtom,
-  openCardStack,
   pruneConfirmedLocalKeys,
   readStackMove,
   recentClosedRecordsAtom,
@@ -70,14 +97,16 @@ import {
   reopenClosedCard,
   reopenedCardRecordsAtom,
   sameThread,
+  seenStackKeysAtom,
+  selectClosedThreadCards,
+  selectThreadCard,
   sessionClosedPlainAtom,
   settlesThread,
   shouldHoldFrontCard,
-  snoozesThread,
-  seenStackKeysAtom,
   showStackKey,
   shownStackCardIdAtom,
   shownStackKeyAtom,
+  snoozesThread,
   type StackGroup,
   stackGroupKey,
   type StackGroupScope,
@@ -85,35 +114,36 @@ import {
   threadGroupKey,
   toggleCardStack,
   toggleCollapsedStackGroup,
-  toggleComposing,
   toggleStackItemAside,
   unconfirmedCardKeysAtom,
   unreportedCardsAtom,
   visibleGroupItems,
   withCurrentCard,
   withHeldCard,
-  type WorkingThread,
 } from "../../cosmos/cardStack";
 import {
   ackedNoteIdsAtom,
   decisionDraftsAtom,
   decisionOverlayOpenAtom,
   dispatchedDecisionKeysAtom,
-  formatWaitingAge,
   doneCardKeysAtom,
+  formatWaitingAge,
   isDraftReady,
+  isThreadActivelyRunning,
   markCardDone,
   unmarkCardDone,
 } from "../../cosmos/cosmosDecisions";
+import { useDesktopDeskDictation } from "../../cosmos/desktopDictation";
 import {
-  addCardImages,
-  cardImagesAtom,
-  dropCardImages,
-  imageFilesOf,
-  putCardImages,
-  readCardImages,
-} from "../../cosmos/cardImages";
-import { timingText, withSchedule } from "../../cosmos/workWaits";
+  buildDesktopOptimusChatState,
+  buildDesktopOptimusOutgoing,
+  closedStackItemToDeskClosedCard,
+  deskAttachmentsToCardImages,
+  type OptimusSlashCatalogTarget,
+  stackItemToDeskCard,
+  useOptimusSlashCatalog,
+  workingThreadToDeskWork,
+} from "../../cosmos/optimusChat";
 import { whenRead } from "../../cosmos/whenRead";
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -125,10 +155,12 @@ import { registerCommands } from "../../shortcuts/dispatcher";
 import {
   useProjects,
   useQuietThreadVisibleTurnItemsValue,
+  useThreadHistory,
   useThreadShell,
   useThreadStructureValue,
+  useThreadVisibleTurnItems,
 } from "../../state/entities";
-import { useEnvironmentQueryData } from "../../state/query";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -145,22 +177,8 @@ import { toastManager } from "../ui/toast";
 import { changeCard, replayStackEdits, seeCard, syncCardState } from "../../cosmos/cardSync";
 import { CardMetadata } from "./CardMetadata";
 import { CardImageStrip } from "./CardImageStrip";
-import { OptimusComposer } from "./OptimusComposer";
+import { OptimusHead } from "./OptimusHead";
 import { PlainStackItem } from "./PlainStackItem";
-
-const KIND = {
-  urgent: { label: "Терміново", className: "bg-destructive/15 text-destructive" },
-  blocker: {
-    label: "Блокер руху",
-    className: "bg-orange-500/15 text-orange-700 dark:text-orange-300",
-  },
-  decision: { label: "Рішення", className: "bg-info/15 text-info" },
-  alert: { label: "Увага", className: "bg-warning/15 text-warning" },
-  result: { label: "Результат", className: "bg-success/15 text-success" },
-  current: { label: "Цей тред", className: "bg-muted text-muted-foreground" },
-} as const;
-
-const NOT_SENT = { label: "Не надіслано", className: "bg-destructive/15 text-destructive" };
 
 const CARD_KEYS = [
   [["↑", "↓"], "вибір"],
@@ -185,6 +203,7 @@ const refOfThread = ({ environmentId, id }: StackItem["thread"]) =>
 const refOf = (item: Pick<StackItem, "environmentId" | "threadId">) =>
   scopeThreadRef(item.environmentId, item.threadId);
 const readClosedCards = (structure: ThreadStructure | null) => structure?.thread.closedCards;
+const readStructure = (structure: ThreadStructure | null) => structure;
 const readVisibleRows = (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) => rows;
 let openedAtStart = false;
 
@@ -205,436 +224,6 @@ function formatClockTime(iso: string): string {
   return new Date(parsed).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function StackRow(props: {
-  readonly item: StackItem;
-  readonly shown: boolean;
-  readonly unseen: boolean;
-  readonly now: string | number;
-  /** Mod+1 to Mod+9 show the card at this place. */
-  readonly place?: number;
-  /** The thread's name stands above its cards. */
-  readonly grouped: boolean;
-  readonly onDone: (item: StackItem) => void;
-}) {
-  const { item } = props;
-  const kind = useAtomValue(failedAnswersAtom).has(item.key) ? NOT_SENT : KIND[item.kind];
-  const place =
-    props.place !== undefined && props.place <= 9 ? (
-      <span className="shrink-0 font-mono text-2xs text-muted-foreground/70">⌘{props.place}</span>
-    ) : null;
-  return (
-    <button
-      type="button"
-      aria-current={props.shown}
-      ref={(row) => {
-        if (props.shown) row?.scrollIntoView({ block: "nearest" });
-      }}
-      onClick={() => {
-        appAtomRegistry.set(composingAtom, false);
-        showStackKey(item.key, "open");
-      }}
-      onMouseDown={(event) => {
-        // Stops Chromium autoscroll and avoids shifting selection before auxclick closes the card.
-        if (event.button === 1) event.preventDefault();
-      }}
-      onAuxClick={(event) => {
-        if (event.button !== 1) return;
-        event.preventDefault();
-        event.stopPropagation();
-        props.onDone(item);
-      }}
-      className={cn(
-        "flex w-full flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
-        props.shown
-          ? "border-foreground/20 bg-card shadow-xs"
-          : "border-transparent hover:bg-muted",
-      )}
-    >
-      <span className="flex w-full items-center gap-1.5 text-xs">
-        {props.unseen ? <span className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
-        {props.grouped ? (
-          <span className={cn("rounded px-1.5 py-0.5 text-2xs font-medium", kind.className)}>
-            {kind.label}
-          </span>
-        ) : (
-          <span className="min-w-0 truncate font-semibold">{item.label}</span>
-        )}
-        <span className="flex-1" />
-        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-          {formatWaitingAge(item.createdAt, props.now)}
-        </span>
-      </span>
-      <span className="flex w-full items-end gap-1.5">
-        <span className="line-clamp-2 min-w-0 flex-1 text-sm leading-snug text-foreground/90">
-          {item.summary}
-        </span>
-        {props.grouped ? place : null}
-      </span>
-      {props.grouped ? null : (
-        <span className="flex w-full items-center justify-between">
-          <span className={cn("rounded px-1.5 py-0.5 text-2xs font-medium", kind.className)}>
-            {kind.label}
-          </span>
-          {place}
-        </span>
-      )}
-    </button>
-  );
-}
-
-/** The cards of the list. A thread with several shows a collapsible header above them. */
-function StackRows(props: {
-  readonly groups: readonly StackGroup<StackItem>[];
-  readonly scope: "waiting" | "aside";
-  readonly collapsedGroups: ReadonlySet<string>;
-  readonly onToggleGroup: (groupKey: string) => void;
-  readonly onDone: (item: StackItem) => void;
-  readonly shownKey: string | undefined;
-  readonly isUnseen: (item: StackItem) => boolean;
-  readonly now: string | number;
-  readonly places: boolean;
-}) {
-  const failedAnswers = useAtomValue(failedAnswersAtom);
-  const placeByKey = props.places
-    ? new Map(
-        visibleGroupItems(props.groups, props.scope, props.collapsedGroups).map(
-          (item, index) => [item.key, index + 1] as const,
-        ),
-      )
-    : null;
-  return props.groups.map((group, index) => {
-    const grouped = group.items.length > 1;
-    const collapsed = isStackGroupCollapsed(props.scope, group, props.collapsedGroups);
-    const firstItem = group.items[0]!;
-    const hasUnseen = collapsed && group.items.some((item) => props.isUnseen(item));
-    const priority =
-      collapsed && (firstItem.kind === "urgent" || firstItem.kind === "blocker")
-        ? KIND[firstItem.kind]
-        : null;
-    const hasFailed = collapsed && group.items.some((item) => failedAnswers.has(item.key));
-    const Chevron = collapsed ? ChevronRightIcon : ChevronDownIcon;
-    return (
-      <Fragment key={group.groupKey}>
-        {index > 0 &&
-        firstItem.kind === "result" &&
-        props.groups[index - 1]?.items[0]?.kind !== "result" ? (
-          <h3 className="mx-2 mt-3 border-t border-border pt-2 text-xs font-semibold text-muted-foreground">
-            Результати
-          </h3>
-        ) : null}
-        {grouped ? (
-          <button
-            type="button"
-            aria-expanded={!collapsed}
-            data-stack-group={collapsedGroupId(props.scope, group.groupKey)}
-            onClick={() => props.onToggleGroup(group.groupKey)}
-            className={cn(
-              "mt-2 flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors",
-              collapsed ? "bg-muted/40 hover:bg-muted/80" : "hover:bg-muted/60",
-            )}
-          >
-            <Chevron className="size-3.5 shrink-0 text-muted-foreground" />
-            {hasUnseen ? (
-              <span
-                aria-label="Є непрочитані"
-                className="size-1.5 shrink-0 rounded-full bg-primary"
-              />
-            ) : null}
-            <span className="min-w-0 flex-1 truncate font-semibold text-foreground">
-              {firstItem.label}
-            </span>
-            {priority || hasFailed ? (
-              <span
-                className={cn(
-                  "shrink-0 rounded px-1.5 py-0.5 text-2xs font-medium",
-                  (priority ?? NOT_SENT).className,
-                )}
-              >
-                {(priority ?? NOT_SENT).label}
-              </span>
-            ) : null}
-            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-              {group.items.length}
-            </span>
-          </button>
-        ) : null}
-        {collapsed
-          ? null
-          : group.items.map((item) => {
-              const place = placeByKey?.get(item.key);
-              return (
-                <StackRow
-                  key={item.key}
-                  item={item}
-                  shown={item.key === props.shownKey}
-                  unseen={props.isUnseen(item)}
-                  now={props.now}
-                  grouped={grouped}
-                  onDone={props.onDone}
-                  {...(place === undefined ? {} : { place })}
-                />
-              );
-            })}
-      </Fragment>
-    );
-  });
-}
-
-/** When a thread comes back or T3 looks at it. A schedule that wakes it sooner goes first. */
-function WorkTime({
-  thread,
-  now,
-}: {
-  readonly thread: WorkingThread;
-  readonly now: string | number;
-}) {
-  const data = useEnvironmentQueryData(
-    thread.running
-      ? null
-      : serverEnvironment.scheduledTasksLive({ environmentId: thread.environmentId, input: {} }),
-  );
-  const nowMs = typeof now === "number" ? now : Date.parse(`${now}Z`);
-  const timing = withSchedule(thread, data?.tasks ?? []);
-  return (
-    <span
-      className={cn("shrink-0 text-2xs tabular-nums", timing.type === "stalled" && "text-warning")}
-    >
-      {timingText(timing, nowMs)}
-    </span>
-  );
-}
-
-/** Threads that need nothing from the reader: the agent runs (a solid dot) or waits (a ring). */
-function WorkRows(props: {
-  readonly title: string;
-  readonly threads: readonly WorkingThread[];
-  readonly now: string | number;
-  readonly open: boolean;
-  readonly onToggle: () => void;
-  readonly onOpen: (thread: WorkingThread) => void;
-}) {
-  const { open } = props;
-  if (props.threads.length === 0) return null;
-  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
-  return (
-    <>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={props.onToggle}
-        className="mt-2 flex items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground"
-      >
-        <Chevron className="size-3.5" />
-        {props.title} {props.threads.length}
-      </button>
-      {open
-        ? props.threads.map((thread) => (
-            <button
-              key={thread.key}
-              type="button"
-              onClick={() => props.onOpen(thread)}
-              className="flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground text-xs hover:bg-muted"
-            >
-              <span className="flex w-full items-center gap-1.5">
-                <span
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    thread.running ? "bg-info" : "border border-muted-foreground",
-                  )}
-                />
-                <span
-                  className={cn(
-                    "min-w-0 flex-1 truncate font-semibold",
-                    thread.running && "text-foreground",
-                  )}
-                >
-                  {thread.label}
-                </span>
-                <WorkTime thread={thread} now={props.now} />
-              </span>
-              {thread.text === null ? null : (
-                <span className="line-clamp-2 pl-3">{thread.text}</span>
-              )}
-            </button>
-          ))
-        : null}
-    </>
-  );
-}
-
-/** A row in Highlight's «Закриті» tab: thread, environment, time, status, and recorded answer. */
-function ClosedStackRow(props: {
-  readonly entry: ClosedStackItem;
-  readonly shown: boolean;
-  readonly now: string | number;
-  readonly environmentLabel: string | null;
-  readonly grouped: boolean;
-}) {
-  const { entry } = props;
-  const { item } = entry;
-  const answerPreview = entry.answerText
-    ? extractCardSignature(entry.answerText).body || entry.answerText.trim()
-    : null;
-  const clock = formatClockTime(entry.closedAt);
-  const age = formatWaitingAge(entry.closedAt, props.now);
-  return (
-    <button
-      type="button"
-      aria-current={props.shown}
-      ref={(row) => {
-        if (props.shown) row?.scrollIntoView({ block: "nearest" });
-      }}
-      onClick={() => {
-        appAtomRegistry.set(composingAtom, false);
-        showStackKey(item.key, "open");
-      }}
-      className={cn(
-        "flex w-full flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
-        props.shown
-          ? "border-foreground/20 bg-card shadow-xs"
-          : "border-transparent hover:bg-muted",
-      )}
-    >
-      <span className="flex w-full items-center gap-1.5 text-xs">
-        {props.grouped ? (
-          <span
-            className={cn(
-              "rounded px-1.5 py-0.5 text-2xs font-medium",
-              entry.reason === "answered"
-                ? "bg-success/15 text-success"
-                : "bg-muted text-muted-foreground",
-            )}
-          >
-            {entry.reason === "answered" ? "Вирішено" : "Закрито"}
-          </span>
-        ) : (
-          <>
-            <span className="min-w-0 truncate font-semibold">{item.label}</span>
-            {props.environmentLabel ? (
-              <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-2xs text-muted-foreground">
-                {props.environmentLabel}
-              </span>
-            ) : null}
-          </>
-        )}
-        <span className="flex-1" />
-        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-          {clock ? `${clock} · ${age}` : age}
-        </span>
-      </span>
-      <span className="line-clamp-2 text-sm leading-snug text-foreground/90">{item.summary}</span>
-      {answerPreview ? (
-        <span className="line-clamp-2 rounded bg-muted/60 px-1.5 py-1 text-xs leading-snug text-muted-foreground">
-          {answerPreview}
-        </span>
-      ) : null}
-      <span className="flex w-full items-center gap-1.5">
-        {props.grouped ? null : (
-          <span
-            className={cn(
-              "rounded px-1.5 py-0.5 text-2xs font-medium",
-              entry.reason === "answered"
-                ? "bg-success/15 text-success"
-                : "bg-muted text-muted-foreground",
-            )}
-          >
-            {entry.reason === "answered" ? "Вирішено" : "Закрито"}
-          </span>
-        )}
-        <span
-          className={cn("rounded px-1.5 py-0.5 text-2xs font-medium", KIND[item.kind].className)}
-        >
-          {KIND[item.kind].label}
-        </span>
-      </span>
-    </button>
-  );
-}
-
-/** Closed cards grouped by thread with collapsible headers when a thread has several. */
-function ClosedStackRows(props: {
-  readonly groups: readonly StackGroup<ClosedStackItem>[];
-  readonly collapsedGroups: ReadonlySet<string>;
-  readonly onToggleGroup: (groupKey: string) => void;
-  readonly shownKey: string | undefined;
-  readonly now: string | number;
-  readonly envLabelFor: (environmentId: StackItem["environmentId"]) => string | null;
-}) {
-  return props.groups.map((group) => {
-    const grouped = group.items.length > 1;
-    const collapsed = isStackGroupCollapsed("closed", group, props.collapsedGroups);
-    const first = group.items[0]!;
-    const envLabel = props.envLabelFor(first.item.environmentId);
-    const Chevron = collapsed ? ChevronRightIcon : ChevronDownIcon;
-    return (
-      <Fragment key={group.groupKey}>
-        {grouped ? (
-          <button
-            type="button"
-            aria-expanded={!collapsed}
-            data-stack-group={collapsedGroupId("closed", group.groupKey)}
-            onClick={() => props.onToggleGroup(group.groupKey)}
-            className={cn(
-              "mt-2 flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors",
-              collapsed ? "bg-muted/40 hover:bg-muted/80" : "hover:bg-muted/60",
-            )}
-          >
-            <Chevron className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate font-semibold text-foreground">
-              {first.item.label}
-            </span>
-            {envLabel ? (
-              <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-2xs text-muted-foreground">
-                {envLabel}
-              </span>
-            ) : null}
-            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-              {group.items.length}
-            </span>
-          </button>
-        ) : null}
-        {collapsed
-          ? null
-          : group.items.map((entry) => (
-              <ClosedStackRow
-                key={entry.item.key}
-                entry={entry}
-                shown={entry.item.key === props.shownKey}
-                now={props.now}
-                environmentLabel={envLabel}
-                grouped={grouped}
-              />
-            ))}
-      </Fragment>
-    );
-  });
-}
-
-function CollapsedQueueHint(props: {
-  readonly scope: "waiting" | "closed";
-  readonly cardCount: number;
-  readonly groupCount: number;
-  readonly onExpandAll: () => void;
-}) {
-  return (
-    <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
-      <p className="text-base font-medium text-foreground">
-        {props.scope === "waiting"
-          ? "Усі групи в черзі згорнуто"
-          : "Усі групи в «Закриті» згорнуто"}
-      </p>
-      <p className="text-sm text-muted-foreground">
-        Згорнуто карток: <span className="tabular-nums">{props.cardCount}</span> (груп:{" "}
-        <span className="tabular-nums">{props.groupCount}</span>). Розгорни потрібну групу зліва або
-        відкрий усі одразу.
-      </p>
-      <Button variant="outline" size="sm" onClick={props.onExpandAll}>
-        Розгорнути всі
-      </Button>
-    </div>
-  );
-}
-
 /** A step slides from its side; after an answer the next card fades smoothly into view. */
 function playArrival(card: HTMLElement) {
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -648,6 +237,209 @@ function playArrival(card: HTMLElement) {
       { opacity: 1, transform: "none" },
     ],
     { duration: 160, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+  );
+}
+
+/** Bridges `PhotoPickButton` from optimus-desk-ui into desktop `cardImagesAtom`. */
+function CardPhotoAttachBridge(props: { readonly cardKey: string }) {
+  const scope = `desktop-card:${props.cardKey}`;
+  const photos = useStore(photosByScopeStore)[scope];
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- transfers photos picked via optimus-desk-ui into desktop cardImagesAtom
+  useEffect(() => {
+    if (!photos || photos.length === 0) return;
+    putCardImages(props.cardKey, deskAttachmentsToCardImages(photos));
+    clearScopePhotos(scope);
+  }, [photos, props.cardKey, scope]);
+
+  return (
+    <PhotoPickButton
+      scope={scope}
+      icon="attach"
+      className="size-8 rounded-lg hover:bg-muted pointer-coarse:size-9"
+    />
+  );
+}
+
+function EmptyCardsView(props: {
+  readonly workingCount: number;
+  readonly onOpenOptimus: () => void;
+}) {
+  const emptyFieldRef = useRef<HTMLTextAreaElement>(null);
+  return (
+    <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-4 px-6 text-center">
+      <OptimusHead
+        mood="listening"
+        text=""
+        waitingCount={0}
+        workingCount={props.workingCount}
+        fieldRef={emptyFieldRef}
+      />
+      <p className="text-muted-foreground text-sm">Карток, що чекають, немає.</p>
+      <Button variant="outline" size="sm" onClick={props.onOpenOptimus}>
+        Написати Optimus <Kbd className="hidden md:inline-flex">⌘~</Kbd>
+      </Button>
+    </div>
+  );
+}
+
+function DesktopOptimusChatPanel(props: {
+  readonly visible: boolean;
+  readonly optimus: EnvironmentThreadShell | null;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly waiting: readonly StackItem[];
+  readonly aside: readonly StackItem[];
+  readonly work: readonly DeskWork[];
+  readonly waitingAnswers: readonly CardAnswer[];
+  readonly failedMessages: {
+    readonly inField: CardAnswer | null;
+    readonly next: readonly CardAnswer[];
+  };
+  readonly optimusText: string;
+  readonly slashCatalog: DeskSlashCatalog | null;
+  readonly sidebar: ReactNode;
+  readonly onOpenThread: (environmentId: string, threadId: string) => void;
+  readonly onOpenWork: (work: DeskWork) => void;
+  readonly onOpenCardKey: (key: string) => void;
+  readonly onSend: (text: string, attachments: readonly DeskImageAttachment[]) => void;
+}) {
+  const { visible, optimus, threads, waiting, aside } = props;
+  const emptyFieldRef = useRef<HTMLTextAreaElement>(null);
+  const optimusRef = optimus ? scopeThreadRef(optimus.environmentId, optimus.id) : null;
+  const structure = useThreadStructureValue(optimusRef, readStructure);
+  const visibleTurnItems = useThreadVisibleTurnItems(optimusRef);
+  const history = useThreadHistory(optimusRef);
+  const loadEarlierThreadHistory = useAtomCommand(threadEnvironment.loadEarlierHistory, {
+    reportFailure: false,
+  });
+
+  const activeByPageId = new Map<string, StackItem>();
+  if (optimus !== null) {
+    for (const item of [...waiting, ...aside]) {
+      if (item.cardId !== null && item.environmentId === optimus.environmentId) {
+        activeByPageId.set(item.cardId, item);
+      }
+    }
+  }
+
+  const chat =
+    optimus === null
+      ? null
+      : buildDesktopOptimusChatState({
+          thread: optimus,
+          structure,
+          visibleTurnItems,
+          history,
+          titleOf: (threadId) =>
+            threads.find(
+              (candidate) =>
+                candidate.environmentId === optimus.environmentId && candidate.id === threadId,
+            )?.title,
+          cardKeyOf: (pageId) => activeByPageId.get(pageId)?.key ?? null,
+        });
+
+  const outgoing = buildDesktopOptimusOutgoing({
+    waitingAnswers: props.waitingAnswers,
+    failedMessages: props.failedMessages,
+  });
+
+  const handleLoadOlder = () => {
+    if (optimus === null || !history.hasMoreHistory || history.loading) return;
+    void loadEarlierThreadHistory({
+      environmentId: optimus.environmentId,
+      input: { threadId: optimus.id },
+    });
+  };
+
+  const handleResendOutgoing = (message: DeskOutgoingMessage) => {
+    if (message.missingAttachments) return;
+    props.onSend(message.text, message.attachments ?? []);
+  };
+
+  const handleEditOutgoing = (message: DeskOutgoingMessage) => {
+    if (!message.text) return;
+    const current = props.optimusText;
+    writeOptimusText(current ? `${message.text}\n${current}` : message.text);
+  };
+
+  const renderInlinePage = (
+    page: DeskChatPage,
+    ctx: { readonly environmentId: string; readonly visible: boolean },
+  ) => {
+    const matchingItem =
+      (page.cardKey !== null
+        ? [...waiting, ...aside].find((item) => item.key === page.cardKey)
+        : undefined) ?? activeByPageId.get(page.pageId);
+    const threadRef = matchingItem ? refOf(matchingItem) : (optimusRef ?? undefined);
+    return (
+      <section
+        data-optimus-inline-page={page.pageId}
+        className="mt-3 rounded-2xl border border-border bg-background shadow-sm"
+      >
+        <header className="flex items-center gap-2 border-border border-b px-3.5 py-2 text-xs">
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">{page.title}</span>
+          {matchingItem ? (
+            <Button variant="ghost" size="xs" onClick={() => props.onOpenCardKey(matchingItem.key)}>
+              До картки
+            </Button>
+          ) : null}
+        </header>
+        <div className="md:p-1">
+          <HtmlRenderFrame
+            environmentId={ctx.environmentId as EnvironmentId}
+            htmlRender={{
+              attachmentId: page.pageId,
+              title: page.title,
+              height: 420,
+              ...(matchingItem?.name === undefined ? {} : { card: { name: matchingItem.name } }),
+            }}
+            threadRef={threadRef}
+            suspended={!ctx.visible}
+            highlightCard
+          />
+        </div>
+      </section>
+    );
+  };
+
+  const emptyState = (
+    <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
+      <OptimusHead
+        mood="listening"
+        text=""
+        waitingCount={waiting.length}
+        workingCount={props.work.filter((item) => item.state !== "later").length}
+        fieldRef={emptyFieldRef}
+      />
+      <p className="text-muted-foreground text-sm">Тред Optimus наразі недоступний.</p>
+    </div>
+  );
+
+  return (
+    <div data-oui-focus={visible ? "" : undefined} data-oui-warm="" className="flex min-h-0 flex-1">
+      {props.sidebar}
+      <div role="region" aria-label="Чат Optimus" className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <DeskChatView
+          visible={visible}
+          chat={chat}
+          work={props.work}
+          olderProblem={history.error !== null}
+          onLoadOlder={handleLoadOlder}
+          outgoing={outgoing}
+          onResendOutgoing={handleResendOutgoing}
+          onEditOutgoing={handleEditOutgoing}
+          draft={props.optimusText}
+          onDraftChange={writeOptimusText}
+          photoScope="desktop:optimus:composer"
+          slashCatalog={props.slashCatalog}
+          onSend={props.onSend}
+          renderInlinePage={renderInlinePage}
+          onOpenThread={props.onOpenThread}
+          onOpenWork={props.onOpenWork}
+          emptyState={emptyState}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -683,9 +475,11 @@ export function CardStackOverlay() {
   const reopenedRecords = useAtomValue(reopenedCardRecordsAtom);
   const sessionClosedPlain = useAtomValue(sessionClosedPlainAtom);
   const now = useNowMinute();
+  const nowMs = Date.parse(now.endsWith("Z") ? now : `${now}Z`);
   const navigate = useNavigate();
   const { settleThread, snoozeThread, unsettleThread, unsnoozeThread } = useThreadActions();
   const { environmentLabelById } = useEnvironmentLookups();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const failedAnswers = useAtomValue(failedAnswersAtom);
   const waitingAnswers = useAtomValue(waitingAnswersAtom);
   const unconfirmedKeys = useAtomValue(unconfirmedCardKeysAtom);
@@ -693,10 +487,6 @@ export function CardStackOverlay() {
   const cardImages = useAtomValue(cardImagesAtom);
   const [pickedCardKeys, setPickedCardKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [stackTab, setStackTab] = useState<"waiting" | "closed">("waiting");
-  const [asideOpen, setAsideOpen] = useState(false);
-  const [answersOpen, setAnswersOpen] = useState(false);
-  const [workingOpen, setWorkingOpen] = useState(false);
-  const [laterOpen, setLaterOpen] = useState(false);
   const [revisionCounts, setRevisionCounts] = useState<Readonly<Record<string, number>>>({});
   const optimusText = useAtomValue(optimusTextAtom);
   const failedMessages = useAtomValue(failedMessagesAtom);
@@ -781,7 +571,6 @@ export function CardStackOverlay() {
   );
   const waitingGroups = groupStackItems(waiting, stackGroupKey);
   const visibleWaiting = visibleGroupItems(waitingGroups, "waiting", collapsedGroups);
-  const asideGroups = groupStackItems(aside, stackGroupKey);
   const closedGroups = groupStackItems(closedItems, (entry) => threadGroupKey(entry.item));
   const visibleClosed = visibleGroupItems(closedGroups, "closed", collapsedGroups);
   const visibleWaitingKeys = new Set(visibleWaiting.map((item) => item.key));
@@ -827,6 +616,43 @@ export function CardStackOverlay() {
           ? findCollapsedGroupIdFor(waitingGroups, "waiting", stackGroupKey(found), collapsedGroups)
           : null
       : null;
+
+  const optimus = findOptimusThread(threads, projects);
+  const optimusProject = optimus
+    ? (projects.find(
+        (project) =>
+          project.environmentId === optimus.environmentId && project.id === optimus.projectId,
+      ) ?? null)
+    : null;
+  const optimusSlashTarget: OptimusSlashCatalogTarget | null = optimus
+    ? {
+        environmentId: optimus.environmentId,
+        instanceId: optimus.modelSelection.instanceId,
+        cwd: optimus.worktreePath ?? optimusProject?.workspaceRoot ?? null,
+      }
+    : null;
+  const shownProject = shown
+    ? (projects.find(
+        (project) =>
+          project.environmentId === shown.environmentId && project.id === shown.thread.projectId,
+      ) ?? null)
+    : null;
+  const plainSlashTarget: OptimusSlashCatalogTarget | null =
+    shown !== null && shown.cardId === null
+      ? {
+          environmentId: shown.environmentId,
+          instanceId: shown.thread.modelSelection.instanceId,
+          cwd: shown.thread.worktreePath ?? shownProject?.workspaceRoot ?? null,
+        }
+      : optimusSlashTarget;
+
+  const optimusSlashCatalog = useOptimusSlashCatalog(optimusSlashTarget, open && composing);
+  const plainSlashCatalog = useOptimusSlashCatalog(
+    plainSlashTarget,
+    open && !composing && shown?.cardId === null,
+  );
+  // Installs T3's desktop speech transcriber (fv-stt / cloud / Apple Speech) while open.
+  const voiceReady = useDesktopDeskDictation(optimus?.environmentId ?? primaryEnvironmentId, open);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks whether an OUI page in Optimus Desk has unsent local picks or text
   useEffect(() => {
@@ -1083,12 +909,14 @@ export function CardStackOverlay() {
       putCardImages(newer.item.cardId ?? newer.item.key, images);
       recordClosedCard(newer.item, { reason: "answered", answerText: text });
       answerCard(newer.item, text, turn);
+      showSent();
       comeUpAfter(item, newer.item);
       return;
     }
     if (item.key === heldKey) setHeldAnswered([...heldAnswered, item]);
     recordClosedCard(item, { reason: "answered", answerText: text });
     answerCard(item, text, turn, undefined, newer === null ? undefined : item.summary);
+    showSent();
     comeUpAfter(item);
   };
 
@@ -1121,6 +949,7 @@ export function CardStackOverlay() {
       supersededBy === null ? undefined : item.summary,
     );
     setRevisionCounts((current) => ({ ...current, [item.key]: (current[item.key] ?? 0) + 1 }));
+    showSent();
     toastManager.add({
       type: "success",
       title: `Нове рішення надіслано у «${item.label}»`,
@@ -1179,18 +1008,20 @@ export function CardStackOverlay() {
     }
   };
 
-  const optimus = findOptimusThread(threads, projects);
-  const onOptimusSend = () => {
+  const sendOptimusChatMessage = (text: string, attachments: readonly DeskImageAttachment[]) => {
     if (optimus === null) return;
+    if (attachments.length > 0) {
+      putCardImages(OPTIMUS_KEY, deskAttachmentsToCardImages(attachments));
+    }
+    appAtomRegistry.set(optimusTextAtom, text);
     const { environmentId, id, modelSelection, runtimeMode, interactionMode } = optimus;
     sendToOptimus(
       { environmentId, threadId: id },
       { modelSelection, runtimeMode, interactionMode },
     );
-    if (waiting.length === 0) return;
-    showStackKey(shownKey, "advance");
-    appAtomRegistry.set(composingAtom, false);
+    showSent();
   };
+
   const goToThread = (threadRef: ReturnType<typeof refOf>) => {
     closeCardStack();
     void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
@@ -1378,21 +1209,29 @@ export function CardStackOverlay() {
     });
   };
 
-  const leaveOptimus = () => {
-    if (waiting.length > 0) appAtomRegistry.set(composingAtom, false);
-    else closeCardStack();
-  };
-
   const onPageMessage = useEffectEvent((event: Event) => {
     if (event.defaultPrevented) return;
     const { frame, kind, text, reply } = (event as CustomEvent<HtmlRenderThreadMessageDetail>)
       .detail;
-    if (shown === null || kind !== "send" || !frame.closest("[data-oui-focus]")) return;
-    event.preventDefault();
-    if (shownClosed !== null) reviseClosed(shownClosed, text);
-    else answer(shown, text);
-    // The answer is safe on the device. Without a reply the page would send it another way.
-    reply();
+    if (kind !== "send") return;
+    if (shown !== null && frame.closest("[data-oui-focus]")) {
+      event.preventDefault();
+      if (shownClosed !== null) reviseClosed(shownClosed, text);
+      else answer(shown, text);
+      // The answer is safe on the device. Without a reply the page would send it another way.
+      reply();
+      return;
+    }
+    const inlinePageId = frame.closest<HTMLElement>("[data-optimus-inline-page]")?.dataset
+      .optimusInlinePage;
+    if (inlinePageId && composing) {
+      const matchingItem = [...waiting, ...aside].find((item) => item.cardId === inlinePageId);
+      if (matchingItem) {
+        event.preventDefault();
+        answer(matchingItem, text);
+        reply();
+      }
+    }
   });
   const onRequest = useEffectEvent((event: Event) => {
     const request = (event as CustomEvent<CardStackRequest>).detail;
@@ -1439,6 +1278,7 @@ export function CardStackOverlay() {
   if (!open) return null;
 
   const takeImages = (event: SyntheticEvent, data: DataTransfer) => {
+    if (composing) return;
     const files = imageFilesOf(data);
     if (files.length === 0) return;
     event.preventDefault();
@@ -1473,67 +1313,117 @@ export function CardStackOverlay() {
     !composing && activeTab === "closed" && closedItems.length > 0 && visibleClosed.length === 0;
   const shownEnvLabel = shown !== null ? envLabelFor(shown.environmentId) : null;
   const failedAnswer = shown === null ? undefined : failedAnswers.get(shown.key);
-  const hasFailedMessage = failedMessages.inField !== null || failedMessages.next.length > 0;
+  const failedAnswerKeys = new Set(failedAnswers.keys());
+  const seenKeys = new Set([
+    ...seen,
+    ...waiting.filter((item) => item.seenAt !== undefined).map((item) => item.key),
+  ]);
   const unseenCount = waiting.filter(
     (item) => item.seenAt === undefined && !seen.has(item.key),
   ).length;
+  const activeByKey = new Map([...waiting, ...aside].map((item) => [item.key, item] as const));
 
-  return (
-    <div
-      role="dialog"
-      // Keeps the composer from taking the typed keys (composerFocusRedirect.ts).
-      aria-modal="true"
-      aria-label="Optimus Desk"
-      data-card-stack
-      className="fixed inset-0 z-50 flex flex-col bg-background text-foreground"
-      onPaste={(event) => takeImages(event, event.clipboardData)}
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+  const deskWaiting = waiting.map((item) =>
+    stackItemToDeskCard(item, environmentLabelById.get(item.environmentId) ?? ""),
+  );
+  const deskAside = aside.map((item) =>
+    stackItemToDeskCard(item, environmentLabelById.get(item.environmentId) ?? ""),
+  );
+  const deskClosed = closedItems.map((entry) =>
+    closedStackItemToDeskClosedCard(entry, envLabelFor(entry.item.environmentId) ?? ""),
+  );
+  const deskAnswers = listed.answers.map((thread) =>
+    workingThreadToDeskWork(thread, envLabelFor(thread.environmentId) ?? "", nowMs, "answered"),
+  );
+  const deskWorking = listed.working.map((thread) =>
+    workingThreadToDeskWork(thread, envLabelFor(thread.environmentId) ?? "", nowMs),
+  );
+  const deskLater = listed.later.map((thread) =>
+    workingThreadToDeskWork(thread, envLabelFor(thread.environmentId) ?? "", nowMs, "later"),
+  );
+  const deskWorkAll = [...deskWorking, ...deskLater];
+
+  const handleSidebarTabChange = (tab: "waiting" | "closed") => {
+    setStackTab(tab);
+    if (tab === "waiting") {
+      if (shownIsClosed) showStackKey(visibleWaiting[0]?.key ?? null, "open");
+      return;
+    }
+    if (!shownIsClosed && closedItems.length > 0) {
+      appAtomRegistry.set(composingAtom, false);
+      showStackKey(visibleClosed[0]?.item.key ?? null, "open");
+    }
+  };
+
+  const renderSidebar = () => (
+    <DeskCardsSidebar
+      waiting={deskWaiting}
+      aside={deskAside}
+      closed={deskClosed}
+      answers={deskAnswers}
+      working={deskWorking}
+      later={deskLater}
+      activeTab={activeTab}
+      onTabChange={handleSidebarTabChange}
+      shownKey={shown?.key}
+      seenKeys={seenKeys}
+      failedKeys={failedAnswerKeys}
+      collapsedGroups={collapsedGroups}
+      onToggleGroup={handleToggleGroup}
+      onOpenCard={(card) => {
+        appAtomRegistry.set(composingAtom, false);
+        showStackKey(card.key, "open");
       }}
-      onDrop={(event) => takeImages(event, event.dataTransfer)}
-      onClick={(event) => {
-        if (
-          event.target instanceof HTMLElement &&
-          !event.target.closest("textarea, input, [role=combobox], [role=listbox]")
-        )
-          inputRef.current?.focus({ preventScroll: true });
+      onOpenClosedCard={(card) => {
+        appAtomRegistry.set(composingAtom, false);
+        showStackKey(card.key, "open");
       }}
-    >
-      <header
-        className={cn(
-          "flex h-(--workspace-topbar-height) shrink-0 items-center gap-1.5 border-border border-b px-2.5 text-sm sm:gap-2 sm:px-4",
-          isElectron && "drag-region",
-        )}
-      >
-        {unseenCount > 0 ? (
-          <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-primary text-xs">
-            Нових: {unseenCount}
-          </span>
-        ) : null}
-        {shown !== null && shown.key === heldKey ? (
-          <span role="status" className="shrink-0 text-warning text-xs">
-            {newer === null ? "Картку вже закрито" : "Агент оновив цю картку"}
-          </span>
-        ) : shownClosed !== null ? (
-          <span
-            role="status"
-            className={cn(
-              "shrink-0 rounded-full px-2 py-0.5 text-xs font-medium",
-              shownClosed.reason === "answered"
-                ? "bg-success/15 text-success"
-                : "bg-muted text-muted-foreground",
-            )}
-          >
-            {shownClosed.reason === "answered" ? "Вирішено" : "Закрито"}
-          </span>
-        ) : null}
-        {newer === null ? null : (
-          <Button variant="ghost" size="xs" onClick={() => showStackKey(newer.item.key, "next")}>
-            Нова версія
-          </Button>
-        )}
-        <span className="min-w-0 flex-1 truncate text-center text-muted-foreground">
-          {shown?.label}
+      onDoneCard={(card) => {
+        const item = activeByKey.get(card.key);
+        if (item) void markDone(item);
+      }}
+      onOpenWork={(work) =>
+        goToThread(scopeThreadRef(work.environmentId as EnvironmentId, work.threadId as ThreadId))
+      }
+      now={nowMs}
+      showPlaces
+    />
+  );
+
+  const view: DeskView = composing ? "chat" : "cards";
+
+  const headerTrailing = (
+    <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+      {unseenCount > 0 ? (
+        <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-primary text-xs">
+          Нових: {unseenCount}
+        </span>
+      ) : null}
+      {shown !== null && shown.key === heldKey ? (
+        <span role="status" className="shrink-0 text-warning text-xs">
+          {newer === null ? "Картку вже закрито" : "Агент оновив цю картку"}
+        </span>
+      ) : shownClosed !== null ? (
+        <span
+          role="status"
+          className={cn(
+            "shrink-0 rounded-full px-2 py-0.5 text-xs font-medium",
+            shownClosed.reason === "answered"
+              ? "bg-success/15 text-success"
+              : "bg-muted text-muted-foreground",
+          )}
+        >
+          {shownClosed.reason === "answered" ? "Вирішено" : "Закрито"}
+        </span>
+      ) : null}
+      {newer === null ? null : (
+        <Button variant="ghost" size="xs" onClick={() => showStackKey(newer.item.key, "next")}>
+          Нова версія
+        </Button>
+      )}
+      {shown !== null ? (
+        <span className="hidden min-w-0 max-w-xs truncate text-muted-foreground text-xs lg:inline xl:max-w-md">
+          {shown.label}
           {shownEnvLabel ? (
             <span className="ml-1.5 rounded bg-muted px-1.5 py-0.5 font-mono text-2xs">
               {shownEnvLabel}
@@ -1542,421 +1432,358 @@ export function CardStackOverlay() {
           {shownSiblings.length > 1 ? (
             <span className="tabular-nums">
               {" "}
-              · {shownSiblings.findIndex((item) => item.key === shown?.key) + 1} з{" "}
+              · {shownSiblings.findIndex((item) => item.key === shown.key) + 1} з{" "}
               {shownSiblings.length}
             </span>
           ) : null}
         </span>
-        {waitingAnswers.length > 0 ? (
-          <span role="status" className="min-w-0 shrink truncate text-muted-foreground text-xs">
-            {waitingAnswers.length === 1
-              ? waitingAnswers[0]!.toOptimus
-                ? "Повідомлення для Optimus чекає на зв'язок, дійде само"
-                : `Відповідь у «${waitingAnswers[0]!.label}» чекає на зв'язок, дійде сама`
-              : `Відповідей чекає на зв'язок: ${waitingAnswers.length}, дійдуть самі`}
-          </span>
-        ) : null}
-        {shown ? (
-          <>
-            {shownClosed !== null ? (
-              shownClosed.reason === "dismissed" ? (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => void reopenClosed(shown, shownClosed)}
-                >
-                  Повернути в чергу <Kbd className="hidden md:inline-flex">⌫</Kbd>
-                </Button>
-              ) : null
-            ) : (
-              <>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  disabled={shown.thread.settledOverride === "settled" && shown.key !== heldKey}
-                  onClick={() => void markDone(shown)}
-                >
-                  <CheckIcon className="size-3.5" /> Виконано{" "}
-                  <Kbd className="hidden md:inline-flex">⌘W</Kbd>
-                </Button>
-                <Button variant="ghost" size="xs" onClick={() => putAside(shown)}>
-                  {shownIsAside ? "Повернути" : "Відкласти"}{" "}
-                  <Kbd className="hidden md:inline-flex">⌫</Kbd>
-                </Button>
-              </>
-            )}
-            <Button variant="ghost" size="xs" onClick={() => openThread(shown)}>
-              Відкрити тред <ExternalLinkIcon className="size-3" />{" "}
-              <Kbd className="hidden md:inline-flex">⌘I</Kbd>
-            </Button>
-          </>
-        ) : null}
-        {!composing && shown === null && waiting.length === 0 && !allClosedCollapsed ? null : (
-          <Button
-            variant="ghost"
-            size="xs"
-            aria-pressed={composing}
-            onClick={() => (composing ? leaveOptimus() : toggleComposing())}
-          >
-            {!composing && hasFailedMessage ? (
-              <span className="text-destructive">Optimus: не дійшло</span>
-            ) : composing ? (
-              "До карток"
-            ) : (
-              "Optimus"
-            )}{" "}
-            <Kbd className="hidden md:inline-flex">⌘~</Kbd>
-          </Button>
-        )}
-        <Button variant="ghost" size="xs" onClick={closeCardStack}>
-          До чату <Kbd className="hidden md:inline-flex">⌘G</Kbd>
-        </Button>
-      </header>
-
-      <div className="flex min-h-0 flex-1">
-        <nav
-          aria-label="Черга карток"
-          className="hidden w-64 shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain border-border border-r p-2 [-ms-overflow-style:none] [scrollbar-width:none] md:flex [&::-webkit-scrollbar]:hidden"
-        >
-          <div
-            role="tablist"
-            aria-label="Розділи карток"
-            className="mb-1 grid grid-cols-2 gap-1 rounded-lg bg-muted/60 p-1"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "waiting"}
-              onClick={() => {
-                setStackTab("waiting");
-                if (shownIsClosed) showStackKey(visibleWaiting[0]?.key ?? null, "open");
-              }}
-              className={cn(
-                "flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
-                activeTab === "waiting"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              Черга{" "}
-              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
-                {waiting.length}
-              </span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "closed"}
-              onClick={() => {
-                setStackTab("closed");
-                if (!shownIsClosed && closedItems.length > 0) {
-                  appAtomRegistry.set(composingAtom, false);
-                  showStackKey(visibleClosed[0]?.item.key ?? null, "open");
-                }
-              }}
-              className={cn(
-                "flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
-                activeTab === "closed"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              Закриті{" "}
-              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
-                {closedItems.length}
-              </span>
-            </button>
-          </div>
-          {activeTab === "closed" ? (
-            closedItems.length > 0 ? (
-              <ClosedStackRows
-                groups={closedGroups}
-                collapsedGroups={collapsedGroups}
-                onToggleGroup={(groupKey) => handleToggleGroup("closed", groupKey)}
-                shownKey={shown?.key}
-                now={now}
-                envLabelFor={envLabelFor}
-              />
-            ) : (
-              <p className="px-2.5 py-4 text-center text-xs text-muted-foreground">
-                Поки немає закритих або вирішених карток.
-              </p>
-            )
+      ) : null}
+      {waitingAnswers.length > 0 ? (
+        <span role="status" className="min-w-0 shrink truncate text-muted-foreground text-xs">
+          {waitingAnswers.length === 1
+            ? waitingAnswers[0]!.toOptimus
+              ? "Повідомлення для Optimus чекає на зв'язок, дійде само"
+              : `Відповідь у «${waitingAnswers[0]!.label}» чекає на зв'язок, дійде сама`
+            : `Відповідей чекає на зв'язок: ${waitingAnswers.length}, дійдуть самі`}
+        </span>
+      ) : null}
+      {shown ? (
+        <>
+          {shownClosed !== null ? (
+            shownClosed.reason === "dismissed" ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => void reopenClosed(shown, shownClosed)}
+              >
+                Повернути в чергу <Kbd className="hidden md:inline-flex">⌫</Kbd>
+              </Button>
+            ) : null
           ) : (
             <>
-              <StackRows
-                groups={waitingGroups}
-                scope="waiting"
-                collapsedGroups={collapsedGroups}
-                onToggleGroup={(groupKey) => handleToggleGroup("waiting", groupKey)}
-                onDone={(item) => void markDone(item)}
-                shownKey={shown?.key}
-                isUnseen={(item) => item.seenAt === undefined && !seen.has(item.key)}
-                now={now}
-                places
-              />
-              {aside.length > 0 ? (
-                <button
-                  type="button"
-                  aria-expanded={asideOpen || shownIsAside}
-                  onClick={() => setAsideOpen(!asideOpen)}
-                  className="mt-2 flex items-center gap-1 rounded-md px-2 py-1.5 text-muted-foreground text-xs hover:text-foreground"
-                >
-                  {asideOpen || shownIsAside ? (
-                    <ChevronDownIcon className="size-3.5" />
-                  ) : (
-                    <ChevronRightIcon className="size-3.5" />
-                  )}
-                  Відкладені {aside.length}
-                </button>
-              ) : null}
-              {asideOpen || shownIsAside ? (
-                <StackRows
-                  groups={asideGroups}
-                  scope="aside"
-                  collapsedGroups={collapsedGroups}
-                  onToggleGroup={(groupKey) => handleToggleGroup("aside", groupKey)}
-                  onDone={(item) => void markDone(item)}
-                  shownKey={shown?.key}
-                  isUnseen={() => false}
-                  now={now}
-                  places={false}
-                />
-              ) : null}
-              <WorkRows
-                title="Відповіді без картки"
-                threads={listed.answers}
-                now={now}
-                open={answersOpen}
-                onToggle={() => setAnswersOpen(!answersOpen)}
-                onOpen={(thread) => goToThread(refOf(thread))}
-              />
-              <WorkRows
-                title="У роботі"
-                threads={listed.working}
-                now={now}
-                open={workingOpen}
-                onToggle={() => setWorkingOpen(!workingOpen)}
-                onOpen={(thread) => goToThread(refOf(thread))}
-              />
-              <WorkRows
-                title="Повернуться пізніше"
-                threads={listed.later}
-                now={now}
-                open={laterOpen}
-                onToggle={() => setLaterOpen(!laterOpen)}
-                onOpen={(thread) => goToThread(refOf(thread))}
-              />
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={shown.thread.settledOverride === "settled" && shown.key !== heldKey}
+                onClick={() => void markDone(shown)}
+              >
+                <CheckIcon className="size-3.5" /> Виконано{" "}
+                <Kbd className="hidden md:inline-flex">⌘W</Kbd>
+              </Button>
+              <Button variant="ghost" size="xs" onClick={() => putAside(shown)}>
+                {shownIsAside ? "Повернути" : "Відкласти"}{" "}
+                <Kbd className="hidden md:inline-flex">⌫</Kbd>
+              </Button>
             </>
           )}
-        </nav>
+          <Button variant="ghost" size="xs" onClick={() => openThread(shown)}>
+            Відкрити тред <ExternalLinkIcon className="size-3" />{" "}
+            <Kbd className="hidden md:inline-flex">⌘I</Kbd>
+          </Button>
+        </>
+      ) : null}
+      <Button variant="ghost" size="xs" onClick={closeCardStack}>
+        До чату <Kbd className="hidden md:inline-flex">⌘G</Kbd>
+      </Button>
+    </div>
+  );
 
-        <div
-          data-oui-focus
-          className="relative min-h-0 min-w-0 flex-1 overflow-y-auto p-2.5 sm:p-3.5"
-        >
-          {shown === null ? (
-            allWaitingCollapsed ? (
-              <CollapsedQueueHint
-                scope="waiting"
-                cardCount={waiting.length}
-                groupCount={waitingGroups.length}
-                onExpandAll={() => handleExpandAll("waiting")}
-              />
-            ) : allClosedCollapsed ? (
-              <CollapsedQueueHint
-                scope="closed"
-                cardCount={closedItems.length}
-                groupCount={closedGroups.length}
-                onExpandAll={() => handleExpandAll("closed")}
-              />
-            ) : (
-              <OptimusComposer
-                reachable={optimus !== null}
-                waitingCount={waiting.length}
-                workingCount={listed.working.length}
-                text={optimusText}
-                onText={(text) => {
-                  writeOptimusText(text);
-                  // A card that arrives now waits until the message is out.
-                  if (!composing && text !== "") appAtomRegistry.set(composingAtom, true);
-                }}
-                failed={failedMessages}
-                onSend={onOptimusSend}
-                onLeave={leaveOptimus}
-              />
-            )
-          ) : null}
-          {shown ? (
-            <CardMetadata
-              cardId={shown.hubCardId}
-              ticketId={shown.ticketId}
-              tier={shown.tier}
-              tierOverride={shown.tierOverride}
-              onChange={
-                (shown.hubCardId || shown.tier) &&
-                canChangeTier &&
-                !shownIsClosed &&
-                shown.key !== heldKey
-                  ? (tierOverride) => changeCard(shown, { tierOverride })
-                  : undefined
+  return (
+    <div
+      role="dialog"
+      // Keeps the composer from taking the typed keys (composerFocusRedirect.ts).
+      aria-modal="true"
+      aria-label="Optimus Desk"
+      data-card-stack
+      data-voice-ready={voiceReady ? "true" : undefined}
+      className="fixed inset-0 z-50 flex flex-col bg-background text-foreground"
+      onPaste={(event) => takeImages(event, event.clipboardData)}
+      onDragOver={(event) => {
+        if (!composing && event.dataTransfer.types.includes("Files")) event.preventDefault();
+      }}
+      onDrop={(event) => takeImages(event, event.dataTransfer)}
+      onClick={(event) => {
+        if (
+          !composing &&
+          event.target instanceof HTMLElement &&
+          !event.target.closest("textarea, input, button, [role=combobox], [role=listbox]")
+        )
+          inputRef.current?.focus({ preventScroll: true });
+      }}
+    >
+      <OptimusDeskShell
+        view={view}
+        onViewChange={(next) => appAtomRegistry.set(composingAtom, next === "chat")}
+        cardCount={waiting.length}
+        optimusRunning={optimus !== null && isThreadActivelyRunning(optimus)}
+        headerClassName={cn(
+          "h-(--workspace-topbar-height) md:h-(--workspace-topbar-height) gap-1.5 sm:gap-2 px-2.5 sm:px-4 text-sm",
+          isElectron && "drag-region",
+        )}
+        headerTrailing={headerTrailing}
+        className="h-full min-h-0 flex-1"
+        panels={{
+          cards: (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex min-h-0 flex-1">
+                {renderSidebar()}
+                <div
+                  data-oui-focus={!composing ? "" : undefined}
+                  data-oui-warm={!composing ? undefined : ""}
+                  className="relative min-h-0 min-w-0 flex-1 overflow-y-auto p-2.5 sm:p-3.5"
+                >
+                  {shown === null ? (
+                    allWaitingCollapsed ? (
+                      <CollapsedQueueHint
+                        scope="waiting"
+                        cardCount={waiting.length}
+                        groupCount={waitingGroups.length}
+                        onExpandAll={() => handleExpandAll("waiting")}
+                      />
+                    ) : allClosedCollapsed ? (
+                      <CollapsedQueueHint
+                        scope="closed"
+                        cardCount={closedItems.length}
+                        groupCount={closedGroups.length}
+                        onExpandAll={() => handleExpandAll("closed")}
+                      />
+                    ) : (
+                      <EmptyCardsView
+                        workingCount={listed.working.length}
+                        onOpenOptimus={() => appAtomRegistry.set(composingAtom, true)}
+                      />
+                    )
+                  ) : null}
+                  {shown ? (
+                    <CardMetadata
+                      cardId={shown.hubCardId}
+                      ticketId={shown.ticketId}
+                      tier={shown.tier}
+                      tierOverride={shown.tierOverride}
+                      onChange={
+                        (shown.hubCardId || shown.tier) &&
+                        canChangeTier &&
+                        !shownIsClosed &&
+                        shown.key !== heldKey
+                          ? (tierOverride) => changeCard(shown, { tierOverride })
+                          : undefined
+                      }
+                    />
+                  ) : null}
+                  {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
+                  {shown?.cardId ? (
+                    <textarea
+                      ref={inputRef}
+                      data-oui-focus-input
+                      aria-label="Коментар до картки"
+                      className="pointer-events-none fixed size-px resize-none opacity-0"
+                    />
+                  ) : null}
+                  {shownClosed !== null ? (
+                    <section
+                      aria-label="Попереднє рішення"
+                      className="mb-3 flex w-full flex-col gap-1.5 rounded-xl border border-border bg-card/80 px-4 py-3 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <span
+                          className={cn(
+                            "rounded px-1.5 py-0.5 text-2xs font-medium",
+                            shownClosed.reason === "answered"
+                              ? "bg-success/15 text-success"
+                              : "bg-muted text-muted-foreground",
+                          )}
+                        >
+                          {shownClosed.reason === "answered"
+                            ? "Попереднє рішення"
+                            : "Закрито без відповіді"}
+                        </span>
+                        <span className="font-mono text-2xs tabular-nums">
+                          {formatClockTime(shownClosed.closedAt)} ·{" "}
+                          {formatWaitingAge(shownClosed.closedAt, now)}
+                        </span>
+                        {shownEnvLabel ? (
+                          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-2xs">
+                            {shownEnvLabel}
+                          </span>
+                        ) : null}
+                      </div>
+                      {shownClosed.answerText ? (
+                        <p className="whitespace-pre-wrap text-foreground/90">
+                          {extractCardSignature(shownClosed.answerText).body ||
+                            shownClosed.answerText}
+                        </p>
+                      ) : null}
+                      <p className="text-xs text-muted-foreground">
+                        Обери нові варіанти або коментар нижче, щоб змінити рішення. Нове
+                        повідомлення піде в той самий тред.
+                      </p>
+                    </section>
+                  ) : null}
+                  {failedAnswer && shown ? (
+                    <div
+                      role="alert"
+                      className="mb-3 flex w-full items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="font-medium text-destructive">Відповідь не дійшла.</span>{" "}
+                        {failedAnswer.failed === "images-lost"
+                          ? "Зображення не збереглися: додай їх ще раз."
+                          : null}
+                        <span className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">
+                          {failedAnswer.text}
+                        </span>
+                      </span>
+                      {failedAnswer.failed === "images-lost" ? null : (
+                        <Button
+                          size="xs"
+                          onClick={() =>
+                            shownClosed !== null
+                              ? reviseCardAnswer(shown, failedAnswer.text, {
+                                  modelSelection: shown.thread.modelSelection,
+                                  runtimeMode: shown.thread.runtimeMode,
+                                  interactionMode: shown.thread.interactionMode,
+                                })
+                              : answer(shown, failedAnswer.text)
+                          }
+                        >
+                          Надіслати ще раз
+                        </Button>
+                      )}
+                    </div>
+                  ) : null}
+                  {pages.map((item) => {
+                    const isShown = item.key === shown?.key;
+                    const rev = revisionCounts[item.key] ?? 0;
+                    return (
+                      <div
+                        key={rev === 0 ? item.key : `${item.key}:rev:${rev}`}
+                        ref={isShown ? cardRef : undefined}
+                        inert={!isShown}
+                        data-oui-warm={isShown ? undefined : ""}
+                        className={cn(
+                          "w-full",
+                          isShown
+                            ? "relative isolate"
+                            : "invisible absolute inset-x-3 top-0 h-0 overflow-hidden",
+                        )}
+                      >
+                        <HtmlRenderFrame
+                          environmentId={item.environmentId}
+                          htmlRender={{
+                            attachmentId: item.cardId!,
+                            title: item.summary,
+                            height: 420,
+                            ...(item.name === undefined ? {} : { card: { name: item.name } }),
+                          }}
+                          threadRef={refOf(item)}
+                          highlightCard
+                        />
+                        <CardImageStrip cardKey={item.cardId!} className="pt-2" />
+                        {isShown ? (
+                          <CardVoiceBar
+                            owner={`desktop-card:${item.cardId!}`}
+                            active={!composing && isShown}
+                            className="px-0 pt-2 pb-0 md:px-0"
+                            leading={<CardPhotoAttachBridge cardKey={item.cardId!} />}
+                            onText={(spoken) => {
+                              const frame = cardRef.current?.querySelector<HTMLIFrameElement>(
+                                `[data-html-render-id="${CSS.escape(item.cardId!)}"] iframe`,
+                              );
+                              frame?.focus();
+                              frame?.contentWindow?.postMessage(
+                                {
+                                  jsonrpc: "2.0",
+                                  method: "oui/nav",
+                                  params: { action: "comment", text: spoken },
+                                },
+                                "*",
+                              );
+                            }}
+                          />
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  {shown && shown.cardId === null ? (
+                    <div
+                      ref={cardRef}
+                      className="relative isolate w-full rounded-xl border border-border bg-card/50 p-2"
+                    >
+                      <PlainStackItem
+                        key={`${shown.key}:${revisionCounts[shown.key] ?? 0}`}
+                        item={shown}
+                        slashCatalog={plainSlashCatalog}
+                        onSend={(text) =>
+                          shownClosed !== null
+                            ? reviseClosed(shownClosed, text)
+                            : answer(shown, text)
+                        }
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          ),
+          chat: (
+            <DesktopOptimusChatPanel
+              visible={composing}
+              optimus={optimus}
+              threads={threads}
+              waiting={waiting}
+              aside={aside}
+              work={deskWorkAll}
+              waitingAnswers={waitingAnswers}
+              failedMessages={failedMessages}
+              optimusText={optimusText}
+              slashCatalog={optimusSlashCatalog}
+              sidebar={renderSidebar()}
+              onOpenThread={(environmentId, threadId) =>
+                goToThread(scopeThreadRef(environmentId as EnvironmentId, threadId as ThreadId))
               }
+              onOpenWork={(work) =>
+                goToThread(
+                  scopeThreadRef(work.environmentId as EnvironmentId, work.threadId as ThreadId),
+                )
+              }
+              onOpenCardKey={(key) => {
+                appAtomRegistry.set(composingAtom, false);
+                showStackKey(key, "open");
+              }}
+              onSend={sendOptimusChatMessage}
             />
-          ) : null}
-          {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
-          {shown?.cardId ? (
-            <textarea
-              ref={inputRef}
-              data-oui-focus-input
-              aria-label="Коментар до картки"
-              className="pointer-events-none fixed size-px resize-none opacity-0"
-            />
-          ) : null}
-          {shownClosed !== null ? (
-            <section
-              aria-label="Попереднє рішення"
-              className="mb-3 flex w-full flex-col gap-1.5 rounded-xl border border-border bg-card/80 px-4 py-3 text-sm"
-            >
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span
-                  className={cn(
-                    "rounded px-1.5 py-0.5 text-2xs font-medium",
-                    shownClosed.reason === "answered"
-                      ? "bg-success/15 text-success"
-                      : "bg-muted text-muted-foreground",
-                  )}
-                >
-                  {shownClosed.reason === "answered"
-                    ? "Попереднє рішення"
-                    : "Закрито без відповіді"}
-                </span>
-                <span className="font-mono text-2xs tabular-nums">
-                  {formatClockTime(shownClosed.closedAt)} ·{" "}
-                  {formatWaitingAge(shownClosed.closedAt, now)}
-                </span>
-                {shownEnvLabel ? (
-                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-2xs">
-                    {shownEnvLabel}
-                  </span>
-                ) : null}
-              </div>
-              {shownClosed.answerText ? (
-                <p className="whitespace-pre-wrap text-foreground/90">
-                  {extractCardSignature(shownClosed.answerText).body || shownClosed.answerText}
-                </p>
-              ) : null}
-              <p className="text-xs text-muted-foreground">
-                Обери нові варіанти або коментар нижче, щоб змінити рішення. Нове повідомлення піде
-                в той самий тред.
-              </p>
-            </section>
-          ) : null}
-          {failedAnswer && shown ? (
-            <div
-              role="alert"
-              className="mb-3 flex w-full items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
-            >
-              <span className="min-w-0 flex-1">
-                <span className="font-medium text-destructive">Відповідь не дійшла.</span>{" "}
-                {failedAnswer.failed === "images-lost"
-                  ? "Зображення не збереглися: додай їх ще раз."
-                  : null}
-                <span className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">
-                  {failedAnswer.text}
-                </span>
-              </span>
-              {failedAnswer.failed === "images-lost" ? null : (
-                <Button
-                  size="xs"
-                  onClick={() =>
-                    shownClosed !== null
-                      ? reviseCardAnswer(shown, failedAnswer.text, {
-                          modelSelection: shown.thread.modelSelection,
-                          runtimeMode: shown.thread.runtimeMode,
-                          interactionMode: shown.thread.interactionMode,
-                        })
-                      : answer(shown, failedAnswer.text)
-                  }
-                >
-                  Надіслати ще раз
-                </Button>
-              )}
-            </div>
-          ) : null}
-          {pages.map((item) => {
-            const isShown = item.key === shown?.key;
-            const rev = revisionCounts[item.key] ?? 0;
-            return (
-              <div
-                key={rev === 0 ? item.key : `${item.key}:rev:${rev}`}
-                ref={isShown ? cardRef : undefined}
-                inert={!isShown}
-                data-oui-warm={isShown ? undefined : ""}
-                className={cn(
-                  "w-full",
-                  isShown
-                    ? "relative isolate"
-                    : "invisible absolute inset-x-3 top-0 h-0 overflow-hidden",
-                )}
-              >
-                <HtmlRenderFrame
-                  environmentId={item.environmentId}
-                  htmlRender={{
-                    attachmentId: item.cardId!,
-                    title: item.summary,
-                    height: 420,
-                    ...(item.name === undefined ? {} : { card: { name: item.name } }),
-                  }}
-                  threadRef={refOf(item)}
-                  highlightCard
-                />
-                <CardImageStrip cardKey={item.cardId!} className="pt-2" />
-              </div>
-            );
-          })}
-          {shown && shown.cardId === null ? (
-            <div
-              ref={cardRef}
-              className="relative isolate w-full rounded-xl border border-border bg-card/50 p-2"
-            >
-              <PlainStackItem
-                key={`${shown.key}:${revisionCounts[shown.key] ?? 0}`}
-                item={shown}
-                onSend={(text) =>
-                  shownClosed !== null ? reviseClosed(shownClosed, text) : answer(shown, text)
-                }
-              />
-            </div>
-          ) : null}
-        </div>
-      </div>
+          ),
+        }}
+      />
 
-      <footer className="flex h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs">
-        {(shownIsClosed ? visibleClosed.length : visibleWaiting.length) > 1 && shown !== null ? (
-          <span className="flex shrink-0 items-center gap-1">
-            <Button variant="ghost" size="xs" onClick={() => step(-1)}>
-              <Kbd>←</Kbd>
-            </Button>
-            <span className="min-w-10 text-center tabular-nums">
-              {shownIsClosed
-                ? `${visibleClosedIndex + 1} / ${visibleClosed.length}`
-                : `${shownIsAside || visibleShownIndex === -1 ? "–" : visibleShownIndex + 1} / ${visibleWaiting.length}`}
+      {composing ? null : (
+        <footer className="flex h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs">
+          {(shownIsClosed ? visibleClosed.length : visibleWaiting.length) > 1 && shown !== null ? (
+            <span className="flex shrink-0 items-center gap-1">
+              <Button variant="ghost" size="xs" onClick={() => step(-1)}>
+                <Kbd>←</Kbd>
+              </Button>
+              <span className="min-w-10 text-center tabular-nums">
+                {shownIsClosed
+                  ? `${visibleClosedIndex + 1} / ${visibleClosed.length}`
+                  : `${shownIsAside || visibleShownIndex === -1 ? "–" : visibleShownIndex + 1} / ${visibleWaiting.length}`}
+              </span>
+              <Button variant="ghost" size="xs" onClick={() => step(1)}>
+                <Kbd>→</Kbd>
+              </Button>
+              картки
             </span>
-            <Button variant="ghost" size="xs" onClick={() => step(1)}>
-              <Kbd>→</Kbd>
-            </Button>
-            картки
-          </span>
-        ) : null}
-        {(shown?.cardId ? CARD_KEYS : shown ? PLAIN_KEYS : []).map(([keys, label]) => (
-          <span key={label} className="hidden shrink-0 items-center gap-1 lg:flex">
-            {keys.map((key) => (
-              <Kbd key={key}>{key}</Kbd>
-            ))}
-            {label}
-          </span>
-        ))}
-      </footer>
+          ) : null}
+          {(shown?.cardId ? CARD_KEYS : shown ? PLAIN_KEYS : []).map(([keys, label]) => (
+            <span key={label} className="hidden shrink-0 items-center gap-1 lg:flex">
+              {keys.map((key) => (
+                <Kbd key={key}>{key}</Kbd>
+              ))}
+              {label}
+            </span>
+          ))}
+        </footer>
+      )}
     </div>
   );
 }

@@ -1,5 +1,16 @@
 /* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork Optimus screen is intentionally authored in Ukrainian */
 import { useAtomValue } from "@effect/atom-react";
+import {
+  appendDictatedText,
+  cancelDictation,
+  type DeskSlashCatalog,
+  DictationBar,
+  dictationStore,
+  MicButton,
+  SlashCommandMenu,
+  useSlashCommandMenu,
+  useStore,
+} from "@t3tools/optimus-desk-ui";
 import { ArrowUpIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -38,6 +49,7 @@ export function OptimusComposer(props: {
   readonly onText: (text: string) => void;
   /** Messages that did not arrive. */
   readonly failed: { readonly inField: CardAnswer | null; readonly next: readonly CardAnswer[] };
+  readonly slashCatalog?: DeskSlashCatalog | null | undefined;
   readonly onSend: () => void;
   /** Back to the cards, or out of Highlight mode when there are none. */
   readonly onLeave: () => void;
@@ -48,14 +60,36 @@ export function OptimusComposer(props: {
   const [emptyLine] = useState(() => EMPTY_LINES[Math.floor(Math.random() * EMPTY_LINES.length)]!);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const restTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [cursor, setCursor] = useState(text.length);
+  const dictationOwner = "optimus:fallback-composer";
+  const dictation = useStore(dictationStore);
+  const recordingHere = dictation.owner === dictationOwner && dictation.phase !== "idle";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- he looks up again once the reader pauses
   useEffect(() => () => clearTimeout(restTimer.current), []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels active dictation when fallback composer unmounts
+  useEffect(() => () => cancelDictation(dictationOwner), []);
 
   const onEdit = useImageTokens({
     cardKey: OPTIMUS_KEY,
     text,
     onText: props.onText,
     fieldRef,
+  });
+  const slashMenu = useSlashCommandMenu({
+    text,
+    cursor,
+    catalog: props.slashCatalog,
+    enabled: props.reachable && !recordingHere,
+    onApply: (next) => {
+      props.onText(next.text);
+      setCursor(next.cursor);
+      requestAnimationFrame(() => {
+        const field = fieldRef.current;
+        if (!field) return;
+        field.focus({ preventScroll: true });
+        field.setSelectionRange(next.cursor, next.cursor);
+      });
+    },
   });
   const hasImages = (useAtomValue(cardImagesAtom).get(OPTIMUS_KEY)?.length ?? 0) > 0;
   const canSend = text.trim() !== "" || hasImages;
@@ -109,50 +143,84 @@ export function OptimusComposer(props: {
           data-optimus="box"
           className="relative flex items-end gap-2 rounded-3xl border border-foreground/8 bg-card py-2 pr-3 pl-3 transition-[border-color] focus-within:border-foreground/16"
         >
+          <SlashCommandMenu controller={slashMenu} />
           {rising !== null ? (
             <p aria-hidden data-optimus="rising" onAnimationEnd={() => setRising(null)}>
               {rising}
             </p>
           ) : null}
-          <textarea
-            ref={fieldRef}
-            // The screen shows for this field alone.
-            autoFocus
-            data-optimus-input
-            aria-label="Повідомлення для Optimus"
-            placeholder={placeholder}
-            rows={1}
-            value={text}
-            onChange={(event) => {
-              moodFor("typing", TYPING_REST_MS, listen);
-              onEdit(event.target);
-            }}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.altKey) return;
-              if (event.key === "Enter" && !event.shiftKey) submit();
-              else if (event.key === "Escape") props.onLeave();
-              else return;
-              event.preventDefault();
-              event.stopPropagation();
-            }}
-            className="field-sizing-content block max-h-60 min-w-0 flex-1 resize-none self-center bg-transparent px-3 py-3 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
-          />
-          <button
-            type="button"
-            aria-label="Надіслати"
-            data-optimus="send"
-            data-charged={mood === "sending" || undefined}
-            disabled={!canSend}
-            onClick={submit}
-            className={cn(
-              "relative mb-1.5 flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full transition-colors duration-200",
-              canSend || mood === "sending"
-                ? "bg-foreground text-background"
-                : "bg-foreground/8 text-muted-foreground",
-            )}
-          >
-            <ArrowUpIcon className="relative size-4.5" strokeWidth={2.25} />
-          </button>
+          {recordingHere ? (
+            <DictationBar owner={dictationOwner} className="min-h-10 py-1 pl-1.5" />
+          ) : (
+            <>
+              <textarea
+                ref={fieldRef}
+                // The screen shows for this field alone.
+                autoFocus
+                data-optimus-input
+                aria-label="Повідомлення для Optimus"
+                aria-controls={slashMenu.open ? slashMenu.listboxId : undefined}
+                aria-expanded={slashMenu.open || undefined}
+                placeholder={placeholder}
+                rows={1}
+                value={text}
+                onChange={(event) => {
+                  moodFor("typing", TYPING_REST_MS, listen);
+                  onEdit(event.target);
+                  setCursor(event.target.selectionStart ?? event.target.value.length);
+                }}
+                onClick={(event) => {
+                  setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+                }}
+                onKeyUp={(event) => {
+                  setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+                }}
+                onSelect={(event) => {
+                  setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+                }}
+                onKeyDown={(event) => {
+                  if (slashMenu.onKeyDown(event)) {
+                    event.stopPropagation();
+                    return;
+                  }
+                  if (event.nativeEvent.isComposing || event.altKey) return;
+                  if (event.key === "Enter" && !event.shiftKey) submit();
+                  else if (event.key === "Escape") props.onLeave();
+                  else return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+                className="field-sizing-content block max-h-60 min-w-0 flex-1 resize-none self-center bg-transparent px-3 py-3 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
+              />
+              <MicButton
+                owner={dictationOwner}
+                label="Голосове повідомлення"
+                className="mb-1"
+                onText={(spoken) => {
+                  const next = appendDictatedText(text, spoken);
+                  props.onText(next);
+                  setCursor(next.length);
+                  fieldRef.current?.focus({ preventScroll: true });
+                }}
+              />
+              <button
+                type="button"
+                aria-label="Надіслати"
+                data-optimus="send"
+                data-charged={mood === "sending" || undefined}
+                disabled={!canSend}
+                onClick={submit}
+                className={cn(
+                  "relative mb-1.5 flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full transition-colors duration-200",
+                  canSend || mood === "sending"
+                    ? "bg-foreground text-background"
+                    : "bg-foreground/8 text-muted-foreground",
+                )}
+              >
+                <ArrowUpIcon className="relative size-4.5" strokeWidth={2.25} />
+              </button>
+            </>
+          )}
           {/* Out of the flow, so the field stays where it is when an image arrives. */}
           <CardImageStrip
             cardKey={OPTIMUS_KEY}
