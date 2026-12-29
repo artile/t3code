@@ -1,0 +1,331 @@
+// T3's own card stack, fed from both servers, and what the desk shows of a card without a page.
+import type { CosmosStatusLine } from "@t3tools/contracts/cosmosConsole";
+import type {
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import * as Option from "effect/Option";
+import * as AtomRef from "effect/reactivity/Atom";
+
+import {
+  cardStackAtom,
+  type CardStack,
+  type StackItem,
+  type WorkingThread,
+} from "../../../../apps/web/src/cosmos/cardStack.ts";
+import {
+  type DecisionDraft,
+  formatDecisionReplyText,
+  type LiveDecisionItem,
+} from "../../../../apps/web/src/cosmos/cosmosDecisions.ts";
+import type { ConnectionCatalogEntry } from "../../../../packages/client-runtime/src/connection/catalog.ts";
+import {
+  buildPendingUserInputAnswers,
+  type PendingUserInputDraftAnswer,
+} from "../../../../packages/client-runtime/src/state/pendingUserInput.ts";
+import {
+  derivePendingThreadRequests,
+  type ThreadPendingApproval,
+  type ThreadPendingUserInput,
+} from "../../../../packages/client-runtime/src/state/threadRequests.ts";
+import type {
+  AnswerInput,
+  DeskCard,
+  DeskWork,
+  PlainOption,
+  PlainQuestion,
+} from "../shared/protocol.ts";
+import type { Machine } from "./machine.ts";
+import { appAtomRegistry } from "./web-seam/atomRegistry.ts";
+import { catalogAtom, phaseAtom, shellAtom } from "./web-seam/threads.ts";
+
+export function listMachines(machines: readonly Machine[]) {
+  appAtomRegistry.set(catalogAtom, {
+    isReady: true,
+    entries: new Map(
+      machines.map(
+        ({ environmentId, supervisor }): [typeof environmentId, ConnectionCatalogEntry] => [
+          environmentId,
+          { target: supervisor.target, profile: Option.none(), enabled: true },
+        ],
+      ),
+    ),
+  });
+}
+
+let generation = 0;
+/** An offline machine keeps its last shells, marked as T3 marks those of a lost connection. */
+export function putShells(
+  { environmentId }: Machine,
+  snapshot: OrchestrationV2ShellSnapshot | null,
+  online: boolean,
+) {
+  AtomRef.batch(() => {
+    appAtomRegistry.set(phaseAtom(environmentId), online ? "connected" : "reconnecting");
+    if (snapshot === null) return;
+    appAtomRegistry.set(shellAtom(environmentId), {
+      snapshot: Option.some(snapshot),
+      status: online ? "live" : "cached",
+      error: Option.none(),
+      generation: (generation += 1),
+      removedAt: new Map(),
+    });
+  });
+}
+
+export const readStack = (): CardStack => appAtomRegistry.get(cardStackAtom);
+export const watchStack = (listener: () => void) =>
+  appAtomRegistry.subscribe(cardStackAtom, listener);
+
+/** The agent's own request or plan behind a card, as its thread has it. */
+export type CardRequest =
+  | { readonly type: "approval"; readonly approval: ThreadPendingApproval }
+  | { readonly type: "input"; readonly input: ThreadPendingUserInput }
+  | { readonly type: "plan"; readonly markdown: string }
+  /** The thread does not wait for it any more. */
+  | { readonly type: "gone" }
+  /** T3 holds no such request, so the answer is a message. */
+  | { readonly type: "none" };
+
+const decisionOf = (item: StackItem) =>
+  item.cardId === null && item.kind === "decision" ? item.decision : null;
+
+/** The request a card asks about: `req:<id>` from the server, a bare id from T3's fallback. */
+export function requestIdOf(item: StackItem): string | null {
+  const decision = decisionOf(item);
+  if (decision === null) return null;
+  if (decision.source === "runtime-request") return decision.decisionId;
+  return decision.decisionId.startsWith("req:") ? decision.decisionId.slice(4) : null;
+}
+const isPlan = (item: StackItem) => {
+  const decision = decisionOf(item);
+  return decision !== null && (decision.source === "proposed-plan" || decision.channel === "Plan");
+};
+
+/** Whether the thread itself knows more of this card than its shell. */
+export const hasRequest = (item: StackItem) => requestIdOf(item) !== null || isPlan(item);
+
+export function readRequest(
+  item: StackItem,
+  projection: OrchestrationV2ThreadProjection,
+): CardRequest {
+  const requestId = requestIdOf(item);
+  if (requestId === null) {
+    const plan = projection.plans.findLast(
+      (candidate) => candidate.kind === "proposed_plan" && candidate.status === "active",
+    );
+    return plan?.kind === "proposed_plan"
+      ? { type: "plan", markdown: plan.markdown }
+      : { type: "none" };
+  }
+  const { approvals, userInputs } = derivePendingThreadRequests(projection);
+  const approval = approvals.find((candidate) => candidate.requestId === requestId);
+  // The provider lost it: T3 refuses an answer to it, and only a message gets through.
+  if (approval?.responseCapability === "not_resumable") return { type: "none" };
+  if (approval !== undefined) return { type: "approval", approval };
+  const input = userInputs.find((candidate) => candidate.requestId === requestId);
+  if (input?.responseCapability === "not_resumable") return { type: "none" };
+  if (input !== undefined) return { type: "input", input };
+  const known = projection.runtimeRequests.find((request) => request.id === requestId);
+  return known?.status === "pending" ? { type: "none" } : { type: "gone" };
+}
+
+const RECOMMENDED = /\s*\((?:recommended|рекомендовано)\)\s*/i;
+const APPROVAL_OPTIONS: readonly PlainOption[] = [
+  { id: "accept", label: "Дозволити" },
+  { id: "acceptForSession", label: "Дозволяти завжди в цій сесії" },
+  { id: "decline", label: "Відхилити" },
+  { id: "cancel", label: "Скасувати" },
+];
+
+const inputQuestions = ({ questions }: ThreadPendingUserInput): PlainQuestion[] =>
+  questions.map((question) => ({
+    id: question.id,
+    text: question.question,
+    options: question.options.map((option) => ({
+      id: option.value ?? option.label,
+      label: option.label.replace(RECOMMENDED, " ").trim() || option.label,
+      hint: option.description,
+      ...(RECOMMENDED.test(option.label) ? { recommended: true } : {}),
+    })),
+    multiple: question.multiSelect,
+    freeText: question.allowCustomAnswer !== false,
+  }));
+
+const approvalQuestion = (approval: ThreadPendingApproval): PlainQuestion => ({
+  id: "decision",
+  text: "Дозволити агенту цю дію?",
+  options:
+    approval.options === undefined
+      ? APPROVAL_OPTIONS
+      : approval.options
+          // Changing a project's rules needs a right this desk does not have.
+          .filter((option) => option.scope !== "project")
+          .map((option) => ({
+            id: option.decision,
+            label: option.label,
+            ...(option.warning === undefined ? {} : { hint: option.warning }),
+          })),
+  multiple: false,
+  freeText: approval.supportsFeedback === true,
+});
+
+const STATUS_MARK = { "+": "✓", ">": "→", "~": "…", "!": "⚠", "-": "○" } as const;
+const statusLine = ({ state, text, indent = 0 }: CosmosStatusLine) =>
+  `${"  ".repeat(indent)}- ${STATUS_MARK[state]} ${text}`;
+
+type ShownDecision = Pick<
+  LiveDecisionItem,
+  "trigger" | "facts" | "details" | "proposal" | "statusLines" | "files" | "question" | "options"
+>;
+/** As T3's PlainStackItem reads a note: a decision whose question is what to do next. */
+function shownDecision(item: Extract<StackItem, { readonly cardId: null }>): ShownDecision {
+  if (item.kind === "decision") return item.decision;
+  const { note } = item;
+  return {
+    ...note,
+    trigger: note.body === note.title ? note.title : `${note.title}\n${note.body}`,
+    proposal: null,
+    question: "Наступні кроки",
+    options: note.nextActions,
+  };
+}
+
+const ANSWER = "answer";
+function readPlain(item: StackItem, request: CardRequest | undefined): DeskCard["plain"] {
+  if (item.cardId !== null) return null;
+  const shown = shownDecision(item);
+  const plan = request?.type === "plan" ? request.markdown : isPlan(item) ? shown.proposal : null;
+  const lines = (parts: readonly string[]) => parts.join("\n");
+  const body =
+    plan !== null
+      ? [plan]
+      : [
+          shown.trigger,
+          lines(shown.facts.map(({ label, value }) => `- ${label}: ${value}`)),
+          // The other questions of a request, which stand below as themselves.
+          request?.type === "input" ? "" : lines(shown.details.map((line) => `- ${line}`)),
+          shown.proposal ?? "",
+          lines(shown.statusLines.map(statusLine)),
+          lines(shown.files.map((file) => `- \`${file}\``)),
+        ];
+  const questions =
+    request?.type === "input"
+      ? inputQuestions(request.input)
+      : request?.type === "approval"
+        ? [approvalQuestion(request.approval)]
+        : [
+            {
+              id: ANSWER,
+              text: shown.question,
+              options: shown.options.map(({ id, label, why, recommended }) => ({
+                id,
+                label,
+                ...(why === undefined ? {} : { hint: why }),
+                ...(recommended === true ? { recommended } : {}),
+              })),
+              multiple: true,
+              freeText: true,
+            },
+          ];
+  return { body: body.filter((part) => part !== "").join("\n\n"), questions };
+}
+
+export function deskCard(
+  item: StackItem,
+  environmentLabel: string,
+  request: CardRequest | undefined,
+): DeskCard {
+  return {
+    key: item.key,
+    environmentId: item.environmentId,
+    environmentLabel,
+    threadId: item.threadId,
+    threadTitle: item.thread.title,
+    label: item.label,
+    kind: item.kind === "current" ? "result" : item.kind,
+    title: item.summary,
+    createdAt: item.createdAt,
+    pageId: item.cardId,
+    plain: readPlain(item, request),
+  };
+}
+
+export const deskWork = (
+  thread: WorkingThread,
+  state: DeskWork["state"],
+  environmentLabel: string,
+): DeskWork => ({
+  key: thread.key,
+  environmentLabel,
+  label: thread.label,
+  text: thread.text,
+  since: thread.since,
+  state,
+});
+
+export type PlainAnswer =
+  | { readonly type: "message"; readonly text: string }
+  | {
+      readonly type: "approval";
+      readonly requestId: ThreadPendingApproval["requestId"];
+      readonly decision: "accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel";
+      readonly feedback?: string;
+    }
+  | {
+      readonly type: "input";
+      readonly requestId: ThreadPendingUserInput["requestId"];
+      readonly answers: Readonly<Record<string, string | readonly string[]>>;
+    }
+  | { readonly type: "incomplete"; readonly message: string };
+
+const NOTHING = { options: [] as readonly string[], text: "" };
+
+/** What T3 itself sends for these picks: an answer to the request, or a message as its stack does. */
+export function plainAnswer(
+  item: Extract<StackItem, { readonly cardId: null }>,
+  request: CardRequest,
+  { picks = {}, text }: Pick<AnswerInput, "picks" | "text">,
+): PlainAnswer {
+  if (request.type === "approval") {
+    const { approval } = request;
+    const { options, text: comment } = picks["decision"] ?? NOTHING;
+    const offered = approvalQuestion(approval).options.map(({ id }) => id);
+    const decision = options.find((id) => offered.includes(id));
+    const feedback = comment.trim();
+    if (decision === undefined && !(feedback !== "" && approval.supportsFeedback))
+      return { type: "incomplete", message: "Обери, чи дозволити цю дію." };
+    return {
+      type: "approval",
+      requestId: approval.requestId,
+      decision: (decision ?? "decline") as "accept",
+      ...(feedback !== "" && approval.supportsFeedback && (decision ?? "decline") === "decline"
+        ? { feedback }
+        : {}),
+    };
+  }
+  if (request.type === "input") {
+    const { questions } = request.input;
+    const drafts: Record<string, PendingUserInputDraftAnswer> = {};
+    for (const question of questions) {
+      const pick = picks[question.id];
+      if (pick === undefined) continue;
+      const comment = pick.text.trim();
+      const chosen = question.options
+        .filter(({ value, label }) => pick.options.includes(value ?? label))
+        .map(({ label }) => label);
+      // T3 takes a choice or own words; with both, the words carry the choice.
+      drafts[question.id] = {
+        selectedOptionValues: pick.options,
+        customAnswer: comment === "" ? "" : [...chosen, comment].join(". "),
+      };
+    }
+    const answers = buildPendingUserInputAnswers(questions, drafts);
+    return answers === null
+      ? { type: "incomplete", message: "Дай відповідь на кожне питання." }
+      : { type: "input", requestId: request.input.requestId, answers };
+  }
+  const { options, text: comment } = picks[ANSWER] ?? NOTHING;
+  const draft: DecisionDraft = { selectedOptionIds: options, customText: comment || text };
+  return { type: "message", text: formatDecisionReplyText(shownDecision(item), draft) };
+}

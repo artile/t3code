@@ -1,0 +1,279 @@
+// oxlint-disable effecttsgo/global-timers -- the desk's Promise side of T3's Effect client
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+
+import type { Bridge, BridgeConfig, ChatState, DeskEvent, DeskState } from "../shared/protocol.ts";
+import { makeActions } from "./actions.ts";
+import {
+  type CardRequest,
+  deskCard,
+  deskWork,
+  hasRequest,
+  listMachines,
+  putShells,
+  readStack,
+  watchStack,
+} from "./cards.ts";
+import { makeChat } from "./chat.ts";
+import { type Host, makeReach } from "./host.ts";
+import { makeMachine, type MachineProblem, request } from "./machine.ts";
+import { makePageCache } from "./pages.ts";
+import { findThreads } from "./remote.ts";
+import { makeBridgeRuntime } from "./runtime.ts";
+import { type EntryNames, followThread } from "./thread.ts";
+
+/** At most five updates a second. */
+const PUBLISH_MS = 200;
+/** A socket that is back within this time was never news. */
+const LOST_GRACE_MS = 3_000;
+const FIRST_STATE_MS = 6_000;
+const ASK_AGAIN_MS = 5_000;
+const REMOTE_ANSWER_MS = 5_000;
+
+const PROBLEM: Readonly<Record<MachineProblem, string>> = {
+  connecting: "З'єднуюся з машиною.",
+  unreachable: "Немає зв'язку з машиною. Пробую знову.",
+  refused: "T3 на машині не приймає ключ доступу. Потрібен новий ключ.",
+  version: "Версія T3 на машині не підходить цій сторінці.",
+};
+
+export async function startBridge(config: BridgeConfig): Promise<Bridge> {
+  const runtime = makeBridgeRuntime();
+  const reach = makeReach(runtime);
+  const hosts = new Map<string, Host>();
+  const optimusHost = () => hosts.get(config.optimus.environmentId);
+  const optimusId = ThreadId.make(config.optimus.threadId);
+
+  const requests = new Map<string, CardRequest>();
+  const titles = new Map<string, string>();
+  const names: EntryNames = {
+    titleOf: (threadId) => {
+      for (const { shells } of hosts.values()) {
+        const shell = shells?.threads.find(({ id }) => id === threadId);
+        if (shell !== undefined) return shell.title;
+      }
+      return titles.get(threadId);
+    },
+    cardKeyOf: (pageId) => readStack().waiting.find(({ cardId }) => cardId === pageId)?.key ?? null,
+  };
+  const readTitles = async (host: Host, threadIds: readonly ThreadId[]) => {
+    const found = await reach.run(
+      host,
+      request(ORCHESTRATION_V2_WS_METHODS.getThreadTitles, { threadIds }),
+    );
+    // A deleted thread has no title and never gets one.
+    for (const id of threadIds) titles.set(id, found[id] ?? "Інший тред");
+  };
+  const chat = makeChat({ hosts, reach, optimus: config.optimus, names, readTitles });
+  const loadPage = makePageCache(reach);
+
+  function buildState(): DeskState {
+    const { waiting, working, later } = readStack();
+    const labelOf = (id: string) => hosts.get(id)?.machine.label ?? "";
+    return {
+      environments: [...hosts.values()].map(({ machine, problem }) => ({
+        id: machine.environmentId,
+        label: machine.label,
+        online: problem === null,
+        problem: problem === null ? null : PROBLEM[problem],
+      })),
+      cards: waiting.map((item) =>
+        deskCard(item, labelOf(item.environmentId), requests.get(item.key)),
+      ),
+      work: [
+        ...working.map((row) =>
+          deskWork(row, row.running ? "running" : "waiting", labelOf(row.environmentId)),
+        ),
+        ...later.map((row) => deskWork(row, "later", labelOf(row.environmentId))),
+      ],
+    };
+  }
+
+  const listeners = new Set<(event: DeskEvent) => void>();
+  const makeFeed = <A extends DeskState | ChatState>(
+    read: () => A,
+    eventOf: (value: A) => DeskEvent,
+  ) => {
+    let value = read();
+    let text = JSON.stringify(value);
+    return {
+      value: () => value,
+      publish: () => {
+        const next = read();
+        const nextText = JSON.stringify(next);
+        if (nextText === text) return;
+        value = next;
+        text = nextText;
+        for (const listener of listeners) listener(eventOf(value));
+      },
+    };
+  };
+  const stateFeed = makeFeed(buildState, (state) => ({ type: "state", state }));
+  const chatFeed = makeFeed(chat.current, (state) => ({ type: "chat", chat: state }));
+
+  const changed = new Set<Host>();
+  const refresh = () => {
+    for (const host of changed) putShells(host.machine, host.shells, host.problem === null);
+    changed.clear();
+  };
+  let publishTimer: NodeJS.Timeout | undefined;
+  let publishedAt = 0;
+  const publish = () => {
+    clearTimeout(publishTimer);
+    publishedAt = performance.now();
+    refresh();
+    readMissing();
+    stateFeed.publish();
+    chatFeed.publish();
+    // Its own changes to the stack are in what it just sent.
+    publishTimer = undefined;
+  };
+  const schedule = () => {
+    publishTimer ??= setTimeout(publish, Math.max(0, publishedAt + PUBLISH_MS - performance.now()));
+  };
+
+  const actions = makeActions({
+    hosts,
+    reach,
+    optimus: config.optimus,
+    refresh,
+    onChange: schedule,
+    optimusThread: () =>
+      optimusHost()?.shells?.threads.find(({ id }) => id === optimusId) ?? chat.thread(),
+  });
+
+  const asked = new Set<string>();
+  const ask = (key: string, reading: () => Promise<void>) => {
+    if (asked.has(key)) return;
+    asked.add(key);
+    reading()
+      .then(schedule, () => undefined)
+      .finally(() => setTimeout(() => asked.delete(key), ASK_AGAIN_MS).unref());
+  };
+  /** What the shells leave out: every question of a request, whole plans, titles of old threads. */
+  function readMissing() {
+    const items = readStack().waiting;
+    const keys = new Set(items.map(({ key }) => key));
+    for (const key of requests.keys()) if (!keys.has(key)) requests.delete(key);
+    for (const item of items) {
+      const host = hosts.get(item.environmentId);
+      if (!hasRequest(item) || requests.has(item.key) || host?.problem !== null) continue;
+      ask(item.key, async () => {
+        requests.set(item.key, await actions.loadRequest(host, item));
+      });
+    }
+    const host = optimusHost();
+    if (host === undefined || host.problem !== null) return;
+    const threadIds = chat.unnamedSenders();
+    if (threadIds.length > 0) ask(threadIds.join(), () => readTitles(host, threadIds));
+  }
+
+  const notAnswering = (host: Host | undefined) =>
+    new Error(`${host?.machine.label ?? "The machine"} does not answer.`);
+  /** The voice takes a failure for "the machine does not answer", and a list for the truth. */
+  const inTime = <A>(host: Host | undefined, reading: Promise<A>): Promise<A> => {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(notAnswering(host)), REMOTE_ANSWER_MS);
+    });
+    return Promise.race([reading, late]).finally(() => clearTimeout(timer));
+  };
+  async function answersNow(host: Host) {
+    if (host.problem !== null) throw notAnswering(host);
+    await inTime(host, reach.run(host, request(WS_METHODS.serverProbe, {})));
+  }
+
+  const lostTimers = new Map<Host, NodeJS.Timeout>();
+  const setProblem = (host: Host, problem: MachineProblem | null) => {
+    const change = () => {
+      lostTimers.delete(host);
+      if (host.problem === problem) return;
+      host.problem = problem;
+      changed.add(host);
+      schedule();
+    };
+    if (problem !== null && host.problem === null) {
+      if (!lostTimers.has(host)) lostTimers.set(host, setTimeout(change, LOST_GRACE_MS));
+      return;
+    }
+    clearTimeout(lostTimers.get(host));
+    change();
+  };
+
+  for (const environment of config.environments) {
+    const machine = await runtime.runPromise(
+      makeMachine(environment, {
+        onShell: (shells) => {
+          host.shells = shells;
+          changed.add(host);
+          schedule();
+        },
+        onProblem: (problem) => setProblem(host, problem),
+        ...(environment.id === config.optimus.environmentId
+          ? {
+              beside: (session) =>
+                followThread(session, optimusId, (next) => {
+                  chat.follow(next);
+                  schedule();
+                }),
+            }
+          : {}),
+      }),
+    );
+    const host: Host = { machine, shells: null, problem: "connecting" };
+    hosts.set(environment.id, host);
+  }
+  listMachines([...hosts.values()].map(({ machine }) => machine));
+  // Promises fall due and snoozes end with time alone.
+  const unwatch = watchStack(schedule);
+  for (const { machine } of hosts.values()) runtime.runFork(machine.run);
+
+  const deadline = performance.now() + FIRST_STATE_MS;
+  const isReady = () =>
+    chat.isLoaded() && [...hosts.values()].every(({ problem }) => problem === null);
+  while (!isReady() && performance.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  publish();
+
+  return {
+    state: stateFeed.value,
+    chat: chatFeed.value,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    chatBefore: chat.before,
+    cardPage: async (environmentId, pageId) => {
+      const host = hosts.get(environmentId);
+      const { waiting, aside } = readStack();
+      const allowed =
+        [...waiting, ...aside].some(
+          (item) => item.cardId === pageId && item.environmentId === environmentId,
+        ) ||
+        (environmentId === config.optimus.environmentId && chat.hasPage(pageId));
+      return host === undefined || !allowed ? null : loadPage(host, pageId);
+    },
+    answer: actions.answer,
+    done: actions.done,
+    send: actions.send,
+    findRemoteThreads: async (words) => {
+      const remote = [...hosts.values()].filter((host) => host !== optimusHost());
+      await Promise.all(remote.map((host) => answersNow(host)));
+      refresh();
+      return findThreads(new Set(remote.map(({ machine }) => machine.environmentId)), words);
+    },
+    readRemoteThread: async (environmentId, threadId, count) => {
+      const host = hosts.get(environmentId);
+      if (host !== undefined && host.problem !== null) throw notAnswering(host);
+      return inTime(host, chat.readElsewhere(environmentId, threadId, count));
+    },
+    close: async () => {
+      unwatch();
+      clearTimeout(publishTimer);
+      for (const timer of lostTimers.values()) clearTimeout(timer);
+      listeners.clear();
+      await runtime.dispose();
+    },
+  };
+}

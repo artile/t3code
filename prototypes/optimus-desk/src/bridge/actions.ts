@@ -1,0 +1,242 @@
+// oxlint-disable effecttsgo/node-builtin-import -- plain Node code of the desk's Promise side
+import * as NodeCrypto from "node:crypto";
+
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+
+import { settlesThread, type StackItem } from "../../../../apps/web/src/cosmos/cardStack.ts";
+import {
+  doneCardKeysAtom,
+  isThreadSettled,
+  markCardDone,
+  markDecisionDispatched,
+  unmarkDecisionDispatched,
+} from "../../../../apps/web/src/cosmos/cosmosDecisions.ts";
+import {
+  respondToThreadApproval,
+  respondToThreadUserInput,
+  settleThread,
+  startThreadTurn,
+  type StartThreadTurnInput,
+  visitThread,
+} from "../../../../packages/client-runtime/src/operations/commands.ts";
+import type { ActionResult, AnswerInput, BridgeConfig, SendInput } from "../shared/protocol.ts";
+import {
+  type CardRequest,
+  hasRequest,
+  type PlainAnswer,
+  plainAnswer,
+  readRequest,
+  readStack,
+  requestIdOf,
+} from "./cards.ts";
+import { type Host, type Hosts, offline, type Reach } from "./host.ts";
+import { appAtomRegistry } from "./web-seam/atomRegistry.ts";
+
+const REMEMBERED_REQUESTS = 500;
+const GONE: ActionResult = {
+  ok: false,
+  reason: "gone",
+  message: "Ця картка вже не чекає: на неї відповіли або її закрили в іншому місці.",
+};
+const refused = (message: string): ActionResult => ({ ok: false, reason: "refused", message });
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** T3 takes a command id once, so a repeated request must come to the same ids. */
+function idsOf(requestId: string) {
+  const id = requestId.toLowerCase();
+  const hash = NodeCrypto.createHash("sha256").update(`message:${id}`).digest("hex");
+  const uuid = [
+    hash.slice(0, 8),
+    hash.slice(8, 12),
+    `4${hash.slice(13, 16)}`,
+    `8${hash.slice(17, 20)}`,
+    hash.slice(20, 32),
+  ].join("-");
+  return { commandId: CommandId.make(id), messageId: MessageId.make(uuid) };
+}
+type Ids = ReturnType<typeof idsOf>;
+
+/** The turn that CardStackOverlay.tsx starts for an answer and for a message to Optimus. */
+const turnOf = (
+  source: Pick<StackItem["thread"], "modelSelection" | "runtimeMode" | "interactionMode">,
+  threadId: ThreadId,
+  text: string,
+  { commandId, messageId }: Ids,
+): StartThreadTurnInput => ({
+  modelSelection: source.modelSelection,
+  runtimeMode: source.runtimeMode,
+  interactionMode: source.interactionMode,
+  commandId,
+  threadId,
+  message: { messageId, role: "user", text, attachments: [] },
+  waitForSession: true,
+});
+
+function plainCommand(
+  item: StackItem,
+  answer: Exclude<PlainAnswer, { readonly type: "incomplete" }>,
+  ids: Ids,
+) {
+  const target = { commandId: ids.commandId, threadId: item.threadId };
+  if (answer.type === "message")
+    return startThreadTurn(turnOf(item.thread, item.threadId, answer.text, ids));
+  if (answer.type === "input")
+    return respondToThreadUserInput({
+      ...target,
+      requestId: answer.requestId,
+      answers: answer.answers,
+    });
+  return respondToThreadApproval({
+    ...target,
+    requestId: answer.requestId,
+    decision: answer.decision,
+    ...(answer.feedback === undefined ? {} : { feedback: answer.feedback }),
+  });
+}
+
+type Send = () => Promise<ActionResult>;
+
+export function makeActions(input: {
+  readonly hosts: Hosts;
+  readonly reach: Reach;
+  readonly optimus: BridgeConfig["optimus"];
+  /** Puts the newest shells under the stack, for a look at the card as it is now. */
+  readonly refresh: () => void;
+  readonly onChange: () => void;
+  readonly optimusThread: () =>
+    | Pick<StackItem["thread"], "modelSelection" | "runtimeMode" | "interactionMode">
+    | undefined;
+}) {
+  const { hosts, reach, refresh, onChange } = input;
+  const hostOf = (key: string) => hosts.get(key.slice(0, key.indexOf(":")));
+  const loadRequest = async (host: Host, item: StackItem): Promise<CardRequest> =>
+    readRequest(item, (await reach.readThread(host, item.threadId)).projection);
+
+  const attempts = new Map<string, Send>();
+  /** One request is one command: a repeat gets the first result, or sends the same command again. */
+  async function once(
+    requestId: string,
+    prepare: () => Promise<ActionResult | Send>,
+  ): Promise<ActionResult> {
+    if (!UUID.test(requestId)) return refused("Запит без правильного номера.");
+    const known = attempts.get(requestId);
+    if (known !== undefined) return known();
+    let send: Send | undefined;
+    let running: Promise<ActionResult> | undefined;
+    const attempt = async () => {
+      if (send === undefined) {
+        const prepared = await prepare();
+        if (typeof prepared !== "function") return prepared;
+        send = prepared;
+      }
+      return send();
+    };
+    const settle = (result: ActionResult | null) => {
+      if (result?.ok) return;
+      running = undefined;
+      // T3 may have taken a command whose reply got lost. Any other failure starts anew.
+      if (send === undefined || result?.reason !== "offline") attempts.delete(requestId);
+    };
+    const go = () => {
+      if (running === undefined) {
+        running = attempt();
+        running.then(settle, () => settle(null));
+      }
+      return running;
+    };
+    attempts.set(requestId, go);
+    const oldest = attempts.keys().next().value;
+    if (attempts.size > REMEMBERED_REQUESTS && oldest !== undefined) attempts.delete(oldest);
+    return go();
+  }
+
+  async function prepareAnswer({ requestId, key, text, picks }: AnswerInput) {
+    const host = hostOf(key);
+    if (host === undefined) return GONE;
+    if (host.problem !== null) return offline(host.machine.label);
+    refresh();
+    const { waiting, aside } = readStack();
+    const item = [...waiting, ...aside].find((candidate) => candidate.key === key);
+    if (item === undefined) return GONE;
+    const ids = idsOf(requestId);
+    let command: ReturnType<typeof plainCommand>;
+    if (item.cardId !== null) {
+      if (text.trim() === "") return refused("Відповідь порожня.");
+      command = startThreadTurn(turnOf(item.thread, item.threadId, text, ids));
+    } else {
+      // Read again: another device may have answered it a moment ago.
+      const request = hasRequest(item)
+        ? await loadRequest(host, item).catch(() => null)
+        : ({ type: "none" } as const);
+      if (request === null) return offline(host.machine.label);
+      if (request.type === "gone") return GONE;
+      const answer = plainAnswer(item, request, {
+        text,
+        ...(picks === undefined ? {} : { picks }),
+      });
+      if (answer.type === "incomplete") return refused(answer.message);
+      command = plainCommand(item, answer, ids);
+    }
+    return async () => {
+      markDecisionDispatched(key);
+      onChange();
+      const result = await reach.operate(host, command);
+      if (result.ok) return result;
+      unmarkDecisionDispatched(key);
+      onChange();
+      if (result.reason !== "refused" || requestIdOf(item) === null) return result;
+      const now = await loadRequest(host, item).catch(() => null);
+      return now?.type === "gone" ? GONE : result;
+    };
+  }
+
+  async function done(key: string): Promise<ActionResult> {
+    const host = hostOf(key);
+    if (host === undefined) return GONE;
+    if (host.problem !== null) return offline(host.machine.label);
+    refresh();
+    const { waiting, aside } = readStack();
+    const item = [...waiting, ...aside].find((candidate) => candidate.key === key);
+    if (item === undefined || isThreadSettled(item.thread)) return GONE;
+    const { threadId, cardId } = item;
+    const settles = settlesThread(item, { waiting, aside });
+    markCardDone(key);
+    onChange();
+    if (cardId !== null) {
+      const closed = await reach.operate(
+        host,
+        visitThread({ threadId, visitedAt: item.createdAt, closeCards: [cardId] }),
+      );
+      if (!closed.ok) {
+        const others = [...appAtomRegistry.get(doneCardKeysAtom)].filter((other) => other !== key);
+        appAtomRegistry.set(doneCardKeysAtom, new Set(others));
+        onChange();
+        return closed;
+      }
+    }
+    if (!settles) return { ok: true };
+    const settled = await reach.operate(host, settleThread({ threadId }));
+    return settled.ok
+      ? settled
+      : { ...settled, message: `Картку закрито, а тред «${item.label}» ні. ${settled.message}` };
+  }
+
+  async function prepareMessage({ requestId, text }: SendInput) {
+    const host = hosts.get(input.optimus.environmentId);
+    if (host === undefined) return refused("Машини Optimus немає в налаштуваннях.");
+    if (host.problem !== null) return offline(host.machine.label);
+    if (text.trim() === "") return refused("Повідомлення порожнє.");
+    const source = input.optimusThread();
+    if (source === undefined) return refused("Тред Optimus не знайдено.");
+    const threadId = ThreadId.make(input.optimus.threadId);
+    const turn = turnOf(source, threadId, text.trim(), idsOf(requestId));
+    return () => reach.operate(host, startThreadTurn(turn));
+  }
+
+  return {
+    loadRequest,
+    answer: (answer: AnswerInput) => once(answer.requestId, () => prepareAnswer(answer)),
+    done,
+    send: (message: SendInput) => once(message.requestId, () => prepareMessage(message)),
+  };
+}
