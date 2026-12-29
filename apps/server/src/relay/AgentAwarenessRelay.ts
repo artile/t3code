@@ -516,6 +516,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   // Android keys alerts by phase and time. Keep each child's first alert time
   // even when a sibling's newer request temporarily takes over the parent row.
   const subagentRequests = new Map<ThreadId, WaitingChild>();
+  /** Threads whose failed run fell back from front-thread delivery and must alert the phone even if the run ended before restart. */
+  const frontErrorFallbackThreads = new Set<ThreadId>();
   // Removals and terminal updates the relay has not confirmed. Persisted because a restart loses
   // the hold and retry timers, and nothing else re-sends them; the relay would show a live row
   // as running until its TTL.
@@ -887,9 +889,15 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       snapshot.waitRequestId,
       threadShell?.latestRunId,
     );
+    const isFrontErrorFallback =
+      snapshot.state?.phase === "failed" && frontErrorFallbackThreads.has(threadId);
+    if (snapshot.state?.phase !== "failed") {
+      frontErrorFallbackThreads.delete(threadId);
+    }
     if (
       (snapshot.state?.phase === "completed" || snapshot.state?.phase === "failed") &&
-      !relayMayHoldRow
+      !relayMayHoldRow &&
+      !isFrontErrorFallback
     ) {
       if (Option.isNone(thread) || !terminalWorkSinceStart(thread.value, startedAt)) return;
     }
@@ -907,6 +915,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       // Clear moot deadlines so later transient nulls cannot skip their deferral window.
       publishConfirmDeadlines.delete(threadId);
       heldCompletions.delete(threadId);
+      if (isFrontErrorFallback) {
+        frontErrorFallbackThreads.delete(threadId);
+      }
       yield* setPendingRemoval(threadId, false);
       yield* Effect.logDebug("agent activity publish skipped; projected state unchanged", {
         environmentId,
@@ -1025,7 +1036,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           : snapshot.state;
     // A fresh time makes the relay push again, which renews the activity's stale date.
     const state =
-      heartbeatDue && projectedState !== null
+      (heartbeatDue || isFrontErrorFallback) && projectedState !== null
         ? { ...projectedState, updatedAt: DateTime.formatIso(yield* DateTime.now) }
         : projectedState;
     // The relay may keep a result even if its answer is lost, so the next run still clears it.
@@ -1056,6 +1067,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
       new Map(publishedStates).set(threadId, publishIdentity),
     );
+    if (isFrontErrorFallback) {
+      frontErrorFallbackThreads.delete(threadId);
+    }
     yield* setPendingRemoval(threadId, false);
   });
 
@@ -1376,6 +1390,13 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           const threadId = eventThreadId(event);
           if (!shouldPublishAgentAwarenessEvent(event, isForegroundItem(event))) {
             return Effect.void;
+          }
+          if (
+            event.type === "thread.visit-recorded" &&
+            event.payload.frontErrorFallbackRunId !== undefined &&
+            event.payload.frontErrorFallbackRunId !== null
+          ) {
+            frontErrorFallbackThreads.add(threadId);
           }
           return Effect.logDebug("agent activity publishing queued thread publish", {
             eventType: event.type,

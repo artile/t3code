@@ -358,6 +358,44 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "front-thread-errors" })
           );
           assert.strictEqual(afterExhaustRecord.frontErrorFallbackRunId, failedRunId);
 
+          // After restart, observe/scanRecentFailures must NOT re-queue a fallen-back runId.
+          let renotified = 0;
+          const afterRestartRouter = yield* FrontThreadErrors.makeRouter.pipe(
+            Effect.provideService(PeerForwarding.PeerForwarding, {
+              ...(yield* PeerForwarding.PeerForwarding),
+              call: () =>
+                Effect.sync(() => {
+                  renotified += 1;
+                }) as Effect.Effect<never>,
+            }),
+            Effect.tap((r) => r.load()),
+          );
+          yield* afterRestartRouter.observe(exhausted.worker);
+          yield* afterRestartRouter.scanRecentFailures();
+          yield* TestClock.adjust("1 minute");
+          yield* afterRestartRouter.sweep();
+          assert.strictEqual(renotified, 0);
+
+          // 1b. Removing front-thread file during the 30s grace window emits fallbackToUser so clients refresh.
+          const removedFront = yield* setUp("removed-front");
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const frontFile = path.join(stateDir, FRONT_THREAD_FILE);
+          yield* fs.makeDirectory(stateDir, { recursive: true });
+          yield* fs.writeFileString(frontFile, `${removedFront.front}\n`);
+          const removedRunId = yield* removedFront.failThread(removedFront.worker, "rm-1");
+          const removedRouter = yield* removedFront.start;
+          yield* removedRouter.observe(removedFront.worker);
+          yield* fs.remove(frontFile).pipe(Effect.ignore);
+          yield* TestClock.adjust("35 seconds");
+          yield* removedRouter.sweep();
+          const { thread: removedRecord } = yield* removedFront.threads.getThreadRecords(
+            removedFront.worker,
+            [],
+          );
+          assert.strictEqual(removedRecord.frontErrorFallbackRunId, removedRunId);
+
           // 2. Archiving a local front-thread triggers handleFrontUnavailable and emits fallback for pending threads.
           const gone = yield* setUp("gone-front");
           yield* gone.nameFront();

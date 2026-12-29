@@ -360,6 +360,11 @@ export const makeRouter = Effect.gen(function* () {
       pending.delete(threadId);
       return;
     }
+    const { thread } = yield* threads.getThreadRecords(threadId, []);
+    if (thread.frontErrorFallbackRunId === runId) {
+      pending.delete(threadId);
+      return;
+    }
     if (pending.get(threadId)?.runId === runId) return;
     const nowMs = yield* Clock.currentTimeMillis;
     const failedAtMs = millis(shell.latestRunCompletedAt) ?? millis(shell.updatedAt) ?? nowMs;
@@ -383,6 +388,7 @@ export const makeRouter = Effect.gen(function* () {
         AND r.status = 'failed'
         AND r.completed_at IS NOT NULL
         AND r.completed_at > ${since}
+        AND coalesce(json_extract(t.payload_json, '$.frontErrorFallbackRunId'), '') != r.run_id
     `;
     return rows.map((row) => ThreadId.make(row.thread_id));
   });
@@ -484,7 +490,28 @@ export const makeRouter = Effect.gen(function* () {
     const front = yield* readFront();
     if (front === null) {
       for (const [threadId, entry] of pending) {
-        if (nowMs - entry.failedAtMs > MAX_RETRY_AGE_MS) pending.delete(threadId);
+        if (nowMs < entry.nextAttemptAtMs) continue;
+        pending.delete(threadId);
+        yield* Effect.gen(function* () {
+          const shell = yield* threads.getThreadShell(threadId);
+          if (
+            shell !== null &&
+            shell.status === "failed" &&
+            shell.activeRunId === null &&
+            shell.latestRunId === entry.runId
+          ) {
+            yield* fallbackToUser(threadId, entry.runId);
+          }
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterrupts(cause)
+              ? Effect.interrupt
+              : Effect.logWarning(
+                  "Front thread errors: failed to refresh thread after front-thread removal",
+                  { threadId, runId: entry.runId, cause },
+                ),
+          ),
+        );
       }
       return;
     }

@@ -1003,6 +1003,42 @@ describe("AgentAwarenessRelay", () => {
         }),
     );
 
+    it.effect(
+      "publishes a fallback failure push even when the failed run completed before server startup",
+      () =>
+        Effect.gen(function* () {
+          const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+          yield* TestClock.setTime(Date.parse(AT(10)));
+          const beforeStart = DateTime.makeUnsafe(AT(0));
+          const test = yield* makeTestRelay({
+            domainEvents: Stream.fromQueue(events),
+            readCards: () => Effect.succeed({ waitingCards: [], limitRecovery: null }),
+          });
+          yield* Ref.set(
+            test.currentShell,
+            shell({
+              status: "failed",
+              updatedAt: beforeStart,
+              latestRunCompletedAt: beforeStart,
+            }),
+          );
+          yield* test.relay.start();
+          yield* Queue.offer(events, {
+            id: EventId.make("fallback-visit"),
+            type: "thread.visit-recorded",
+            threadId: THREAD_ID,
+            occurredAt: DateTime.makeUnsafe(AT(10)),
+            payload: {
+              lastVisitedAt: null,
+              frontErrorFallbackRunId: RunId.make("run:before-start"),
+            },
+          });
+          yield* TestClock.adjust("1 second");
+          yield* test.relay.drain;
+          assert.equal(test.publications.at(-1)?.state?.phase, "failed");
+        }),
+    );
+
     it.effect("a permission rings with no card of the agent", () =>
       Effect.gen(function* () {
         const { publish, rings } = yield* setup();
