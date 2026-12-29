@@ -7,6 +7,7 @@ import type { ChatEntry, ChatPage } from "../shared/protocol.ts";
 import { Badge, KIND } from "./cards.tsx";
 import { cn } from "./cn.ts";
 import { chatStore, deskStateStore, loadOlder, olderProblemStore, onlineStore } from "./desk.ts";
+import { canForbidFocus, reachPage, reachStore, setTalking } from "./guard.ts";
 import { Markdown } from "./markdown.tsx";
 import {
   answerCard,
@@ -21,7 +22,6 @@ import {
 import { PageFrame } from "./page.tsx";
 import { createKeptStore, createStore, deskStore, useStore } from "./store.ts";
 import { showSent } from "./toast.tsx";
-import { canForbidFocus } from "./warm.ts";
 
 const clock = new Intl.DateTimeFormat("uk", { hour: "2-digit", minute: "2-digit" });
 const day = new Intl.DateTimeFormat("uk", { day: "numeric", month: "long" });
@@ -33,12 +33,7 @@ function dayName(iso: string) {
   return dayOf(iso) === now.toDateString() ? "Учора" : day.format(new Date(iso));
 }
 
-/**
- * Only where the browser cannot forbid a page to take the focus (see warm.ts): while his caret is
- * in the message field the pages are shut, a press opens one, and one that takes the caret is closed.
- */
-const writingStore = createStore(false);
-const reachedStore = createStore<string | null>(null);
+/** Pages that took the caret out of the message field, where the browser cannot forbid that. */
 const thievesStore = createStore<readonly string[]>([]);
 
 /** Far pages give their frame back, so a long talk does not fill the phone's memory. */
@@ -53,10 +48,9 @@ function InlinePage(props: {
   const { page, visible } = props;
   const state = useStore(deskStateStore);
   const parcels = useStore(parcelsStore);
-  const writing = useStore(writingStore);
-  const reached = useStore(reachedStore);
+  const reach = useStore(reachStore);
+  const open = reach === "all" || reach === page.pageId;
   const stopped = useStore(thievesStore).includes(page.pageId);
-  const reach = () => reachedStore.set(page.pageId);
   const boxRef = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [height, setHeight] = useState<number>();
@@ -80,10 +74,7 @@ function InlinePage(props: {
     return () => watch.disconnect();
   }, []);
   return (
-    <section
-      onPointerDown={reach}
-      className="mt-3 rounded-2xl border border-border bg-background shadow-sm"
-    >
+    <section className="mt-3 rounded-2xl border border-border bg-background shadow-sm">
       <header className="flex items-center gap-2 border-border border-b px-3.5 py-2 text-xs">
         {card && !sent ? <Badge {...KIND[card.kind]} /> : null}
         <span className="min-w-0 flex-1 truncate text-muted-foreground">
@@ -93,8 +84,7 @@ function InlinePage(props: {
       </header>
       <div
         ref={boxRef}
-        inert={!canForbidFocus && writing && reached !== page.pageId}
-        className="md:p-1"
+        className="relative md:p-1"
         style={live ? undefined : { minHeight: height ?? 420 }}
       >
         {stopped ? (
@@ -102,22 +92,34 @@ function InlinePage(props: {
             Ця сторінка забирала клавіші, поки ти писав. Я її закрив.
           </p>
         ) : live ? (
-          <PageFrame
-            environmentId={card?.environmentId ?? props.environmentId}
-            pageId={page.pageId}
-            title={page.title}
-            front={visible}
-            keys
-            onAnswer={
-              card && !sent
-                ? (text) => {
-                    if (!answerCard(card, text)) return "Відповідь уже пішла.";
-                    setAnswered(true);
-                    showSent(card, text);
-                    return undefined;
-                  }
-                : undefined
-            }
+          <div inert={!open}>
+            <PageFrame
+              environmentId={card?.environmentId ?? props.environmentId}
+              pageId={page.pageId}
+              title={page.title}
+              front={visible}
+              keys
+              onAnswer={
+                card && !sent
+                  ? (text) => {
+                      if (!answerCard(card, text)) return "Відповідь уже пішла.";
+                      setAnswered(true);
+                      showSent(card, text);
+                      return undefined;
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        ) : null}
+        {live && !stopped && !open ? (
+          <div
+            data-shield
+            className="absolute inset-0 z-1"
+            onPointerMove={(event) => {
+              if (event.movementX !== 0 || event.movementY !== 0) reachPage(page.pageId, false);
+            }}
+            onPointerDown={() => reachPage(page.pageId, true)}
           />
         ) : null}
       </div>
@@ -264,10 +266,12 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
   const leaveField = () =>
     setTimeout(() => {
       const taker = document.activeElement;
-      if (taker instanceof HTMLIFrameElement && taker.matches("[inert] iframe")) {
-        thievesStore.set((ids) => [...ids, taker.dataset.pageId!]);
+      const id = taker instanceof HTMLIFrameElement ? taker.dataset.pageId! : null;
+      const reach = reachStore.get();
+      if (!canForbidFocus && id !== null && reach !== "all" && reach !== id) {
+        thievesStore.set((ids) => [...ids, id]);
         fieldRef.current?.focus({ preventScroll: true });
-      } else writingStore.set(taker === fieldRef.current);
+      }
     });
   const submit = () => {
     if (!canSend) return;
@@ -285,13 +289,8 @@ function Composer({ visible, onSend }: { readonly visible: boolean; readonly onS
         rows={1}
         enterKeyHint={onDesk ? "send" : "enter"}
         value={text}
-        onFocus={() => {
-          reachedStore.set(null);
-          writingStore.set(true);
-        }}
         onBlur={leaveField}
         onChange={(event) => {
-          reachedStore.set(null);
           textStore.set(event.target.value);
         }}
         onKeyDown={(event) => {
@@ -324,6 +323,7 @@ const END_PX = 48;
 const LOAD_PX = 900;
 
 export function Chat({ visible }: { readonly visible: boolean }) {
+  useLayoutEffect(() => setTalking(visible), [visible]);
   const chat = useStore(chatStore);
   const parcels = useStore(parcelsStore);
   const online = useStore(onlineStore);

@@ -1,4 +1,4 @@
-import { cool } from "./warm.ts";
+import { leavePages, spoilProof } from "./guard.ts";
 
 /**
  * The keys of T3's Highlight mode for the card in front, as in its OuiNavControl. The page holds the
@@ -78,7 +78,8 @@ const holdFocus = () => frontInput()?.focus({ preventScroll: true });
 export function setFront(frame: HTMLIFrameElement | null) {
   if (frame === front) return;
   send("exit");
-  cool((other) => other !== frame);
+  const left = front;
+  if (left !== null) leavePages((other) => other === left);
   front = frame;
   active = takesText = false;
   options = null;
@@ -208,14 +209,6 @@ function onKeyDown(event: KeyboardEvent) {
   if (actOnPage(event, event.repeat)) consume();
 }
 
-/** A field of the desk itself. The hidden one belongs to the card in front. */
-document.addEventListener("focusin", ({ target }) => {
-  if (!(target instanceof HTMLElement) || !target.matches("textarea, input, [contenteditable]"))
-    return;
-  const own = target.matches(FRONT_INPUT);
-  cool((frame) => !own || frame !== front);
-});
-
 function onInput(event: Event) {
   if (!(event.target instanceof HTMLTextAreaElement) || !event.target.matches(FRONT_INPUT)) return;
   if (!(event instanceof InputEvent && event.isComposing)) passText();
@@ -242,6 +235,7 @@ export function onPageSize(frame: HTMLIFrameElement) {
 
 /** What the page in front reports. A focused page sends its bare keys here. */
 export function onPageNav(frame: HTMLIFrameElement, method: string, params: Partial<NavKey>) {
+  if (method === "oui/nav-key") spoilProof();
   if (method === "oui/nav-picked") {
     if (params.picked === true) picked.add(frame);
     else picked.delete(frame);

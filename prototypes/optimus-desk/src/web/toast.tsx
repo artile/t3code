@@ -3,7 +3,7 @@ import { XIcon } from "lucide-react";
 import { useEffect } from "react";
 
 import { cn } from "./cn.ts";
-import { createStore, useStore } from "./store.ts";
+import { createStore, useStore, visibleStore } from "./store.ts";
 
 interface Toast {
   readonly id: number;
@@ -19,13 +19,16 @@ export const say = (text: string, more: Omit<Toast, "id" | "text"> = {}) =>
 
 const HEAD = 420;
 const TAIL = 280;
-/** All of it, without the empty lines that could push the rest out of sight. */
+/** In one run of text and without unseen signs, so that nothing can push the rest out of sight. */
 function wordsOf(text: string) {
-  const plain = text.replace(/\s*\n\s*/g, "\n").trim();
+  const plain = text
+    .replace(/[\p{Cf}\p{Co}\p{Cn}\u115F\u1160\u3164\uFFA0\u2800]/gu, "")
+    .replace(/[\s\p{Cc}\p{Z}]+/gu, " ")
+    .trim();
   const left = plain.length - HEAD - TAIL;
   return left <= 40
     ? plain
-    : `${plain.slice(0, HEAD)}\n[… ще ${left} знаків …]\n${plain.slice(-TAIL)}`;
+    : `${plain.slice(0, HEAD)} [… ще ${left} знаків …] ${plain.slice(-TAIL)}`;
 }
 const sentStore = createStore<Toast | null>(null);
 /**
@@ -37,12 +40,14 @@ export const showSent = (card: { readonly threadTitle: string }, text: string) =
 
 function SentNotice() {
   const sent = useStore(sentStore);
+  const seen = useStore(visibleStore);
   useEffect(() => {
-    if (sent === null) return;
+    // A page can open a tab over it, so it waits for his eyes.
+    if (sent === null || !seen) return;
     const shown = Math.min(12_000, 4_000 + 25 * sent.detail!.length);
     const timer = setTimeout(() => sentStore.set(null), shown);
     return () => clearTimeout(timer);
-  }, [sent]);
+  }, [sent, seen]);
   if (sent === null) return null;
   return (
     <div

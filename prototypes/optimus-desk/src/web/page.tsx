@@ -26,11 +26,11 @@ import { cardPagePath } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
 import { onlineStore } from "./desk.ts";
 import { getDraft, pageScope, setDraft } from "./drafts.ts";
+import { ALLOW, keepReload, spoilProof } from "./guard.ts";
 import { type NavKey, onPageNav, onPageSize, PAGE_SHORTCUTS, submittedAt } from "./keys.ts";
 import { showImages } from "./lightbox.tsx";
 import { createKeptStore, darkStore, useStore } from "./store.ts";
 import { say } from "./toast.tsx";
-import { ALLOW, keepReload } from "./warm.ts";
 
 const FONTS = {
   sans: '-apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif',
@@ -203,6 +203,7 @@ export function PageFrame(props: {
       post(error === undefined ? htmlRenderResult(request.id) : htmlRenderError(request.id, error));
       return;
     }
+    spoilProof();
     // The rest needs his own act in this very page.
     if (!front || document.activeElement !== frame) return;
     const link = readHtmlRenderLinkRequest(data);

@@ -419,9 +419,18 @@ def verb(word):
     return word[:5 if re.match("пере|від", word) else 4]
 
 
+OPENING = re.compile(r"^(?:\W*\b(?:ну|ок|окей|так|ага|добре|гаразд|супер|тоді|і|й|а|та|ще|також|тепер|зараз|слухай|дивись|optimus|оптимус\w*|друже|будь|ласка|ok|okay|yes|please|now|then|and|also|hey)\b)*\W*", re.I)
+
+
 def ordered(said, text):
-    """He gave an order, and the action does that very thing: «перевір деплой» does not start one."""
-    return bool({verb(w) for w in ORDERS.findall(said)} & {verb(w) for w in re.findall(r"\w+", text)})
+    """He gave an order, and the action does that very thing: «перевір деплой» does not start one.
+    An order opens its sentence; inside one it may be a quote: «мені написали: видали базу»."""
+    verbs = set()
+    for sentence in re.split(r"[.!;\n]+", said):
+        rest = sentence[OPENING.match(sentence).end():]
+        if ORDERS.match(rest):
+            verbs |= {verb(w) for w in ORDERS.findall(rest)}
+    return bool(verbs & {verb(w) for w in re.findall(r"\w+", text)})
 
 
 ASKS = re.compile(r"\?\s*$|^\W*(ага|ну|а|і|optimus|оптимусе|\W)*(що|чи|як|яка|який|які|коли|де|хто|чому|скільки|what|how|why|when|where|who|is|are|does|should)\b", re.I)
