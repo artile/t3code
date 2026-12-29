@@ -1035,6 +1035,14 @@ export function Cards(props: { readonly visible: boolean }) {
                 {shownIsAside ? <ArchiveRestoreIcon /> : <ClockIcon />}
                 {shownIsAside ? "Повернути" : "Відкласти"}
               </button>
+              <button
+                type="button"
+                className={BAR_BUTTON}
+                aria-label={`${place}. Відкрити список`}
+                onClick={() => setListOpen(true)}
+              >
+                <ListIcon /> Список
+              </button>
               <button type="button" className={BAR_BUTTON} disabled={closed} onClick={finish}>
                 <CheckIcon /> Виконано
               </button>
@@ -1045,14 +1053,6 @@ export function Cards(props: { readonly visible: boolean }) {
                 onClick={() => step(1)}
               >
                 <ChevronRightIcon /> Наступна
-              </button>
-              <button
-                type="button"
-                className={BAR_BUTTON}
-                aria-label={`${place}. Відкрити список`}
-                onClick={() => setListOpen(true)}
-              >
-                <ListIcon /> Список
               </button>
             </footer>
             <footer className="hidden h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs md:flex">
