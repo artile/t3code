@@ -434,13 +434,15 @@ export function resumeAnswers() {
 
 /**
  * Sends a revised decision for an already closed card into the same source thread as a new user
- * message from the web client (`creationSource: "web"`).
+ * message from the web client (`creationSource: "web"`). When a newer waiting card shares the same
+ * name, `earlierTitle` alters the signature so the server keeps the newer waiting card open.
  */
 export function reviseCardAnswer(
   item: Pick<StackItem, "key" | "environmentId" | "threadId" | "label" | "cardId">,
   text: string,
   turn: CardAnswer["turn"],
   send?: SendAttempt,
+  earlierTitle?: string,
 ) {
   const imagesKey = item.cardId ?? item.key;
   const images = readCardImages(imagesKey);
@@ -451,7 +453,7 @@ export function reviseCardAnswer(
     label: item.label,
     imagesKey,
     imageCount: images.length,
-    text,
+    text: earlierTitle === undefined ? text : signForEarlier(text, earlierTitle),
     fromPage: item.cardId !== null,
     turn,
     commandId: CommandId.make(randomUUID()),

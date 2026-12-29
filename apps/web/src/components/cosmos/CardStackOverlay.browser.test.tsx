@@ -333,6 +333,81 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     await expect.element(banner.getByText(/передумав, зупини/)).toBeVisible();
   });
 
+  it("uses signForEarlier when revising an older closed card whose name now belongs to a newer waiting card", async () => {
+    resetCardState();
+    const threadWithNewer: FakeThread = {
+      ...threadWithHistory("thread-reused-name", 1),
+      title: "Reused name",
+      waitingCards: [
+        {
+          id: "reply-1-new-html",
+          name: "reply-1",
+          kind: "decision",
+          title: "Нове питання reply-1",
+          createdAt: "2026-12-29T02:00:00.000Z",
+        },
+      ],
+    };
+    appAtomRegistry.set(recentClosedRecordsAtom, [
+      {
+        key: `${ENVIRONMENT_ID}:${threadWithNewer.id}:reply-1-old-html`,
+        cardId: "reply-1-old-html",
+        environmentId: ENVIRONMENT_ID,
+        threadId: threadWithNewer.id,
+        label: "Reused name",
+        summary: "Старе питання reply-1",
+        kind: "decision",
+        name: "reply-1",
+        createdAt: "2026-12-29T01:00:00.000Z",
+        closedAt: "2026-12-29T01:05:00.000Z",
+        reason: "answered",
+        answerText: "✓ Старий варіант",
+        signature: "— зі сторінки reply-1",
+        serverVerified: true,
+      },
+    ]);
+
+    using _env = installFakeEnvironment([threadWithNewer], { acceptCommands: true });
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${threadWithNewer.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    await userEvent.click(nav.getByRole("tab", { name: /Закриті 1/ }));
+    await expect.element(nav.getByText("Старе питання reply-1")).toBeVisible();
+
+    const focusArea = document.querySelector("[data-oui-focus]")!;
+    const fakeFrame = document.createElement("iframe");
+    focusArea.append(fakeFrame);
+    using _frame = { [Symbol.dispose]: () => fakeFrame.remove() };
+
+    const reply = vi.fn();
+    window.dispatchEvent(
+      new CustomEvent(HTML_RENDER_THREAD_MESSAGE_EVENT, {
+        cancelable: true,
+        detail: {
+          frame: fakeFrame,
+          threadRef: { environmentId: ENVIRONMENT_ID, threadId: threadWithNewer.id },
+          kind: "send",
+          text: "✓ Новий варіант\n\n— зі сторінки reply-1",
+          reply,
+        },
+      }),
+    );
+    expect(reply).toHaveBeenCalledOnce();
+
+    await vi.waitFor(() => {
+      const starts = dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch");
+      expect(starts).toHaveLength(1);
+    });
+    const revised = dispatchedCommands().find((cmd) => cmd.type === "message.dispatch")!;
+    expect(revised.text).toContain(
+      "— зі сторінки reply-1 (попередня версія: «Старе питання reply-1»)",
+    );
+    // Newer waiting card with the same name stays open in queue
+    await expect.element(nav.getByRole("tab", { name: /Черга 1/ })).toBeVisible();
+  });
+
   it("Cmd+2 from Optimus composer inside Highlight selects card #2 instead of jumping sidebar thread #2", async () => {
     resetCardState();
     const threadA: FakeThread = {

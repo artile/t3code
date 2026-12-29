@@ -719,7 +719,14 @@ export function CardStackOverlay() {
       signature: signature ?? entry.signature,
       serverVerified: resolvedName !== undefined && item.serverVerifiedName === resolvedName,
     });
-    reviseCardAnswer(item, revisedText, turn);
+    const supersededBy = newerVersionOf(item, inStack.waiting);
+    reviseCardAnswer(
+      item,
+      revisedText,
+      turn,
+      undefined,
+      supersededBy === null ? undefined : item.summary,
+    );
     setRevisionCounts((current) => ({ ...current, [item.key]: (current[item.key] ?? 0) + 1 }));
     toastManager.add({
       type: "success",
