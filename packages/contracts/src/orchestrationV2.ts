@@ -3923,6 +3923,10 @@ export const OrchestrationV2Command = Schema.Union([
     searchQuery: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
     /** Fork: pages that need the reader no more. */
     closeCards: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(100))),
+    /** Fork: dismissed pages the reader brought back into the card stack. */
+    reopenCards: Schema.optional(
+      Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(100)),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.mark-unread"),

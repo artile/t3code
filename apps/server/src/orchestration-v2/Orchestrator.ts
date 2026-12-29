@@ -5483,8 +5483,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         )
       : null;
     const closedBefore = thread.closedCards ?? [];
-    const closing = new Set(command.closeCards).difference(new Set(closedBefore));
-    if (!movesForward && opens === null && closing.size === 0) return;
+    const reopening = new Set(command.reopenCards).intersection(new Set(closedBefore));
+    const remainingClosed =
+      reopening.size > 0 ? closedBefore.filter((id) => !reopening.has(id)) : closedBefore;
+    const closing = new Set(command.closeCards).difference(new Set(remainingClosed));
+    const closedChanged = reopening.size > 0 || closing.size > 0;
+    if (!movesForward && opens === null && !closedChanged) return;
     // Viewing a thread changes read state only. Loading its transcript, bumping
     // updatedAt, or copying the thread into the event makes a read receipt scale with it.
     yield* emit(
@@ -5498,8 +5502,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: {
         lastVisitedAt: movesForward ? visitedAt.value : thread.lastVisitedAt,
         ...(opens ? { opens } : {}),
-        ...(closing.size > 0
-          ? { closedCards: [...closedBefore, ...closing].slice(-CLOSED_CARDS_LIMIT) }
+        ...(closedChanged
+          ? { closedCards: [...remainingClosed, ...closing].slice(-CLOSED_CARDS_LIMIT) }
           : {}),
       },
     });

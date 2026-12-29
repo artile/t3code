@@ -744,6 +744,16 @@ it.effect("closing cards keeps the read mark and what was closed before", () =>
     assert.deepEqual(closedCards, ["a-html", "b-html"]);
     assert.deepEqual(after.updatedAt, before.updatedAt);
     assert.deepEqual(after.snoozedUntil, before.snoozedUntil);
+
+    yield* orchestrator.dispatch({
+      type: "thread.visit",
+      commandId: CommandId.make("reopen-a"),
+      threadId,
+      visitedAt: DateTime.formatIso(before.lastVisitedAt ?? before.createdAt),
+      reopenCards: ["a-html"],
+    });
+    const reopened = yield* projections.getThread(threadId);
+    assert.deepEqual(reopened.closedCards, ["b-html"]);
   }).pipe(Effect.provide(layerTest)),
 );
 

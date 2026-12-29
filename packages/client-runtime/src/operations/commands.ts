@@ -151,6 +151,7 @@ export interface VisitThreadInput extends ThreadCommandInput {
   readonly opened?: boolean;
   readonly searchQuery?: string;
   readonly closeCards?: ReadonlyArray<string>;
+  readonly reopenCards?: ReadonlyArray<string>;
 }
 
 export type MarkThreadUnreadInput = ThreadCommandInput;
@@ -844,6 +845,7 @@ export const visitThread = Effect.fn("EnvironmentCommands.visitThread")(function
     ...(input.opened ? { opened: true } : {}),
     ...(input.searchQuery ? { searchQuery: input.searchQuery } : {}),
     ...(input.closeCards ? { closeCards: input.closeCards } : {}),
+    ...(input.reopenCards ? { reopenCards: input.reopenCards } : {}),
   });
 });
 
