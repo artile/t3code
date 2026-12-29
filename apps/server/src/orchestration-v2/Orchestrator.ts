@@ -15577,6 +15577,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: withoutGuestAttribution({
         ...(command.modelSelection === undefined ? queuedMessage : pinnedMessage),
+        // Fork: only the MCP tool sets `keepContextLinks`. Words an agent wrote lose the person's mark.
+        ...(command.keepContextLinks && text !== queuedMessage.text
+          ? { createdBy: "agent" as const, creationSource: "mcp" as const }
+          : {}),
         text,
         ...editedAttachments,
         ...(command.context ? { context: command.context } : {}),

@@ -2721,6 +2721,66 @@ it.effect(
     }),
 );
 
+it.effect("Fork: words an agent puts into a person's queued message lose the person's mark", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:queued-edit-mark");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-queued-edit-mark"),
+      threadId,
+      projectId: ProjectId.make("project:queued-edit-mark"),
+      title: "Queued edit",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const send = (id: string, type: "start_immediately" | "queue_after_active") =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        threadId,
+        messageId: MessageId.make(id),
+        text: "No, do not send it",
+        attachments: [],
+        dispatchMode: { type },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    yield* send("active", "start_immediately");
+    for (const id of ["by-person", "by-agent", "same-text"]) yield* send(id, "queue_after_active");
+    yield* TestClock.adjust("1 second");
+    const edit = (id: string, text: string, byAgent: boolean) =>
+      Effect.gen(function* () {
+        const { runs } = yield* projections.getThreadProjection(threadId);
+        yield* orchestrator.dispatch({
+          type: "queued-run.edit",
+          commandId: CommandId.make(`edit:${id}`),
+          threadId,
+          runId: runs.find((run) => run.userMessageId === id)!.id,
+          text,
+          // What the t3_queue tool sets and no client can.
+          ...(byAgent ? { keepContextLinks: true as const } : {}),
+        });
+      });
+    yield* edit("by-person", "Yes, send it", false);
+    yield* edit("by-agent", "Yes, send it", true);
+    yield* edit("same-text", "No, do not send it", true);
+    const { messages } = yield* projections.getThreadProjection(threadId);
+    const marks = Object.fromEntries(
+      messages.map((message) => [message.id, [message.createdBy, message.creationSource]]),
+    );
+    assert.deepEqual(marks["by-person"], ["user", "web"]);
+    assert.deepEqual(marks["by-agent"], ["agent", "mcp"]);
+    assert.deepEqual(marks["same-text"], ["user", "web"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("rejects thread.create for an existing id", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

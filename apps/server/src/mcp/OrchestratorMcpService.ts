@@ -1702,6 +1702,16 @@ function timelineItem(
       message === undefined ? null : idleCompactionOf(message) ? "system" : message.createdBy,
     creationSource: message?.creationSource ?? null,
     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
+    // Fork: CosmOS takes a person's answer as a permission. `updatedAt` of a steer moves when the turn takes
+    // it, so the reader could not tell it from a message that an agent changed in the queue.
+    ...(message?.role === "user" &&
+    message.createdBy === "user" &&
+    input.row.item.type === "user_message" &&
+    input.row.item.inputIntent === "steer" &&
+    // The person stopped the turn before the agent took it.
+    input.row.item.status !== "cancelled"
+      ? { sentAt: DateTime.formatIso(message.createdAt) }
+      : {}),
     type: input.row.item.type,
     ...(operation === undefined ? {} : { fileOperation: operation }),
     status: input.row.item.status,
@@ -3237,7 +3247,11 @@ const make = Effect.gen(function* () {
           runtimeMode: existing.runtimeMode,
           interactionMode: existing.interactionMode,
           createdBy: existing.createdBy,
-          creationSource: existing.creationSource,
+          // Fork: words that an agent put into a person's task did not come from that person's client.
+          creationSource:
+            input.prompt === undefined || input.prompt === existing.prompt
+              ? existing.creationSource
+              : "mcp",
         };
         const { task } = yield* scheduledTasks
           .upsert(upsertInput)
