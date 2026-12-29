@@ -442,7 +442,7 @@ function CardPageBox(props: {
     >
       {isShown && !closed ? <SwipeHint dx={clampedDx} aside={props.shownIsAside} /> : null}
       <div
-        className="rounded-2xl border border-border bg-background shadow-lg md:p-2"
+        className="overflow-hidden rounded-2xl border border-border bg-card/55 shadow-lg"
         style={
           clampedDx !== 0
             ? {
@@ -649,14 +649,14 @@ export function Cards(props: { readonly visible: boolean }) {
     const target = event.target as HTMLElement | null;
     if (target?.closest("input, textarea, select, pre")) return;
     const touch = event.touches[0]!;
-    swipeTouchRef.current = { x: touch.clientX, y: touch.clientY, locked: false };
+    swipeTouchRef.current = { x: touch.screenX, y: touch.screenY, locked: false };
   };
   const onCardTouchMove = (event: React.TouchEvent) => {
     const start = swipeTouchRef.current;
     if (!start || event.touches.length !== 1) return;
     const touch = event.touches[0]!;
-    const dx = touch.clientX - start.x;
-    const dy = touch.clientY - start.y;
+    const dx = touch.screenX - start.x;
+    const dy = touch.screenY - start.y;
     if (!start.locked) {
       if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
         swipeTouchRef.current = null;
@@ -672,8 +672,8 @@ export function Cards(props: { readonly visible: boolean }) {
     swipeTouchRef.current = null;
     if (!start?.locked) return;
     const touch = event.changedTouches[0];
-    const dx = touch ? touch.clientX - start.x : 0;
-    const dy = touch ? touch.clientY - start.y : 0;
+    const dx = touch ? touch.screenX - start.x : 0;
+    const dy = touch ? touch.screenY - start.y : 0;
     if (Math.abs(dx) >= 80 && Math.abs(dx) > Math.abs(dy) * 1.4) {
       handleSwipe(dx > 0 ? "right" : "left");
     } else {
@@ -807,7 +807,7 @@ export function Cards(props: { readonly visible: boolean }) {
         <div
           ref={scrollerRef}
           data-card-scroller
-          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pt-2 pb-4 scrollbar-gutter-both md:px-6 md:pt-4 md:pb-8"
+          className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2 py-3 scrollbar-gutter-both md:px-6 md:py-6"
         >
           {state.environments.some((machine) => !machine.online) ? (
             <div className="mx-auto mb-3 flex w-full max-w-240 flex-col gap-2">
@@ -817,7 +817,7 @@ export function Cards(props: { readonly visible: boolean }) {
           {shown === null ? (
             <Empty state={state} aside={aside} now={now} visible={visible} />
           ) : (
-            <>
+            <div className="my-auto w-full">
               <header className="mx-auto mb-3 hidden w-full max-w-240 items-center gap-2 px-1.5 md:flex">
                 <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm">
                   <Badge {...(failed ? NOT_SENT : KIND[shown.kind])} />
@@ -890,77 +890,77 @@ export function Cards(props: { readonly visible: boolean }) {
                   ) : null}
                 </div>
               ) : null}
-            </>
-          )}
-          {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
-          {shown?.pageId && onDesk ? (
-            <textarea
-              data-front-input
-              tabIndex={-1}
-              aria-label="Коментар до картки"
-              className="pointer-events-none fixed size-px resize-none opacity-0"
-            />
-          ) : null}
-          {pages.map((card) => (
-            <CardPageBox
-              key={card.key}
-              card={card}
-              isShown={card.key === shown?.key}
-              visible={visible}
-              closed={closed}
-              failed={failedOf(parcels, card.key) !== undefined}
-              now={now}
-              shownIsAside={shownIsAside}
-              swipeDx={swipeDx}
-              cardRef={cardRef}
-              scrollerRef={scrollerRef}
-              onAnswer={(text, attachments) => answer(card, text, undefined, attachments)}
-              onPicked={(picked) => setPicked(card.key, picked)}
-              onSwipe={handleSwipe}
-              onSwipeMove={setSwipeDx}
-              onSwipeEnd={() => setSwipeDx(0)}
-            />
-          ))}
-          {shown && shown.pageId === null ? (
-            <div
-              key={shown.key}
-              ref={cardRef}
-              onTouchStart={onCardTouchStart}
-              onTouchMove={onCardTouchMove}
-              onTouchEnd={onCardTouchEnd}
-              onTouchCancel={() => {
-                swipeTouchRef.current = null;
-                setSwipeDx(0);
-              }}
-              className="relative isolate mx-auto w-full max-w-240"
-            >
-              {closed ? null : (
-                <SwipeHint dx={Math.max(-130, Math.min(130, swipeDx))} aside={shownIsAside} />
-              )}
-              <div
-                className="rounded-2xl border border-border bg-background p-2 shadow-lg"
-                style={
-                  swipeDx !== 0
-                    ? {
-                        transform: `translate3d(${Math.max(-130, Math.min(130, swipeDx))}px, 0, 0) rotate(${Math.max(-130, Math.min(130, swipeDx)) * 0.015}deg)`,
-                        transition: "none",
-                      }
-                    : { transition: "transform 180ms cubic-bezier(0.2, 0, 0, 1)" }
-                }
-              >
-                <PlainCard
-                  card={shown}
-                  front={visible}
-                  closed={closed}
-                  onSend={(text, picks) => answer(shown, text, picks)}
-                  onDone={finish}
+              {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
+              {shown.pageId && onDesk ? (
+                <textarea
+                  data-front-input
+                  tabIndex={-1}
+                  aria-label="Коментар до картки"
+                  className="pointer-events-none fixed size-px resize-none opacity-0"
                 />
-                <div className="mt-2 border-border/50 border-t px-1 pt-2 md:hidden">
-                  <CardMeta card={shown} failed={failed !== undefined} now={now} />
+              ) : null}
+              {pages.map((card) => (
+                <CardPageBox
+                  key={card.key}
+                  card={card}
+                  isShown={card.key === shown.key}
+                  visible={visible}
+                  closed={closed}
+                  failed={failedOf(parcels, card.key) !== undefined}
+                  now={now}
+                  shownIsAside={shownIsAside}
+                  swipeDx={swipeDx}
+                  cardRef={cardRef}
+                  scrollerRef={scrollerRef}
+                  onAnswer={(text, attachments) => answer(card, text, undefined, attachments)}
+                  onPicked={(picked) => setPicked(card.key, picked)}
+                  onSwipe={handleSwipe}
+                  onSwipeMove={setSwipeDx}
+                  onSwipeEnd={() => setSwipeDx(0)}
+                />
+              ))}
+              {shown.pageId === null ? (
+                <div
+                  key={shown.key}
+                  ref={cardRef}
+                  onTouchStart={onCardTouchStart}
+                  onTouchMove={onCardTouchMove}
+                  onTouchEnd={onCardTouchEnd}
+                  onTouchCancel={() => {
+                    swipeTouchRef.current = null;
+                    setSwipeDx(0);
+                  }}
+                  className="relative isolate mx-auto w-full max-w-240"
+                >
+                  {closed ? null : (
+                    <SwipeHint dx={Math.max(-130, Math.min(130, swipeDx))} aside={shownIsAside} />
+                  )}
+                  <div
+                    className="overflow-hidden rounded-2xl border border-border bg-card/55 p-3 shadow-lg"
+                    style={
+                      swipeDx !== 0
+                        ? {
+                            transform: `translate3d(${Math.max(-130, Math.min(130, swipeDx))}px, 0, 0) rotate(${Math.max(-130, Math.min(130, swipeDx)) * 0.015}deg)`,
+                            transition: "none",
+                          }
+                        : { transition: "transform 180ms cubic-bezier(0.2, 0, 0, 1)" }
+                    }
+                  >
+                    <PlainCard
+                      card={shown}
+                      front={visible}
+                      closed={closed}
+                      onSend={(text, picks) => answer(shown, text, picks)}
+                      onDone={finish}
+                    />
+                    <div className="mt-2 border-border/50 border-t px-1 pt-2 md:hidden">
+                      <CardMeta card={shown} failed={failed !== undefined} now={now} />
+                    </div>
+                  </div>
                 </div>
-              </div>
+              ) : null}
             </div>
-          ) : null}
+          )}
         </div>
 
         {shown === null ? null : (

@@ -38,9 +38,14 @@ function LevelBars({ level }: { readonly level: number }) {
 }
 
 /** Active recording or transcribing strip. Shown in place of the field or mic trigger. */
-export function DictationBar(props: { readonly owner: string; readonly className?: string }) {
+export function DictationBar(props: {
+  readonly owner: string;
+  readonly compact?: boolean;
+  readonly className?: string;
+}) {
   const state = useStore(dictationStore);
   if (state.owner !== props.owner || state.phase === "idle") return null;
+  const btnSize = props.compact ? "size-8 pointer-coarse:size-8" : "size-9 pointer-coarse:size-10";
 
   if (state.phase === "transcribing") {
     return (
@@ -58,7 +63,10 @@ export function DictationBar(props: { readonly owner: string; readonly className
           aria-label="Скасувати розпізнавання"
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => cancelDictation(props.owner)}
-          className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:size-11"
+          className={cn(
+            "flex shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground",
+            btnSize,
+          )}
         >
           <XIcon className="size-4" />
         </button>
@@ -77,7 +85,10 @@ export function DictationBar(props: { readonly owner: string; readonly className
         aria-label="Скасувати запис"
         onPointerDown={(event) => event.preventDefault()}
         onClick={() => cancelDictation(props.owner)}
-        className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:size-11"
+        className={cn(
+          "flex shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground",
+          btnSize,
+        )}
       >
         <XIcon className="size-4" />
       </button>
@@ -91,9 +102,12 @@ export function DictationBar(props: { readonly owner: string; readonly className
         aria-label="Зупинити й розпізнати"
         onPointerDown={(event) => event.preventDefault()}
         onClick={stopDictation}
-        className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive text-white transition-opacity hover:opacity-90 pointer-coarse:size-11"
+        className={cn(
+          "flex shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive text-white transition-opacity hover:opacity-90",
+          btnSize,
+        )}
       >
-        <SquareIcon className="size-3.5 fill-current" />
+        <SquareIcon className={cn("fill-current", props.compact ? "size-3" : "size-3.5")} />
       </button>
     </div>
   );
@@ -157,7 +171,7 @@ export function CardVoiceBar(props: {
       className="flex min-h-10 items-center gap-1.5 border-border/50 border-t px-2.5 py-1 md:px-3"
     >
       {isMine ? (
-        <DictationBar owner={props.owner} />
+        <DictationBar owner={props.owner} compact />
       ) : (
         <>
           <div className="flex shrink-0 items-center gap-1">

@@ -1,8 +1,18 @@
 const MARKER = "data-desk-card-style";
 
-/** Mobile-only compact composer tweaks + horizontal swipe bridge for the sandboxed card iframe. */
+/**
+ * Unifies the sandboxed OUI page into Optimus Desk's single outer card (no double border or blue
+ * keyboard ring), compacts the mobile composer row, and bridges horizontal touch swipes.
+ * Uses screenX/screenY so translating the parent card container never feeds back into clientX.
+ */
 const CARD_HEAD =
   `<style ${MARKER}>` +
+  "html{padding:0!important}" +
+  "#oui-shell,body.oui-kbd-armed #oui-shell,body.oui-kbd-active #oui-shell{" +
+  "border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;" +
+  "padding:14px 14px 10px!important" +
+  "}" +
+  "@media (min-width:768px){#oui-shell{padding:16px 18px 12px!important}}" +
   "@media (max-width:520px){" +
   "#oui-bar{margin-top:6px;padding-bottom:2px;gap:4px}" +
   "#oui-send-row{gap:6px}" +
@@ -26,19 +36,20 @@ const CARD_HEAD =
   "function emit(method,params){window.parent.postMessage({jsonrpc:'2.0',method:method,params:params||{}},'*');}" +
   "document.addEventListener('touchstart',function(e){" +
   "if(e.touches.length!==1||blocked(e.target)){active=false;return;}" +
-  "var t=e.touches[0];sx=t.clientX;sy=t.clientY;active=true;locked=false;lastDx=0;" +
+  "var t=e.touches[0];sx=t.screenX;sy=t.screenY;active=true;locked=false;lastDx=0;" +
   "},{passive:true});" +
   "document.addEventListener('touchmove',function(e){" +
   "if(!active||e.touches.length!==1)return;" +
-  "var t=e.touches[0],dx=t.clientX-sx,dy=t.clientY-sy;" +
+  "var t=e.touches[0],dx=t.screenX-sx,dy=t.screenY-sy;" +
   "if(!locked){" +
   "if(Math.abs(dy)>14&&Math.abs(dy)>Math.abs(dx)){active=false;return;}" +
   "if(Math.abs(dx)<16||Math.abs(dx)<Math.abs(dy)*1.35)return;" +
   "locked=true;" +
   "}" +
+  "e.preventDefault();" +
   "lastDx=dx;" +
   "if(!raf){raf=requestAnimationFrame(function(){raf=0;if(locked)emit('oui/nav-swipe-move',{dx:lastDx});});}" +
-  "},{passive:true});" +
+  "},{passive:false});" +
   "function finish(dx,dy){" +
   "var wasLocked=locked;active=false;locked=false;if(raf){cancelAnimationFrame(raf);raf=0;}" +
   "if(wasLocked&&Math.abs(dx)>=80&&Math.abs(dx)>Math.abs(dy)*1.4){" +
@@ -51,7 +62,7 @@ const CARD_HEAD =
   "if(!active)return;" +
   "var t=e.changedTouches[0];" +
   "if(!t){finish(0,0);return;}" +
-  "finish(t.clientX-sx,t.clientY-sy);" +
+  "finish(t.screenX-sx,t.screenY-sy);" +
   "},{passive:true});" +
   "document.addEventListener('touchcancel',function(){if(active)finish(0,0);},{passive:true});" +
   "})();" +

@@ -22,29 +22,35 @@ import { Toaster } from "./toast.tsx";
 
 const CallView = lazy(() => import("./call/view.tsx"));
 
-/** Iconic Optimus Prime helmet silhouette for the center Optimus tab. */
+/** Monochrome Autobot emblem (matching first-mate/assets/icon.png) in currentColor. */
 function OptimusHeadIcon({ className }: { readonly className?: string }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-    >
-      {/* Ear antennae */}
-      <path d="M4.5 5v6M19.5 5v6" />
-      {/* Helmet outer crown + cheek armor */}
-      <path d="M6.5 7.5 10 4.5h4l3.5 3V14l-2 5.5H8.5L6.5 14V7.5Z" />
-      {/* Central forehead crest */}
-      <path d="M10.5 4.5V9.5h3V4.5" />
-      {/* Eyes / visor */}
-      <path d="M8.5 11.2h2.2M13.3 11.2h2.2" strokeWidth="2.1" />
-      {/* Battle faceplate */}
-      <path d="M8.5 14.5 12 13.3l3.5 1.2v3.2L12 19.5l-3.5-1.8v-3.2Z" />
+    <svg viewBox="0 0 100 100" fill="currentColor" aria-hidden="true" className={className}>
+      {/* Top crown with central cutout */}
+      <path
+        fillRule="evenodd"
+        d="M20 10.5Q50 0.5 80 10.5L76.5 19.5L50 30.5L23.5 19.5ZM39 14.5Q50 11 61 14.5L50 21.5Z"
+      />
+      {/* Left brow/ear wing with two angled slits */}
+      <path
+        fillRule="evenodd"
+        d="M6 8L17 8L20.5 21.5L38.5 29L41.5 46.5L22.5 46.5L11.5 37ZM14.5 22L33.5 30L34.3 33.5L15.3 25.5ZM16.3 29.5L35.2 37.5L35.8 41L17.2 33Z"
+      />
+      {/* Right brow/ear wing (mirror) */}
+      <path
+        fillRule="evenodd"
+        d="M94 8L83 8L79.5 21.5L61.5 29L58.5 46.5L77.5 46.5L88.5 37ZM85.5 22L66.5 30L65.7 33.5L84.7 25.5ZM83.7 29.5L64.8 37.5L64.2 41L82.8 33Z"
+      />
+      {/* Center nose bridge */}
+      <path d="M42 30.5L50 34.5L58 30.5L55.2 46.5L54.6 73L45.4 73L44.8 46.5Z" />
+      {/* Left lower cheek */}
+      <path d="M12 41.5L19 47L20.5 54.5L31 61L31 89.5L14.5 82.5Z" />
+      {/* Right lower cheek (mirror) */}
+      <path d="M88 41.5L81 47L79.5 54.5L69 61L69 89.5L85.5 82.5Z" />
+      {/* Jaw / mouthpiece */}
+      <path d="M33.5 60.5L42.5 54L42.5 75.5L57.5 75.5L57.5 54L66.5 60.5L66.5 90.5L60.5 93.2L58 80L42 80L39.5 93.2L33.5 90.5Z" />
+      {/* Chin */}
+      <path d="M43.8 83L56.2 83L58.2 95L41.8 95Z" />
     </svg>
   );
 }
@@ -129,26 +135,24 @@ export function App() {
       <header className="flex h-13 shrink-0 items-center gap-2 border-border border-b px-1.5 md:h-12 md:px-3">
         <nav role="tablist" aria-label="Вигляди" className="flex min-w-0 flex-1 gap-1 md:flex-none">
           {TABS.map(([name, label, Icon]) => {
-            const iconOnly = name === "chat";
+            const isOptimus = name === "chat";
             return (
               <button
                 key={name}
                 type="button"
                 role="tab"
                 aria-selected={view === name}
-                aria-label={iconOnly ? label : undefined}
-                title={iconOnly ? label : undefined}
+                aria-label={label}
+                title={label}
                 onClick={() => goTo(name)}
                 className={cn(
-                  "flex h-11 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-sm transition-colors md:h-8 md:flex-none md:px-3",
-                  iconOnly ? "shrink-0 px-4" : "flex-1 px-2",
+                  "flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 transition-colors md:h-8 md:w-14 md:flex-none md:px-2.5",
                   view === name
-                    ? "bg-foreground/8 font-medium"
+                    ? "bg-foreground/10 text-foreground"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <Icon className={cn("shrink-0", iconOnly ? "size-6" : "size-4")} />
-                {iconOnly ? null : <span className="truncate">{label}</span>}
+                <Icon className={cn("shrink-0", isOptimus ? "size-5.5" : "size-5")} />
                 {name === "cards" && count > 0 ? (
                   <span className="shrink-0 rounded-full bg-primary px-1.5 font-medium text-2xs text-primary-foreground leading-4.5 tabular-nums">
                     {count}
