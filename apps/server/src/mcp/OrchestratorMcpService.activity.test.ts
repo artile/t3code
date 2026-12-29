@@ -1742,3 +1742,88 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
     }),
   );
 });
+
+it.effect("Fork: a read says when a person sent a message straight into a turn, and no more", () =>
+  Effect.gen(function* () {
+    const shell = makeShell({ threadId: parentThreadId, title: "Answers", activeRunId });
+    const later = DateTime.add(now, { minutes: 1 });
+    const message = (
+      id: string,
+      createdBy: "user" | "agent",
+      updatedAt: DateTime.Utc,
+    ): OrchestrationV2ThreadProjection["messages"][number] => ({
+      id: MessageId.make(id),
+      createdBy,
+      creationSource: createdBy === "user" ? "web" : "mcp",
+      threadId: parentThreadId,
+      runId: activeRunId,
+      nodeId: null,
+      role: "user",
+      text: id,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt,
+    });
+    const messages = [
+      message("steer", "user", later),
+      message("promoted_queued_to_steer", "user", now),
+      message("queued_turn", "user", now),
+      message("turn_start", "user", now),
+      message("report", "agent", now),
+    ];
+    const projection = makeProjection(shell, {
+      runs: [makeRun({ id: activeRunId, ordinal: 1, status: "running" })],
+      messages,
+    });
+    const layer = layerService({
+      getTimelinePage: () =>
+        Effect.succeed({
+          items: messages.map(({ id, text }, position) => {
+            const row = makeTimelineRow({
+              position,
+              visibility: "local",
+              sourceThreadId: parentThreadId,
+              sourceItemId: TurnItemId.make(`item-${id}`),
+              runId: activeRunId,
+              title: null,
+              content: { messageId: id, text },
+            });
+            const inputIntent = (text === "report" ? "steer" : text) as
+              | "steer"
+              | "promoted_queued_to_steer"
+              | "queued_turn"
+              | "turn_start";
+            return { ...row, item: { ...row.item, inputIntent } } as typeof row;
+          }),
+          totalItems: messages.length,
+          hasMore: false,
+          hasEarlier: false,
+        }),
+      getThreadRecords: () => Effect.succeed(projection),
+      getProjectThreadRecords: () => Effect.succeed(projection),
+      getRunCount: () => Effect.succeed(projection.runs.length),
+      getThreadShell: () => Effect.succeed(shell),
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      // Aplink reads as a client outside a thread, over the link of the other machine.
+      const page = yield* service.readThread(
+        {
+          ...makeScope(),
+          thread: undefined,
+          client: { sessionId: "aplink", label: "Aplink", access: "full-access", linked: true },
+        },
+        { threadId: parentThreadId },
+      );
+      const { items } = yield* encodeThreadRead(page);
+      expect(items.map(({ sentAt }) => sentAt)).toEqual([
+        DateTime.formatIso(now),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(layerBase)),
+);

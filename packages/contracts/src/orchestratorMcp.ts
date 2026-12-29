@@ -684,6 +684,12 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   createdBy: Schema.NullOr(OrchestrationV2Actor),
   creationSource: Schema.NullOr(OrchestrationV2CreationSource),
   senderThreadId: Schema.optional(ThreadId),
+  /**
+   * Fork: when T3 took a message that a person sent straight into a running turn. Such a message never
+   * stood in the queue, where a tool can change, move or remove it. Absent on every other message, and
+   * from linked environments that predate it.
+   */
+  sentAt: Schema.optional(IsoDateTime),
   type: Schema.String,
   fileOperation: Schema.optional(OrchestrationV2FileOperation),
   status: OrchestrationV2TurnItemStatus,
