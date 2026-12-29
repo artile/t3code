@@ -902,12 +902,10 @@ describe("BrowserDocumentFrame", () => {
     const frame = screen.getByTitle("Confirm action").element() as HTMLIFrameElement;
     await vi.waitFor(() => expect(frame.contentWindow).not.toBeNull());
 
-    // Simulate reader submitting via OUI keyboard nav (stamps ouiNavSubmitAt)
-    const fixedNow = new Date("2026-12-29T01:10:00.000Z");
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(fixedNow);
-    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
-    frame.dataset.ouiNavSubmitAt = String(fixedNow.getTime());
+    // Real click grants user activation and focuses the frame without synthetic timers
+    await userEvent.click(
+      page.frameLocator(screen.getByTitle("Confirm action")).getByText("Gate card"),
+    );
     // Forged signature for another PolicyGate card must be blocked before dispatching
     window.dispatchEvent(
       new MessageEvent("message", {
