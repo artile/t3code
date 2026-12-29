@@ -30,10 +30,10 @@ type VoiceEvent =
   | { readonly type: "actions"; readonly actions: readonly Action[] }
   | { readonly type: "push" | "note"; readonly text: string };
 
-/** Settings live on this device; the live target is chosen anew on each visit. */
-export const targetStore = createStore<Target>("test");
-export const modeStore = createKeptStore<Mode>("desk:call:mode", "confirm");
-export const langStore = createKeptStore<Lang>("desk:call:lang", "uk");
+/** Fixed defaults: always live Optimus, confirm mode, Ukrainian language. */
+export const targetStore = createStore<Target>("live");
+export const modeStore = createStore<Mode>("confirm");
+export const langStore = createStore<Lang>("uk");
 const keptVoiceStore = createKeptStore<string | null>("desk:call:voice", null);
 export const voicesStore = createStore<{
   readonly voices: readonly Voice[];
