@@ -3,6 +3,7 @@ import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2InternalCommand,
 } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 
 export type OpenWorkChange = Extract<
   OrchestrationV2InternalCommand,
@@ -17,17 +18,17 @@ const REPORT_REST_MS = 60_000;
 export const QUIET_LIMIT_MS = 3 * 60 * 60_000;
 /** A sender that never got to its wake, such as at a usage limit, has this long. */
 export const WAKE_LIMIT_MS = 15 * 60_000;
-/** Each wake costs a turn. Work that three of them did not bring on is for the reader. */
+/** Each wake costs a turn. Work that three of them did not bring on goes to the front thread. */
 const WAKES_LIMIT = 3;
+/** The front thread hears of stalled work again after this long, and later only once a day. */
+export const FRONT_REST_MS = 60 * 60_000;
+export const FRONT_LONG_REST_MS = 24 * 60 * 60_000;
 const KEPT_LIMIT = 60;
 
 export const openWorkKey = (work: {
   readonly threadId: string;
   readonly environmentId?: string | undefined;
 }) => `${work.environmentId ?? ""}:${work.threadId}`;
-
-/** The reader's answer that ends silent work. T3 reads it back, so both sides build it here. */
-export const dropWorkLabel = (title: string) => `Уже не треба: «${title}»`;
 
 const EMPTY: CosmosOpenWork = { items: [], workers: [] };
 
@@ -68,6 +69,9 @@ export function applyOpenWork(
       asks: (open?.asks ?? 0) + (change.ownTurn || open === undefined ? 1 : 0),
       ...(open === undefined ? {} : { before: earlier as CosmosOpenWorkItem }),
       ...(open?.wakes === undefined ? {} : { wakes: open.wakes }),
+      ...(open?.frontTriedAt === undefined ? {} : { frontTriedAt: open.frontTriedAt }),
+      ...(open?.frontWakes === undefined ? {} : { frontWakes: open.frontWakes }),
+      ...(open?.frontWokenBy === undefined ? {} : { frontWokenBy: open.frontWokenBy }),
       ...(due === undefined ? {} : { dueAt: due }),
     };
     const workers = latest(ledger.workers, key);
@@ -111,8 +115,18 @@ export function applyOpenWork(
       });
     case "silent":
       return replace(item, { ...item, silentAt: change.at });
-    case "extended":
-      return replace(item, { ...asked, dueAt: change.dueAt });
+    case "front-tried":
+      return replace(item, {
+        ...item,
+        frontTriedAt: change.at,
+        ...(change.messageId === undefined
+          ? {}
+          : { frontWakes: (item.frontWakes ?? 0) + 1, frontWokenBy: change.messageId }),
+      });
+    case "extended": {
+      const { silentAt: _silentAt, ...goesOn } = asked;
+      return replace(item, { ...goesOn, dueAt: change.dueAt });
+    }
   }
 }
 
@@ -140,6 +154,8 @@ export interface OpenWorkFacts {
   /** T3 already owes, or gave, the sender a notice of the launch's end. */
   readonly launchNotice: { readonly pending: boolean; readonly deliveredAt: number | null };
   readonly sender: {
+    /** It is archived, or the work is its own, so there is nobody to wake but the front thread. */
+    readonly gone: boolean;
     /** A turn runs or waits in the queue. */
     readonly busy: boolean;
     /** The turn that heard the wake is over. */
@@ -151,15 +167,20 @@ export interface OpenWorkFacts {
     readonly movedOn: { readonly runId: string } | null;
     /** The turn that looked at the worker's thread, under the same rule. */
     readonly read: { readonly runId: string } | null;
-    /** When the reader said there that the work is not needed. */
-    readonly droppedAt: number | null;
+    /** The thread owed the work itself, and has shown it, or the reader wrote there since. */
+    readonly settledOwn: boolean;
+  };
+  readonly front: {
+    /** Its last wake still waits for the end of its turn. */
+    readonly hearing: boolean;
+    /** It dealt with the work after it was told. */
+    readonly dealt: boolean;
   };
 }
 
 export type OpenWorkStep =
   | { readonly type: "wait" }
-  /** The report came, or the reader dropped it. */
-  | { readonly type: "close"; readonly by: "report" | "reader" }
+  | { readonly type: "close"; readonly by: "report" | "own" | "front" }
   /** The sender dealt with it in this turn. It `read` the result, so the reader sees the turn. */
   | {
       readonly type: "close";
@@ -171,17 +192,19 @@ export type OpenWorkStep =
   /** The launch notice was the wake. */
   | { readonly type: "woken"; readonly at: number }
   | { readonly type: "extend" }
-  | { readonly type: "tell-reader" };
+  /** Nobody who sent it brings it on. It stays in the list, marked as stalled. */
+  | { readonly type: "stall" }
+  | { readonly type: "wake-front" };
 
 const WAIT: OpenWorkStep = { type: "wait" };
 
 /**
  * What T3 does next about work that a thread sent out. It leaves the ledger only when a report
- * came, or when its sender or the reader dealt with it after they were told.
+ * came, or when its sender or the front thread dealt with it after they were told.
  */
 export function nextOpenWorkStep(
   item: CosmosOpenWorkItem,
-  { worker, reports, turnStartedAt, launchNotice, sender }: OpenWorkFacts,
+  { worker, reports, turnStartedAt, launchNotice, sender, front }: OpenWorkFacts,
   nowMs: number,
 ): OpenWorkStep {
   const askedAt = Date.parse(item.lastAskedAt);
@@ -194,11 +217,15 @@ export function nextOpenWorkStep(
     worker.type === "stopped" &&
     worker.since > lastReport + (worker.completed ? REPORT_REST_MS : 0);
   if (answered && !wentOn && worker.type === "stopped") return { type: "close", by: "report" };
+  if (sender.settledOwn) return { type: "close", by: "own" };
+  if (item.silentAt !== undefined && front.dealt) return { type: "close", by: "front" };
   if (item.wokenAt !== undefined || item.silentAt !== undefined)
-    return stepAfterWake(item, worker, sender, nowMs);
+    return stepAfterWake(item, worker, sender, front, nowMs);
   const step = stepBeforeWake(item, worker, launchNotice, answered, nowMs);
   // Three wakes did not end it, so a fourth would not either.
-  return step.type === "wake" && (item.wakes ?? 0) >= WAKES_LIMIT ? { type: "tell-reader" } : step;
+  return step.type === "wake" && (sender.gone || (item.wakes ?? 0) >= WAKES_LIMIT)
+    ? { type: "stall" }
+    : step;
 }
 
 function stepBeforeWake(
@@ -245,11 +272,9 @@ function stepAfterWake(
   item: CosmosOpenWorkItem,
   worker: WorkerState,
   sender: OpenWorkFacts["sender"],
+  front: OpenWorkFacts["front"],
   nowMs: number,
 ): OpenWorkStep {
-  const isSilent = item.silentAt !== undefined;
-  if (isSilent && sender.droppedAt !== null && sender.droppedAt > Date.parse(item.silentAt!))
-    return { type: "close", by: "reader" };
   // The turn may still fail, and then nothing that it did counts.
   if (sender.busy || worker.type === "unknown") return WAIT;
   const { movedOn, read } = sender;
@@ -264,7 +289,13 @@ function stepAfterWake(
     if (read !== null && worker.completed)
       return { type: "close", by: "sender", runId: read.runId, read: true };
   }
-  if (isSilent) return WAIT;
+  if (item.silentAt !== undefined) {
+    if (worker.type === "working" && worker.activeAt > Date.parse(item.silentAt))
+      return { type: "extend" };
+    return worker.type === "asks" || !isFrontDue(item, front, nowMs)
+      ? WAIT
+      : { type: "wake-front" };
+  }
   const wokenAt = Date.parse(item.wokenAt ?? item.lastAskedAt);
   const goesOn = worker.type === "working" || worker.type === "asks";
   // It was seen to, or went on by itself: it gets more time, but not for ever.
@@ -276,10 +307,50 @@ function stepAfterWake(
     if (worker.type === "asks") return WAIT;
     if (worker.type === "working" && nowMs < Math.max(worker.activeAt, wokenAt) + QUIET_LIMIT_MS)
       return WAIT;
-    return { type: "tell-reader" };
+    return { type: "stall" };
   }
   if (worker.type === "asks") return WAIT;
-  return sender.heardWake || nowMs >= wokenAt + WAKE_LIMIT_MS ? { type: "tell-reader" } : WAIT;
+  return sender.heardWake || nowMs >= wokenAt + WAKE_LIMIT_MS ? { type: "stall" } : WAIT;
+}
+
+/** It never gives up: work that the front thread leaves alone comes back to it every day. */
+function isFrontDue(
+  item: CosmosOpenWorkItem,
+  front: OpenWorkFacts["front"],
+  nowMs: number,
+): boolean {
+  const retryAt = stalledRetryAt(item);
+  return (
+    retryAt === null ||
+    nowMs >=
+      (front.hearing ? Date.parse(item.frontTriedAt!) + FRONT_LONG_REST_MS : Date.parse(retryAt))
+  );
+}
+
+const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+
+/** When the front thread hears of the stalled work again. Null: it has not heard of it yet. */
+export const stalledRetryAt = (item: CosmosOpenWorkItem) =>
+  item.frontTriedAt === undefined
+    ? null
+    : isoAt(
+        Date.parse(item.frontTriedAt) +
+          ((item.frontWakes ?? 0) >= WAKES_LIMIT ? FRONT_LONG_REST_MS : FRONT_REST_MS),
+      );
+
+/** When T3 next looks into work that goes on. Follows `stepBeforeWake`, from what a client sees. */
+export function nextOpenWorkCheckAt(
+  item: CosmosOpenWorkItem,
+  worker: { readonly stopped: boolean; readonly at: string; readonly activeAt: string } | null,
+): string {
+  if (item.wokenAt !== undefined) return isoAt(Date.parse(item.wokenAt) + WAKE_LIMIT_MS);
+  const askedAt = Date.parse(item.lastAskedAt);
+  if (worker?.stopped === true)
+    return isoAt(Math.max(Date.parse(worker.at), askedAt) + STOPPED_GRACE_MS);
+  return (
+    item.dueAt ??
+    isoAt(Math.max(worker === null ? 0 : Date.parse(worker.activeAt), askedAt) + QUIET_LIMIT_MS)
+  );
 }
 
 /**
@@ -311,12 +382,8 @@ export const isQuietReportTurn = (
   openWork: CosmosOpenWork | undefined,
 ) => !lastWords.includes("?") && openWork?.resultRuns?.includes(runId) !== true;
 
-/** Work the thread sent out that nobody answered, and that its agent did nothing about. Newest last. */
-export const silentWork = (items: ReadonlyArray<CosmosOpenWorkItem> = []) =>
-  // The filter's own array, so the sort changes nothing of the thread.
-  items
-    .filter((item) => item.silentAt !== undefined)
-    .sort((a, b) => a.silentAt!.localeCompare(b.silentAt!));
+/** Work that nobody brings on, though T3 told its sender. */
+export const isStalledWork = (item: CosmosOpenWorkItem) => item.silentAt !== undefined;
 
 const OPEN_WORK_TASK_ID = "open-work:";
 export const isOpenWorkTask = (task: { readonly taskId: string }) =>

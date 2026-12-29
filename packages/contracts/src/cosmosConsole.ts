@@ -226,8 +226,14 @@ const CosmosOpenWorkItemFields = {
   wokenBy: Schema.optional(Schema.String),
   /** How often, since the newest message. */
   wakes: Schema.optional(Schema.Number),
-  /** The sender did nothing about it, so the reader has to know. */
+  /** It is stalled: nobody who sent it did anything about it. The reader sees it in the list only. */
   silentAt: Schema.optional(Schema.String),
+  /** T3 last tried to hand it to the front thread, which looks after stalled work. */
+  frontTriedAt: Schema.optional(Schema.String),
+  /** How often the front thread took the message. */
+  frontWakes: Schema.optional(Schema.Number),
+  /** The newest message to the front thread. */
+  frontWokenBy: Schema.optional(Schema.String),
 };
 export const CosmosOpenWorkItem = Schema.Struct({
   ...CosmosOpenWorkItemFields,

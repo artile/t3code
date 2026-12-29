@@ -4,10 +4,13 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CosmosOpenWorkItem } from "@t3tools/contracts/cosmosConsole";
 import { isQuestion } from "@t3tools/shared/cardAlerts";
-import { openWorkKey } from "@t3tools/shared/openWork";
+import { isStalledWork, openWorkKey } from "@t3tools/shared/openWork";
 import { SendIcon } from "lucide-react";
 
 import { isThreadActivelyRunning } from "../../cosmos/cosmosDecisions";
+import { openWorkTiming, timingText } from "../../cosmos/workWaits";
+import { cn } from "../../lib/utils";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { useQuietThreadShell } from "../../state/entities";
 import { textDirection } from "../../textDirection";
 import { ThreadDetailsControl } from "../chat/ThreadDetailsControl";
@@ -16,18 +19,7 @@ import { InlineButton } from "../ui/button";
 
 type OpenThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 
-const clock = (iso: string) => {
-  const at = new Date(iso);
-  const isToday = at.toDateString() === new Date().toDateString();
-  return new Intl.DateTimeFormat("uk", {
-    ...(isToday ? {} : { day: "numeric", month: "short" }),
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(at);
-};
-
 function stateOf(item: CosmosOpenWorkItem, thread: EnvironmentThreadShell | null) {
-  if (item.silentAt !== undefined) return "замовк";
   if (thread === null) return null;
   if (isThreadActivelyRunning(thread)) return "працює";
   if (
@@ -52,10 +44,13 @@ function OpenWorkRow(props: {
     item.environmentId === undefined ? props.here : EnvironmentId.make(item.environmentId);
   const thread = useQuietThreadShell(scopeThreadRef(environmentId, threadId));
   const title = thread?.title ?? item.title;
+  const nowMs = Date.parse(`${useNowMinute()}Z`);
+  const isStalled = isStalledWork(item);
   const notes = [
-    stateOf(item, thread),
-    item.dueAt === undefined ? null : `звіт до ${clock(item.dueAt)}`,
-    item.wokenAt === undefined || item.silentAt !== undefined ? null : "T3 нагадав агенту",
+    isStalled ? null : stateOf(item, thread),
+    timingText(openWorkTiming(item, thread), nowMs),
+    item.wokenAt === undefined || isStalled ? null : "T3 нагадав агенту",
+    (item.frontWakes ?? 0) === 0 ? null : "T3 розбудив Optimus",
   ].filter((note) => note !== null);
   return (
     <ThreadDetailsControl
@@ -65,8 +60,8 @@ function OpenWorkRow(props: {
       <span dir={textDirection(title)} className="min-w-0 flex-1 truncate text-start">
         {title}
       </span>
-      <span className="shrink-0 text-muted-foreground/70">
-        {notes.length > 0 ? `${notes.join(" · ")} · ` : ""}з {clock(item.askedAt)}
+      <span className={cn("shrink-0", isStalled ? "text-warning" : "text-muted-foreground/70")}>
+        {notes.join(" · ")}
       </span>
     </ThreadDetailsControl>
   );
@@ -116,10 +111,11 @@ export function openWorkNowItem(input: {
 }): ThreadNowItem | null {
   const { environmentId, items } = input;
   if (items.length === 0) return null;
+  const stalled = items.filter(isStalledWork).length;
   return {
     id: `open-work:${input.threadId}`,
     icon: <SendIcon />,
-    title: `У роботі ${items.length}`,
+    title: `У роботі ${items.length}${stalled > 0 ? ` · застрягло ${stalled}` : ""}`,
     description: items.map((item) => item.title).join(", "),
     actions: <OpenWorkToggle />,
     details: <OpenWorkPanel here={environmentId} items={items} onOpenThread={input.onOpenThread} />,

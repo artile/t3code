@@ -1,4 +1,4 @@
-import type { CosmosPromise, CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
+import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
 
 /**
  * The one rule for sounds and notifications on every device: they mean that a new card waits for
@@ -42,12 +42,3 @@ export function newCards(
 
 /** T3 starts many a failed run again by itself within this time, so its failure is no news yet. */
 export const FAILURE_GRACE_MS = 30_000;
-
-/** The agent said it would come back, and its time passed with nothing to show. */
-export const hasGoneSilent = (
-  thread: {
-    readonly promise?: CosmosPromise | null | undefined;
-    readonly working: boolean;
-  },
-  nowMs: number,
-) => thread.promise != null && Date.parse(thread.promise.dueAt) <= nowMs && !thread.working;

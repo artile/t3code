@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
@@ -8,6 +8,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -23,6 +25,7 @@ import {
   threadCreatedEvent,
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
+import * as ServerConfig from "../config.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -43,7 +46,9 @@ const setUp = Effect.fn(function* (
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const boss = ThreadId.make(`${name}:boss`);
   const worker = ThreadId.make(`${name}:worker`);
+  const front = ThreadId.make(`${name}:front`);
   const wakes: Wake[] = [];
+  const frontWakes: Wake[] = [];
   const start = OpenWork.makeFollower.pipe(
     Effect.provideService(ThreadManagement.ThreadManagementService, {
       ...threads,
@@ -51,6 +56,7 @@ const setUp = Effect.fn(function* (
         command.type === "message.dispatch"
           ? Effect.sync(() => {
               if (command.threadId === boss) wakes.push(command);
+              if (command.threadId === front) frontWakes.push(command);
               return { sequence: 0, storedEvents: [] };
             })
           : threads.dispatch(command),
@@ -62,7 +68,7 @@ const setUp = Effect.fn(function* (
     Effect.tap((follower) => follower.load),
   );
   const other = ThreadId.make(`${name}:other`);
-  for (const id of [boss, worker, other])
+  for (const id of [boss, worker, other, front])
     yield* write({
       events: [threadCreatedEvent(`${id}:created`, makeThread(id, yield* DateTime.now))],
     });
@@ -99,11 +105,34 @@ const setUp = Effect.fn(function* (
   const openWorkOf = (id: ThreadId) =>
     Effect.map(threads.getThreadRecords(id, []), ({ thread }) => thread.openWork);
   const openWork = openWorkOf(boss);
-  return { write, start, boss, worker, other, send, openWork, openWorkOf, wakes, threads };
+  const nameFront = Effect.gen(function* () {
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const file = path.join(stateDir, OpenWork.FRONT_THREAD_FILE);
+    yield* fs.makeDirectory(stateDir, { recursive: true });
+    yield* fs.writeFileString(file, `${front}\n`);
+    yield* Effect.addFinalizer(() => fs.remove(file).pipe(Effect.ignore));
+  });
+  return {
+    write,
+    start,
+    boss,
+    worker,
+    other,
+    front,
+    nameFront,
+    send,
+    openWork,
+    openWorkOf,
+    wakes,
+    frontWakes,
+    threads,
+  };
 });
 
 it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open work", (it) => {
-  it.effect("wakes the sender, then tells the reader, and a restart forgets nothing", () =>
+  it.effect("wakes the sender, then calls the work stalled, and a restart forgets nothing", () =>
     Effect.gen(function* () {
       const { start, boss, worker, send, openWork, wakes, threads } = yield* setUp("silent");
       const first = yield* start;
@@ -196,6 +225,135 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
     }),
   );
 
+  it.effect("takes stalled work to the front thread, which then has it on its own list", () =>
+    Effect.gen(function* () {
+      const test = yield* setUp("front");
+      const { start, boss, worker, front, send, openWork, openWorkOf, frontWakes, write } = test;
+      yield* test.nameFront;
+      const follower = yield* start;
+      yield* follower.hear(yield* send(boss, worker, "ask"));
+      const pass = Effect.fnUntraced(function* (minutes: number) {
+        yield* TestClock.adjust(`${minutes} minutes`);
+        yield* follower.look(null);
+        yield* follower.look(null);
+      });
+      yield* pass(6);
+      assert.lengthOf(frontWakes, 0);
+      yield* pass(16);
+      assert.lengthOf(frontWakes, 1);
+      assert.include(frontWakes[0]!.text, worker);
+      assert.include(frontWakes[0]!.text, boss);
+      // It did nothing: it hears again, and the work stays on the list.
+      yield* pass(61);
+      assert.lengthOf(frontWakes, 2);
+      assert.isDefined((yield* openWork)?.items[0]?.silentAt);
+
+      // It writes to the worker, which also wrote to it before.
+      yield* send(worker, front, "earlier");
+      const now = yield* DateTime.now;
+      const runId = RunId.make("front:run:takes");
+      yield* write({
+        events: [
+          turnItemUpdatedEvent(
+            "front:takes:item",
+            makeDynamicToolItem(front, TurnItemId.make("front:takes"), now, {
+              runId,
+              ordinal: 50,
+              toolName: "mcp__t3-code__t3_thread_send",
+              input: { threadId: worker, message: "Go on" },
+            }),
+          ),
+          runEvent(
+            "front:takes:run",
+            "run.created",
+            makeRun(front, runId, now, { ordinal: 50, completedAt: now }),
+          ),
+        ],
+      });
+      yield* follower.look(null);
+      assert.deepEqual((yield* openWork)?.items, []);
+      assert.deepEqual(
+        (yield* openWorkOf(front))?.items.map((item) => item.threadId),
+        [worker],
+      );
+    }),
+  );
+
+  it.effect("puts the work of a deleted thread on the front thread's list", () =>
+    Effect.gen(function* () {
+      const { start, boss, worker, front, nameFront, send, openWorkOf, threads } =
+        yield* setUp("gone");
+      yield* nameFront;
+      const follower = yield* start;
+      yield* follower.hear(yield* send(boss, worker, "ask"));
+      yield* threads.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("gone:delete"),
+        threadId: boss,
+      });
+      yield* follower.look(null);
+      assert.deepEqual(
+        (yield* openWorkOf(front))?.items.map((item) => item.threadId),
+        [worker],
+      );
+    }),
+  );
+
+  it.effect("brings a broken promise to the front thread, and drops it once it is kept", () =>
+    Effect.gen(function* () {
+      const { start, boss, worker, nameFront, send, openWorkOf, frontWakes, write } =
+        yield* setUp("promise");
+      yield* nameFront;
+      const { messageId } = yield* send(boss, worker, "ask", 3);
+      const now = yield* DateTime.now;
+      yield* write({
+        events: [
+          messageUpdatedEvent(
+            "promise:line",
+            makeMessage(worker, MessageId.make("promise:line"), now, {
+              runId: RunId.make("promise:run:ask"),
+              text: "⏳ Рахую витрати",
+            }),
+          ),
+        ],
+      });
+      assert.isDefined(messageId);
+      const follower = yield* start;
+      yield* follower.loadPromises();
+      yield* TestClock.adjust("14 minutes");
+      yield* follower.lookAtPromises(null);
+      assert.isUndefined(yield* openWorkOf(worker));
+      yield* TestClock.adjust("2 minutes");
+      yield* follower.lookAtPromises(null);
+      yield* follower.look(null);
+      assert.deepInclude((yield* openWorkOf(worker))?.items[0], {
+        threadId: worker,
+        title: "Рахую витрати",
+      });
+      assert.lengthOf(frontWakes, 1);
+      assert.include(frontWakes[0]!.text, "did not");
+
+      yield* TestClock.adjust("1 minute");
+      const later = yield* DateTime.now;
+      yield* write({
+        events: [
+          messageUpdatedEvent(
+            "promise:reader",
+            makeMessage(worker, MessageId.make("promise:reader"), later, {
+              role: "user",
+              createdBy: "user",
+              text: "Уже не треба",
+            }),
+          ),
+        ],
+      });
+      yield* follower.look(null);
+      assert.deepEqual((yield* openWorkOf(worker))?.items, []);
+      yield* follower.lookAtPromises(new Set([worker]));
+      assert.deepEqual((yield* openWorkOf(worker))?.items, []);
+    }),
+  );
+
   it.effect("takes a worker's message for a report, and not for new work", () =>
     Effect.gen(function* () {
       const { start, boss, worker, other, send, openWork, threads } = yield* setUp("report");
@@ -227,12 +385,13 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
       ] as const)
         yield* follower.hear(yield* send(from, to, `${from}-${to}`));
       assert.lengthOf((yield* openWorkOf(other))?.items ?? [], 1);
-      // Nobody does anything about it, so it must reach the reader and not go round for ever.
+      // Nobody does anything about it, so it is stalled and does not go round for ever.
       for (let round = 0; round < 12; round += 1) {
         yield* TestClock.adjust("6 minutes");
         yield* follower.look(null);
       }
-      assert.lengthOf(wakes, 1);
+      // No front thread is named, so its own sender hears of it once more after an hour.
+      assert.lengthOf(wakes, 2);
       for (const id of [boss, worker, other])
         assert.isDefined((yield* openWorkOf(id))?.items[0]?.silentAt);
     }),
@@ -301,12 +460,16 @@ it.layer(McpToolkitSupport.makeMcpTestBaseLayer({ name: "open-work" }))("open wo
           ],
         });
         const recorded = yield* stream({ afterSequence }).pipe(
-          Stream.filter(({ event }) => event.type === "thread.visit-recorded"),
+          Stream.filter(
+            ({ event }) => event.type === "thread.visit-recorded" && event.threadId === boss,
+          ),
           Stream.runHead,
           Effect.forkChild,
         );
-        yield* TestClock.adjust("2 seconds");
+        // The other tests left work of their own, which the first pass goes through as well.
+        const time = yield* TestClock.adjust("1 second").pipe(Effect.forever, Effect.forkChild);
         yield* Fiber.join(recorded);
+        yield* Fiber.interrupt(time);
         assert.deepEqual(
           (yield* openWork)?.items.map((item) => item.threadId),
           [worker],

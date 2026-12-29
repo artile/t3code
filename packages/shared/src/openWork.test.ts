@@ -4,6 +4,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   applyOpenWork,
+  FRONT_LONG_REST_MS,
+  FRONT_REST_MS,
   isQuietReportTurn,
   isWorkReport,
   nextOpenWorkStep,
@@ -34,7 +36,10 @@ const item = (over: Partial<CosmosOpenWorkItem> = {}): CosmosOpenWorkItem => ({
 });
 type Sender = OpenWorkFacts["sender"];
 const facts = (
-  over: Partial<Omit<OpenWorkFacts, "sender">> & { sender?: Partial<Sender> } = {},
+  over: Partial<Omit<OpenWorkFacts, "sender" | "front">> & {
+    sender?: Partial<Sender>;
+    front?: Partial<OpenWorkFacts["front"]>;
+  } = {},
 ): OpenWorkFacts => ({
   worker: { type: "stopped", since: T0 + 1_000, completed: true },
   reports: [],
@@ -42,13 +47,15 @@ const facts = (
   launchNotice: { pending: false, deliveredAt: null },
   ...over,
   sender: {
+    gone: false,
     busy: false,
     heardWake: false,
     movedOn: null,
     read: null,
-    droppedAt: null,
+    settledOwn: false,
     ...over.sender,
   },
+  front: { hearing: false, dealt: false, ...over.front },
 });
 const LATER = T0 + 24 * 60 * 60_000;
 const working = { type: "working", activeAt: T0 } as const;
@@ -116,7 +123,7 @@ describe("open work", () => {
     });
   });
 
-  it("goes to the reader only when the woken sender did nothing about it", () => {
+  it("is stalled only when the woken sender did nothing about it", () => {
     const wokenAt = T0 + 600_000;
     const woken = item({ wokenAt: iso(wokenAt), wokenFor: "stopped", wakes: 1 });
     const step = (
@@ -131,22 +138,17 @@ describe("open work", () => {
     expect(step({ ...heard, busy: true, read: turn }, LATER).type).toBe("wait");
     expect(step({ ...heard, read: turn }, wokenAt + 6)).toEqual({ ...closed, read: true });
     expect(step({ ...heard, movedOn: turn }, wokenAt + 6)).toEqual({ ...closed, read: false });
-    expect(step(heard, wokenAt + 6).type).toBe("tell-reader");
+    expect(step(heard, wokenAt + 6).type).toBe("stall");
     // A look does not mend work that failed.
-    expect(step({ ...heard, read: turn }, wokenAt + 6, woken, failed).type).toBe("tell-reader");
+    expect(step({ ...heard, read: turn }, wokenAt + 6, woken, failed).type).toBe("stall");
     // It never got a turn, such as at a usage limit.
     expect(step({}, wokenAt + WAKE_LIMIT_MS - 1).type).toBe("wait");
-    expect(step({}, wokenAt + WAKE_LIMIT_MS).type).toBe("tell-reader");
-    const silent = { ...woken, silentAt: iso(wokenAt + 10) };
-    expect(step({ ...heard, droppedAt: wokenAt + 20 }, LATER, silent)).toEqual({
-      type: "close",
-      by: "reader",
-    });
-    // The card stays while the worker only runs again.
-    expect(step(heard, LATER, silent, working).type).toBe("wait");
+    expect(step({}, wokenAt + WAKE_LIMIT_MS).type).toBe("stall");
+    // Nobody is there to wake.
+    expect(nextOpenWorkStep(item(), facts({ sender: { gone: true } }), LATER).type).toBe("stall");
   });
 
-  it("gives late work more time, and after three wakes tells the reader", () => {
+  it("gives late work more time, and after three wakes calls it stalled", () => {
     const wokenAt = T0 + 600_000;
     const step = (wakes: number, worker: OpenWorkFacts["worker"], read = true, now = LATER) =>
       nextOpenWorkStep(
@@ -156,12 +158,59 @@ describe("open work", () => {
       ).type;
     expect(step(1, working)).toBe("extend");
     expect(step(1, working, false)).toBe("extend");
-    expect(step(3, working)).toBe("tell-reader");
+    expect(step(3, working)).toBe("stall");
     expect(step(3, working, true, wokenAt + 1)).toBe("wait");
-    expect(step(3, { type: "unreachable" })).toBe("tell-reader");
+    expect(step(3, { type: "unreachable" })).toBe("stall");
     // "Go on" after each stop starts no new count.
     const ledger = applyOpenWork({ items: [item({ wakes: 3 })], workers: [] }, asked(T0 + 1, "m2"));
-    expect(nextOpenWorkStep(ledger.items[0]!, facts(), LATER).type).toBe("tell-reader");
+    expect(nextOpenWorkStep(ledger.items[0]!, facts(), LATER).type).toBe("stall");
+  });
+
+  it("takes stalled work to the front thread until somebody deals with it", () => {
+    const silentAt = T0 + 600_000;
+    let work = item({ wokenAt: iso(T0), wakes: 1, silentAt: iso(silentAt) });
+    const step = (now: number, over: Parameters<typeof facts>[0] = {}) =>
+      nextOpenWorkStep(work, facts(over), now).type;
+    const tried = (at: number, messageId?: string) => {
+      work = applyOpenWork(
+        { items: [work], workers: [] },
+        {
+          type: "front-tried",
+          key: ":w",
+          askId: "m1",
+          at: iso(at),
+          ...(messageId === undefined ? {} : { messageId }),
+        },
+      ).items[0]!;
+    };
+    expect(step(silentAt)).toBe("wake-front");
+    // Out of reach: it is tried again each hour, and that is no wake.
+    for (let round = 0; round < 5; round += 1) tried(silentAt);
+    expect(work.frontWakes).toBeUndefined();
+    expect(step(silentAt + FRONT_REST_MS - 1)).toBe("wait");
+    expect(step(silentAt + FRONT_REST_MS)).toBe("wake-front");
+    tried(silentAt, "f1");
+    expect(step(silentAt + FRONT_REST_MS, { front: { hearing: true } })).toBe("wait");
+    tried(silentAt, "f2");
+    tried(silentAt, "f3");
+    expect(step(silentAt + FRONT_LONG_REST_MS - 1)).toBe("wait");
+    expect(step(silentAt + FRONT_LONG_REST_MS)).toBe("wake-front");
+    // The reader has its question, or somebody is at it.
+    expect(step(LATER * 2, { worker: { type: "asks" } })).toBe("wait");
+    expect(step(LATER * 2, { sender: { busy: true } })).toBe("wait");
+    expect(nextOpenWorkStep(work, facts({ front: { dealt: true } }), silentAt)).toEqual({
+      type: "close",
+      by: "front",
+    });
+    // It runs again, so it is stalled no more, and its next stop does not start a new count.
+    const runs = { type: "working", activeAt: silentAt + 1 } as const;
+    expect(step(silentAt + 2, { worker: runs })).toBe("extend");
+    const again = applyOpenWork(
+      { items: [work], workers: [] },
+      { type: "extended", key: ":w", askId: "m1", dueAt: iso(LATER) },
+    ).items[0]!;
+    expect(again.silentAt).toBeUndefined();
+    expect(again.frontWakes).toBe(3);
   });
 
   it("takes T3's notice of the ended turn for the wake, and no notice of an earlier turn", () => {

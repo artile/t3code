@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { hasGoneSilent, type HeardCards, newCards, type RingingCard } from "./cardAlerts.ts";
+import { type HeardCards, newCards, type RingingCard } from "./cardAlerts.ts";
 
 const at = (minute: number) => `2026-12-28T10:${String(minute).padStart(2, "0")}:00.000Z`;
 const card = (
@@ -50,19 +50,5 @@ describe("newCards", () => {
     const old = { ...card("old", 0), createdAt: "2026-12-28T09:00:00.000Z" };
 
     expect(rings([old], [old, card("a", 1)], [], [old, card("a", 1)])).toEqual([[], ["a"], [], []]);
-  });
-});
-
-describe("hasGoneSilent", () => {
-  const promise = { text: "x", createdAt: at(0), dueAt: at(15) };
-  const late = Date.parse(at(16));
-
-  it.each([
-    ["its time passed", { promise, working: false }, late, true],
-    ["its time has not come", { promise, working: false }, Date.parse(at(14)), false],
-    ["it works", { promise, working: true }, late, false],
-    ["it promised nothing", { promise: null, working: false }, late, false],
-  ])("when %s", (_name, thread, now, expected) => {
-    expect(hasGoneSilent(thread, now)).toBe(expected);
   });
 });

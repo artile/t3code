@@ -132,30 +132,15 @@ describe("a promise to come back", () => {
     });
   const before = Date.parse("2026-12-28T11:14:00.000Z");
 
-  it("is only work that goes on until it falls due, then a card", () => {
+  it("is work to come until it falls due and after, and never a card", () => {
     const early = buildCardStack([promising()], NONE, NONE, before);
     const late = buildCardStack([promising()], NONE, NONE, NOW);
+    const timing = { type: "back", at: "2026-12-28T11:15:00.000Z" };
 
-    expect(early.waiting).toEqual([]);
-    expect(early.working).toEqual([]);
-    expect(early.later.map(({ text }) => text)).toEqual(["7 напрямів"]);
-    expect(late.later).toEqual([]);
-    expect(late.waiting).toMatchObject([{ kind: "alert", cardId: null }]);
-  });
-
-  it.each([["the agent works", { activeRunId: "run-1" }]])(
-    "does not raise a card while %s",
-    (_name, source) => {
-      const { waiting } = buildCardStack([promising(source)], NONE, NONE, NOW);
-
-      expect(waiting.filter((item) => item.kind === "alert")).toEqual([]);
-    },
-  );
-
-  it("stays away once the reader closed it", () => {
-    const [card] = buildCardStack([promising()], NONE, NONE, NOW).waiting;
-
-    expect(buildCardStack([promising()], NONE, new Set([card!.key]), NOW).waiting).toEqual([]);
+    for (const stack of [early, late]) {
+      expect(stack.waiting).toEqual([]);
+      expect(stack.later).toMatchObject([{ text: "7 напрямів", timing }]);
+    }
   });
 });
 
@@ -164,28 +149,50 @@ describe("work that a thread sent to other threads", () => {
     threadId: title,
     title,
     askedAt: "2026-12-28T09:00:00.000Z",
+    lastAskedAt: "2026-12-28T09:00:00.000Z",
     ...over,
   });
 
-  it("is listed while it goes on, and is a card once its agent did nothing about its silence", () => {
-    const silent = work("coop", { silentAt: "2026-12-28T11:00:00.000Z", wokenFor: "stopped" });
-    const boss = (openWorkItems: object[], source: object = {}) =>
-      buildCardStack(
-        [shell("boss", { waitingCards: [], openWorkItems, ...source })],
-        NONE,
-        NONE,
-        NOW,
-      );
+  const boss = (openWorkItems: object[], source: object = {}, over: object = {}) =>
+    buildCardStack(
+      [shell("boss", { waitingCards: [], openWorkItems, ...source }, over)],
+      NONE,
+      NONE,
+      NOW,
+    );
 
-    const goesOn = boss(["a", "b", "c", "d", "e"].map((title) => work(title)));
-    expect(goesOn.later.map(({ text }) => text)).toEqual(["Чекає: a, b, c і ще 2"]);
-    expect(goesOn.waiting).toEqual([]);
-
-    const card = { id: "q-html", kind: "decision", title: "Q", createdAt: "2026-12-28T10:00:00Z" };
-    expect(boss([silent, work("a")], { waitingCards: [card] }).waiting).toMatchObject([
-      { summary: "Q" },
-      { kind: "alert", summary: "Агент замовк: coop" },
+  it("names who the thread waits for and when T3 looks at it", () => {
+    const { later, waiting } = boss([
+      work("a", { dueAt: "2026-12-28T12:30:00.000Z" }),
+      ...["b", "c", "d", "e"].map((title) =>
+        work(title, { lastAskedAt: "2026-12-28T11:50:00.000Z" }),
+      ),
     ]);
+    expect(later).toMatchObject([
+      {
+        text: "Чекає звіту: a, b, c і ще 2",
+        timing: { type: "check", at: "2026-12-28T12:30:00.000Z" },
+      },
+    ]);
+    expect(waiting).toEqual([]);
+  });
+
+  it("stays in the list when it is stalled, also in a settled thread, and makes no card", () => {
+    const stalled = work("coop", {
+      silentAt: "2026-12-28T11:00:00.000Z",
+      frontTriedAt: "2026-12-28T11:30:00.000Z",
+      frontWakes: 1,
+    });
+    for (const over of [{}, { settledOverride: "settled" }]) {
+      const { later, waiting } = boss([work("a"), stalled], {}, over);
+      expect(later).toMatchObject([
+        {
+          text: "Застрягло: coop · Чекає звіту: a",
+          timing: { type: "stalled", retryAt: "2026-12-28T12:30:00.000Z" },
+        },
+      ]);
+      expect(waiting).toEqual([]);
+    }
   });
 });
 
@@ -224,7 +231,7 @@ describe("threads that need nothing from the reader", () => {
 
   it("wait at work while T3 follows them, and come back later when only a promise says so", () => {
     const waits = (description: string) => ({
-      pendingBackgroundTasks: [{ kind: "command", description }],
+      pendingBackgroundTasks: [{ taskId: "task", kind: "command", description }],
     });
     expect(
       read([
@@ -237,8 +244,8 @@ describe("threads that need nothing from the reader", () => {
     ).toEqual({
       working: [
         ["run", null],
-        ["b", "Чекає: Тести на CI"],
-        ["c", "Чекає на команду у фоні"],
+        ["b", "Команда у фоні: Тести на CI"],
+        ["c", "Команда у фоні"],
         ["d", "Немає зв'язку з машиною"],
       ],
       later: [["a", "7 напрямів"]],

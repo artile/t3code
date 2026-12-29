@@ -76,6 +76,7 @@ import {
   putCardImages,
   readCardImages,
 } from "../../cosmos/cardImages";
+import { timingText, withSchedule } from "../../cosmos/workWaits";
 import { whenRead } from "../../cosmos/whenRead";
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -90,6 +91,8 @@ import {
   useThreadShell,
   useThreadStructureValue,
 } from "../../state/entities";
+import { useEnvironmentQueryData } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
@@ -234,6 +237,30 @@ function StackRows(props: {
   });
 }
 
+/** When a thread comes back or T3 looks at it. A schedule that wakes it sooner goes first. */
+function WorkTime({
+  thread,
+  now,
+}: {
+  readonly thread: WorkingThread;
+  readonly now: string | number;
+}) {
+  const data = useEnvironmentQueryData(
+    thread.running
+      ? null
+      : serverEnvironment.scheduledTasksLive({ environmentId: thread.environmentId, input: {} }),
+  );
+  const nowMs = typeof now === "number" ? now : Date.parse(`${now}Z`);
+  const timing = withSchedule(thread, data?.tasks ?? []);
+  return (
+    <span
+      className={cn("shrink-0 text-2xs tabular-nums", timing.type === "stalled" && "text-warning")}
+    >
+      {timingText(timing, nowMs)}
+    </span>
+  );
+}
+
 /** Threads that need nothing from the reader: the agent runs (a solid dot) or waits (a ring). */
 function WorkRows(props: {
   readonly title: string;
@@ -280,9 +307,7 @@ function WorkRows(props: {
                 >
                   {thread.label}
                 </span>
-                <span className="shrink-0 font-mono text-2xs tabular-nums">
-                  {formatWaitingAge(thread.since, props.now)}
-                </span>
+                <WorkTime thread={thread} now={props.now} />
               </span>
               {thread.text === null ? null : (
                 <span className="line-clamp-2 pl-3">{thread.text}</span>

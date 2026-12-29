@@ -22,12 +22,10 @@ import {
 } from "@t3tools/shared/agentAwareness";
 import {
   FAILURE_GRACE_MS,
-  hasGoneSilent,
   type HeardCards,
   isQuestion,
   newCards,
 } from "@t3tools/shared/cardAlerts";
-import { openWorkKey, silentWork } from "@t3tools/shared/openWork";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
@@ -473,10 +471,7 @@ export interface AgentAwarenessSource {
   /** Fork: a thread's cards while phones ring only for cards; null when they ring for turns. */
   readonly readCards?: (
     threadId: ThreadId,
-  ) => Effect.Effect<Pick<
-    OrchestrationV2ThreadShell,
-    "waitingCards" | "promise" | "limitRecovery" | "openWorkItems"
-  > | null>;
+  ) => Effect.Effect<Pick<OrchestrationV2ThreadShell, "waitingCards" | "limitRecovery"> | null>;
 }
 
 interface PhoneCard {
@@ -717,8 +712,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       },
     );
     heardCards.set(thread.id, look.heard);
-    const now = yield* Clock.currentTimeMillis;
-    const silent = silentWork(cards.openWorkItems).at(-1);
     const fresh = look.fresh.find(isQuestion) ?? look.fresh.at(-1);
     if (fresh !== undefined) {
       phoneCards.set(thread.id, {
@@ -728,23 +721,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         // come long after it.
         at: fresh.createdAt > turnState.updatedAt ? fresh.createdAt : turnState.updatedAt,
       });
-    } else if (silent !== undefined && silent.silentAt !== undefined) {
-      phoneCards.set(thread.id, {
-        id: `silent:${openWorkKey(silent)}:${silent.silentAt}`,
-        phase: "waiting_for_input",
-        at: silent.silentAt,
-      });
-    } else if (cards.promise && hasGoneSilent({ ...cards, working: false }, now)) {
-      phoneCards.set(thread.id, {
-        id: `silent:${cards.promise.createdAt}`,
-        phase: "waiting_for_input",
-        at: cards.promise.dueAt,
-      });
     } else if (!waiting.some((card) => card.id === phoneCards.get(thread.id)?.id)) {
       phoneCards.delete(thread.id);
     }
-    if (cards.promise && Date.parse(cards.promise.dueAt) > now)
-      yield* publishAgainAt(thread.id, Date.parse(cards.promise.dueAt), now);
     const card = phoneCards.get(thread.id);
     if (card === undefined) return { ...snapshot, state: null };
     return {
@@ -1378,11 +1357,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       yield* forkParked(
         Stream.runForEach(threads.streamReactorEvents("withTurnItems"), (event) => {
           const threadId = eventThreadId(event);
-          // Fork: only this tells that work went silent; the thread itself did nothing.
-          const wentSilent =
-            event.type === "thread.visit-recorded" &&
-            silentWork(event.payload.openWork?.items).length > 0;
-          if (!wentSilent && !shouldPublishAgentAwarenessEvent(event, isForegroundItem(event))) {
+          if (!shouldPublishAgentAwarenessEvent(event, isForegroundItem(event))) {
             return Effect.void;
           }
           return Effect.logDebug("agent activity publishing queued thread publish", {

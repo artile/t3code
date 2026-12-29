@@ -4360,6 +4360,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
         askId: Schema.String,
         at: Schema.String,
       }),
+      /** T3 told the front thread of stalled work. Without a message: it could not be reached. */
+      Schema.Struct({
+        type: Schema.Literal("front-tried"),
+        key: Schema.String,
+        askId: Schema.String,
+        at: Schema.String,
+        messageId: Schema.optional(Schema.String),
+      }),
       /** The sender looked at late work and lets it go on. */
       Schema.Struct({
         type: Schema.Literal("extended"),

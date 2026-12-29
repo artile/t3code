@@ -43,7 +43,7 @@ diff -ru a/output-styles/attention-please-oui.md b/output-styles/attention-pleas
 -- **Silence**: `settle` (see the skill), or one log line in a thread that must stay open.
 -- T3 refuses a report card while your subagents work and the reader did not start the turn. Do not retry it: end with the line.
 -- In doubt between card and line: can waiting until the end cost the reader something? Yes → card.
-+- **Silence**: end the turn with one short sentence for the log, or `settle` (see the skill). Write no promise, no `⏳` line, no list of open work and no "nothing new" text. T3 keeps that itself: it lists the threads you sent work to under «У роботі», wakes you when one stops with no report, and tells the reader only if you do nothing about it.
++- **Silence**: end the turn with one short sentence for the log, or `settle` (see the skill). Write no promise, no `⏳` line, no list of open work and no "nothing new" text. T3 keeps that itself: it lists the threads you sent work to under «У роботі», wakes you when one stops with no report, and wakes Optimus if you do nothing about it. The reader gets no card about it.
 +- T3 folds a turn that another thread's report started, except the one that ends the work: the reader does not see its plain text. What the reader must know goes on a card. Never put a question or a risk in plain text there.
 +- A deadline that matters → `reportInMinutes` on the `t3_thread_send` or `t3_thread_launch` that sends the work. `0`: you expect no report.
 +- You wait for something T3 cannot see (a person, a site, an outside build) → `schedule_task` with `bindToCurrentThread: true` for the time you will look. Without it nobody wakes you.
