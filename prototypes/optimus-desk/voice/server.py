@@ -395,10 +395,33 @@ VAGUE = ("скажи скажіть передай передати треба �
          "tell thread worker agent please need want just").split()
 
 
-#: Words that order a change. «Розкажи» and «прочитай» ask to hear, so they are not here.
-ORDERS = re.compile(r"\b(з?робіть|з?роби(мо)?|давай|переда(й|йте|ти)|скаж(и|іть)|запус(ти|кай|тіть)\w*|нехай|хай|наді(шли|слати)|надсилай|відправ\w*|напиши|створ(и|іть)|дода(й|йте)|прибери|видали|онови|перевір|"
-                    r"постав|зупини|закрий|відкрий|злий|попроси|доручи|почни|почина(й|ймо)|продовж(уй)?|поверни|виправ|підготуй|знайди|досліди|збери|порівняй|перенеси|перезапусти|познач|віддай|"
-                    r"tell|run|start|make|do|create|send|ask|fix|check|stop|update|write|add|remove|let|prepare|launch|build|deploy|continue|move)\b", re.I)
+#: Verbs that order a change, in the form of an order only: «відправ», not «відправили». «Розкажи», «давай» and «нехай» order
+#: nothing by themselves, so they are not here. What is missing waits as a draft, which costs him one «так».
+ORDERS = re.compile(
+    r"\b(?:з?роб(?:и|іть)|переда(?:й|йте)|запус(?:ти|тіть|кай|кайте)|надішл(?:и|іть)|надсилай(?:те)?|відправ(?:те|ляй|ляйте)?|напиш(?:и|іть)|відпиш(?:и|іть)"
+    r"|створ(?:и|іть)|дода(?:й|йте)|прибер(?:и|іть)|видал(?:и|іть)|онов(?:и|іть)|перевір(?:те|яй|яйте)?|постав(?:те)?|зупин(?:и|іть)|закри(?:й|йте)|відкри(?:й|йте)"
+    r"|зли(?:й|йте)|змердж(?:и|іть|уй)?|попрос(?:и|іть)|доруч(?:и|іть)|почн(?:и|іть)|продовж(?:те|уй|уйте)?|поверн(?:и|іть)|виправ(?:те|ляй)?|полагод(?:ь|ьте)"
+    r"|підготу(?:й|йте)|знайд(?:и|іть)|дослід(?:и|іть)|збер(?:и|іть)|порівня(?:й|йте)|перенес(?:и|іть)|перезапуст(?:и|іть)|перепиш(?:и|іть)|познач(?:те)?|відда(?:й|йте)"
+    r"|задепло(?:й|йте|їть)|відкот(?:и|іть)|скин(?:ь|ьте)|змін(?:и|іть)|склад(?:и|іть)|налашту(?:й|йте)|встанов(?:и|іть)|вимкн(?:и|іть)|(?:у|в)вімкн(?:и|іть)|увімкн(?:и|іть)"
+    r"|підключ(?:и|іть)|перейменуй(?:те)?|скопіюй(?:те)?|опиш(?:и|іть)|нагада(?:й|йте)|заплану(?:й|йте)|признач(?:те)?|протесту(?:й|йте)|піднім(?:и|іть)|закоміть(?:те)?|запуш(?:те)?"
+    r"|глян(?:ь|ьте)|подив(?:ись|ися|іться)|проаналізу(?:й|йте)|поміня(?:й|йте)|замін(?:и|іть)|(?:по|о)?чист(?:и|іть)|завед(?:и|іть)|запиш(?:и|іть)|запам['’ʼ]ята(?:й|йте)|збереж(?:и|іть)"
+    r"|пофікс(?:и|іть)|перевед(?:и|іть)|перекла(?:ди|діть)|візьм(?:и|іть)|займ(?:ись|ися|іться)|розбер(?:ись|ися|іться)|відповіда(?:й|йте)|пошука(?:й|йте)|зроб(?:імо)|збілд(?:и|іть)"
+    r"|скаж(?:и|іть)(?=\s+(?:coop|кооп|optimus|оптимус|агент|воркер|команді|йому|їй|їм|(?-i:[A-ZА-ЯІЇЄҐ])))"
+    r"|(?:(?<=^)|(?<=[.,!;] )|(?<=and )|(?<=please )|(?<=optimus ))(?:tell(?! (?:me|us)\b)|run|start|make|create|send|ask|fix|check|stop|update|write|add|remove|prepare|launch|build|deploy|merge|continue|move|restart|rename|review|test|delete|investigate|open|close))\b",
+    re.I)
+
+
+def verb(word):
+    """Enough of a verb to tell it from another one through its endings; the common prefixes say too little."""
+    word = re.sub(r"^зроб", "роб", word.lower())
+    if re.match("ска[жз]|переда[йт]", word):
+        return "перед"
+    return word[:5 if re.match("пере|від", word) else 4]
+
+
+def ordered(said, text):
+    """He gave an order, and the action does that very thing: «перевір деплой» does not start one."""
+    return bool({verb(w) for w in ORDERS.findall(said)} & {verb(w) for w in re.findall(r"\w+", text)})
 
 
 ASKS = re.compile(r"\?\s*$|^\W*(ага|ну|а|і|optimus|оптимусе|\W)*(що|чи|як|яка|який|які|коли|де|хто|чому|скільки|what|how|why|when|where|who|is|are|does|should)\b", re.I)
@@ -495,7 +518,7 @@ def propose(b):
         # `heardTao`: his voice came after the last text from a thread. His words must name the matter too,
         # so an order written inside a thread waits as a draft even when the model believes it.
         at_once = b.get("mode") == "now" and b.get("certainty") == "command" and b.get("heardTao") is True \
-            and bool(ORDERS.search(str(b.get("utterance") or ""))) and not ASKS.search(str(b.get("last") or "?")) and not NO.search(str(b.get("utterance") or "")) and bool(stems(str(b.get("utterance") or "")) & stems(text))
+            and ordered(str(b.get("last") or ""), text) and not ASKS.search(str(b.get("last") or "?")) and not NO.search(str(b.get("utterance") or "")) and bool(stems(str(b.get("utterance") or "")) & stems(text))
         if at_once and dispatch(action, target):
             used.add((b.get("callId"), b.get("phrase")))  # one phrase may order two things, but it is no yes to an old draft
             return f"Дію {action['id']} надіслано. Результат прийде пізніше, розмова триває."

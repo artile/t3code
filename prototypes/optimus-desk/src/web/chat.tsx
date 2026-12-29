@@ -21,6 +21,7 @@ import {
 import { PageFrame } from "./page.tsx";
 import { createKeptStore, createStore, deskStore, useStore } from "./store.ts";
 import { showSent } from "./toast.tsx";
+import { canForbidFocus } from "./warm.ts";
 
 const clock = new Intl.DateTimeFormat("uk", { hour: "2-digit", minute: "2-digit" });
 const day = new Intl.DateTimeFormat("uk", { day: "numeric", month: "long" });
@@ -33,8 +34,8 @@ function dayName(iso: string) {
 }
 
 /**
- * While his caret is in the message field, no page of the talk can take it: a page he touched a
- * moment ago could pull the focus over and read what he types. The one under his pointer opens.
+ * Only where the browser cannot forbid a page to take the focus (see warm.ts): while his caret is
+ * in the message field the pages are shut, a press opens one, and one that takes the caret is closed.
  */
 const writingStore = createStore(false);
 const reachedStore = createStore<string | null>(null);
@@ -55,7 +56,7 @@ function InlinePage(props: {
   const writing = useStore(writingStore);
   const reached = useStore(reachedStore);
   const stopped = useStore(thievesStore).includes(page.pageId);
-  const reach = () => reached !== page.pageId && reachedStore.set(page.pageId);
+  const reach = () => reachedStore.set(page.pageId);
   const boxRef = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [height, setHeight] = useState<number>();
@@ -80,7 +81,6 @@ function InlinePage(props: {
   }, []);
   return (
     <section
-      onPointerMove={reach}
       onPointerDown={reach}
       className="mt-3 rounded-2xl border border-border bg-background shadow-sm"
     >
@@ -93,7 +93,7 @@ function InlinePage(props: {
       </header>
       <div
         ref={boxRef}
-        inert={writing && reached !== page.pageId}
+        inert={!canForbidFocus && writing && reached !== page.pageId}
         className="md:p-1"
         style={live ? undefined : { minHeight: height ?? 420 }}
       >

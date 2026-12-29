@@ -1,3 +1,5 @@
+import { cool } from "./warm.ts";
+
 /**
  * The keys of T3's Highlight mode for the card in front, as in its OuiNavControl. The page holds the
  * option, this side holds the mode: `active` when the keys move the option, armed when a first key
@@ -76,6 +78,7 @@ const holdFocus = () => frontInput()?.focus({ preventScroll: true });
 export function setFront(frame: HTMLIFrameElement | null) {
   if (frame === front) return;
   send("exit");
+  cool((other) => other !== frame);
   front = frame;
   active = takesText = false;
   options = null;
@@ -204,6 +207,14 @@ function onKeyDown(event: KeyboardEvent) {
   if (code === "KeyN" && !shiftKey) return once(deck.compose);
   if (actOnPage(event, event.repeat)) consume();
 }
+
+/** A field of the desk itself. The hidden one belongs to the card in front. */
+document.addEventListener("focusin", ({ target }) => {
+  if (!(target instanceof HTMLElement) || !target.matches("textarea, input, [contenteditable]"))
+    return;
+  const own = target.matches(FRONT_INPUT);
+  cool((frame) => !own || frame !== front);
+});
 
 function onInput(event: Event) {
   if (!(event.target instanceof HTMLTextAreaElement) || !event.target.matches(FRONT_INPUT)) return;

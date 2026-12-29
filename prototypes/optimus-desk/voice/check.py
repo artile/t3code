@@ -241,6 +241,13 @@ code[0] = 503
 ok("the bridge is up, the machine is not", "cosmobox зараз не відповідає" in new.read_state("find", "sales"))
 ok("the bridge got nothing but reads", {p for p, _ in gets} == {"/remote/find", "/remote/thread"})
 
+# ---- «Одразу» sends only what his own last words order ----
+talk = [("Скажи мені статус деплою", "Перевірити статус деплою"), ("Давай поговоримо про деплой", "Запустити деплой"), ("Перевір, чи готовий деплой", "Запустити деплой"),
+        ("Вчора ми відправили листа клієнту", "Відправити листа клієнту"), ("Tell me about the deploy", "Deploy now"), ("The build is green", "Build again")]
+orders = [("Перевірте оплату", "Перевірити оплату"), ("Задеплой оплату", "Задеплоїти оплату"), ("Скажи coop SALES перевірити листи", "Сказати coop SALES перевірити листи"), ("Restart the build", "Restart the build")]
+ok("talk about a matter orders nothing", not any(new.ordered(*x) for x in talk))
+ok("an order in its usual forms counts", all(new.ordered(*x) for x in orders))
+
 # ---- Only Tao's clear yes sends a draft ----
 new.store.actions[:] = []
 out = []

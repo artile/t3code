@@ -30,6 +30,7 @@ import { type NavKey, onPageNav, onPageSize, PAGE_SHORTCUTS, submittedAt } from 
 import { showImages } from "./lightbox.tsx";
 import { createKeptStore, darkStore, useStore } from "./store.ts";
 import { say } from "./toast.tsx";
+import { ALLOW, keepReload } from "./warm.ts";
 
 const FONTS = {
   sans: '-apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif',
@@ -61,13 +62,6 @@ const SUBMIT_WINDOW_MS = 3_000;
 const MESSAGE_INTERVAL_MS = 2_000;
 /** A page that has just come to the front may not spend the press that brought it there. */
 const FRONT_REST_MS = 400;
-
-const FOCUS_POLICY = "focus-without-user-activation";
-const policy = (document as { featurePolicy?: { features: () => string[] } }).featurePolicy;
-const ALLOW = [
-  "clipboard-write",
-  ...(policy?.features().includes(FOCUS_POLICY) ? [`${FOCUS_POLICY} 'none'`] : []),
-].join("; ");
 
 /**
  * An agent's page: an opaque origin with scripts and nothing else, and the bridge T3 gives it.
@@ -229,6 +223,10 @@ export function PageFrame(props: {
         showImages(kept, kept.indexOf(images.images[images.index]!));
       } else window.open(src, "_blank", "noopener,noreferrer");
     }
+  });
+  // After each render, for each try is a new frame.
+  useLayoutEffect(() => {
+    if (frameRef.current) return keepReload(frameRef.current, again);
   });
   // At commit: a fast page reports its height before passive effects run.
   useLayoutEffect(() => {
