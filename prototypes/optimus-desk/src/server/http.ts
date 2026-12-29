@@ -8,6 +8,7 @@ import type { ActionResult, AnswerInput, Bridge, SendInput } from "../shared/pro
 import {
   createCfAccessVerifier,
   hasCloudflareEdgeHeaders,
+  isLoopbackAddress,
   type CfAccessVerifier,
 } from "./cfAccess.ts";
 import { FAKE, OPEN, type DeskConfig } from "./config.ts";
@@ -200,6 +201,16 @@ export function openDesk(
 ) {
   const originOf = new Map(config.origins.map((origin) => [new URL(origin).host, origin]));
   const peers = new Set(["127.0.0.1", ...config.peers]);
+  const listenIps = new Set(["127.0.0.1", "::1", ...config.listen.map(([ip]) => ip)]);
+  const isDirectHealthHost = (host: string): boolean => {
+    if (host === "") return false;
+    try {
+      const hostname = new URL(`http://${host}`).hostname.replace(/^\[|\]$/g, "");
+      return listenIps.has(hostname);
+    } catch {
+      return false;
+    }
+  };
   const cfAccess =
     options?.cfAccess ??
     (config.cloudflareAccess ? createCfAccessVerifier(config.cloudflareAccess) : null);
@@ -309,7 +320,15 @@ export function openDesk(
     const get = req.method === "GET";
     const hosts = req.rawHeaders.filter((name, at) => at % 2 === 0 && /^host$/i.test(name));
     const host = hosts.length === 1 ? (req.headers.host ?? "").toLowerCase() : "";
-    if (path === "/healthz" && get && hosts.length === 1 && !cfAccess?.isProtectedHost(host)) {
+    if (
+      path === "/healthz" &&
+      get &&
+      isDirectHealthHost(host) &&
+      !hasCloudflareEdgeHeaders(req) &&
+      ((req.headers["x-forwarded-for"] === undefined &&
+        isLoopbackAddress(req.socket.remoteAddress)) ||
+        peers.has(peerOf(req)))
+    ) {
       res.writeHead(200, { ...API_HEADERS, "Content-Type": "text/plain" });
       return res.end("ok");
     }

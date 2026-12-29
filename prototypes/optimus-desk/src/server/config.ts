@@ -98,8 +98,8 @@ function validateCloudflareAccess(
     issuer = cf.issuer;
   }
 
-  if (!listen.some(([host]) => host === "127.0.0.1"))
-    throw new Error("config.json: cloudflareAccess requires a 127.0.0.1 listen entry");
+  if (!listen.some(([host]) => host === "127.0.0.1" || host === "::1"))
+    throw new Error("config.json: cloudflareAccess requires a 127.0.0.1 or ::1 listen entry");
 
   return {
     hosts,
@@ -111,8 +111,9 @@ function validateCloudflareAccess(
   };
 }
 
-/** Loopback or the tailnet range. Never a wildcard, a LAN address or a name. */
+/** Loopback (IPv4 or ::1) or the tailnet range. Never a wildcard, a LAN address or a name. */
 function mayListen(host: string): boolean {
+  if (host === "::1") return true;
   if (!NodeNet.isIPv4(host)) return false;
   const [a, b] = host.split(".").map(Number) as [number, number];
   return a === 127 || (a === 100 && b >= 64 && b < 128);
@@ -142,16 +143,24 @@ export function readConfig(state = STATE): DeskConfig {
   if (!Array.isArray(config.peers) || !config.peers.every((peer) => NodeNet.isIP(peer) !== 0))
     throw new Error("config.json: peers must list the addresses of his devices");
   const originHosts = new Set<string>();
+  const nonTailnetHosts: string[] = [];
   for (const origin of config.origins) {
     const parsed = new URL(origin);
     if (parsed.origin !== origin || !origin.startsWith("https://"))
       throw new Error(`config.json: ${origin} is not a plain https origin`);
     originHosts.add(parsed.host);
+    if (!parsed.hostname.endsWith(".ts.net")) nonTailnetHosts.push(parsed.host);
   }
   const cloudflareAccess =
     config.cloudflareAccess === undefined
       ? undefined
       : validateCloudflareAccess(config.cloudflareAccess, originHosts, listen);
+  if (nonTailnetHosts.length > 0) {
+    const protectedHosts = new Set(cloudflareAccess?.hosts ?? []);
+    const unprotected = nonTailnetHosts.find((host) => !protectedHosts.has(host));
+    if (unprotected !== undefined)
+      throw new Error(`config.json: non-tailnet origin host ${unprotected} requires cloudflareAccess`);
+  }
   return {
     ...config,
     listen,

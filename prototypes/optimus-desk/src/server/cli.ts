@@ -161,7 +161,8 @@ async function status() {
     : "немає";
   console.log(`реліз: ${release}`);
   for (const [host, port] of readConfig().listen) {
-    const alive = await fetch(`http://${host}:${port}/healthz`, {
+    const bracketed = host.includes(":") ? `[${host}]` : host;
+    const alive = await fetch(`http://${bracketed}:${port}/healthz`, {
       signal: AbortSignal.timeout(2000),
     })
       .then((reply) => (reply.ok ? "відповідає" : `код ${reply.status}`))

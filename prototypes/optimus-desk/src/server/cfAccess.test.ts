@@ -621,10 +621,20 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
   it("blocks missing/invalid CF JWT with 403 and supports full 2nd-factor login + SSE on optimus.warmdevs.com", async () => {
     const validJwt = signRs256(key1, makeValidPayload(deskClockMs));
 
-    // /healthz on public CF host requires a valid CF JWT (403 without, 200 with),
-    // while local loopback healthz (desk status) still returns 200.
+    // /healthz on public CF host requires a valid CF JWT (403 without, 200 with);
+    // port variants on the public host return 421, while local loopback healthz returns 200.
     const cfHealthzNoJwt = await rawHttpRequest(port, { host: CF_HOST, path: "/healthz" });
     assert.equal(cfHealthzNoJwt.status, 403);
+    const cfHealthzPort443 = await rawHttpRequest(port, {
+      host: `${CF_HOST}:443`,
+      path: "/healthz",
+    });
+    assert.equal(cfHealthzPort443.status, 421);
+    const cfHealthzPort4471 = await rawHttpRequest(port, {
+      host: `${CF_HOST}:4471`,
+      path: "/healthz",
+    });
+    assert.equal(cfHealthzPort4471.status, 421);
     const cfHealthzWithJwt = await rawHttpRequest(port, {
       host: CF_HOST,
       path: "/healthz",
@@ -638,6 +648,20 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
     });
     assert.equal(localHealthz.status, 200);
     assert.equal(localHealthz.body, "ok");
+    const localHealthzFromCf = await rawHttpRequest(port, {
+      host: `127.0.0.1:${port}`,
+      path: "/healthz",
+      headers: [["Cf-Ray", "abc123-WAW"]],
+    });
+    assert.equal(localHealthzFromCf.status, 421);
+    const ipv6Healthz = await invokeDirect(desk.handle, {
+      url: "/healthz",
+      remoteAddress: "::1",
+      localAddress: "::1",
+      rawHeaders: ["Host", "[::1]:4470"],
+    });
+    assert.equal(ipv6Healthz.status, 200);
+    assert.equal(ipv6Healthz.body, "ok");
 
     // Missing CF JWT -> 403 even before login.
     const noJwt = await rawHttpRequest(port, { host: CF_HOST, path: "/login" });
@@ -1039,15 +1063,62 @@ describe("readConfig cloudflareAccess validation", () => {
     }
   }
 
-  it("accepts a valid cloudflareAccess block", () => {
+  it("accepts a valid cloudflareAccess block, IPv6 ::1 listen, and tailnet-only configs", () => {
     withConfig({ ...baseConfig, cloudflareAccess: baseCfConfig }, (dir) => {
       const cfg = readConfig(dir);
       assert.deepEqual(cfg.cloudflareAccess, baseCfConfig);
     });
+    withConfig(
+      {
+        ...baseConfig,
+        listen: [
+          ["127.0.0.1", 4470],
+          ["::1", 4470],
+        ],
+        cloudflareAccess: baseCfConfig,
+      },
+      (dir) => {
+        const cfg = readConfig(dir);
+        assert.deepEqual(cfg.listen, [
+          ["127.0.0.1", 4470],
+          ["::1", 4470],
+        ]);
+      },
+    );
+    withConfig(
+      {
+        ...baseConfig,
+        listen: [["::1", 4470]],
+        cloudflareAccess: baseCfConfig,
+      },
+      (dir) => {
+        const cfg = readConfig(dir);
+        assert.deepEqual(cfg.listen, [["::1", 4470]]);
+      },
+    );
+    withConfig(
+      {
+        ...baseConfig,
+        origins: [`https://${TAILNET_HOST}`],
+      },
+      (dir) => {
+        const cfg = readConfig(dir);
+        assert.equal(cfg.cloudflareAccess, undefined);
+      },
+    );
   });
 
-  it("rejects misconfigured cloudflareAccess blocks", () => {
+  it("rejects misconfigured or missing cloudflareAccess blocks for non-tailnet origins", () => {
     const badCases: readonly [string, unknown][] = [
+      ["non-tailnet origin without cloudflareAccess", baseConfig],
+      [
+        "second non-tailnet origin missing from cloudflareAccess.hosts",
+        {
+          ...baseConfig,
+          origins: [`https://${CF_HOST}`, "https://other.warmdevs.com", `https://${TAILNET_HOST}`],
+          cloudflareAccess: baseCfConfig,
+        },
+      ],
       [
         "empty allowedEmails",
         { ...baseConfig, cloudflareAccess: { ...baseCfConfig, allowedEmails: [] } },
