@@ -141,6 +141,7 @@ import {
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as CosmohubCardSync from "./cosmos/CosmohubCardSync.ts";
 import * as CosmosConsole from "./cosmos/CosmosConsole.ts";
 import * as CosmosOperator from "./cosmos/CosmosOperator.ts";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
@@ -1302,6 +1303,8 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.serverRemoveKeybinding,
   WS_METHODS.serverRefreshProviders,
   // Fork: CosmOS handlers share the session console loader in this layer.
+  WS_METHODS.syncCardState,
+  WS_METHODS.setCardTierOverride,
   WS_METHODS.cosmosSetView,
   WS_METHODS.cosmosOperatorInput,
 ] as const;
@@ -1864,6 +1867,10 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       shouldPublishShellApplicationEvent(stored, subagentThreadIds);
 
     const enrichmentChanges = yield* projectEnrichment.subscribeChanges;
+    const cardSync = Option.getOrUndefined(
+      yield* Effect.serviceOption(CosmohubCardSync.CosmohubCardSync),
+    );
+    const cardChanges = cardSync?.enabled ? yield* cardSync.subscribeChanges : null;
     const loadProjectMetadataSnapshot = Effect.fn("ws.orchestrationV2.loadProjectMetadataSnapshot")(
       function* (snapshotSequence: number) {
         const enriched = yield* enrichProjectShells(yield* projects.listShells());
@@ -2003,7 +2010,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         ),
       );
 
-    const enrichmentRefreshes = Stream.fromSubscription(enrichmentChanges).pipe(
+    const projectRefreshes = Stream.fromSubscription(enrichmentChanges).pipe(
       Stream.filter((change) => change.repositoryIdentityResolved),
       Stream.groupedWithin(64, Duration.millis(25)),
       Stream.mapEffect((changes) =>
@@ -2034,6 +2041,45 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         }),
       ),
     );
+
+    // The hub changes independently of the event log, including while this client is offline.
+    const cardRefreshes =
+      cardChanges && cardSync
+        ? Stream.concat(
+            input.afterSequence === undefined
+              ? Stream.empty
+              : Stream.fromIterableEffect(cardSync.activeThreads),
+            Stream.fromSubscription(cardChanges),
+          ).pipe(
+            Stream.groupedWithin(64, Duration.millis(50)),
+            Stream.mapEffect((ids) =>
+              threadManagement.getShellSnapshot({ threadIds: [...new Set(ids)] }).pipe(
+                Effect.map(({ threads, snapshotSequence }): OrchestrationV2ShellStreamItem => ({
+                  kind: "snapshot",
+                  resolvedRepositoryIdentityRoots: [],
+                  snapshot: {
+                    schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+                    snapshotSequence,
+                    projects: [],
+                    threads: [],
+                    archivedThreads: [],
+                  },
+                  waitingCardUpdates: threads.map(({ id, updatedAt, waitingCards }) => ({
+                    id,
+                    updatedAt,
+                    waitingCards: waitingCards ?? [],
+                  })),
+                })),
+                Effect.option,
+              ),
+            ),
+            Stream.filter(Option.isSome),
+            Stream.map((option) => option.value),
+          )
+        : Stream.empty;
+    const enrichmentRefreshes = cardChanges
+      ? Stream.merge(projectRefreshes, cardRefreshes)
+      : projectRefreshes;
 
     // Subscribe before loading for racing enrichments; initial refresh covers pre-subscription completions and cold HTTP snapshots.
     const completionMarker = (throughSequence?: number) =>
@@ -2344,6 +2390,9 @@ export const layerServerConfigWsRpc = (options: {
       });
       const secretResolver = yield* SecretResolver.SecretResolver;
       const projectService = yield* ProjectService.ProjectService;
+      const cardSync = Option.getOrUndefined(
+        yield* Effect.serviceOption(CosmohubCardSync.CosmohubCardSync),
+      );
       // Fork: CosmOS operator input checks a thread's project binding.
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
@@ -2610,6 +2659,10 @@ export const layerServerConfigWsRpc = (options: {
           Effect.fnUntraced(function* (rule) {
             return compactKeybindingsResult(yield* keybindings.removeKeybindingRule(rule), rule);
           }),
+        [WS_METHODS.syncCardState]: (input) =>
+          cardSync?.syncCardState(input) ?? Effect.succeed(false),
+        [WS_METHODS.setCardTierOverride]: (input) =>
+          cardSync?.setCardTierOverride(input) ?? Effect.succeed(false),
         [WS_METHODS.cosmosSetView]: Effect.fn("ws.cosmos.setView")(
           function* (view) {
             const session = yield* loadCosmosSession();

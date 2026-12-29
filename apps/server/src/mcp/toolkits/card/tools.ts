@@ -48,6 +48,8 @@ const CardShowTool = Tool.make("card_show", {
       }),
     ).check(Schema.isMaxLength(8)),
     urgent: Schema.optional(Schema.Boolean),
+    blocker: Schema.optional(Schema.Boolean),
+    ticketId: Schema.optional(text(100).check(oneOpenLine)),
     image: Schema.optional(
       Schema.Struct({
         mimeType: Schema.Literals(["image/png", "image/jpeg", "image/webp", "image/gif"]),

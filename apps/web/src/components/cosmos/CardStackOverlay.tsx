@@ -145,6 +145,7 @@ import { PlainStackItem } from "./PlainStackItem";
 
 const KIND = {
   urgent: { label: "Терміново", className: "bg-destructive/15 text-destructive" },
+  blocker: { label: "Блокер", className: "bg-warning/15 text-warning" },
   decision: { label: "Рішення", className: "bg-info/15 text-info" },
   alert: { label: "Увага", className: "bg-warning/15 text-warning" },
   result: { label: "Результат", className: "bg-success/15 text-success" },

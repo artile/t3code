@@ -99,6 +99,30 @@ describe("applyShellStreamEvent", () => {
     expect(next.threads[0]?.title).toBe("Server thread");
   });
 
+  it("refreshes card state without moving the event cursor or restoring older thread data", () => {
+    const updatedAt = v2ThreadShell.updatedAt;
+    const current = {
+      ...v2ThreadShell,
+      waitingCards: [
+        {
+          id: "a-html",
+          title: "A",
+          kind: "decision" as const,
+          createdAt: DateTime.formatIso(v2Now),
+        },
+      ],
+    };
+    const previous = { ...v2ShellSnapshot, snapshotSequence: 5, threads: [current] };
+    const refresh = (at: DateTime.Utc) =>
+      mergeShellSnapshotProjects(previous, v2ShellSnapshot, {
+        resolvedRepositoryIdentityRoots: [],
+        waitingCardUpdates: [{ id: current.id, updatedAt: at, waitingCards: [] }],
+      });
+    expect(refresh(updatedAt).threads[0]?.waitingCards).toEqual([]);
+    expect(refresh(updatedAt).snapshotSequence).toBe(5);
+    expect(refresh(DateTime.subtract(updatedAt, { seconds: 1 }))).toBe(previous);
+  });
+
   it("takes identity from a lower-sequence enrichment without reverting live thread state", () => {
     const previous = {
       ...v2ShellSnapshot,

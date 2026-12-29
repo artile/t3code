@@ -691,7 +691,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           : item.snapshot,
         item.resolvedRepositoryIdentityRoots === undefined
           ? undefined
-          : { resolvedRepositoryIdentityRoots: item.resolvedRepositoryIdentityRoots },
+          : {
+              resolvedRepositoryIdentityRoots: item.resolvedRepositoryIdentityRoots,
+              waitingCardUpdates: item.waitingCardUpdates,
+            },
       );
       if (authoritative) receivedAuthoritativeSnapshot = true;
       const generation = authoritative ? ++lastShellGeneration : next.generation;

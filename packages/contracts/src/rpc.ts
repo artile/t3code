@@ -438,6 +438,8 @@ import {
   ServerUpsertKeybindingResult,
 } from "./server.ts";
 import {
+  SyncCardState,
+  SetCardTierOverride,
   CosmosOperatorInput,
   CosmosOperatorInputResult,
   CosmosViewSettings,
@@ -667,6 +669,8 @@ export const WS_METHODS = {
   serverCommitDesktopUpdate: "server.commitDesktopUpdate",
   serverUpsertKeybinding: "server.upsertKeybinding",
   serverRemoveKeybinding: "server.removeKeybinding",
+  syncCardState: "cosmos.syncCardState",
+  setCardTierOverride: "cosmos.setCardTierOverride",
   cosmosSetView: "cosmos.setView",
   cosmosOperatorInput: "cosmos.operatorInput",
   serverRunStorageCleanup: "server.runStorageCleanup",
@@ -848,6 +852,18 @@ const WsServerRemoveKeybindingRpc = Rpc.make(WS_METHODS.serverRemoveKeybinding, 
 });
 
 // Fork: the CosmOS category view, kept per T3 user, and operator input to Boxer (COSM-562).
+const WsSyncCardStateRpc = Rpc.make(WS_METHODS.syncCardState, {
+  payload: SyncCardState,
+  success: Schema.Boolean,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsSetCardTierOverrideRpc = Rpc.make(WS_METHODS.setCardTierOverride, {
+  payload: SetCardTierOverride,
+  success: Schema.Boolean,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsCosmosSetViewRpc = Rpc.make(WS_METHODS.cosmosSetView, {
   payload: CosmosViewSettings,
   success: CosmosViewSettings,
@@ -2876,6 +2892,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerCommitDesktopUpdateRpc,
   WsServerUpsertKeybindingRpc,
   WsServerRemoveKeybindingRpc,
+  WsSyncCardStateRpc,
+  WsSetCardTierOverrideRpc,
   WsCosmosSetViewRpc,
   WsCosmosOperatorInputRpc,
   WsServerRunStorageCleanupRpc,

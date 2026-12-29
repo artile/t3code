@@ -17,6 +17,8 @@ export interface QuestionCard {
   readonly quotes?: ReadonlyArray<{ readonly title: string; readonly text: string }> | undefined;
   readonly options: ReadonlyArray<{ readonly label: string; readonly why?: string | undefined }>;
   readonly urgent: boolean;
+  readonly blocker?: boolean | undefined;
+  readonly ticketId?: string | undefined;
   /**
    * Goes into the answer from the page's script, and is shown and listed nowhere. An answer without
    * it does not come from this page.
@@ -275,6 +277,8 @@ export function renderQuestionCard(card: QuestionCard): {
     reply: card.name,
     ...(card.key === undefined ? {} : { key: card.key }),
     ...(card.urgent ? { urgent: true } : {}),
+    ...(card.blocker ? { blocker: true } : {}),
+    ...(card.ticketId ? { ticket: card.ticketId } : {}),
   };
   const html = `<!doctype html>
 <html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

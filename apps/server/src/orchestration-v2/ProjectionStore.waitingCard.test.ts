@@ -1,6 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -8,6 +16,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as CosmohubCardSync from "../cosmos/CosmohubCardSync.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerConfig from "../config.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -24,6 +34,26 @@ import {
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const layerTest = ProjectionStore.layer.pipe(
+  Layer.provide(
+    CosmohubCardSync.layer.pipe(
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(
+        Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("local")),
+        }),
+      ),
+      Layer.provide(
+        Layer.succeed(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({
+            COSMOHUB_CONFIG: "/missing/config.toml",
+            T3CODE_PROJECTS_TOML: "/missing/projects.toml",
+            T3CODE_COSMOS_CONSOLE: "/missing/console.toml",
+          }),
+        ),
+      ),
+    ),
+  ),
   Layer.provide(NodeCrypto.layerDigest),
   Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-waiting-card-" })),
@@ -134,7 +164,9 @@ it.layer(layerTest)("a thread with several cards", (it) => {
       const threadId = ThreadId.make("several");
       const day = (minute: number) => DateTime.add(at(minute), { days: 1 });
       yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
-      yield* store.apply(threadCreatedEvent("several:created", makeThread(threadId, day(0))));
+      yield* store.apply(
+        threadCreatedEvent("several:created", makeThread(threadId, day(0), { title: "coop MAL" })),
+      );
       const say = (id: string, minute: number, text: string, relayed: object = {}) =>
         store.apply(
           messageUpdatedEvent(
@@ -164,11 +196,13 @@ it.layer(layerTest)("a thread with several cards", (it) => {
         const attachmentId = `several-00000000-0000-4000-8000-00000000000${index}-html`;
         const cfg = {
           parts: [
-            { type: "oui", text: `Callout("success", "${name}", "Pick one")` },
+            { type: "oui", text: `Callout("success", "${name}", "Pick one MAL-7")` },
             ...(name === "overview" ? [] : [{ type: "questions" }]),
           ],
           reply: `${name}.oui`,
           urgent: name === "door",
+          blocker: name !== "overview",
+          ticket: name === "bot" ? "COSM-906" : undefined,
         };
         yield* fs.writeFileString(
           path.join(config.attachmentsDir, `${attachmentId}.html`),
@@ -198,8 +232,21 @@ it.layer(layerTest)("a thread with several cards", (it) => {
       assert.deepStrictEqual(yield* waiting, [
         ["overview", "result"],
         ["door", "urgent"],
-        ["bot", "decision"],
+        ["bot", "blocker"],
       ]);
+
+      const shell = (yield* store.getShellSnapshot()).threads.find(
+        (thread) => thread.id === threadId,
+      );
+      assert.strictEqual(
+        shell?.waitingCards?.find((card) => card.name === "overview")?.ticketId,
+        "MAL-7",
+      );
+      assert.strictEqual(shell?.waitingCards?.find((card) => card.name === "bot")?.tier, "client");
+      assert.strictEqual(
+        shell?.waitingCards?.find((card) => card.name === "bot")?.ticketId,
+        "COSM-906",
+      );
 
       // Another agent's message closes nothing, also when it quotes an answer.
       const agent = { createdBy: "agent", creationSource: "mcp" } as const;
@@ -231,21 +278,21 @@ it.layer(layerTest)("a thread with several cards", (it) => {
       yield* say("several:answer", 6, "✓ Yes\n\n— зі сторінки door", agent);
       assert.deepStrictEqual(yield* waiting, [
         ["overview", "result"],
-        ["bot", "decision"],
+        ["bot", "blocker"],
       ]);
 
       yield* say("several:chat", 7, "One more thing");
       assert.strictEqual((yield* waiting)?.length, 2);
 
       yield* store.apply({
-        ...threadCreatedEvent("several:seen", makeThread(threadId, day(0))),
+        ...threadCreatedEvent("several:seen", makeThread(threadId, day(0), { title: "coop MAL" })),
         type: "thread.visit-recorded",
         payload: {
           lastVisitedAt: null,
           closedCards: ["several-00000000-0000-4000-8000-000000000000-html"],
         },
       });
-      assert.deepStrictEqual(yield* waiting, [["bot", "decision"]]);
+      assert.deepStrictEqual(yield* waiting, [["bot", "blocker"]]);
     }),
   );
 });

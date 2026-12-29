@@ -10,6 +10,8 @@ import {
   isReservedCardName,
   QUESTION_ANSWER_MESSAGE,
 } from "@t3tools/shared/cardSignature";
+import { isQuestion } from "@t3tools/shared/cardAlerts";
+import { extractTicketId } from "@t3tools/shared/cardPriority";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 
 import type { OuiCard, ParsedOuiInbox } from "./OuiInboxParser.ts";
@@ -17,12 +19,21 @@ import { isGateCard } from "./questionCard.ts";
 
 /** What the list of waiting cards needs of a page. */
 export interface ShownCard {
+  readonly inferredTicketId?: string | undefined;
   readonly card?: OuiCard | undefined;
   readonly pendingDecision?: Pick<CosmosDecisionPrompt, "question"> | undefined;
   readonly pendingNote?: Pick<CosmosHighSignalNote, "kind" | "title"> | undefined;
 }
 export const shownCardOf = ({ card, pendingDecision, pendingNote }: ParsedOuiInbox): ShownCard => ({
   card,
+  inferredTicketId: extractTicketId(
+    [
+      pendingDecision?.question,
+      pendingNote?.title,
+      pendingDecision?.trigger,
+      pendingNote?.body,
+    ].join(" "),
+  ),
   pendingDecision: pendingDecision && { question: pendingDecision.question },
   pendingNote: pendingNote && { kind: pendingNote.kind, title: pendingNote.title },
 });
@@ -43,6 +54,7 @@ export const cardOfToolCall = (
           asks: true,
           keepsQuestions: true,
           urgent: card.asks === "urgent",
+          blocker: card.asks === "blocker",
           closes: [],
         },
         pendingDecision: { question: title },
@@ -87,11 +99,13 @@ export interface ReaderMessage {
 export const cardKind = ({ card, pendingNote }: ShownCard) =>
   card?.urgent === true
     ? ("urgent" as const)
-    : card?.asks === true
-      ? ("decision" as const)
-      : pendingNote?.kind === "alert"
-        ? ("alert" as const)
-        : ("result" as const);
+    : card?.blocker === true
+      ? ("blocker" as const)
+      : card?.asks === true
+        ? ("decision" as const)
+        : pendingNote?.kind === "alert"
+          ? ("alert" as const)
+          : ("result" as const);
 
 /** When the reader last answered each page, by its name. */
 export function lastAnswers(messages: readonly ReaderMessage[]): ReadonlyMap<string, string> {
@@ -138,19 +152,26 @@ export function waitingCards(
     const kind = cardKind(page.inbox);
     const stays =
       page.shownAt >= CARDS_STAY_SINCE ||
-      (page.inbox.card?.keepsQuestions === true && (kind === "decision" || kind === "urgent"));
+      (page.inbox.card?.keepsQuestions === true && isQuestion({ kind }));
     // The server closes an approval itself, once it took the answer: an agent can sign a message too.
     const answered =
       !isLinkApprovalCard(name) &&
       (stays ? (answers.get(name) ?? "") : lastMessageAt) > page.shownAt;
-    if (!answered)
-      waiting.push({
-        id: page.attachmentId,
-        ...(page.inbox.card?.name == null ? {} : { name: page.inbox.card.name }),
-        kind,
-        title: cardTitle(page.inbox, page.title),
-        createdAt: page.shownAt,
-      });
+    if (answered) continue;
+    const title = cardTitle(page.inbox, page.title);
+    const ticketId =
+      page.inbox.card?.ticketId ??
+      extractTicketId(title) ??
+      page.inbox.inferredTicketId ??
+      extractTicketId(page.title);
+    waiting.push({
+      id: page.attachmentId,
+      ...(page.inbox.card?.name == null ? {} : { name: page.inbox.card.name }),
+      kind,
+      title,
+      ...(ticketId ? { ticketId } : {}),
+      createdAt: page.shownAt,
+    });
   }
   return waiting.toReversed();
 }

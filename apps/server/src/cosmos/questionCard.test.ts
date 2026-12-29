@@ -21,6 +21,8 @@ describe("renderQuestionCard", () => {
       context: `${HOSTILE}\n\n  indented`,
       options,
       urgent: true,
+      blocker: true,
+      ticketId: "FP-14",
     };
     const { html } = renderQuestionCard(card);
     const inbox = parse(html)!;
@@ -29,6 +31,8 @@ describe("renderQuestionCard", () => {
       asks: true,
       keepsQuestions: true,
       urgent: true,
+      blocker: true,
+      ticketId: "FP-14",
       closes: [],
     });
     expect(cardKind(inbox)).toBe("urgent");
@@ -40,7 +44,13 @@ describe("renderQuestionCard", () => {
     expect(html).toContain("\n\n  indented</pre>");
 
     const read = readQuestionPage(html, HOSTILE);
-    expect(read).toMatchObject({ answer: "one", question: HOSTILE, contextCut: false });
+    expect(read).toMatchObject({
+      answer: "one",
+      question: HOSTILE,
+      contextCut: false,
+      blocker: true,
+      ticketId: "FP-14",
+    });
     expect(read.context).toContain("<img src=x onerror=alert(1)>");
     expect(read.context).not.toContain("Надіслати");
   });

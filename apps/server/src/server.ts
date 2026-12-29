@@ -90,6 +90,7 @@ import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as LinkApprovals from "./cosmos/LinkApprovals.ts";
 import * as OperatorQuestions from "./cosmos/OperatorQuestions.ts";
+import * as CosmohubCardSync from "./cosmos/CosmohubCardSync.ts";
 import * as QuestionCards from "./cosmos/QuestionCards.ts";
 import * as HtmlRender from "./htmlRender/HtmlRender.ts";
 import * as DelegatedTaskAnalytics from "./telemetry/DelegatedTaskAnalytics.ts";
@@ -982,6 +983,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(Layer.mergeAll(NativeAppIconResolver.layer, layerProjectFaviconResolver)),
   Layer.provideMerge(layerRepositoryIdentityResolver),
   Layer.provideMerge(CodexManagedTokenBroker.layer),
+  Layer.provideMerge(CosmohubCardSync.layer),
   Layer.provideMerge(layerServerEnvironment),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(

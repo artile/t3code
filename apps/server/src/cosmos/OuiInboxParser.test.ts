@@ -12,6 +12,19 @@ function wrapCfg(cfg: unknown, body = ""): string {
 }
 
 describe("extractOuiInboxFromHtml", () => {
+  it("treats a blocker without options as a question and keeps the explicit ticket", () => {
+    const parsed = extractOuiInboxFromHtml({
+      html: wrapCfg({ parts: [], blocker: true, ticket: " MR-42 " }).replace(
+        "const CFG",
+        "const OUI_CFG",
+      ),
+      attachmentId: "a-html",
+      fallbackTitle: "FP-1",
+      createdAt: "",
+    });
+    expect(parsed?.card).toMatchObject({ blocker: true, asks: true, ticketId: "MR-42" });
+  });
+
   it("extracts a Decision from an OpenUI @turn card with questions", () => {
     const html = wrapCfg({
       parts: [

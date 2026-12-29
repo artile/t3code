@@ -101,7 +101,7 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
       card: Schema.optional(
         Schema.Struct({
           name: Schema.String,
-          asks: Schema.optional(Schema.Literals(["decision", "urgent"])),
+          asks: Schema.optional(Schema.Literals(["decision", "blocker", "urgent"])),
         }),
       ),
     }),

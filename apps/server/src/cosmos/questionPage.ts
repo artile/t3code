@@ -1,5 +1,5 @@
 import { decodeHtmlAttribute } from "../project/ProjectFaviconResolver.ts";
-import { extractOuiInboxFromHtml, readOuiParts } from "./OuiInboxParser.ts";
+import { extractOuiInboxFromHtml, readOuiQuestion } from "./OuiInboxParser.ts";
 
 const CONTEXT_LIMIT = 3000;
 
@@ -11,6 +11,8 @@ export interface QuestionOption {
 /** What a page asks, as a message on a phone can say it. */
 export interface QuestionText {
   readonly question: string;
+  readonly blocker?: boolean;
+  readonly ticketId?: string;
   readonly options: ReadonlyArray<QuestionOption>;
   readonly context: string;
   readonly contextCut: boolean;
@@ -135,7 +137,7 @@ const undrawnContent = (html: string) => {
 
 /** What a question page says, for a reader away from T3. `shown` is what T3 lists it under. */
 export function readQuestionPage(html: string, shown: string): QuestionText {
-  const parts = readOuiParts(html);
+  const { parts, blocker, ticketId } = readOuiQuestion(html);
   const questions = parts.flatMap((part) =>
     part.type === "questions" || part.type === "turn"
       ? (part.questions ?? []).flatMap(({ title, opts }) => {
@@ -168,6 +170,8 @@ export function readQuestionPage(html: string, shown: string): QuestionText {
       : "";
   return {
     question,
+    ...(blocker ? { blocker } : {}),
+    ...(ticketId ? { ticketId } : {}),
     options: single?.options ?? [],
     answer: single !== null && single.options.length > 0 ? "one" : "text",
     ...contextOf(`${list}\n\n${htmlToText(shownContent(html)) || undrawnContent(html)}`, [

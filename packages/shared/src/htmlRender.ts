@@ -50,7 +50,7 @@ export interface HtmlRenderReference {
   readonly height: number;
   readonly heights?: ReadonlyArray<readonly [width: number, height: number]>;
   /** Set for a card the agent named: a later card of the same name replaces it. */
-  readonly card?: { readonly name: string; readonly asks?: "decision" | "urgent" };
+  readonly card?: { readonly name: string; readonly asks?: "decision" | "blocker" | "urgent" };
 }
 
 export const HTML_RENDER_MEASURE_WIDTHS = [320, 375, 430, 520, 640, 728, 860, 1000, 1144] as const;
@@ -83,7 +83,7 @@ function readCard(value: unknown): HtmlRenderReference["card"] {
   if (typeof value !== "object" || value === null) return undefined;
   const { name, asks } = value as Record<string, unknown>;
   if (typeof name !== "string" || name.length === 0 || name.length > 256) return undefined;
-  return asks === "decision" || asks === "urgent" ? { name, asks } : { name };
+  return asks === "decision" || asks === "blocker" || asks === "urgent" ? { name, asks } : { name };
 }
 
 export function readHtmlRenderReference(value: unknown): HtmlRenderReference | undefined {

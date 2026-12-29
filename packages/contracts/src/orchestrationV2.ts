@@ -3212,6 +3212,16 @@ export const OrchestrationV2ShellStreamItemBase = Schema.Union([
     kind: Schema.Literal("snapshot"),
     snapshot: OrchestrationV2ShellSnapshot,
     resolvedRepositoryIdentityRoots: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** Metadata refreshes do not advance the orchestration cursor. */
+    waitingCardUpdates: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          id: ThreadId,
+          updatedAt: Schema.DateTimeUtc,
+          waitingCards: Schema.Array(CosmosWaitingCard),
+        }),
+      ),
+    ),
     compactShell: CompactShellMarker,
     idTable: IdTableMarker,
   }),
@@ -4657,7 +4667,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
       card: Schema.optional(
         Schema.Struct({
           name: Schema.String,
-          asks: Schema.optional(Schema.Literals(["decision", "urgent"])),
+          asks: Schema.optional(Schema.Literals(["decision", "blocker", "urgent"])),
         }),
       ),
     }),

@@ -183,13 +183,35 @@ export const CosmosHighSignalNote = Schema.Struct({
 });
 export type CosmosHighSignalNote = typeof CosmosHighSignalNote.Type;
 
+export const CardTier = Schema.Literals(["client", "product", "internal", "personal"]);
+export type CardTier = typeof CardTier.Type;
+
+const HubCardId = Schema.String.check(Schema.isPattern(/^CRD-[0-9]+$/));
+export const SyncCardState = Schema.Struct({
+  cardId: HubCardId,
+  action: Schema.Literals(["seen", "aside", "unaside", "answered", "dismissed", "reopened"]),
+});
+export type SyncCardState = typeof SyncCardState.Type;
+
+export const SetCardTierOverride = Schema.Struct({
+  cardId: HubCardId,
+  tierOverride: Schema.NullOr(CardTier),
+});
+export type SetCardTierOverride = typeof SetCardTierOverride.Type;
+
 /** A page an agent showed that still waits for the reader. A thread can have several. */
 export const CosmosWaitingCard = Schema.Struct({
   /** The page's attachment. */
   id: TrimmedNonEmptyString,
   /** The page's own name: a later card of this name replaces it. Absent on unnamed pages. */
   name: Schema.optional(Schema.String),
-  kind: Schema.Literals(["urgent", "decision", "alert", "result"]),
+  kind: Schema.Literals(["urgent", "blocker", "decision", "alert", "result"]),
+  cardId: Schema.optional(HubCardId),
+  tier: Schema.optional(CardTier),
+  tierOverride: Schema.optional(CardTier),
+  ticketId: Schema.optional(TrimmedNonEmptyString),
+  status: Schema.optional(Schema.Literals(["open", "aside"])),
+  seenAt: Schema.optional(Schema.Number),
   /** Its question, or what a page without one says first. */
   title: Schema.String,
   createdAt: Schema.String,

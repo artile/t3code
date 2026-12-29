@@ -20,6 +20,8 @@ export interface OuiCard {
   /** Built since a thread can hold several cards: a question then stays until it is answered. */
   readonly keepsQuestions: boolean;
   readonly urgent: boolean;
+  readonly blocker: boolean;
+  readonly ticketId?: string | undefined;
   /** Names of earlier cards that need no answer any more. */
   readonly closes: ReadonlyArray<string>;
 }
@@ -102,6 +104,8 @@ interface OuiCfg {
   readonly recs?: ReadonlyArray<string>;
   readonly reply?: string;
   readonly urgent?: boolean;
+  readonly blocker?: boolean;
+  readonly ticket?: string;
   readonly closes?: ReadonlyArray<string>;
 }
 
@@ -135,10 +139,9 @@ function unescapeJsString(raw: string): string {
 }
 
 function extractConstCfg(html: string): OuiCfg | null {
-  const marker = "const CFG = ";
-  const start = html.indexOf(marker);
-  if (start === -1) return null;
-  const jsonStart = html.indexOf("{", start + marker.length);
+  const marker = /\bconst\s+(?:OUI_)?CFG\s*=\s*/.exec(html);
+  if (!marker) return null;
+  const jsonStart = html.indexOf("{", marker.index + marker[0].length);
   if (jsonStart === -1) return null;
   let depth = 0;
   let inString = false;
@@ -186,9 +189,13 @@ export const readOuiName = (html: string) => {
   return name === null ? null : { name, keepsQuestions: html.includes(SEVERAL_CARDS_MARK) };
 };
 
-/** The parts of a page as `oui` wrote them, before it drew them. */
-export const readOuiParts = (html: string): ReadonlyArray<OuiCfgPart> =>
-  extractConstCfg(html)?.parts ?? [];
+const ticketOf = (cfg: OuiCfg | null) =>
+  typeof cfg?.ticket === "string" ? cfg.ticket.trim() || undefined : undefined;
+
+export const readOuiQuestion = (html: string) => {
+  const cfg = extractConstCfg(html);
+  return { parts: cfg?.parts ?? [], blocker: cfg?.blocker === true, ticketId: ticketOf(cfg) };
+};
 
 function stripTags(html: string): string {
   return html
@@ -378,6 +385,7 @@ export function extractOuiInboxFromHtml(input: {
     const asks =
       inbox?.pendingDecision !== undefined ||
       cfg?.urgent === true ||
+      cfg?.blocker === true ||
       (cfg?.parts ?? []).some(({ type }) => type !== undefined && ASKING_PARTS.has(type));
     if (inbox === null && !asks) return null;
     return {
@@ -387,6 +395,8 @@ export function extractOuiInboxFromHtml(input: {
         name: nameOf(cfg),
         keepsQuestions: input.html.includes(SEVERAL_CARDS_MARK),
         urgent: cfg?.urgent === true,
+        blocker: cfg?.blocker === true,
+        ticketId: ticketOf(cfg),
         closes: Array.isArray(cfg?.closes)
           ? cfg.closes.filter((name): name is string => typeof name === "string")
           : [],

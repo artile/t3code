@@ -142,7 +142,7 @@ const setup = Effect.gen(function* () {
       createdBy: from === "reader" ? "user" : "agent",
       creationSource: from === "reader" ? "web" : "mcp",
     });
-  const ask = (name: string) =>
+  const ask = (name: string, blocker = false) =>
     cards
       .show(threadId, {
         name,
@@ -151,6 +151,7 @@ const setup = Effect.gen(function* () {
         context: "Why",
         options: [{ label: "Yes" }],
         urgent: false,
+        blocker,
       })
       .pipe(
         Effect.tap(() =>
@@ -266,6 +267,18 @@ it.effect("sends the list, then only news, activity once a minute, and all after
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("puts blockers before earlier decisions even without the hub", () =>
+  Effect.gen(function* () {
+    const { sender, sent, ask } = yield* setup;
+    yield* turnOn;
+    yield* ask("decision");
+    yield* TestClock.adjust("1 second");
+    yield* ask("blocker", true);
+    yield* sender.look();
+    expect(idsOf(sent.at(-1))).toEqual(["blocker", "decision"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("tells an answered card from one that was replaced", () =>
   Effect.gen(function* () {
     const { sender, sent, say, ask } = yield* setup;
@@ -360,6 +373,7 @@ it.effect("a closed card leaves the list and is no answer", () =>
         ...(closeCards === undefined ? {} : { closeCards }),
       });
     const price = yield* ask("price");
+    yield* TestClock.adjust("1 second");
     const date = yield* ask("date");
     yield* sender.look();
     expect(idsOf(sent.at(-1))).toEqual(["price", "date"]);
@@ -412,6 +426,7 @@ it.effect("tries again with a growing wait and the newest list, but not a refuse
     expect(waits).toEqual([2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000]);
     expect(sender.isFailing()).toBe(true);
     aplink.status = 200;
+    yield* TestClock.adjust("1 second");
     yield* ask("date");
     yield* sender.look();
     expect(idsOf(sent.at(-1))).toEqual(["price", "date"]);

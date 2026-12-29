@@ -813,7 +813,13 @@ const make = Effect.gen(function* () {
                 card: {
                   name: named.name,
                   ...(card?.asks
-                    ? { asks: card.urgent ? ("urgent" as const) : ("decision" as const) }
+                    ? {
+                        asks: card.urgent
+                          ? ("urgent" as const)
+                          : card.blocker
+                            ? ("blocker" as const)
+                            : ("decision" as const),
+                      }
                     : {}),
                 },
               }

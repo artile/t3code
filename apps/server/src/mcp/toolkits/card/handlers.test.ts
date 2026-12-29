@@ -105,6 +105,8 @@ const card = {
 const show = Effect.fn(function* (
   input: Partial<typeof card> & {
     readonly urgent?: boolean;
+    readonly blocker?: boolean;
+    readonly ticketId?: string;
     readonly image?: {
       readonly mimeType: "image/png" | "image/jpeg";
       readonly base64: string;
@@ -186,10 +188,16 @@ const setup = Effect.gen(function* () {
 it.effect("shows a card with no run, and the reader's answer takes it away", () =>
   Effect.gen(function* () {
     const { threads, waiting, say } = yield* setup;
-    const first = yield* show();
+    const first = yield* show({ blocker: true, ticketId: "MR-17" });
     expect(first.shown).toBe(true);
     expect(yield* waiting).toMatchObject([
-      { id: first.attachmentId, name: GATE, kind: "decision", title: card.question },
+      {
+        id: first.attachmentId,
+        name: GATE,
+        kind: "blocker",
+        ticketId: "MR-17",
+        title: card.question,
+      },
     ]);
     // The same name takes its place.
     yield* TestClock.adjust("1 minute");

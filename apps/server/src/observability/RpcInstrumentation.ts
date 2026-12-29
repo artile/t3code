@@ -72,6 +72,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverCommitDesktopUpdate]: "server",
   [WS_METHODS.serverUpsertKeybinding]: "server",
   [WS_METHODS.serverRemoveKeybinding]: "server",
+  [WS_METHODS.syncCardState]: "cosmos",
+  [WS_METHODS.setCardTierOverride]: "cosmos",
   [WS_METHODS.cosmosSetView]: "cosmos",
   [WS_METHODS.cosmosOperatorInput]: "cosmos",
   [WS_METHODS.serverRunStorageCleanup]: "server",

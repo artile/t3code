@@ -7,6 +7,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import { sortCardsCanonical } from "@t3tools/shared/cardPriority";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -15,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
@@ -28,6 +30,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import { isLinkApprovalCard } from "@t3tools/shared/cardSignature";
+import * as CosmohubCardSync from "./CosmohubCardSync.ts";
 import { type HighlightQuestion, highlightQuestions } from "./highlightQuestions.ts";
 import { cutAtWord, type QuestionText, readQuestionPage } from "./questionPage.ts";
 import { type QuestionSettings, readQuestionSettings } from "./questionSettings.ts";
@@ -136,6 +139,7 @@ export const makeSender = Effect.gen(function* () {
     | SqlClient.SqlClient
   >();
 
+  const hub = Option.getOrUndefined(yield* Effect.serviceOption(CosmohubCardSync.CosmohubCardSync));
   const dirty = new Set<ThreadId>();
   let on = false;
   /** Threads with a question. Null until a first full read. */
@@ -143,7 +147,10 @@ export const makeSender = Effect.gen(function* () {
   const reader = new Map<string, ReaderAnswers>();
   const pageTexts = new Map<string, QuestionTextOut>();
 
-  const refresh = Effect.fn("OperatorQuestions.refresh")(function* (nowMs: number) {
+  const refresh = Effect.fn("OperatorQuestions.refresh")(function* (
+    nowMs: number,
+    withAnswers = true,
+  ) {
     const ids = asking === null ? null : [...dirty];
     // What changes during a full read is read again after it.
     dirty.clear();
@@ -154,12 +161,14 @@ export const makeSender = Effect.gen(function* () {
       )
       .pipe(
         Effect.zip(
-          readReaderAnswers(ids, isoOf(nowMs - ANSWERED_WINDOW_MS)).pipe(
-            Effect.provideContext(services),
-            Effect.tap((answers) =>
-              Effect.sync(() => answers.forEach((entry, id) => reader.set(id, entry))),
-            ),
-          ),
+          !withAnswers
+            ? Effect.void
+            : readReaderAnswers(ids, isoOf(nowMs - ANSWERED_WINDOW_MS)).pipe(
+                Effect.provideContext(services),
+                Effect.tap((answers) =>
+                  Effect.sync(() => answers.forEach((entry, id) => reader.set(id, entry))),
+                ),
+              ),
         ),
         Effect.map(([snapshot]) => snapshot),
         Effect.onError(() => Effect.sync(() => ids?.forEach((id) => dirty.add(id)))),
@@ -190,9 +199,13 @@ export const makeSender = Effect.gen(function* () {
   });
 
   const readList = Effect.fn("OperatorQuestions.readList")(function* (nowMs: number) {
-    const questions: Array<OperatorQuestion> = [];
+    const queue = [];
+    const environmentId = yield* environment.getEnvironmentId;
     for (const shell of asking?.values() ?? []) {
+      const cards = new Map(shell.waitingCards?.map((card) => [card.id, card]));
       for (const question of highlightQuestions(shell, nowMs)) {
+        const card = cards.get(question.id);
+        if (card?.status === "aside") continue;
         const text =
           question.prompt === null
             ? yield* pageText(question).pipe(
@@ -205,7 +218,7 @@ export const makeSender = Effect.gen(function* () {
                 })),
               )
             : promptText(question);
-        questions.push({
+        const item: OperatorQuestion = {
           id: question.id,
           threadId: shell.id,
           threadTitle: shell.title,
@@ -214,9 +227,20 @@ export const makeSender = Effect.gen(function* () {
           ...text,
           question: cutAtWord(text.question, QUESTION_LIMIT).text,
           shownAt: question.shownAt,
+        };
+        queue.push({
+          key: question.id,
+          environmentId,
+          threadId: shell.id,
+          kind: card?.kind ?? ("decision" as const),
+          tier: card?.tier,
+          tierOverride: card?.tierOverride,
+          createdAt: question.shownAt,
+          item,
         });
       }
     }
+    const questions = sortCardsCanonical(queue).map((entry) => entry.item);
     const open = new Set(questions.map(({ id }) => id));
     for (const id of pageTexts.keys()) if (!open.has(id)) pageTexts.delete(id);
     const since = isoOf(nowMs - ANSWERED_WINDOW_MS);
@@ -230,7 +254,7 @@ export const makeSender = Effect.gen(function* () {
     }
     return {
       readerActiveAt,
-      questions: questions.toSorted((a, b) => a.shownAt.localeCompare(b.shownAt)),
+      questions,
       answered: answered.toSorted((a, b) => a.answeredAt.localeCompare(b.answeredAt)),
     };
   });
@@ -272,15 +296,23 @@ export const makeSender = Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
     const slept = lookedAt !== null && Math.abs(nowMs - lookedAt) > SLEPT_MS;
     lookedAt = nowMs;
-    on = settings !== null;
+    on = settings !== null || hub?.enabled === true;
     if (settings === null) {
-      asking = null;
+      // Project waiting cards even when no UI is connected and Telegram delivery is off.
+      if (hub?.enabled) {
+        if (slept || lostEvents) asking = null;
+        lostEvents = false;
+        yield* refresh(nowMs, false).pipe(Effect.ignore);
+      } else {
+        asking = null;
+        dirty.clear();
+      }
       reader.clear();
-      dirty.clear();
       sent = never;
       failures = 0;
       return TICK_MS;
     }
+    if (hub?.enabled && sent === never) asking = null;
     const sinceSent = nowMs - sent.at;
     // A clock that went back gives a time before the last send.
     const fullSend = sinceSent < 0 || sinceSent >= FULL_SEND_MS;
@@ -319,6 +351,8 @@ export const makeSender = Effect.gen(function* () {
 
   return {
     look,
+    hub,
+    refreshCard: (id: ThreadId) => dirty.add(id),
     /** Events were lost, so the next look reads every thread. */
     loseEvents: () => {
       lostEvents = true;
@@ -327,7 +361,8 @@ export const makeSender = Effect.gen(function* () {
     isFailing: () => failures > 0,
     /** True when the list may have changed. */
     hear: (event: OrchestrationV2DomainEvent) => {
-      if (!on || !touchesQuestions(event, asking?.has(event.threadId) ?? true)) return false;
+      if (!on || !touchesQuestions(event, hub?.enabled || (asking?.has(event.threadId) ?? true)))
+        return false;
       dirty.add(event.threadId);
       return true;
     },
@@ -356,6 +391,15 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const sender = yield* makeSender;
   const wake = yield* Queue.sliding<void>(1);
+  if (sender.hub?.enabled) {
+    const changes = yield* sender.hub.subscribeChanges;
+    yield* forkParked(
+      Stream.runForEach(Stream.fromSubscription(changes), (id) => {
+        sender.refreshCard(id);
+        return Queue.offer(wake, undefined);
+      }),
+    );
+  }
   const rest = Effect.gen(function* () {
     for (let round = 0; round < MAX_RESTS; round += 1) {
       yield* Effect.sleep(REST);

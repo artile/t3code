@@ -2038,6 +2038,14 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverUpdateProvider,
     }),
     // Fork: CosmOS category view per T3 user, and operator input to Boxer (COSM-562).
+    syncCardState: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:sync-card-state",
+      tag: WS_METHODS.syncCardState,
+    }),
+    setCardTierOverride: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:set-card-tier-override",
+      tag: WS_METHODS.setCardTierOverride,
+    }),
     cosmosSetView: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:cosmos-set-view",
       tag: WS_METHODS.cosmosSetView,

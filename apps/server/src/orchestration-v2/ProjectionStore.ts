@@ -130,6 +130,7 @@ import {
   extractOuiInboxFromHtml,
   type ParsedOuiInbox,
 } from "../cosmos/OuiInboxParser.ts";
+import * as CosmohubCardSync from "../cosmos/CosmohubCardSync.ts";
 import { type ClosingMessage, openPromise, readPromise } from "../cosmos/openPromise.ts";
 import { isQuestion } from "@t3tools/shared/cardAlerts";
 import { ANSWER_SIGNATURE, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
@@ -3339,6 +3340,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
+    const cardSync = Option.getOrUndefined(
+      yield* Effect.serviceOption(CosmohubCardSync.CosmohubCardSync),
+    );
     const optionalServerConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
     const optionalFileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
     const parsedOuiInboxCache = new Map<string, ParsedOuiInbox | null>();
@@ -15359,6 +15363,41 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               : {}),
           }),
         );
+      }
+      if (cardSync && rows.hasPageFiles) {
+        const active = shells.filter((shell) => {
+          if (shell.waitingCards?.length && shell.handoff?.state !== "departed") return true;
+          if (cardSync.enabled) cardSync.forgetThread(shell.id);
+          return false;
+        });
+        if (active.length) {
+          const ids = [...new Set(active.map((thread) => thread.projectId))];
+          const projects = yield* sql<{ project_id: string; workspace_root: string }>`
+            SELECT project_id, workspace_root FROM projection_projects
+            WHERE project_id IN (SELECT value FROM json_each(${encodeIdList(ids)}))
+          `.pipe(Effect.orElseSucceed(() => []));
+          const roots = new Map(projects.map((row) => [row.project_id, row.workspace_root]));
+          const enrich = yield* cardSync.prepare;
+          const targets = new Set(active);
+          return shells.map((shell) =>
+            targets.has(shell)
+              ? {
+                  ...shell,
+                  waitingCards: enrich(
+                    {
+                      id: shell.id,
+                      title: shell.title,
+                      workspaceRoot: roots.get(shell.projectId) ?? shell.worktreePath ?? undefined,
+                      projectId: shell.projectId,
+                      projectSlug: shell.cosmos?.project,
+                      client: shell.cosmos?.client,
+                    },
+                    shell.waitingCards ?? [],
+                  ),
+                }
+              : shell,
+          );
+        }
       }
       return shells;
     });

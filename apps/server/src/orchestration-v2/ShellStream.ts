@@ -823,6 +823,7 @@ export function dedupeShellEnrichment<E, R>(
           sent.clear();
           return true;
         }
+        if (item.waitingCardUpdates !== undefined) return true;
         const byRoot = new Map(
           item.resolvedRepositoryIdentityRoots.map((root) => [
             root,
@@ -1032,6 +1033,7 @@ export function applyShellStreamWireOptions<E, R>(
           for (const item of items) {
             switch (item.kind) {
               case "snapshot": {
+                for (const update of item.waitingCardUpdates ?? []) lastSent.delete(update.id);
                 if (acceptShellDeltas && item.resolvedRepositoryIdentityRoots === undefined) {
                   lastSent.clear();
                   for (const thread of item.snapshot.threads) {

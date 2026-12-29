@@ -17,6 +17,7 @@ import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
+import { CARD_KIND_RANK, type CardPriorityKind } from "@t3tools/shared/cardPriority";
 import { FAILURE_GRACE_MS, isQuestion, type RingingCard } from "@t3tools/shared/cardAlerts";
 import {
   ANSWER_SIGNATURE,
@@ -75,7 +76,7 @@ export type StackItem = StackItemBase &
         /** The page the agent showed. */
         readonly cardId: string;
         /** `current`: the open thread's last page, which the server does not count as waiting. */
-        readonly kind: "urgent" | "decision" | "alert" | "result" | "current";
+        readonly kind: CardPriorityKind;
       }
     /** A plan or a permission, which has no page. */
     | { readonly cardId: null; readonly kind: "decision"; readonly decision: LiveDecisionItem }
@@ -97,7 +98,6 @@ export interface CardStack {
   readonly answers: readonly WorkingThread[];
 }
 
-const KIND_RANK = { urgent: 0, decision: 1, alert: 2, result: 3, current: 4 } as const;
 const NONE: ReadonlySet<string> = new Set();
 const isPage = (id: string) => id.endsWith("-html");
 export const cardKey = (environmentId: EnvironmentId, threadId: ThreadId, cardId: string) =>
@@ -171,7 +171,7 @@ export const snoozesThread = (item: StackItem, { waiting }: Pick<CardStack, "wai
   !waiting.some((other) => other.key !== item.key && sameThread(other, item));
 
 const byNeed = (a: StackItem, b: StackItem) =>
-  KIND_RANK[a.kind] - KIND_RANK[b.kind] || a.createdAt.localeCompare(b.createdAt);
+  CARD_KIND_RANK[a.kind] - CARD_KIND_RANK[b.kind] || a.createdAt.localeCompare(b.createdAt);
 
 /** Keeps a thread's cards together. Its most urgent card decides the thread's place. */
 function groupByThread(items: readonly StackItem[]): StackItem[] {
@@ -883,12 +883,7 @@ export function selectClosedThreadCards(
         message.index > index && (cardName !== undefined ? message.signedName === cardName : true),
     );
     const createdAt = DateTime.formatIso(item.updatedAt);
-    const kind =
-      card.card?.asks === "urgent"
-        ? "urgent"
-        : card.card?.asks === "decision"
-          ? "decision"
-          : "result";
+    const kind = card.card?.asks ?? "result";
     if (matchingAnswer !== undefined) {
       const { signature, body } = extractCardSignature(matchingAnswer.text);
       records.push({
@@ -959,7 +954,7 @@ export interface ClosedCardRecord {
   readonly threadId: ThreadId;
   readonly label: string;
   readonly summary: string;
-  readonly kind: "urgent" | "decision" | "alert" | "result" | "current";
+  readonly kind: CardPriorityKind;
   readonly name?: string | undefined;
   readonly createdAt: string;
   readonly closedAt: string;
@@ -981,7 +976,7 @@ export interface ClosedStackItem {
   readonly serverVerified?: boolean | undefined;
 }
 
-const VALID_KINDS = new Set(["urgent", "decision", "alert", "result", "current"]);
+const VALID_KINDS = new Set(Object.keys(CARD_KIND_RANK));
 
 function parseCardRecords(raw: string | null): ClosedCardRecord[] {
   if (!raw) return [];
@@ -1595,7 +1590,7 @@ export function findOptimusThread(
 /** Folds a card away without an answer, or brings a folded one back. */
 export function toggleStackItemAside(item: StackItem, isAside: boolean) {
   if (isAside) bringBackKey(item.key);
-  else if (item.kind === "decision" || item.kind === "urgent") dismissDecision(item.key);
+  else if (isQuestion(ringingCardOf(item))) dismissDecision(item.key);
   else acknowledgeNote(item.key);
 }
 

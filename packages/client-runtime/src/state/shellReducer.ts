@@ -5,6 +5,7 @@ import type {
   OrchestrationV2ThreadShell,
   OrchestrationV2ThreadShellPatch,
 } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import { sameData } from "./sameData.ts";
 
 export function sameThreadPullRequests(
@@ -121,6 +122,10 @@ export interface MergeShellSnapshotOptions {
    * Omit this options object for authoritative HTTP/initial WebSocket snapshots.
    */
   readonly resolvedRepositoryIdentityRoots: ReadonlyArray<string>;
+  readonly waitingCardUpdates?: Extract<
+    OrchestrationV2ShellStreamItem,
+    { kind: "snapshot" }
+  >["waitingCardUpdates"];
 }
 
 export function mergeShellSnapshotProjects(
@@ -132,6 +137,22 @@ export function mergeShellSnapshotProjects(
     return next;
   }
 
+  if (options?.waitingCardUpdates !== undefined) {
+    const updates = new Map(options.waitingCardUpdates.map((update) => [update.id, update]));
+    let changed = false;
+    const threads = previous.threads.map((thread) => {
+      const update = updates.get(thread.id);
+      if (
+        !update ||
+        DateTime.toEpochMillis(thread.updatedAt) !== DateTime.toEpochMillis(update.updatedAt) ||
+        sameData(thread.waitingCards, update.waitingCards)
+      )
+        return thread;
+      changed = true;
+      return { ...thread, waitingCards: update.waitingCards };
+    });
+    return changed ? { ...previous, threads } : previous;
+  }
   const isEnrichment = options !== undefined;
   const resolvedRootSet = isEnrichment ? new Set(options.resolvedRepositoryIdentityRoots) : null;
 

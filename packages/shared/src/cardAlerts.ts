@@ -7,7 +7,7 @@ import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
 export type RingingCard = Pick<CosmosWaitingCard, "id" | "name" | "kind" | "title" | "createdAt">;
 
 export const isQuestion = ({ kind }: Pick<CosmosWaitingCard, "kind">) =>
-  kind === "urgent" || kind === "decision";
+  kind === "urgent" || kind === "blocker" || kind === "decision";
 
 /** What makes a card new. A result shown again under its name is not, nor is the same question. */
 export const cardRingKey = (card: RingingCard) =>
