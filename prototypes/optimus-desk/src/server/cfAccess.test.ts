@@ -1,12 +1,12 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch -- plain Node test for optimus-desk Cloudflare Access JWT verification
-import * as assert from "node:assert/strict";
+// oxlint-disable effecttsgo/node-builtin-import -- plain Node test for optimus-desk Cloudflare Access JWT verification
+import * as NodeAssert from "node:assert";
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { after, before, describe, it } from "node:test";
+import * as NodeTest from "node:test";
 
 import type { Bridge, ChatState, DeskState } from "../shared/protocol.ts";
 import { createCfAccessVerifier, type CfAccessVerifier } from "./cfAccess.ts";
@@ -14,6 +14,9 @@ import { readConfig, type CloudflareAccessConfig, type DeskConfig } from "./conf
 import { openEvents } from "./events.ts";
 import { openDesk } from "./http.ts";
 import { openSignIn } from "./signIn.ts";
+
+const assert: typeof NodeAssert.strict = NodeAssert.strict;
+const { after, before, describe, it } = NodeTest;
 
 const TEAM = "tao-zero-trust";
 const ISSUER = `https://${TEAM}.cloudflareaccess.com`;
@@ -107,7 +110,8 @@ function stubBridge(): Bridge {
     cardPage: async () => null,
     answer: async () => ({ ok: true }),
     done: async () => ({ ok: true }),
-    seen: async () => ({ ok: true }),
+    updateCard: async () => ({ ok: true }),
+    replyThread: async () => ({ ok: true }),
     send: async () => ({ ok: true }),
     findRemoteThreads: async () => [],
     readRemoteThread: async () => [],
@@ -265,12 +269,20 @@ describe("createCfAccessVerifier (unit)", () => {
     });
     const token = signRs256(key1, makeValidPayload(clock, { email: "Dread9ko@GMAIL.com" }));
     const result = await verifier.verifyToken(token);
-    assert.deepEqual(result, { ok: true, email: "dread9ko@gmail.com", expiresAtMs: expectedExp });
+    assert.deepEqual(result, {
+      ok: true,
+      email: "dread9ko@gmail.com",
+      expiresAtMs: expectedExp,
+    });
     assert.equal(fetches, 1);
 
     // Second call uses cached JWKS without re-fetching.
     const second = await verifier.verifyToken(token);
-    assert.deepEqual(second, { ok: true, email: "dread9ko@gmail.com", expiresAtMs: expectedExp });
+    assert.deepEqual(second, {
+      ok: true,
+      email: "dread9ko@gmail.com",
+      expiresAtMs: expectedExp,
+    });
     assert.equal(fetches, 1);
   });
 
@@ -369,7 +381,10 @@ describe("createCfAccessVerifier (unit)", () => {
     assert.equal((await verifier.verifyToken(algNoneEmpty)).ok, false);
 
     const algNoneSig = `${b64urlJson({ alg: "none", typ: "JWT", kid: key1.kid })}.${b64urlJson(payload)}.AAAA`;
-    assert.deepEqual(await verifier.verifyToken(algNoneSig), { ok: false, reason: "invalid-alg" });
+    assert.deepEqual(await verifier.verifyToken(algNoneSig), {
+      ok: false,
+      reason: "invalid-alg",
+    });
 
     // HS256 algorithm confusion signed with RSA public key PEM
     const hsHeader = b64urlJson({ alg: "HS256", typ: "JWT", kid: key1.kid });
@@ -394,7 +409,10 @@ describe("createCfAccessVerifier (unit)", () => {
     const valid = signRs256(key1, payload);
     const [h, , s] = valid.split(".");
     const tampered = `${h}.${b64urlJson({ ...payload, email: "other@example.com" })}.${s}`;
-    assert.deepEqual(await verifier.verifyToken(tampered), { ok: false, reason: "bad-signature" });
+    assert.deepEqual(await verifier.verifyToken(tampered), {
+      ok: false,
+      reason: "bad-signature",
+    });
 
     // Unsupported crit header
     const withCrit = signRs256(key1, payload, { crit: ["exp"] });
@@ -445,7 +463,10 @@ describe("createCfAccessVerifier (unit)", () => {
     clock += 35_000;
     failNext = true;
     const unknown = signRs256(key1, makeValidPayload(clock), { kid: "kid-unknown" });
-    assert.deepEqual(await verifier.verifyToken(unknown), { ok: false, reason: "unknown-kid" });
+    assert.deepEqual(await verifier.verifyToken(unknown), {
+      ok: false,
+      reason: "unknown-kid",
+    });
     assert.equal(fetches, 3);
     assert.equal((await verifier.verifyToken(t2)).ok, true);
 
@@ -582,7 +603,7 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
   let signIn: ReturnType<typeof openSignIn>;
   let events: ReturnType<typeof openEvents>;
   let cfVerifier: CfAccessVerifier;
-  let deskClockMs = Date.now();
+  let deskClockMs = 1_800_000_000_000;
 
   before(async () => {
     stateDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "optimus-desk-cf-test-"));
@@ -668,7 +689,10 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
     assert.equal(noJwt.status, 403);
 
     // Uppercase host without JWT -> 403 (no case-bypass!).
-    const upperNoJwt = await rawHttpRequest(port, { host: CF_HOST.toUpperCase(), path: "/login" });
+    const upperNoJwt = await rawHttpRequest(port, {
+      host: CF_HOST.toUpperCase(),
+      path: "/login",
+    });
     assert.equal(upperNoJwt.status, 403);
 
     // Unknown host -> 421.
@@ -838,7 +862,7 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
     assert.equal(loginRes.status, 204);
     const deskCookie = (loginRes.headers["set-cookie"]?.[0] ?? "").split(";")[0]!;
 
-    let cfClosed = false;
+    const cfClosed = Promise.withResolvers<void>();
     let cfBody = "";
     let tailnetClosed = false;
 
@@ -868,7 +892,7 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
           });
           res.once("data", () => resolve(req));
           res.on("end", () => {
-            cfClosed = true;
+            cfClosed.resolve();
           });
         },
       );
@@ -911,23 +935,14 @@ describe("openDesk Cloudflare Access HTTP integration", () => {
     try {
       // Advance clock past CF JWT exp (+61s): closeDead watchdog must terminate CF SSE only.
       deskClockMs += 61_000;
-      await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000;
-        const poll = () => {
-          if (cfClosed) return resolve();
-          if (Date.now() > deadline) return reject(new Error("CF SSE did not close after JWT exp"));
-          setTimeout(poll, 25);
-        };
-        poll();
-      });
-      assert.equal(cfClosed, true);
+      await cfClosed.promise;
       assert.match(cfBody, /"type":"signed-out"/);
       assert.equal(tailnetClosed, false);
     } finally {
       cfReq.destroy();
       tailnetReq.destroy();
       // Restore clock for subsequent tests in this suite.
-      deskClockMs = Date.now();
+      deskClockMs -= 61_000;
     }
   });
 

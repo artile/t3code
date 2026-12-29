@@ -1,3 +1,11 @@
+import {
+  readCardEdits,
+  editCard,
+  replayCardEdits,
+  confirmCardEdits,
+  withCardEdits,
+  splitCardQueue,
+} from "@t3tools/client-runtime/card-edits";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { describe, expect, it } from "vite-plus/test";
@@ -5,6 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import * as DateTime from "effect/DateTime";
 
+import { cardBucketOf, selectNextCard } from "@t3tools/shared/cardPriority";
 import { signsForOtherCard } from "@t3tools/shared/cardSignature";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
@@ -40,7 +49,6 @@ import {
   settlesThread,
   shouldHoldFrontCard,
   snoozesThread,
-  successorOf,
   toggleCollapsedStackGroup,
   verifiedClosedCardsForThread,
   visibleGroupItems,
@@ -106,10 +114,10 @@ describe("buildCardStack", () => {
   });
   const titles = (items: readonly StackItem[]) => items.map((item) => item.summary);
 
-  it("keeps a thread's cards together, at the place of its most urgent one", () => {
+  it("groups a thread only inside its bucket and separates results", () => {
     const { waiting } = buildCardStack([...threads, several], NONE, NONE, NOW);
 
-    expect(titles(waiting)).toEqual(["m2", "m1", "m3", "m0", "ask", "alert", "early", "late"]);
+    expect(titles(waiting)).toEqual(["m2", "m1", "m3", "ask", "alert", "early", "m0", "late"]);
   });
 
   it("takes an answered card or one put aside out of its thread, and leaves the others", () => {
@@ -124,15 +132,90 @@ describe("buildCardStack", () => {
     expect(titles(stack.aside)).toEqual(["m1"]);
   });
 
-  it("goes on with the same thread after an answer, then with the first unseen card", () => {
-    const { waiting } = buildCardStack([...threads, several], NONE, NONE, NOW);
-    const order = waiting.map((item) => item.key);
-    const after = (index: number, left: readonly StackItem[]) =>
-      successorOf(left, order, order[index]!, NONE)?.summary;
+  it("ranks by effective tier, keeps FIFO siblings and returns to a seen head before results", () => {
+    const page = (id: string, kind: string, tier: string, extra = {}) => ({
+      id: id + "-html",
+      kind,
+      tier,
+      title: id,
+      createdAt: "2026-12-28T09:0" + id + ":00.000Z",
+      ...extra,
+    });
+    const { waiting } = buildCardStack(
+      [
+        shell("same", {
+          waitingCards: [
+            page("1", "result", "client"),
+            page("6", "decision", "client"),
+            page("5", "blocker", "personal", {
+              tierOverride: "client",
+              cardId: "CRD-5",
+              ticketId: "COSM-907",
+            }),
+          ],
+        }),
+        shell("other", {
+          waitingCards: [
+            page("0", "decision", "client"),
+            page("4", "alert", "personal"),
+            page("2", "decision", "product"),
+            page("3", "decision", "internal"),
+          ],
+        }),
+        shell("head", { waitingCards: [page("9", "urgent", "internal", { seenAt: 10 })] }),
+        shell("fifo", {
+          waitingCards: [page("8", "decision", "product"), page("7", "decision", "product")],
+        }),
+      ],
+      NONE,
+      NONE,
+      NOW,
+    );
+    expect(titles(waiting)).toEqual(["9", "5", "6", "0", "2", "7", "8", "3", "4", "1"]);
+    expect(waiting.map(cardBucketOf)).toEqual([0, 1, 1, 1, 2, 2, 2, 3, 4, 5]);
+    expect(waiting[1]).toMatchObject({
+      cardId: "5-html",
+      hubCardId: "CRD-5",
+      ticketId: "COSM-907",
+      tier: "personal",
+      tierOverride: "client",
+    });
+    expect(groupStackItems(waiting, stackGroupKey).map((g) => titles(g.items))).toEqual([
+      ["9"],
+      ["5", "6"],
+      ["0"],
+      ["2"],
+      ["7", "8"],
+      ["3"],
+      ["4"],
+      ["1"],
+    ]);
+    expect(selectNextCard(waiting, waiting[1])).toBe(waiting[2]);
+    expect(waiting[0]?.seenAt).toBe(10);
+    expect(selectNextCard(waiting.toSpliced(1, 1), waiting[2])).toBe(waiting[0]);
+    expect(selectNextCard(waiting.slice(0, 1), waiting[0])).toBeUndefined();
+  });
 
-    expect(after(1, waiting)).toBe("m3");
-    expect(after(3, waiting)).toBe("m3");
-    expect(after(3, waiting.slice(4))).toBe("ask");
+  it("keeps offline edits until each field is confirmed and accepts later remote changes", () => {
+    const { waiting } = buildCardStack(threads, NONE, NONE, NOW);
+    const card = { ...waiting[1]!, status: "open" as const, tier: "personal" as const };
+    const local = editCard(editCard(new Map(), card.key, { status: "aside" }), card.key, {
+      tierOverride: "client",
+    });
+    const edits = readCardEdits(JSON.stringify([...local]));
+    const saved = withCardEdits(card, edits);
+    expect(splitCardQueue([saved], NONE).aside).toEqual([saved]);
+    const confirmed = confirmCardEdits(edits, [{ ...card, status: "aside" }]);
+    const replayed: unknown[] = [];
+    replayCardEdits([{ ...card, status: "aside" }], confirmed, NONE, (_, change) =>
+      replayed.push(change),
+    );
+    expect(replayed).toEqual([{ tierOverride: "client" }]);
+    const returned = withCardEdits(card, confirmed);
+    expect(splitCardQueue([waiting[0]!, returned], NONE).waiting[0]).toBe(returned);
+    const synced = confirmCardEdits(confirmed, [returned]);
+    expect(synced.size).toBe(0);
+    expect(cardBucketOf(withCardEdits(card, synced))).toBe(4);
   });
 
   it("folds away what the reader put aside and drops what was answered", () => {
@@ -409,24 +492,6 @@ describe("findOptimusThread", () => {
 
     expect(findOptimusThread(threads, projects)?.id).toBe("his");
     expect(findOptimusThread(threads.slice(0, 3), projects)).toBeNull();
-  });
-});
-
-describe("successorOf", () => {
-  const { waiting } = buildCardStack(threads, NONE, NONE, NOW);
-  const order = waiting.map((item) => item.key);
-  const [ask, alert, early, late] = order as [string, string, string, string];
-
-  it.each([
-    ["the first unseen card", early, [ask, early, late], "alert"],
-    ["the next card once all are seen", alert, order, "early"],
-    ["the card before the last one", late, order, "early"],
-  ])("brings up %s", (_name, left, seen, expected) => {
-    expect(successorOf(waiting, order, left, new Set(seen))?.threadId).toBe(expected);
-  });
-
-  it("brings up none after the last card", () => {
-    expect(successorOf(waiting.slice(0, 1), [ask], ask, NONE)).toBeNull();
   });
 });
 
@@ -944,7 +1009,7 @@ describe("collapsible stack groups", () => {
 
     const mal = shell("mal", {
       waitingCards: [
-        { id: "m1-html", kind: "urgent", title: "MAL 1", createdAt: "2026-12-28T09:00:00.000Z" },
+        { id: "m1-html", kind: "blocker", title: "MAL 1", createdAt: "2026-12-28T09:00:00.000Z" },
         { id: "m2-html", kind: "decision", title: "MAL 2", createdAt: "2026-12-28T09:01:00.000Z" },
       ],
     });
@@ -956,13 +1021,13 @@ describe("collapsible stack groups", () => {
     const { waiting } = buildCardStack([mal, solo], NONE, NONE, NOW);
     const groups = groupStackItems(waiting, stackGroupKey);
     expect(groups.map((g) => [g.groupKey, g.items.length])).toEqual([
-      ["local:mal", 2],
-      ["local:solo", 1],
+      ["3:local:mal", 2],
+      ["3:local:solo", 1],
     ]);
 
-    const malWaitingId = collapsedGroupId("waiting", "local:mal");
-    const soloWaitingId = collapsedGroupId("waiting", "local:solo");
-    const malClosedId = collapsedGroupId("closed", "local:mal");
+    const malWaitingId = collapsedGroupId("waiting", "3:local:mal");
+    const soloWaitingId = collapsedGroupId("waiting", "3:local:solo");
+    const malClosedId = collapsedGroupId("closed", "3:local:mal");
 
     toggleCollapsedStackGroup(malWaitingId);
     toggleCollapsedStackGroup(soloWaitingId);

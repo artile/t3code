@@ -32,12 +32,12 @@ import {
   cardStackAtom,
   failedAnswersAtom,
   isUnseenResult,
-  markCardSeen,
   recentClosedRecordsAtom,
   reopenedCardRecordsAtom,
   seenStackKeysAtom,
   shownStackCardIdAtom,
 } from "../../cosmos/cardStack";
+import { seeCard } from "../../cosmos/cardSync";
 import { dispatchedDecisionKeysAtom } from "../../cosmos/cosmosDecisions";
 import { isMostlyInView, whenRead } from "../../cosmos/whenRead";
 import { CardImageStrip } from "../cosmos/CardImageStrip";
@@ -523,12 +523,12 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
     !failedAnswer && !reopened && (answeredInHistory || answeredOptimistically || answeredLocally);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the scroll place and the window's focus while the result is new
   useEffect(() => {
-    if (!unseen || threadRef == null) return;
+    if (!unseen || key === null) return;
     return whenRead(
       () => laneRef.current !== null && isMostlyInView(laneRef.current),
-      () => markCardSeen(threadRef, cardId),
+      () => seeCard(key),
     );
-  }, [unseen, threadRef, cardId]);
+  }, [unseen, key]);
   const selectionAction = (action: typeof ctx.onCiteAssistantText) =>
     threadRef && action
       ? (text: string) => action(htmlRenderCitation(threadRef, row.id, text))

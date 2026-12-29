@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork card stack is intentionally authored in Ukrainian */
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { selectNextCard } from "@t3tools/shared/cardPriority";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import type {
@@ -56,7 +57,8 @@ import {
   formatRevisedDecisionMessage,
   groupStackItems,
   isStackGroupCollapsed,
-  markStackKeySeen,
+  listedCardStackAtom,
+  confirmStackEdits,
   newerVersionOf,
   OPTIMUS_KEY,
   optimusTextAtom,
@@ -80,7 +82,7 @@ import {
   stackGroupKey,
   type StackGroupScope,
   type StackItem,
-  successorOf,
+  threadGroupKey,
   toggleCardStack,
   toggleCollapsedStackGroup,
   toggleComposing,
@@ -139,13 +141,18 @@ import {
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { toastManager } from "../ui/toast";
+import { changeCard, replayStackEdits, seeCard, syncCardState } from "../../cosmos/cardSync";
+import { CardMetadata } from "./CardMetadata";
 import { CardImageStrip } from "./CardImageStrip";
 import { OptimusComposer } from "./OptimusComposer";
 import { PlainStackItem } from "./PlainStackItem";
 
 const KIND = {
   urgent: { label: "Терміново", className: "bg-destructive/15 text-destructive" },
-  blocker: { label: "Блокер", className: "bg-warning/15 text-warning" },
+  blocker: {
+    label: "Блокер руху",
+    className: "bg-orange-500/15 text-orange-700 dark:text-orange-300",
+  },
   decision: { label: "Рішення", className: "bg-info/15 text-info" },
   alert: { label: "Увага", className: "bg-warning/15 text-warning" },
   result: { label: "Результат", className: "bg-success/15 text-success" },
@@ -294,16 +301,26 @@ function StackRows(props: {
         ),
       )
     : null;
-  return props.groups.map((group) => {
+  return props.groups.map((group, index) => {
     const grouped = group.items.length > 1;
     const collapsed = isStackGroupCollapsed(props.scope, group, props.collapsedGroups);
     const firstItem = group.items[0]!;
     const hasUnseen = collapsed && group.items.some((item) => props.isUnseen(item));
-    const hasUrgent = collapsed && group.items.some((item) => item.kind === "urgent");
+    const priority =
+      collapsed && (firstItem.kind === "urgent" || firstItem.kind === "blocker")
+        ? KIND[firstItem.kind]
+        : null;
     const hasFailed = collapsed && group.items.some((item) => failedAnswers.has(item.key));
     const Chevron = collapsed ? ChevronRightIcon : ChevronDownIcon;
     return (
       <Fragment key={group.groupKey}>
+        {index > 0 &&
+        firstItem.kind === "result" &&
+        props.groups[index - 1]?.items[0]?.kind !== "result" ? (
+          <h3 className="mx-2 mt-3 border-t border-border pt-2 text-xs font-semibold text-muted-foreground">
+            Результати
+          </h3>
+        ) : null}
         {grouped ? (
           <button
             type="button"
@@ -325,9 +342,14 @@ function StackRows(props: {
             <span className="min-w-0 flex-1 truncate font-semibold text-foreground">
               {firstItem.label}
             </span>
-            {hasUrgent || hasFailed ? (
-              <span className="shrink-0 rounded bg-destructive/15 px-1.5 py-0.5 text-2xs font-medium text-destructive">
-                {hasUrgent ? KIND.urgent.label : NOT_SENT.label}
+            {priority || hasFailed ? (
+              <span
+                className={cn(
+                  "shrink-0 rounded px-1.5 py-0.5 text-2xs font-medium",
+                  (priority ?? NOT_SENT).className,
+                )}
+              >
+                {(priority ?? NOT_SENT).label}
               </span>
             ) : null}
             <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
@@ -636,6 +658,19 @@ export function CardStackOverlay() {
   const open = useAtomValue(decisionOverlayOpenAtom);
   const mode = useAtomValue(cardModeAtom);
   const listed = useAtomValue(cardStackAtom);
+  const serverStack = useAtomValue(listedCardStackAtom);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire local edits only when the shell reflects them
+  useEffect(() => confirmStackEdits(serverStack), [serverStack]);
+  const hubKeysRef = useRef(new Set<string>());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- T3 can deliver the page before Cosmohub assigns its ID
+  useEffect(() => {
+    const cards = [...serverStack.waiting, ...serverStack.aside].filter((item) => item.hubCardId);
+    replayStackEdits(cards.filter((item) => !hubKeysRef.current.has(item.key)));
+    hubKeysRef.current = new Set(cards.map((item) => item.key));
+    const retry = () => replayStackEdits(cards);
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [serverStack]);
   const asideKeys = useAtomValue(ackedNoteIdsAtom);
   const answeredKeys = useAtomValue(dispatchedDecisionKeysAtom);
   const doneKeys = useAtomValue(doneCardKeysAtom);
@@ -714,7 +749,12 @@ export function CardStackOverlay() {
   const nextFront = !open
     ? null
     : (inStackItems.find((item) => item.key === shownKey) ?? (stays ? front : null));
-  if (nextFront?.key !== front?.key) setFront(nextFront);
+  if (
+    nextFront !== null &&
+    (front?.key !== nextFront.key || stackGroupKey(front) !== stackGroupKey(nextFront))
+  )
+    setFront(nextFront);
+  if (!open && front !== null) setFront(null);
   const heldKey = nextFront !== null && !isInStack(nextFront.key) ? nextFront.key : null;
   // Answers to such cards. One that did not arrive has only this to come back to.
   const [heldAnswered, setHeldAnswered] = useState<readonly StackItem[]>([]);
@@ -731,8 +771,6 @@ export function CardStackOverlay() {
     inStack,
   );
 
-  // The stack as it was while the shown card was in it, for what comes after that card.
-  const [order, setOrder] = useState<readonly string[]>([]);
   const activeKeys = new Set([...waiting, ...aside].map((item) => item.key));
   const closedItems = buildClosedStackItems(
     [...storedClosedRecords, ...routeClosedRecords],
@@ -743,7 +781,7 @@ export function CardStackOverlay() {
   const waitingGroups = groupStackItems(waiting, stackGroupKey);
   const visibleWaiting = visibleGroupItems(waitingGroups, "waiting", collapsedGroups);
   const asideGroups = groupStackItems(aside, stackGroupKey);
-  const closedGroups = groupStackItems(closedItems, (entry) => stackGroupKey(entry.item));
+  const closedGroups = groupStackItems(closedItems, (entry) => threadGroupKey(entry.item));
   const visibleClosed = visibleGroupItems(closedGroups, "closed", collapsedGroups);
   const visibleWaitingKeys = new Set(visibleWaiting.map((item) => item.key));
   const closedByKey = new Map(closedItems.map((entry) => [entry.item.key, entry] as const));
@@ -765,7 +803,8 @@ export function CardStackOverlay() {
           ? ((routeItem && visibleWaitingKeys.has(routeItem.key) ? routeItem : null) ??
             [...visibleWaiting, ...aside].find((item) => item.key === current?.key))
           : null) ??
-        successorOf(visibleWaiting, order, shownKey, seen));
+        selectNextCard(visibleWaiting, front?.key === shownKey ? front : null) ??
+        null);
   const newer =
     shown !== null && shown.key === heldKey ? newerVersionOf(shown, inStack.waiting) : null;
   const visibleShownIndex = visibleWaiting.findIndex((item) => item.key === shown?.key);
@@ -773,21 +812,16 @@ export function CardStackOverlay() {
   const shownIsAside = shown !== null && aside.some((item) => item.key === shown.key);
   const shownClosed = shown !== null ? (closedByKey.get(shown.key) ?? null) : null;
   const shownIsClosed = shownClosed !== null;
-  const waitingKeys = waiting.map((item) => item.key);
-  if (
-    found !== null &&
-    !shownIsAside &&
-    !shownIsClosed &&
-    order.join("\n") !== waitingKeys.join("\n")
-  )
-    setOrder(waitingKeys);
+  const canChangeTier = useAtomValue(
+    serverEnvironment.setCardTierOverride.permissionAtom(shown?.environmentId ?? null),
+  );
   const showEnvBadge = environmentLabelById.size > 1;
   const envLabelFor = (environmentId: StackItem["environmentId"]) =>
     showEnvBadge ? (environmentLabelById.get(environmentId) ?? null) : null;
   const collapsedActiveGroupId =
     open && !composing && found !== null
       ? shownIsClosed
-        ? findCollapsedGroupIdFor(closedGroups, "closed", stackGroupKey(found), collapsedGroups)
+        ? findCollapsedGroupIdFor(closedGroups, "closed", threadGroupKey(found), collapsedGroups)
         : !shownIsAside
           ? findCollapsedGroupIdFor(waitingGroups, "waiting", stackGroupKey(found), collapsedGroups)
           : null
@@ -842,11 +876,11 @@ export function CardStackOverlay() {
     pruneConfirmedLocalKeys(threads, unconfirmedKeys);
     const presentGroups = new Set(
       threads.map((thread) =>
-        stackGroupKey({ environmentId: thread.environmentId, threadId: thread.id }),
+        threadGroupKey({ environmentId: thread.environmentId, threadId: thread.id }),
       ),
     );
     for (const [key, item] of previousItems) {
-      if (presentGroups.has(stackGroupKey(item))) previousItems.delete(key);
+      if (presentGroups.has(threadGroupKey(item))) previousItems.delete(key);
     }
     for (const item of currentItems) previousItems.set(item.key, item);
   }, [
@@ -912,13 +946,14 @@ export function CardStackOverlay() {
     if (collapsedActiveGroupId !== null) expandCollapsedStackGroup(collapsedActiveGroupId);
   }, [collapsedActiveGroupId]);
 
-  const unseenInFront = open && shown !== null && !seen.has(shown.key) ? shown.key : null;
+  const unseenInFront =
+    open && shown !== null && shown.seenAt === undefined && !seen.has(shown.key) ? shown.key : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the window's focus while a new card is in front
   useEffect(() => {
     if (unseenInFront === null) return;
     return whenRead(
       () => true,
-      () => markStackKeySeen(unseenInFront),
+      () => seeCard(unseenInFront),
     );
   }, [unseenInFront]);
 
@@ -1049,7 +1084,7 @@ export function CardStackOverlay() {
   useEffect(resumeAnswers, []);
   const comeUpAfter = (item: StackItem, alsoAnswered?: StackItem) => {
     const rest = visibleWaiting.filter((other) => other.key !== alsoAnswered?.key);
-    const next = successorOf(rest, waitingKeys, item.key, seen);
+    const next = selectNextCard(rest, item);
     if (next) {
       showStackKey(next.key, "advance");
       return;
@@ -1070,7 +1105,7 @@ export function CardStackOverlay() {
         stackGroupKey(shown) === groupKey
       ) {
         const nextVisible = visibleGroupItems(waitingGroups, "waiting", nextCollapsed);
-        const next = successorOf(nextVisible, waitingKeys, shown.key, seen);
+        const next = selectNextCard(nextVisible, shown);
         showStackKey(next?.key ?? null, "advance");
       } else if (!nowCollapsed && shown === null && !composing && stackTab === "waiting") {
         const first = waitingGroups.find((group) => group.groupKey === groupKey)?.items[0];
@@ -1079,7 +1114,7 @@ export function CardStackOverlay() {
       return;
     }
     if (scope === "closed") {
-      if (nowCollapsed && shownClosed !== null && stackGroupKey(shownClosed.item) === groupKey) {
+      if (nowCollapsed && shownClosed !== null && threadGroupKey(shownClosed.item) === groupKey) {
         const nextVisible = visibleGroupItems(closedGroups, "closed", nextCollapsed);
         showStackKey(nextVisible[0]?.item.key ?? null, "advance");
       } else if (!nowCollapsed && shown === null && !composing && stackTab === "closed") {
@@ -1148,9 +1183,13 @@ export function CardStackOverlay() {
       comeUpAfter(item);
       return;
     }
-    const next = shownIsAside ? item : successorOf(visibleWaiting, waitingKeys, item.key, seen);
+    const next = shownIsAside ? item : selectNextCard(visibleWaiting, item);
     if (next) showStackKey(next.key, shownIsAside ? "open" : "advance");
     else if (!shownIsAside) showStackKey(null, "advance");
+    if (item.hubCardId || item.tier) {
+      changeCard(item, { status: shownIsAside ? "open" : "aside" });
+      return;
+    }
     toggleStackItemAside(item, shownIsAside);
     const change = shownIsAside
       ? item.thread.source?.snoozedUntil != null && unsnoozeThread(refOf(item))
@@ -1178,6 +1217,7 @@ export function CardStackOverlay() {
       recordClosedCard(item, { reason: "dismissed" });
     }
     markCardDone(item.key);
+    syncCardState(item, "dismissed");
     if (!settles) return;
     const result = await settleThread(refOf(item));
     if (result._tag === "Failure")
@@ -1215,6 +1255,7 @@ export function CardStackOverlay() {
         return;
       }
     }
+    syncCardState(item, "reopened");
     if (item.thread.settledOverride === "settled") {
       const result = await unsettleThread(refOf(item));
       if (result._tag === "Failure")
@@ -1290,13 +1331,11 @@ export function CardStackOverlay() {
     void addCardImages(shown === null ? OPTIMUS_KEY : (shown.cardId ?? shown.key), files);
   };
 
-  const upcoming = shown ? successorOf(visibleWaiting, waitingKeys, shown.key, seen) : null;
+  const upcoming = shown ? selectNextCard(visibleWaiting, shown) : null;
   const afterUpcoming = upcoming
-    ? successorOf(
+    ? selectNextCard(
         visibleWaiting.filter((item) => item.key !== shown?.key),
-        waitingKeys,
-        upcoming.key,
-        seen,
+        upcoming,
       )
     : null;
   // The next two pages load behind the shown one: a busy server needs seconds to hand one out, and
@@ -1311,7 +1350,7 @@ export function CardStackOverlay() {
   const shownSiblings =
     shown === null || shownIsAside || shownIsClosed
       ? []
-      : waiting.filter((item) => sameThread(item, shown));
+      : waiting.filter((item) => stackGroupKey(item) === stackGroupKey(shown));
   const activeTab = shownIsClosed ? "closed" : stackTab;
   const allWaitingCollapsed =
     !composing && activeTab === "waiting" && waiting.length > 0 && visibleWaiting.length === 0;
@@ -1320,7 +1359,9 @@ export function CardStackOverlay() {
   const shownEnvLabel = shown !== null ? envLabelFor(shown.environmentId) : null;
   const failedAnswer = shown === null ? undefined : failedAnswers.get(shown.key);
   const hasFailedMessage = failedMessages.inField !== null || failedMessages.next.length > 0;
-  const unseenCount = waiting.filter((item) => !seen.has(item.key)).length;
+  const unseenCount = waiting.filter(
+    (item) => item.seenAt === undefined && !seen.has(item.key),
+  ).length;
 
   return (
     <div
@@ -1336,7 +1377,10 @@ export function CardStackOverlay() {
       }}
       onDrop={(event) => takeImages(event, event.dataTransfer)}
       onClick={(event) => {
-        if (event.target instanceof HTMLElement && !event.target.closest("textarea, input"))
+        if (
+          event.target instanceof HTMLElement &&
+          !event.target.closest("textarea, input, [role=combobox], [role=listbox]")
+        )
           inputRef.current?.focus({ preventScroll: true });
       }}
     >
@@ -1532,7 +1576,7 @@ export function CardStackOverlay() {
                 onToggleGroup={(groupKey) => handleToggleGroup("waiting", groupKey)}
                 onDone={(item) => void markDone(item)}
                 shownKey={shown?.key}
-                isUnseen={(item) => !seen.has(item.key)}
+                isUnseen={(item) => item.seenAt === undefined && !seen.has(item.key)}
                 now={now}
                 places
               />
@@ -1627,6 +1671,22 @@ export function CardStackOverlay() {
                 onLeave={leaveOptimus}
               />
             )
+          ) : null}
+          {shown ? (
+            <CardMetadata
+              cardId={shown.hubCardId}
+              ticketId={shown.ticketId}
+              tier={shown.tier}
+              tierOverride={shown.tierOverride}
+              onChange={
+                (shown.hubCardId || shown.tier) &&
+                canChangeTier &&
+                !shownIsClosed &&
+                shown.key !== heldKey
+                  ? (tierOverride) => changeCard(shown, { tierOverride })
+                  : undefined
+              }
+            />
           ) : null}
           {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
           {shown?.cardId ? (

@@ -10,7 +10,10 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { selectNextCard } from "@t3tools/shared/cardPriority";
+import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
 import { answeredPageNames } from "@t3tools/shared/cardSignature";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -24,22 +27,14 @@ import {
 import * as EnvironmentSupervisor from "../../../../packages/client-runtime/src/connection/supervisor.ts";
 import { RpcPermissionGuard } from "../../../../packages/client-runtime/src/rpc/client.ts";
 import { makeActions } from "./actions.ts";
-import { listMachines, pruneConfirmedKeys, putShells, readStack } from "./cards.ts";
+import { deskCard, listMachines, pruneConfirmedKeys, putShells, readStack } from "./cards.ts";
 import type { Host, Reach } from "./host.ts";
 
 const ENV_ID = EnvironmentId.make("env-mac");
 const THREAD_ID = ThreadId.make("mcp:test-thread");
 const AT = DateTime.makeUnsafe("2026-12-29T15:43:13.000Z");
 
-function makeSnapshot(
-  waitingCards: ReadonlyArray<{
-    id: string;
-    name?: string;
-    kind: "decision" | "result";
-    title: string;
-    createdAt: string;
-  }>,
-): OrchestrationV2ShellSnapshot {
+function makeSnapshot(waitingCards: readonly CosmosWaitingCard[]): OrchestrationV2ShellSnapshot {
   return {
     schemaVersion: 1,
     snapshotSequence: 1,
@@ -84,6 +79,7 @@ function makeSnapshot(
 }
 
 function makeFakeHost(snapshot: OrchestrationV2ShellSnapshot) {
+  const mutations: unknown[] = [];
   const dispatched: OrchestrationV2Command[] = [];
   const target = new BearerConnectionTarget({
     environmentId: ENV_ID,
@@ -92,6 +88,14 @@ function makeFakeHost(snapshot: OrchestrationV2ShellSnapshot) {
   });
   const session = {
     client: {
+      [WS_METHODS.syncCardState]: (input: unknown) => {
+        mutations.push(input);
+        return Effect.succeed(true);
+      },
+      [WS_METHODS.setCardTierOverride]: (input: unknown) => {
+        mutations.push(input);
+        return Effect.succeed(true);
+      },
       [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) => {
         dispatched.push(command);
         return Effect.succeed({ sequence: dispatched.length });
@@ -143,10 +147,16 @@ function makeFakeHost(snapshot: OrchestrationV2ShellSnapshot) {
     run: Effect.void,
   };
   const host: Host = { machine: machine as never, shells: snapshot, problem: null };
+  const run: Reach["run"] = (_host, command) =>
+    Effect.runPromise(
+      command.pipe(
+        Effect.provide(SecureRandom.layerWebCrypto),
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
+      ) as Effect.Effect<Effect.Success<typeof command>, unknown>,
+    );
   const reach: Reach = {
-    run: async () => {
-      throw new Error("not used");
-    },
+    run,
     readThread: async () => {
       throw new Error("not used");
     },
@@ -154,18 +164,13 @@ function makeFakeHost(snapshot: OrchestrationV2ShellSnapshot) {
       throw new Error("not used");
     },
     operate: async (_h, command) => {
-      await Effect.runPromise(
-        command.pipe(
-          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-          Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
-        ) as Effect.Effect<unknown, unknown>,
-      );
+      await run(_h, command);
       return { ok: true };
     },
   };
   listMachines([machine as never]);
   putShells(machine as never, snapshot, true);
-  return { host, machine, reach, dispatched };
+  return { host, machine, reach, dispatched, mutations };
 }
 
 NodeTest.describe("optimus-desk bridge actions card-signature and sync parity", () => {
@@ -173,6 +178,7 @@ NodeTest.describe("optimus-desk bridge actions card-signature and sync parity", 
     "preserves exact page signature (answersPage: true), signs photo-only answers, refuses forged signatures, and prunes confirmed keys on reopen",
     async () => {
       const card = {
+        cardId: "CRD-15",
         id: "reply-5-html",
         name: "reply-5",
         kind: "decision" as const,
@@ -187,7 +193,7 @@ NodeTest.describe("optimus-desk bridge actions card-signature and sync parity", 
         createdAt: "2026-12-29T15:44:00.000Z",
       };
       const snap = makeSnapshot([card, otherCard]);
-      const { host, machine, reach, dispatched } = makeFakeHost(snap);
+      const { host, machine, reach, dispatched, mutations } = makeFakeHost(snap);
       const hosts = new Map<string, Host>([[ENV_ID, host]]);
       const actions = makeActions({
         hosts,
@@ -215,6 +221,7 @@ NodeTest.describe("optimus-desk bridge actions card-signature and sync parity", 
         text: "✓ Так, додай\n\n— зі сторінки reply-5",
       });
       NodeAssert.equal(ok.ok, true);
+      NodeAssert.deepEqual(mutations, [{ cardId: "CRD-15", action: "answered" }]);
       NodeAssert.equal(dispatched.length, 1);
       const firstCmd = dispatched[0]!;
       NodeAssert.equal(firstCmd.type, "message.dispatch");
@@ -263,3 +270,83 @@ NodeTest.describe("optimus-desk bridge actions card-signature and sync parity", 
     },
   );
 });
+
+NodeTest.it(
+  "keeps hub IDs separate from pages and routes edits, close and reopen to their own host",
+  async () => {
+    const page = (
+      id: number,
+      kind: CosmosWaitingCard["kind"],
+      tier: CosmosWaitingCard["tier"],
+      extra: Partial<CosmosWaitingCard> = {},
+    ): CosmosWaitingCard => ({
+      id: id + "-html",
+      cardId: "CRD-" + id,
+      kind,
+      tier,
+      title: String(id),
+      createdAt: "2026-12-29T15:4" + id + ":00.000Z",
+      status: "open",
+      ...extra,
+    });
+    const snap = makeSnapshot([
+      page(1, "result", "client"),
+      page(2, "decision", "product"),
+      page(5, "blocker", "personal", { tierOverride: "client", ticketId: "COSM-907" }),
+      page(3, "alert", "internal"),
+      page(4, "decision", "personal"),
+      page(0, "urgent", "personal", { seenAt: 123 }),
+      page(8, "decision", "client"),
+      page(7, "decision", "client"),
+      page(9, "decision", "client", { status: "aside" }),
+    ]);
+    const { host, reach, mutations, dispatched } = makeFakeHost(snap);
+    const actions = makeActions({
+      hosts: new Map([[ENV_ID, host]]),
+      reach,
+      optimus: { environmentId: ENV_ID, threadId: THREAD_ID },
+      refresh: () => {},
+      onChange: () => {},
+      optimusThread: () => snap.threads[0],
+    });
+    const cards = readStack().waiting.map((item) => deskCard(item, "Mac", undefined));
+    NodeAssert.deepEqual(
+      cards.map((c) => c.bucket),
+      [0, 1, 1, 1, 2, 3, 4, 5],
+    );
+    NodeAssert.deepEqual(
+      cards.map((c) => c.title),
+      ["0", "5", "7", "8", "2", "3", "4", "1"],
+    );
+    const blocker = cards[1]!;
+    NodeAssert.equal(blocker.cardId, "CRD-5");
+    NodeAssert.equal(blocker.pageId, "5-html");
+    NodeAssert.equal(blocker.ticketId, "COSM-907");
+    NodeAssert.equal(blocker.tierOverride, "client");
+    NodeAssert.equal(cards[0]?.seenAt, 123);
+    NodeAssert.equal(selectNextCard(cards, blocker), cards[2]);
+    NodeAssert.equal(selectNextCard(cards.toSpliced(2, 2), blocker), cards[0]);
+    const key = blocker.key;
+    await actions.updateCard(key, { action: "seen" });
+    NodeAssert.equal(dispatched.length, 0);
+    await actions.updateCard(key, { action: "aside" });
+    await actions.updateCard(readStack().aside[0]!.key, { action: "unaside" });
+    await actions.updateCard(key, { tierOverride: "product" });
+    await actions.updateCard(key, { tierOverride: null });
+    await actions.done(key);
+    await actions.updateCard(key, { action: "reopened" });
+    NodeAssert.deepEqual(mutations, [
+      { cardId: "CRD-5", action: "seen" },
+      { cardId: "CRD-5", action: "aside" },
+      { cardId: "CRD-9", action: "unaside" },
+      { cardId: "CRD-5", tierOverride: "product" },
+      { cardId: "CRD-5", tierOverride: null },
+      { cardId: "CRD-5", action: "dismissed" },
+      { cardId: "CRD-5", action: "reopened" },
+    ]);
+    NodeAssert.deepEqual(
+      dispatched.map((c) => c.type === "thread.visit" && (c.closeCards ?? c.reopenCards)),
+      [["5-html"], ["5-html"]],
+    );
+  },
+);

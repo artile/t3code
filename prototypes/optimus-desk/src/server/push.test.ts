@@ -1,11 +1,12 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- plain Node test
-import * as assert from "node:assert/strict";
+// oxlint-disable effecttsgo/node-builtin-import -- plain Node test
+import * as NodeAssert from "node:assert";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { describe, it } from "node:test";
+import * as NodeTest from "node:test";
 
+import { cardBucketOf } from "../../../../packages/shared/src/cardPriority.ts";
 import type { Bridge, DeskCard, DeskEvent, DeskState } from "../shared/protocol.ts";
 import {
   createVapidAuthorization,
@@ -14,6 +15,9 @@ import {
   isAllowedPushEndpoint,
   openPush,
 } from "./push.ts";
+
+const assert: typeof NodeAssert.strict = NodeAssert.strict;
+const { describe, it } = NodeTest;
 
 /** Decrypts an RFC 8291 aes128gcm payload with the receiver's private key to prove interoperability. */
 function decryptAes128Gcm(encrypted: Buffer, uaEcdh: NodeCrypto.ECDH, authSecret: Buffer): string {
@@ -62,8 +66,9 @@ function makeCard(key: string, title: string, kind: DeskCard["kind"] = "decision
     threadTitle: "Test Thread",
     label: "Test Thread",
     kind,
+    bucket: cardBucketOf({ kind }),
     title,
-    createdAt: new Date().toISOString(),
+    createdAt: "2026-12-29T00:00:00Z",
     pageId: null,
     plain: null,
   };
@@ -159,6 +164,7 @@ describe("optimus-desk Web Push (RFC 8291 + RFC 8292)", () => {
     assert.equal(claims.sub, "mailto:test@warmdevs.com");
     assert.equal(claims.exp, 1_800_000_000 + 12 * 3600);
 
+    assert.ok(vapid.jwk.x && vapid.jwk.y);
     const publicKey = NodeCrypto.createPublicKey({
       key: { kty: "EC", crv: "P-256", x: vapid.jwk.x, y: vapid.jwk.y },
       format: "jwk",
@@ -220,8 +226,10 @@ describe("optimus-desk Web Push (RFC 8291 + RFC 8292)", () => {
         assert.deepEqual(subResult, { ok: true, count: 1 });
 
         // Re-emitting initial card must NOT notify
-        stub.emitCards([makeCard("c-initial", "Existing card")]);
-        await new Promise((r) => setTimeout(r, 20));
+        stub.emitCards([
+          makeCard("c-initial", "Existing card"),
+          { ...makeCard("c-aside", "Deferred"), status: "aside" },
+        ]);
         assert.equal(sent.length, 0);
 
         // Emitting a brand-new card MUST send an encrypted Web Push with total count = 2
@@ -229,7 +237,6 @@ describe("optimus-desk Web Push (RFC 8291 + RFC 8292)", () => {
           makeCard("c-initial", "Existing card"),
           makeCard("c-new", "Approve deploy", "urgent"),
         ]);
-        await new Promise((r) => setTimeout(r, 30));
         assert.equal(sent.length, 1);
         assert.equal(sent[0]!.headers.get("content-encoding"), "aes128gcm");
         assert.equal(sent[0]!.headers.get("urgency"), "high");

@@ -1,4 +1,13 @@
 /* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork card stack is intentionally authored in Ukrainian */
+import {
+  confirmCardEdits,
+  editCard,
+  splitCardQueue,
+  readCardEdits,
+  withCardEdits,
+  type CardEdit,
+  type CardEdits,
+} from "@t3tools/client-runtime/card-edits";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import {
   type EnvironmentThreadShell,
@@ -17,7 +26,14 @@ import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
-import { CARD_KIND_RANK, type CardPriorityKind } from "@t3tools/shared/cardPriority";
+import {
+  CARD_KIND_RANK,
+  CARD_TIER_RANK,
+  cardBucketOf,
+  sortCardsCanonical,
+  type CardTier,
+  type CardPriorityKind,
+} from "@t3tools/shared/cardPriority";
 import { FAILURE_GRACE_MS, isQuestion, type RingingCard } from "@t3tools/shared/cardAlerts";
 import {
   ANSWER_SIGNATURE,
@@ -55,7 +71,17 @@ import {
 import { isStalledWork, openWorkKey } from "@t3tools/shared/openWork";
 import { describeWait, type WorkTiming } from "./workWaits";
 
-interface StackItemBase {
+interface CardMetadata {
+  /** CRD number in Cosmohub. cardId on StackItem is the local HTML attachment. */
+  readonly hubCardId?: string | undefined;
+  readonly tier?: CardTier | undefined;
+  readonly tierOverride?: CardTier | undefined;
+  readonly ticketId?: string | undefined;
+  readonly seenAt?: number | undefined;
+  readonly status?: "open" | "aside" | undefined;
+}
+
+interface StackItemBase extends CardMetadata {
   readonly key: string;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -110,8 +136,9 @@ export const sameThread = (
 
 export type StackGroupScope = "waiting" | "aside" | "closed";
 
-export const stackGroupKey = (item: Pick<StackItem, "environmentId" | "threadId">) =>
+export const threadGroupKey = (item: Pick<StackItem, "environmentId" | "threadId">) =>
   `${item.environmentId}:${item.threadId}`;
+export const stackGroupKey = (item: StackItem) => `${cardBucketOf(item)}:${threadGroupKey(item)}`;
 
 export const collapsedGroupId = (scope: StackGroupScope, groupKey: string) =>
   `${scope}:${groupKey}`;
@@ -169,17 +196,6 @@ export const snoozesThread = (item: StackItem, { waiting }: Pick<CardStack, "wai
   item.cardId !== null &&
   !isThreadActivelyRunning(item.thread) &&
   !waiting.some((other) => other.key !== item.key && sameThread(other, item));
-
-const byNeed = (a: StackItem, b: StackItem) =>
-  CARD_KIND_RANK[a.kind] - CARD_KIND_RANK[b.kind] || a.createdAt.localeCompare(b.createdAt);
-
-/** Keeps a thread's cards together. Its most urgent card decides the thread's place. */
-function groupByThread(items: readonly StackItem[]): StackItem[] {
-  const groups = Map.groupBy([...items].sort(byNeed), (item) =>
-    cardKey(item.environmentId, item.threadId, ""),
-  );
-  return [...groups.values()].flat();
-}
 
 export interface WorkingThread {
   readonly key: string;
@@ -412,7 +428,7 @@ export function findUnreportedCards(
   });
 }
 
-/** Every card that waits, by thread: urgent questions, questions, alerts, results, oldest first. */
+/** Group sibling cards only after separating the waiting and aside queues. */
 export function buildCardStack(
   allThreads: ReadonlyArray<EnvironmentThreadShell>,
   asideKeys: ReadonlySet<string>,
@@ -459,7 +475,10 @@ export function buildCardStack(
     const cards = thread.source?.waitingCards ?? [];
     const keyOf = (id: string) => cardKey(thread.environmentId, thread.id, id);
     // A thread that sleeps with a card put aside keeps it in that list, and shows its new ones.
-    if (isThreadSnoozed(thread, nowMs) && !cards.some((card) => asideKeys.has(keyOf(card.id))))
+    if (
+      isThreadSnoozed(thread, nowMs) &&
+      !cards.some((card) => card.status === "aside" || asideKeys.has(keyOf(card.id)))
+    )
       continue;
     for (const card of cards) {
       const key = keyOf(card.id);
@@ -467,6 +486,12 @@ export function buildCardStack(
       items.push({
         key,
         cardId: card.id,
+        hubCardId: card.cardId,
+        tier: card.tier,
+        tierOverride: card.tierOverride,
+        ticketId: card.ticketId,
+        seenAt: card.seenAt,
+        status: card.status,
         environmentId: thread.environmentId,
         threadId: thread.id,
         label: roleBadgeFor(thread),
@@ -492,8 +517,7 @@ export function buildCardStack(
       items.push(blocked);
   }
   return {
-    waiting: groupByThread(items.filter((item) => !asideKeys.has(item.key))),
-    aside: groupByThread(items.filter((item) => asideKeys.has(item.key))),
+    ...splitCardQueue(items, asideKeys),
     ...readWork(threads, delegatedUnderParent, nowMs),
     answers: quietThreads
       .filter(
@@ -652,7 +676,7 @@ export function findRemotelyClosedCards(input: {
   const currentKeys = new Set(input.currentItems.map((item) => item.key));
   const threadsByGroup = new Map(
     input.threads.map((thread) => [
-      stackGroupKey({ environmentId: thread.environmentId, threadId: thread.id }),
+      threadGroupKey({ environmentId: thread.environmentId, threadId: thread.id }),
       thread,
     ]),
   );
@@ -663,7 +687,7 @@ export function findRemotelyClosedCards(input: {
     if (input.answeredKeys.has(key) || input.doneKeys.has(key) || input.recordedKeys.has(key)) {
       continue;
     }
-    const nextThread = threadsByGroup.get(stackGroupKey(prev));
+    const nextThread = threadsByGroup.get(threadGroupKey(prev));
     if (nextThread === undefined || nextThread.deletedAt != null || nextThread.archivedAt != null) {
       continue;
     }
@@ -702,7 +726,7 @@ export function pruneConfirmedLocalKeys(
 ): void {
   const byGroup = new Map(
     threads.map((thread) => [
-      stackGroupKey({ environmentId: thread.environmentId, threadId: thread.id }),
+      threadGroupKey({ environmentId: thread.environmentId, threadId: thread.id }),
       thread,
     ]),
   );
@@ -731,11 +755,7 @@ export function withHeldCard<Stack extends Pick<CardStack, "waiting" | "aside">>
 ): Stack {
   const { waiting, aside } = stack;
   if ([...waiting, ...aside].some((item) => item.key === held.key)) return stack;
-  const at = Math.max(
-    0,
-    waiting.findIndex((item) => sameThread(item, held)),
-  );
-  return { ...stack, waiting: waiting.toSpliced(at, 0, held) };
+  return { ...stack, waiting: sortCardsCanonical([...waiting, held]) };
 }
 
 /**
@@ -756,33 +776,6 @@ export function newerVersionOf(held: StackItem, waiting: readonly StackItem[]) {
     isQuestion(ringingCardOf(held)) &&
     item.summary === held.summary;
   return { item, asksTheSame };
-}
-
-/**
- * The card that comes up when `left` leaves the stack: the nearest one of the same thread, else the
- * first unseen one, else the nearest. Nearest is the first after it, else the last before it.
- * `order` is the stack as it was with `left` in it.
- */
-export function successorOf(
-  waiting: readonly StackItem[],
-  order: readonly string[],
-  left: string | null,
-  seen: ReadonlySet<string>,
-): StackItem | null {
-  const rest = waiting.filter((item) => item.key !== left);
-  const at = left === null ? -1 : order.indexOf(left);
-  const nearest = at < 0 ? [] : [...order.slice(at + 1), ...order.slice(0, at).toReversed()];
-  const nearestOf = (items: readonly StackItem[]) => {
-    for (const key of nearest) {
-      const next = items.find((item) => item.key === key);
-      if (next) return next;
-    }
-    return items[0];
-  };
-  const siblings = rest.filter((item) =>
-    left?.startsWith(cardKey(item.environmentId, item.threadId, "")),
-  );
-  return nearestOf(siblings) ?? rest.find((item) => !seen.has(item.key)) ?? nearestOf(rest) ?? null;
 }
 
 const SIGNATURE_LINE = /^[ \t]*— зі сторінки (\S+)[ \t]*$/m;
@@ -947,7 +940,7 @@ function store(key: string, value: string) {
 export type ClosedCardReason = "answered" | "dismissed";
 
 /** A page card closed from Highlight or chat, kept so the reader can inspect, revise, or reopen it. */
-export interface ClosedCardRecord {
+export interface ClosedCardRecord extends CardMetadata {
   readonly key: string;
   readonly cardId: string;
   readonly environmentId: EnvironmentId;
@@ -974,6 +967,19 @@ export interface ClosedStackItem {
   readonly signature?: string | undefined;
   /** True when the server confirmed `(cardId, name)` via `waitingCards` or `runId === null`. */
   readonly serverVerified?: boolean | undefined;
+}
+
+const isTier = (value: unknown): value is CardTier =>
+  typeof value === "string" && Object.hasOwn(CARD_TIER_RANK, value);
+
+function cardMetadata(item: CardMetadata): CardMetadata {
+  return {
+    hubCardId: item.hubCardId,
+    ticketId: item.ticketId,
+    tier: item.tier,
+    tierOverride: item.tierOverride,
+    seenAt: item.seenAt,
+  };
 }
 
 const VALID_KINDS = new Set(Object.keys(CARD_KIND_RANK));
@@ -1009,6 +1015,11 @@ function parseCardRecords(raw: string | null): ClosedCardRecord[] {
       out.push({
         key: rec.key,
         cardId: rec.cardId,
+        hubCardId: typeof rec.hubCardId === "string" ? rec.hubCardId : undefined,
+        ticketId: typeof rec.ticketId === "string" ? rec.ticketId : undefined,
+        tier: isTier(rec.tier) ? rec.tier : undefined,
+        tierOverride: isTier(rec.tierOverride) ? rec.tierOverride : undefined,
+        seenAt: typeof rec.seenAt === "number" ? rec.seenAt : undefined,
         environmentId: rec.environmentId as EnvironmentId,
         threadId: rec.threadId as ThreadId,
         label: rec.label,
@@ -1068,6 +1079,7 @@ function recordFromItem(
   return {
     key: item.key,
     cardId: item.cardId,
+    ...cardMetadata(item),
     environmentId: item.environmentId,
     threadId: item.threadId,
     label: item.label,
@@ -1097,6 +1109,7 @@ function itemFromRecord(
   return {
     key: record.key,
     cardId: record.cardId,
+    ...cardMetadata(record),
     environmentId: record.environmentId,
     threadId: record.threadId,
     label: roleBadgeFor(thread),
@@ -1197,8 +1210,8 @@ export function withReopenedCards(
   if (extraWaiting.length === 0 && extraAside.length === 0) return stack;
   return {
     ...stack,
-    waiting: groupByThread([...stack.waiting, ...extraWaiting]),
-    aside: groupByThread([...stack.aside, ...extraAside]),
+    waiting: sortCardsCanonical([...stack.waiting, ...extraWaiting]),
+    aside: sortCardsCanonical([...stack.aside, ...extraAside]),
   };
 }
 
@@ -1265,16 +1278,19 @@ export function recordInlineAnsweredCard(
 ) {
   const closedAt = input.closedAt ?? new Date().toISOString();
   const { signature, name, body } = extractCardSignature(input.answerText);
+  const stack = appAtomRegistry.get(cardStackAtom);
+  const item = [...stack.waiting, ...stack.aside].find((candidate) => candidate.key === input.key);
   const record: ClosedCardRecord = {
+    ...cardMetadata(item ?? {}),
     key: input.key,
     cardId: input.cardId,
     environmentId: input.environmentId,
     threadId: input.threadId,
     label: input.label,
     summary: input.summary,
-    kind: "decision",
+    kind: item?.kind ?? "decision",
     ...(name === undefined ? {} : { name }),
-    createdAt: closedAt,
+    createdAt: item?.createdAt ?? closedAt,
     closedAt,
     reason: "answered",
     ...(body ? { answerText: body } : {}),
@@ -1318,6 +1334,8 @@ export function forgetReopenedCard(key: string) {
 }
 
 export function reopenClosedCard(item: StackItem) {
+  const edits = appAtomRegistry.get(cardEditsAtom);
+  if (edits.get(item.key)?.status) saveCardEdit(item.key, { status: "open" });
   unmarkCardDone(item.key);
   unmarkDecisionDispatched(item.key);
   appAtomRegistry.update(recentClosedRecordsAtom, (current) => {
@@ -1384,7 +1402,26 @@ const nowMinuteAtom = Atom.make((get): number => {
   return read();
 });
 
-export const cardStackAtom = Atom.make((get): CardStack => {
+const EDITS_KEY = "t3:oui-card-edits";
+export const cardEditsAtom = Atom.make(readCardEdits(readStored(EDITS_KEY))).pipe(Atom.keepAlive);
+function saveEdits(edits: CardEdits) {
+  appAtomRegistry.set(cardEditsAtom, edits);
+  store(EDITS_KEY, JSON.stringify([...edits]));
+}
+export function saveCardEdit(key: string, edit: CardEdit) {
+  saveEdits(editCard(appAtomRegistry.get(cardEditsAtom), key, edit));
+}
+export function confirmStackEdits(stack: CardStack) {
+  const edits = appAtomRegistry.get(cardEditsAtom);
+  if (!edits.size) return;
+  const next = confirmCardEdits(
+    edits,
+    [...stack.waiting, ...stack.aside].filter((item) => item.hubCardId),
+  );
+  if (next !== edits) saveEdits(next);
+}
+
+export const listedCardStackAtom = Atom.make((get): CardStack => {
   const threads = get(environmentThreadShells.threadShellsAtom);
   const asideKeys = new Set([...get(ackedNoteIdsAtom), ...get(dismissedDecisionKeysAtom)]);
   const answeredKeys = new Set([...get(dispatchedDecisionKeysAtom), ...get(doneCardKeysAtom)]);
@@ -1396,6 +1433,15 @@ export const cardStackAtom = Atom.make((get): CardStack => {
     get(environmentThreadShells.delegatedUnderParentAtom),
   );
   return withReopenedCards(listed, get(reopenedCardRecordsAtom), threads, asideKeys, answeredKeys);
+}).pipe(Atom.withLabel("web-card-stack-listed"));
+
+export const cardStackAtom = Atom.make((get): CardStack => {
+  const listed = get(listedCardStackAtom);
+  const edits = get(cardEditsAtom);
+  if (!edits.size) return listed;
+  const items = [...listed.waiting, ...listed.aside].map((item) => withCardEdits(item, edits));
+  const aside = new Set(listed.aside.map((item) => item.key));
+  return { ...listed, ...splitCardQueue(items, aside) };
 }).pipe(Atom.withLabel("web-card-stack"));
 
 export const recentClosedCardsAtom = Atom.make((get): readonly ClosedStackItem[] => {
@@ -1537,11 +1583,6 @@ export function expandCollapsedStackScope(scope: StackGroupScope) {
   });
 }
 
-/** A page of the chat was in view. */
-export function markCardSeen(threadRef: ScopedThreadRef, cardId: string) {
-  markStackKeySeen(cardKey(threadRef.environmentId, threadRef.threadId, cardId));
-}
-
 /** A result that has not yet been marked seen (clears the unread dot once viewed). */
 export const isUnseenResult = (
   { waiting }: Pick<CardStack, "waiting">,
@@ -1550,7 +1591,10 @@ export const isUnseenResult = (
   seen: ReadonlySet<string> = NONE,
 ) => {
   const key = cardKey(threadRef.environmentId, threadRef.threadId, cardId);
-  return !seen.has(key) && waiting.some((item) => item.key === key && item.kind === "result");
+  return (
+    !seen.has(key) &&
+    waiting.some((item) => item.key === key && item.kind === "result" && item.seenAt === undefined)
+  );
 };
 
 /** Whether a page of the chat still waits for the reader. */

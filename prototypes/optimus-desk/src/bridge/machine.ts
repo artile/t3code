@@ -18,8 +18,12 @@ import {
 } from "../../../../packages/client-runtime/src/connection/model.ts";
 import * as EnvironmentSupervisor from "../../../../packages/client-runtime/src/connection/supervisor.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../../../../packages/client-runtime/src/environment/descriptor.ts";
-// oxlint-disable-next-line t3code/no-rpc-permission-bypass -- no UI to gate here; the server checks the token's scopes
-import { request, RpcPermissionGuard } from "../../../../packages/client-runtime/src/rpc/client.ts";
+import {
+  request,
+  requestGuarded,
+  // oxlint-disable-next-line t3code/no-rpc-permission-bypass -- no UI to gate here; the server checks the token's scopes
+  RpcPermissionGuard,
+} from "../../../../packages/client-runtime/src/rpc/client.ts";
 import * as RpcSession from "../../../../packages/client-runtime/src/rpc/session.ts";
 import {
   applyShellStreamEventsWithStatus,
@@ -262,7 +266,7 @@ export const makeMachine = Effect.fn("bridge.makeMachine")(function* (
 });
 export type Machine = Effect.Success<ReturnType<typeof makeMachine>>;
 
-export { request };
+export { request, requestGuarded };
 /** Runs T3's own client commands against this server, which checks the token's rights itself. */
 export const inMachine = <A, E, R>(machine: Machine, effect: Effect.Effect<A, E, R>) =>
   effect.pipe(

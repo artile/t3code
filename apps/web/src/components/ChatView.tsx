@@ -2422,6 +2422,8 @@ export default function ChatView(props: ChatViewProps) {
             threadId,
             label: activeThread.title,
             cardId: card,
+            hubCardId: activeThread.source?.waitingCards?.find((entry) => entry.id === card)
+              ?.cardId,
           },
           text,
           {

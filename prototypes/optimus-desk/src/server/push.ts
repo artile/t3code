@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-fetch -- a plain Node program, with no Effect runtime
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date -- a plain Node program, with no Effect runtime
 /**
  * Zero-dependency Web Push (RFC 8291 aes128gcm + RFC 8292 VAPID ES256) for Optimus Desk.
  * Stores the VAPID keypair and device subscriptions in STATE/push.json (mode 0o600) and pushes
@@ -395,12 +395,17 @@ export function openPush(stateDir: string, bridge?: Bridge, options?: OpenPushOp
     ? bridge.subscribe((event) => {
         if (event.type !== "state") return;
         const currentCards = event.state.cards;
-        const newlyArrived = currentCards.filter((card) => !seenKeys.has(card.key));
+        const newlyArrived = currentCards.filter(
+          (card) => card.status !== "aside" && !seenKeys.has(card.key),
+        );
         // Keep seenKeys synced to current cards so a re-opened card can notify again, while ignoring already-open cards.
         seenKeys.clear();
         for (const card of currentCards) seenKeys.add(card.key);
         if (newlyArrived.length === 0 || store.subscriptions.length === 0) return;
-        const payload = formatCardNotification(newlyArrived, currentCards.length);
+        const payload = formatCardNotification(
+          newlyArrived,
+          currentCards.filter((card) => card.status !== "aside").length,
+        );
         void sendTo(store.subscriptions, payload, 86_400);
       })
     : () => {};
@@ -441,7 +446,9 @@ export function openPush(stateDir: string, bridge?: Bridge, options?: OpenPushOp
     },
 
     async sendTest(endpoint?: unknown): Promise<PushSendSummary> {
-      const openCount = bridge ? bridge.state().cards.length : 1;
+      const openCount = bridge
+        ? bridge.state().cards.filter((card) => card.status !== "aside").length
+        : 1;
       const targetEndpoint = typeof endpoint === "string" ? endpoint.trim() : "";
       const targets =
         targetEndpoint !== ""

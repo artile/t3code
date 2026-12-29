@@ -1,4 +1,18 @@
+// oxlint-disable effecttsgo/global-date -- plain browser stores outside an Effect runtime
+import { cardBucketOf } from "@t3tools/shared/cardPriority";
+import {
+  confirmCardEdits,
+  editCard,
+  orderedCardWrites,
+  readCardEdits,
+  replayCardEdits,
+  withCardEdits,
+  type CardEdit,
+  type CardEdits,
+} from "../../../../packages/client-runtime/src/cardEdits.ts";
 import type {
+  ActionResult,
+  CardUpdate,
   ChatEntry,
   ChatState,
   DeskCard,
@@ -8,7 +22,7 @@ import type {
 } from "../shared/protocol.ts";
 import type { Drafts } from "./drafts.ts";
 import { call, listen } from "./net.ts";
-import { createKeptStore, createStore } from "./store.ts";
+import { createKeptStore, createStore, keep, readKept } from "./store.ts";
 
 export type View = "cards" | "chat" | "call";
 const readView = (): View => {
@@ -33,7 +47,9 @@ export interface Front {
 export const frontStore = createStore<Front>({ key: null, move: "open" });
 export const showCard = (key: string | null, move: Front["move"]) => frontStore.set({ key, move });
 
-export interface ClosedCard {
+export interface ClosedCard extends Partial<
+  Pick<DeskCard, "cardId" | "tier" | "tierOverride" | "ticketId" | "bucket">
+> {
   readonly key: string;
   readonly environmentId: string;
   readonly environmentLabel: string;
@@ -82,6 +98,11 @@ export function recordClosedCard(
         label: card.label,
         title: card.title,
         kind: card.kind,
+        cardId: card.cardId,
+        ticketId: card.ticketId,
+        tier: card.tier,
+        tierOverride: card.tierOverride,
+        bucket: card.bucket,
         createdAt: card.createdAt,
         pageId: card.pageId,
         plain: card.plain,
@@ -95,12 +116,66 @@ export function recordClosedCard(
   );
 }
 
-/** Cards put aside live on this device alone. */
+const EDITS_KEY = "desk:card-edits";
+let edits = readCardEdits(JSON.stringify(readKept(EDITS_KEY, [])));
+function saveEdits(next: CardEdits) {
+  if (next === edits) return;
+  edits = next;
+  keep(EDITS_KEY, [...edits]);
+}
+function project(state: DeskState) {
+  if (!edits.size) return state;
+  return {
+    ...state,
+    cards: state.cards.map((card) => {
+      const edited = withCardEdits(card, edits);
+      return card === edited ? card : { ...edited, bucket: cardBucketOf(edited) };
+    }),
+  };
+}
+
+const write = orderedCardWrites();
+const missed = new Set<string>();
+const update = (key: string, change: CardUpdate) =>
+  call<ActionResult>("/api/cards/state", { key, ...change });
+export function changeCard(card: DeskCard, change: CardEdit) {
+  if (!card.cardId && !card.tier) {
+    if ("status" in change) setAside(card.key, change.status === "aside");
+    return;
+  }
+  saveEdits(editCard(edits, card.key, change));
+  deskStateStore.set((state) => state && project(state));
+  sendCardEdit(card, change);
+}
+function sendCardEdit(card: DeskCard, change: CardEdit | "seen") {
+  const { key } = card;
+  if (!card.cardId) return;
+  const body: CardUpdate =
+    change === "seen"
+      ? { action: "seen" }
+      : "status" in change
+        ? { action: change.status === "aside" ? "aside" : "unaside" }
+        : change;
+  void write(key, async () => {
+    const result = await update(key, body).catch(() => null);
+    if (!result || (!result.ok && result.reason === "offline")) missed.add(key);
+  });
+}
+export async function reopenCard(key: string) {
+  const result = await update(key, { action: "reopened" });
+  if (result.ok && edits.get(key)?.status) saveEdits(editCard(edits, key, { status: "open" }));
+  return result;
+}
+
 export const asideStore = createKeptStore<readonly string[]>("desk:aside", []);
 export const seenStore = createKeptStore<readonly string[]>("desk:seen", []);
 const KEPT_KEYS = 300;
-export const markSeen = (key: string) =>
-  seenStore.set((seen) => (seen.includes(key) ? seen : [...seen, key].slice(-KEPT_KEYS)));
+export function markSeen(card: DeskCard) {
+  const { key } = card;
+  if (card.seenAt !== undefined || seenStore.get().includes(key)) return;
+  seenStore.set((seen) => [...seen, key].slice(-KEPT_KEYS));
+  sendCardEdit(card, "seen");
+}
 /** Cards that hold picks he has not sent. Kept, so that a reload closes none of them. */
 export const pickedStore = createKeptStore<readonly string[]>("desk:picked", []);
 export const setPicked = (key: string, on: boolean) =>
@@ -195,7 +270,19 @@ const stream = listen("/api/events", (data) => {
         closedCardsStore.set((items) => items.filter((item) => !nextKeys.has(item.key)));
       }
     }
-    deskStateStore.set(event.state);
+    const synced = event.state.cards.filter((card) => card.cardId);
+    saveEdits(confirmCardEdits(edits, synced));
+    const known = new Set(
+      prev?.cards
+        .filter((card) => card.cardId && !isMachineOff(prev, card))
+        .map((card) => card.key),
+    );
+    const retry = synced.filter(
+      (card) => !isMachineOff(event.state, card) && (!known.has(card.key) || missed.has(card.key)),
+    );
+    for (const card of retry) missed.delete(card.key);
+    replayCardEdits(retry, edits, new Set(seenStore.get()), sendCardEdit);
+    deskStateStore.set(project(event.state));
   } else if (event.type === "chat") chatStore.set((before) => mergeChat(before, event.chat));
   // `signed-out` also comes when the server stops. The next try tells: only a 401 leads to /login.
 });
@@ -203,28 +290,6 @@ export const onlineStore = stream.online;
 
 export const isMachineOff = (state: DeskState, card: Pick<DeskCard, "environmentId">) =>
   state.environments.some((it) => it.id === card.environmentId && !it.online);
-
-/** The card that comes up when `left` leaves: the next of its thread, else the nearest in the list. */
-export function successorOf(
-  waiting: readonly DeskCard[],
-  order: readonly DeskCard[],
-  left: DeskCard,
-): DeskCard | null {
-  const at = order.findIndex((card) => card.key === left.key);
-  const nearest = [...order.slice(at + 1), ...order.slice(0, Math.max(0, at)).toReversed()].filter(
-    (card) => card.key !== left.key && waiting.some((other) => other.key === card.key),
-  );
-  const seen = new Set(seenStore.get());
-  return (
-    nearest.find(
-      (card) => card.threadId === left.threadId && card.environmentId === left.environmentId,
-    ) ??
-    waiting.find((card) => card.key !== left.key && !seen.has(card.key)) ??
-    nearest[0] ??
-    waiting.find((card) => card.key !== left.key) ??
-    null
-  );
-}
 
 const KIND_AGE = [
   [60, "хв"],

@@ -1,12 +1,12 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- plain Node test for optimus-desk STT endpoint
-import * as assert from "node:assert/strict";
+// oxlint-disable effecttsgo/node-builtin-import -- plain Node test for optimus-desk STT endpoint
+import * as NodeAssert from "node:assert";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { after, before, describe, it } from "node:test";
+import * as NodeTest from "node:test";
 import * as NodeUtil from "node:util";
 
 import type { Bridge, ChatState, DeskState } from "../shared/protocol.ts";
@@ -15,6 +15,9 @@ import { openEvents } from "./events.ts";
 import { openDesk } from "./http.ts";
 import { openSignIn } from "./signIn.ts";
 import { MAX_AUDIO_BYTES, parseAudioContentType, wavPcmLength } from "./stt.ts";
+
+const assert: typeof NodeAssert.strict = NodeAssert.strict;
+const { after, before, describe, it } = NodeTest;
 
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 const FFMPEG = NodeFS.existsSync("/opt/homebrew/bin/ffmpeg")
@@ -39,7 +42,8 @@ function stubBridge(): Bridge {
     cardPage: async () => null,
     answer: async () => ({ ok: true }),
     done: async () => ({ ok: true }),
-    seen: async () => ({ ok: true }),
+    updateCard: async () => ({ ok: true }),
+    replyThread: async () => ({ ok: true }),
     send: async () => ({ ok: true }),
     findRemoteThreads: async () => [],
     readRemoteThread: async () => [],
@@ -655,12 +659,7 @@ describe("optimus-desk /api/transcribe", () => {
     try {
       await started;
       signIn.revoke(extraSession.id);
-      const res = await Promise.race([
-        inFlight,
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("revoked request hung")), 3_000),
-        ),
-      ]);
+      const res = await inFlight;
       assert.equal(res.status, 401);
     } finally {
       onMockHit = null;

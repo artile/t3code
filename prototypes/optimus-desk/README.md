@@ -1,6 +1,6 @@
 # Optimus desk (prototype)
 
-Tao's own page on the tailnet: the cards that wait for him, the talk with Optimus, and a call to him. T3 stays the only store; this app keeps no copy.
+Tao's own page on the tailnet: the cards that wait for him, the talk with Optimus, and a call to him. T3 supplies the queue. The browser keeps recent cards, drafts and offline edits. T3 syncs linked cards through Cosmohub.
 
 - `src/server`: HTTP, sign-in, live events. The only process that listens on the network, on `100.111.0.1:4470` and `127.0.0.1:4470`. Tailscale Serve puts it at `https://macmax.airplane-searobin.ts.net:4471`.
 - `src/bridge`: two T3 servers over their own WebSocket API, with one bearer token each.
@@ -24,7 +24,8 @@ GET  /api/chat?before=        ChatState with older entries
 GET  /card/:env/:page         the card's HTML, for a sandboxed frame only
 POST /api/cards/answer        AnswerInput → ActionResult
 POST /api/cards/done          { key } → ActionResult, T3's "mark done"
-POST /api/cards/seen          { key } → ActionResult, a result he saw and left
+POST /api/cards/seen          { key } → ActionResult, mark a card read without closing it
+POST /api/cards/state         { key, action: "seen" | "aside" | "unaside" | "reopened" } or { key, tierOverride: "client" | "product" | "internal" | "personal" | null } → ActionResult
 POST /api/chat/send           SendInput → ActionResult
 POST /api/transcribe          audio/* → { text, language, duration } via MacBook fv-stt
 *    /api/voice/*             to voice/server.py over its unix socket, path minus /api/voice

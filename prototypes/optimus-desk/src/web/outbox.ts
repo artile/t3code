@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/crypto-random-uuid, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- a plain page, with no Effect runtime
+import { cardBucketOf } from "@t3tools/shared/cardPriority";
 import type {
   ActionResult,
   AnswerInput,
@@ -294,14 +295,9 @@ export async function replyClosedCard(
   if (result.ok) {
     recordClosedCard(
       {
-        key: card.key,
-        environmentId: card.environmentId,
-        environmentLabel: card.environmentLabel,
-        threadId: card.threadId,
-        threadTitle: card.threadTitle,
+        ...card,
+        bucket: card.bucket ?? cardBucketOf(card),
         label: card.label ?? card.threadTitle,
-        kind: card.kind,
-        title: card.title,
         createdAt: card.createdAt ?? card.closedAt,
         pageId: card.pageId ?? null,
         plain: card.plain ?? null,

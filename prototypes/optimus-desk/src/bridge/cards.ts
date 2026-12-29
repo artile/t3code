@@ -1,4 +1,5 @@
 // T3's own card stack, fed from both servers, and what the desk shows of a card without a page.
+import { cardBucketOf } from "@t3tools/shared/cardPriority";
 import type { CosmosStatusLine } from "@t3tools/contracts/cosmosConsole";
 import type {
   OrchestrationV2ShellSnapshot,
@@ -239,6 +240,7 @@ export function deskCard(
   environmentLabel: string,
   request: CardRequest | undefined,
 ): DeskCard {
+  const kind = item.kind === "current" ? "result" : item.kind;
   return {
     key: item.key,
     environmentId: item.environmentId,
@@ -246,7 +248,14 @@ export function deskCard(
     threadId: item.threadId,
     threadTitle: item.thread.title,
     label: item.label,
-    kind: item.kind === "current" ? "result" : item.kind,
+    kind,
+    cardId: item.hubCardId,
+    tier: item.tier,
+    tierOverride: item.tierOverride,
+    ticketId: item.ticketId,
+    bucket: cardBucketOf({ kind, tier: item.tier, tierOverride: item.tierOverride }),
+    seenAt: item.seenAt,
+    status: item.status,
     title: item.summary,
     createdAt: item.createdAt,
     pageId: item.cardId,
@@ -265,7 +274,7 @@ export const deskWork = (
   environmentLabel,
   label: thread.label,
   text: thread.text,
-  since: thread.since,
+  since: "since" in thread.timing ? thread.timing.since : null,
   state,
 });
 

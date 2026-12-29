@@ -56,10 +56,17 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
       }
       return titles.get(threadId);
     },
-    cardKeyOf: (pageId) =>
-      readStack().waiting.find(
-        ({ cardId, threadId }) => cardId === pageId && threadId === optimusId,
-      )?.key ?? null,
+    cardKeyOf: (pageId) => {
+      const { waiting, aside } = readStack();
+      return (
+        [...waiting, ...aside].find(
+          ({ cardId, threadId, environmentId }) =>
+            environmentId === config.optimus.environmentId &&
+            cardId === pageId &&
+            threadId === optimusId,
+        )?.key ?? null
+      );
+    },
   };
   const readTitles = async (host: Host, threadIds: readonly ThreadId[]) => {
     const found = await reach.run(
@@ -73,7 +80,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
   const loadPage = makePageCache(reach);
 
   function buildState(): DeskState {
-    const { waiting, working, later } = readStack();
+    const { waiting, aside, working, later } = readStack();
     const labelOf = (id: string) => hosts.get(id)?.machine.label ?? "";
     return {
       environments: [...hosts.values()].map(({ machine, problem }) => ({
@@ -82,7 +89,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
         online: problem === null,
         problem: problem === null ? null : PROBLEM[problem],
       })),
-      cards: waiting.map((item) =>
+      cards: [...waiting, ...aside].map((item) =>
         deskCard(item, labelOf(item.environmentId), requests.get(item.key)),
       ),
       work: [
@@ -133,6 +140,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
   const rememberStack = () => {
     const { waiting, aside } = readStack();
     for (const item of [...waiting, ...aside]) {
+      actions.rememberPage(item);
       if (item.cardId !== null) {
         recentPages.add(`${item.environmentId}:${item.cardId}`);
         while (recentPages.size > 60) {
@@ -190,7 +198,8 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
   };
   /** What the shells leave out: every question of a request, whole plans, titles of old threads. */
   function readMissing() {
-    const items = readStack().waiting;
+    const { waiting, aside } = readStack();
+    const items = [...waiting, ...aside];
     const keys = new Set(items.map(({ key }) => key));
     for (const key of requests.keys()) if (!keys.has(key)) requests.delete(key);
     for (const item of items) {
@@ -300,7 +309,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     },
     answer: actions.answer,
     done: actions.done,
-    seen: actions.seen,
+    updateCard: actions.updateCard,
     send: actions.send,
     replyThread: actions.replyThread,
     findRemoteThreads: async (words) => {

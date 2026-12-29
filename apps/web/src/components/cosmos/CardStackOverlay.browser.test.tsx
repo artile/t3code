@@ -1,4 +1,6 @@
 import "~/index.css";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as Effect from "effect/Effect";
 import type * as Context from "effect/Context";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -25,6 +27,7 @@ import {
   doneCardKeysAtom,
 } from "~/cosmos/cosmosDecisions";
 import {
+  answerRpc,
   dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -84,6 +87,11 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
       waitingCards: [
         {
           id: "report-a-html",
+          cardId: "CRD-41",
+          tier: "internal",
+          ticketId: "COSM-907",
+          status: "open",
+          seenAt: 1,
           name: "report-a",
           kind: "result",
           title: "First report card",
@@ -118,6 +126,13 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
       ],
     };
 
+    const writes: unknown[] = [];
+    const recordWrite = (input: unknown) => {
+      writes.push(input);
+      return Effect.succeed(true);
+    };
+    using _sync = answerRpc(WS_METHODS.syncCardState, recordWrite);
+    using _tier = answerRpc(WS_METHODS.setCardTierOverride, recordWrite);
     using _env = installFakeEnvironment([reportA, reportB, questionC], {
       acceptCommands: true,
       applyCommand: (command, current) => {
@@ -144,6 +159,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     const nav = page.getByRole("navigation", { name: "Черга карток" });
     // Order: Question card (⌘1), First report card (⌘2), Second report card (⌘3)
     await expect.element(nav.getByText("Question card")).toBeVisible();
+    await expect.element(nav.getByRole("heading", { name: "Результати" })).toBeVisible();
     await expect.element(nav.getByText("First report card")).toBeVisible();
     await expect.element(nav.getByText("Second report card")).toBeVisible();
 
@@ -158,6 +174,20 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
       ).toBe("true"),
     );
 
+    await expect.element(page.getByText("CRD-41")).toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: "COSM-907" }))
+      .toHaveAttribute("href", "https://cosmos.warmdevs.com/task/COSM-907");
+    await userEvent.click(page.getByRole("combobox", { name: /Пріоритет картки · Внутр/ }));
+    await userEvent.click(page.getByRole("option", { name: "Клієнт" }));
+    await userEvent.click(page.getByRole("combobox", { name: /Пріоритет картки · Клієнт/ }));
+    await userEvent.click(page.getByRole("option", { name: /Авто/ }));
+    await vi.waitFor(() =>
+      expect(writes).toEqual([
+        { cardId: "CRD-41", tierOverride: "client" },
+        { cardId: "CRD-41", tierOverride: null },
+      ]),
+    );
     markStackKeySeen(cardKey(ENVIRONMENT_ID, reportA.id, "report-a-html"));
 
     await userEvent.keyboard("{Meta>}3{/Meta}");
@@ -227,6 +257,12 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     );
     await expect.element(nav.getByRole("tab", { name: /Закриті 0/ })).toBeVisible();
     await vi.waitFor(() => expect(appAtomRegistry.get(reopenedCardRecordsAtom)).toEqual([]));
+    await vi.waitFor(() =>
+      expect(writes.slice(-2)).toEqual([
+        { cardId: "CRD-41", action: "dismissed" },
+        { cardId: "CRD-41", action: "reopened" },
+      ]),
+    );
   });
 
   it("lists answered cards in Закриті with recorded answer and sends a superseding PolicyGate-valid revision to the same thread", async () => {
@@ -519,7 +555,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
         },
         {
           id: "mal-2-html",
-          kind: "decision",
+          kind: "urgent",
           title: "MAL second question",
           createdAt: "2026-12-29T00:02:00.000Z",
         },
@@ -537,7 +573,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
         },
         {
           id: "opt-2-html",
-          kind: "result",
+          kind: "alert",
           title: "Optimus second card",
           createdAt: "2026-12-29T00:04:00.000Z",
         },
@@ -630,7 +666,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
 
     // Closing and reopening Highlight keeps coop MAL collapsed (persisted in localStorage)
     expect(localStorage.getItem("t3:oui-collapsed-groups")).toContain(
-      `waiting:${ENVIRONMENT_ID}:${malThread.id}`,
+      `waiting:0:${ENVIRONMENT_ID}:${malThread.id}`,
     );
     closeCardStack();
     openCardStack();

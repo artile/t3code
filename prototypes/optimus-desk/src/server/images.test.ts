@@ -1,11 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- plain Node test for optimus-desk photo attachment validation & endpoints
-import * as assert from "node:assert/strict";
+import * as NodeAssert from "node:assert";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { after, before, describe, it } from "node:test";
+import * as NodeTest from "node:test";
 
 import type { AnswerInput, Bridge, ChatState, DeskState, SendInput } from "../shared/protocol.ts";
 import type { DeskConfig } from "./config.ts";
@@ -13,6 +13,9 @@ import { openEvents } from "./events.ts";
 import { openDesk } from "./http.ts";
 import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, parseAttachments } from "./images.ts";
 import { openSignIn } from "./signIn.ts";
+
+const assert: typeof NodeAssert.strict = NodeAssert.strict;
+const { after, before, describe, it } = NodeTest;
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -91,7 +94,8 @@ describe("optimus-desk photo attachments", () => {
         return { ok: true };
       },
       done: async () => ({ ok: true }),
-      seen: async () => ({ ok: true }),
+      updateCard: async () => ({ ok: true }),
+      replyThread: async () => ({ ok: true }),
       send: async (input) => {
         lastSent = input;
         return { ok: true };
@@ -444,10 +448,10 @@ describe("optimus-desk photo attachments", () => {
             req.on("error", () => resolve(0));
           }),
         );
-        req.write("{", () => markReady());
+        server.once("request", markReady);
+        req.write("{");
         await ready;
       }
-      await new Promise((r) => setTimeout(r, 50));
       const fifth = await rawRequest({
         port,
         method: "POST",

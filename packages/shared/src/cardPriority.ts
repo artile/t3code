@@ -17,7 +17,7 @@ interface Tiered {
 interface Priority extends Tiered {
   readonly kind: CardPriorityKind;
 }
-interface QueueCard extends Priority {
+export interface QueueCard extends Priority {
   readonly key: string;
   readonly environmentId: string;
   readonly threadId: string;

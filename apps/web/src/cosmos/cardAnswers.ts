@@ -12,6 +12,7 @@ import {
 import { CommandId, type MessageId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 
+import { syncCardState } from "./cardSync";
 import { toastManager } from "../components/ui/toast";
 import { clearOuiDrafts, readOuiDrafts, writeOuiDrafts } from "../lib/ouiDrafts";
 import { newMessageId, randomUUID } from "../lib/utils";
@@ -50,6 +51,7 @@ import {
  */
 export interface CardAnswer {
   readonly key: string;
+  readonly hubCardId?: string | undefined;
   /** Typed in the field for Optimus, so there is no card to bring back. */
   readonly toOptimus?: true;
   readonly environmentId: StackItem["environmentId"];
@@ -265,6 +267,7 @@ async function attempt(
 function arrived(answer: CardAnswer, images: readonly CardImage[]) {
   forget(answer);
   if (answer.toOptimus) return;
+  if (answer.hubCardId) syncCardState(answer, "answered");
   setUnconfirmed(answer.key, false);
   dropCardImages(answer.imagesKey, images);
 }
@@ -353,7 +356,7 @@ const signForEarlier = (text: string, title: string) =>
 
 /** Takes the card off the stack at once and sends its answer in the background. */
 export function answerCard(
-  item: Pick<StackItem, "key" | "environmentId" | "threadId" | "label" | "cardId">,
+  item: Pick<StackItem, "key" | "environmentId" | "threadId" | "label" | "cardId" | "hubCardId">,
   text: string,
   turn: CardAnswer["turn"],
   send?: SendAttempt,
@@ -364,6 +367,7 @@ export function answerCard(
   const images = readCardImages(imagesKey);
   const answer: CardAnswer = {
     key: item.key,
+    hubCardId: item.hubCardId,
     environmentId: item.environmentId,
     threadId: item.threadId,
     label: item.label,

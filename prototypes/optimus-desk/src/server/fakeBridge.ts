@@ -1,5 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- a plain Node program, with no Effect runtime
 /** Rich data with no T3 behind it, for the page and for tests of the server. */
+import {
+  cardBucketOf,
+  extractTicketId,
+  sortCardsCanonical,
+} from "../../../../packages/shared/src/cardPriority.ts";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -152,6 +157,11 @@ function card(
     threadTitle,
     createdAt: ago(minutes),
     ...rest,
+    cardId: `CRD-${minutes}`,
+    ticketId: extractTicketId(threadTitle),
+    tier: "internal",
+    bucket: cardBucketOf(rest),
+    status: "open",
   };
 }
 const page = (pageId: string) => ({ pageId, title: PAGES[pageId]!.title, plain: null });
@@ -164,7 +174,7 @@ const firstCards = (): DeskCard[] => [
   }),
   card(MAC, "mcp:fake-merge", "MR-2160 Оплата підписки", 26, {
     ...page("fake-merge-html"),
-    kind: "decision",
+    kind: "blocker",
     label: "MyRemotely",
   }),
   card(BOX, "mcp:fake-plain", "Міграція черги листів", 41, {
@@ -317,7 +327,8 @@ export async function startFakeBridge(): Promise<Bridge> {
   const listeners = new Set<(event: DeskEvent) => void>();
   const timers = new Set<NodeJS.Timeout>();
   const answered = new Map<string, ActionResult>();
-  let cards = firstCards();
+  let cards = sortCardsCanonical(firstCards());
+  const closed = new Map<string, DeskCard>();
   let talk = longTalk();
   let running = true;
   let activity: string | null = "Читає тред «Міграція черги листів»";
@@ -389,6 +400,10 @@ export async function startFakeBridge(): Promise<Bridge> {
   const close = (key: string): ActionResult => {
     if (!cards.some((entry) => entry.key === key))
       return { ok: false, reason: "gone", message: "Цю картку вже закрито." };
+    closed.set(
+      key,
+      cards.find((entry) => entry.key === key)!,
+    );
     cards = cards.filter((entry) => entry.key !== key);
     emitState();
     return { ok: true };
@@ -430,7 +445,19 @@ export async function startFakeBridge(): Promise<Bridge> {
     cardPage: (_environmentId, pageId) => Promise.resolve(pages.get(pageId) ?? null),
     answer: (input) => once(input.requestId, () => close(input.key)),
     done: (key) => Promise.resolve(close(key)),
-    seen: (key) => Promise.resolve(close(key)),
+    updateCard: async (key, update) => {
+      const card = cards.find((c) => c.key === key) ?? closed.get(key);
+      if (!card) return { ok: false, reason: "gone", message: "Картку не знайдено." };
+      const next = { ...card };
+      if ("tierOverride" in update) next.tierOverride = update.tierOverride ?? undefined;
+      else if (update.action === "seen") next.seenAt = Date.now();
+      else next.status = update.action === "aside" ? "aside" : "open";
+      next.bucket = cardBucketOf(next);
+      closed.delete(key);
+      cards = sortCardsCanonical([...cards.filter((c) => c.key !== key), next]);
+      emitState();
+      return { ok: true };
+    },
     send: (input) =>
       once(input.requestId, () => {
         const files = input.attachments?.length ?? 0;

@@ -1,6 +1,7 @@
 import { BellIcon, BellOffIcon, BellRingIcon, LayersIcon, PhoneIcon } from "lucide-react";
 import { Component, lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 
+import { isCardAside } from "../../../../packages/client-runtime/src/cardEdits.ts";
 import { CallBar } from "./call/bar.tsx";
 import { Cards } from "./cards.tsx";
 import { Chat } from "./chat.tsx";
@@ -92,9 +93,9 @@ function useNews() {
 function useCount() {
   const state = useStore(deskStateStore);
   const parcels = useStore(parcelsStore);
-  const aside = useStore(asideStore);
+  const aside = new Set(useStore(asideStore));
   const left = leftKeys(parcels);
-  return (state?.cards ?? []).filter((card) => !left.has(card.key) && !aside.includes(card.key))
+  return (state?.cards ?? []).filter((card) => !left.has(card.key) && !isCardAside(card, aside))
     .length;
 }
 
@@ -185,7 +186,6 @@ function PushButton() {
       <button
         type="button"
         aria-label={label}
-        title={label}
         aria-expanded={pushState === "on" ? menuOpen : undefined}
         disabled={pushState === "busy"}
         onClick={() => void onClick()}
@@ -278,7 +278,6 @@ export function App() {
                 role="tab"
                 aria-selected={view === name}
                 aria-label={label}
-                title={label}
                 onClick={() => goTo(name)}
                 className={cn(
                   "flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 transition-colors md:h-8 md:w-14 md:flex-none md:px-2.5",

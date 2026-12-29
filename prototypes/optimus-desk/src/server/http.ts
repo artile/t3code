@@ -4,6 +4,7 @@ import type * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 
 import { withDeskCardStyle } from "../shared/cardHtml.ts";
+import { readCardUpdate } from "../shared/protocol.ts";
 import type {
   ActionResult,
   AnswerInput,
@@ -439,7 +440,12 @@ export function openDesk(
         if (path === "/api/cards/done")
           return await act(res, () => bridge.done(text(body.key, 500)));
         if (path === "/api/cards/seen")
-          return await act(res, () => bridge.seen(text(body.key, 500)));
+          return await act(res, () => bridge.updateCard(text(body.key, 500), { action: "seen" }));
+        if (path === "/api/cards/state") {
+          const update = readCardUpdate(body);
+          if (!update) throw new Refusal(400);
+          return await act(res, () => bridge.updateCard(text(body.key, 500), update));
+        }
         if (path === "/api/chat/send") return await act(res, () => bridge.send(sendOf(body)));
         if (path === "/api/threads/reply")
           return await act(res, () => bridge.replyThread(replyThreadOf(body)));

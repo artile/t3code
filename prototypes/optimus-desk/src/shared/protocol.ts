@@ -1,6 +1,26 @@
 /** What the desk server and its page say to each other, and the seam between the server's parts. */
 
-export type CardKind = "urgent" | "decision" | "alert" | "result";
+import type { CardTier, CardPriorityKind } from "../../../../packages/shared/src/cardPriority.ts";
+
+export type CardKind = Exclude<CardPriorityKind, "current">;
+export type CardUpdate =
+  | { readonly action: "seen" | "aside" | "unaside" | "reopened" }
+  | { readonly tierOverride: CardTier | null };
+
+export function readCardUpdate(body: Record<string, unknown>): CardUpdate | null {
+  const { action, tierOverride } = body;
+  if (action === "seen" || action === "aside" || action === "unaside" || action === "reopened")
+    return { action };
+  if (
+    tierOverride === null ||
+    tierOverride === "client" ||
+    tierOverride === "product" ||
+    tierOverride === "internal" ||
+    tierOverride === "personal"
+  )
+    return { tierOverride };
+  return null;
+}
 
 /** One choice of a card that has no page: an agent's question, a permission, a plan, a failure. */
 export interface PlainOption {
@@ -26,6 +46,13 @@ export interface DeskCard {
   readonly threadTitle: string;
   readonly label: string;
   readonly kind: CardKind;
+  readonly cardId?: string | undefined;
+  readonly ticketId?: string | undefined;
+  readonly tier?: CardTier | undefined;
+  readonly tierOverride?: CardTier | undefined;
+  readonly bucket: number;
+  readonly status?: "open" | "aside" | undefined;
+  readonly seenAt?: number | undefined;
   readonly title: string;
   readonly createdAt: string;
   /** The page's attachment id; its HTML is at `cardPagePath`. Null: draw `plain`. */
@@ -39,7 +66,7 @@ export interface DeskWork {
   readonly environmentLabel: string;
   readonly label: string;
   readonly text: string | null;
-  readonly since: string;
+  readonly since: string | null;
   readonly state: "running" | "waiting" | "later";
 }
 export interface DeskEnvironment {
@@ -150,8 +177,7 @@ export interface Bridge {
   readonly cardPage: (environmentId: string, pageId: string) => Promise<string | null>;
   readonly answer: (input: AnswerInput) => Promise<ActionResult>;
   readonly done: (key: string) => Promise<ActionResult>;
-  /** He saw a result and went on: the card leaves T3's stack, its thread stays as it is. */
-  readonly seen: (key: string) => Promise<ActionResult>;
+  readonly updateCard: (key: string, update: CardUpdate) => Promise<ActionResult>;
   readonly send: (input: SendInput) => Promise<ActionResult>;
   readonly replyThread: (input: ReplyThreadInput) => Promise<ActionResult>;
   /** Read only, for the voice: threads of the linked machine by words of the title, and one thread's last messages. */

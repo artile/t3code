@@ -2,20 +2,24 @@
 import * as NodeCrypto from "node:crypto";
 
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { SyncCardState } from "@t3tools/contracts/cosmosConsole";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { signedByPage, signsForOtherCard } from "@t3tools/shared/cardSignature";
+import * as Effect from "effect/Effect";
 
 import { settlesThread, type StackItem } from "../../../../apps/web/src/cosmos/cardStack.ts";
 import {
-  doneCardKeysAtom,
   isThreadSettled,
   markCardDone,
   markDecisionDispatched,
   unmarkDecisionDispatched,
+  unmarkCardDone,
 } from "../../../../apps/web/src/cosmos/cosmosDecisions.ts";
 import {
   respondToThreadApproval,
   respondToThreadUserInput,
   settleThread,
+  unsettleThread,
   startThreadTurn,
   type StartThreadTurnInput,
   visitThread,
@@ -24,6 +28,7 @@ import type {
   ActionResult,
   AnswerInput,
   BridgeConfig,
+  CardUpdate,
   DeskImageAttachment,
   ReplyThreadInput,
   SendInput,
@@ -38,7 +43,7 @@ import {
   requestIdOf,
 } from "./cards.ts";
 import { type Host, type Hosts, offline, type Reach } from "./host.ts";
-import { appAtomRegistry } from "./web-seam/atomRegistry.ts";
+import { requestGuarded } from "./machine.ts";
 
 const REMEMBERED_REQUESTS = 500;
 const GONE: ActionResult = {
@@ -230,7 +235,10 @@ export function makeActions(input: {
       markDecisionDispatched(key);
       onChange();
       const result = await reach.operate(host, command);
-      if (result.ok) return result;
+      if (result.ok) {
+        await sync(host, item, { action: "answered" });
+        return result;
+      }
       unmarkDecisionDispatched(key);
       onChange();
       if (result.reason !== "refused" || requestIdOf(item) === null) return result;
@@ -249,6 +257,7 @@ export function makeActions(input: {
     if (item === undefined || isThreadSettled(item.thread)) return GONE;
     const { threadId, cardId } = item;
     const settles = settlesThread(item, { waiting, aside });
+    rememberPage(item);
     markCardDone(key);
     onChange();
     if (cardId !== null) {
@@ -257,12 +266,12 @@ export function makeActions(input: {
         visitThread({ threadId, visitedAt: item.createdAt, closeCards: [cardId] }),
       );
       if (!closed.ok) {
-        const others = [...appAtomRegistry.get(doneCardKeysAtom)].filter((other) => other !== key);
-        appAtomRegistry.set(doneCardKeysAtom, new Set(others));
+        unmarkCardDone(key);
         onChange();
         return closed;
       }
     }
+    await sync(host, item, { action: "dismissed" });
     if (!settles) return { ok: true };
     const settled = await reach.operate(host, settleThread({ threadId }));
     return settled.ok
@@ -270,20 +279,61 @@ export function makeActions(input: {
       : { ...settled, message: `Картку закрито, а тред «${item.label}» ні. ${settled.message}` };
   }
 
-  /** What T3 tells the server of a result that its reader saw and left. */
-  async function seen(key: string): Promise<ActionResult> {
+  type Page = Pick<StackItem, "threadId" | "createdAt" | "hubCardId"> & { cardId: string };
+  const recent = new Map<string, Page>();
+  function rememberPage({ key, cardId, hubCardId, threadId, createdAt }: StackItem) {
+    if (!cardId) return;
+    recent.set(key, { cardId, hubCardId, threadId, createdAt });
+    if (recent.size > 512) recent.delete(recent.keys().next().value!);
+  }
+
+  async function sync(
+    host: Host,
+    item: Pick<StackItem, "hubCardId">,
+    update: CardUpdate | Pick<SyncCardState, "action">,
+  ): Promise<ActionResult> {
+    const cardId = item.hubCardId;
+    if (!cardId) return { ok: true };
+    const command =
+      "tierOverride" in update
+        ? requestGuarded(WS_METHODS.setCardTierOverride, {
+            cardId,
+            tierOverride: update.tierOverride,
+          })
+        : requestGuarded(WS_METHODS.syncCardState, { cardId, action: update.action });
+    const accepted = await reach
+      .run(host, command.pipe(Effect.timeout("6 seconds")))
+      .catch(() => false);
+    return accepted ? { ok: true } : offline(host.machine.label);
+  }
+
+  async function updateCard(key: string, update: CardUpdate): Promise<ActionResult> {
     const host = hostOf(key);
-    if (host === undefined) return GONE;
+    if (!host) return GONE;
     if (host.problem !== null) return offline(host.machine.label);
     refresh();
-    const item = readStack().waiting.find((candidate) => candidate.key === key);
-    if (item === undefined || item.cardId === null) return GONE;
-    if (item.kind !== "result") return refused("Ця картка чекає на відповідь.");
-    const { threadId, cardId, createdAt } = item;
-    return reach.operate(
-      host,
-      visitThread({ threadId, visitedAt: createdAt, closeCards: [cardId] }),
-    );
+    const { waiting, aside } = readStack();
+    const item = [...waiting, ...aside].find((card) => card.key === key);
+    if ("action" in update && update.action === "reopened") {
+      if (item) return { ok: true };
+      // Resolve the exact attachment and hub ID from a page this bridge actually served.
+      const page = recent.get(key);
+      if (!page) return GONE;
+      const { threadId, cardId, createdAt } = page;
+      const result = await reach.operate(
+        host,
+        visitThread({ threadId, visitedAt: createdAt, reopenCards: [cardId] }),
+      );
+      if (!result.ok) return result;
+      unmarkCardDone(key);
+      await sync(host, page, update);
+      onChange();
+      return host.shells?.threads.find((t) => t.id === threadId)?.settledOverride === "settled"
+        ? reach.operate(host, unsettleThread({ threadId, reason: "user" }))
+        : result;
+    }
+    if (!item) return GONE;
+    return sync(host, item, update);
   }
 
   async function prepareMessage({ requestId, text, attachments }: SendInput) {
@@ -325,7 +375,8 @@ export function makeActions(input: {
     loadRequest,
     answer: (answer: AnswerInput) => once(answer.requestId, () => prepareAnswer(answer)),
     done,
-    seen,
+    updateCard,
+    rememberPage,
     send: (message: SendInput) => once(message.requestId, () => prepareMessage(message)),
     replyThread: (reply: ReplyThreadInput) =>
       once(reply.requestId, () => prepareReplyThread(reply)),

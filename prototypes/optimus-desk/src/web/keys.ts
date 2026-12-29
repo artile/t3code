@@ -172,6 +172,7 @@ let deck: Deck | null = null;
 function onKeyDown(event: KeyboardEvent) {
   if (deck === null || event.isComposing || document.querySelector("dialog[open]")) return;
   const target = event.target instanceof HTMLElement ? event.target : null;
+  if (target?.closest('[role="combobox"], [role="listbox"]')) return;
   const typing =
     target !== null &&
     !target.matches(FRONT_INPUT) &&

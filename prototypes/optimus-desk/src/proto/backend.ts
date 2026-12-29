@@ -1,10 +1,12 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- plain Node dev proto backend, never bundled in production
+/// <reference types="node" />
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date -- plain Node dev proto backend, never bundled in production
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { withDeskCardStyle } from "../shared/cardHtml.ts";
+import { readCardUpdate } from "../shared/protocol.ts";
 import type { ActionResult, AnswerInput, Bridge, SendInput } from "../shared/protocol.ts";
 import { openEvents, type Events } from "../server/events.ts";
 import { startFakeBridge } from "../server/fakeBridge.ts";
@@ -395,7 +397,16 @@ export function createDeskProtoController(options: DeskProtoOptions) {
     if (path === "/api/cards/done")
       return sendJson(res, 200, await bridge.done(String(body.key ?? "")));
     if (path === "/api/cards/seen")
-      return sendJson(res, 200, await bridge.seen(String(body.key ?? "")));
+      return sendJson(
+        res,
+        200,
+        await bridge.updateCard(String(body.key ?? ""), { action: "seen" }),
+      );
+    if (path === "/api/cards/state") {
+      const update = readCardUpdate(body);
+      if (!update) return sendJson(res, 400, { error: "Invalid card update" });
+      return sendJson(res, 200, await bridge.updateCard(String(body.key ?? ""), update));
+    }
     if (path === "/api/chat/send") {
       const attachments = parseAttachments(body.attachments);
       result = await bridge.send({
@@ -505,7 +516,7 @@ export function createDeskProtoController(options: DeskProtoOptions) {
       });
     }
     if (url.pathname === "/__proto/comment/retry" && post) {
-      const body = await readJson(req).catch(() => ({}));
+      const body: Record<string, unknown> = await readJson(req).catch(() => ({}));
       const wantedId = typeof body.id === "string" && body.id.trim() ? body.id.trim() : undefined;
       const target = wantedId
         ? trackedComments.find((entry) => entry.id === wantedId)

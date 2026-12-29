@@ -2,6 +2,8 @@
 /* Tailwind reads this folder alone; these are the parts of the app that the desk borrows. */
 @source "../../../../apps/web/src/components/ui/button.tsx";
 @source "../../../../apps/web/src/components/ui/kbd.tsx";
+@source "../../../../apps/web/src/components/ui/select.tsx";
+@source "../../../../apps/web/src/components/cosmos/CardMetadata.tsx";
 
 html,
 body {
