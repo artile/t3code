@@ -179,7 +179,7 @@ describe("firstUnseenReplyRunId", () => {
     ];
     expect(replyStartIndices(multiCardRunRows)).toEqual([1, 3]);
 
-    // Same-run sent-message after an answered card still bounds the next run's reply start.
+    // Same-run sent-message, proposed-plan, or work (without projectedItem) after an answered card still bounds the next run's reply start.
     const cardThenSentMessageRows = [
       message("u1", "user", null, "2026-12-07T10:00:00.000Z"),
       {
@@ -196,5 +196,43 @@ describe("firstUnseenReplyRunId", () => {
       message("a2", "assistant", "run-2", "2026-12-07T10:03:00.000Z"),
     ];
     expect(replyStartIndices(cardThenSentMessageRows)).toEqual([1, 3]);
+
+    const cardThenPlanAndWorkRows = [
+      message("u1", "user", null, "2026-12-07T10:00:00.000Z"),
+      {
+        ...(htmlRender("hr-a", "run-1", "2026-12-07T10:01:00.000Z") as object),
+        cardAnswer: { preview: "✓ Так", entries: [{ text: "✓ Так" }] },
+      } as unknown as MessagesTimelineRow,
+      {
+        kind: "proposed-plan",
+        id: "plan-1",
+        createdAt: "2026-12-07T10:01:05.000Z",
+        proposedPlan: {
+          id: "plan-1",
+          runId: RunId.make("run-1"),
+          planMarkdown: "# Plan",
+          status: "proposed",
+          createdAt: "2026-12-07T10:01:05.000Z",
+          updatedAt: "2026-12-07T10:01:05.000Z",
+        },
+      } as unknown as MessagesTimelineRow,
+      {
+        kind: "work",
+        id: "work-1",
+        createdAt: "2026-12-07T10:01:10.000Z",
+        isExpandedToolGroup: true,
+        groupedEntries: [
+          {
+            id: "w-1",
+            createdAt: "2026-12-07T10:01:10.000Z",
+            runId: RunId.make("run-1"),
+            label: "Ran check",
+            tone: "tool",
+          },
+        ],
+      } as unknown as MessagesTimelineRow,
+      message("a2", "assistant", "run-2", "2026-12-07T10:03:00.000Z"),
+    ];
+    expect(replyStartIndices(cardThenPlanAndWorkRows)).toEqual([1, 4]);
   });
 });

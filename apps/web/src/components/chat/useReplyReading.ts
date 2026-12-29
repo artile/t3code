@@ -72,6 +72,19 @@ function replyRowRunId(row: ReplyRow): RunId | null {
   return row.kind === "message" ? (row.message.runId ?? null) : (row.runId ?? null);
 }
 
+function workEntriesRunId(
+  entries: ReadonlyArray<{
+    readonly runId?: RunId | null;
+    readonly projectedItem?: { readonly item: { readonly runId?: RunId | null } };
+  }>,
+): RunId | null {
+  for (const entry of entries) {
+    const runId = entry.runId ?? entry.projectedItem?.item.runId ?? null;
+    if (runId !== null) return runId;
+  }
+  return null;
+}
+
 function timelineRowRunId(row: MessagesTimelineRow): RunId | null {
   switch (row.kind) {
     case "message":
@@ -82,19 +95,24 @@ function timelineRowRunId(row: MessagesTimelineRow): RunId | null {
     case "sent-message":
     case "home-widget":
     case "work-toggle":
+    case "viewed-images":
       return row.runId ?? null;
     case "turn-fold":
     case "attempt-fold":
       return row.runId;
+    case "proposed-plan":
+      return row.proposedPlan.runId ?? null;
+    case "working":
+      return row.foldRunId ?? null;
     case "event":
       return row.projectedItem.item.runId ?? null;
     case "work":
-      return row.groupedEntries[0]?.projectedItem?.item.runId ?? null;
+      return workEntriesRunId(row.groupedEntries);
     case "work-live":
       return (
+        row.entry.runId ??
         row.entry.projectedItem?.item.runId ??
-        row.groupedEntries[0]?.projectedItem?.item.runId ??
-        null
+        workEntriesRunId(row.groupedEntries)
       );
     default:
       return null;

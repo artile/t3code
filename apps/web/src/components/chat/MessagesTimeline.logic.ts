@@ -703,6 +703,7 @@ type MessagesTimelineRowContent =
       kind: "viewed-images";
       id: string;
       createdAt: string;
+      runId?: RunId | null;
       images: ReadonlyArray<ViewedImage>;
     }
   | {
@@ -853,9 +854,14 @@ function viewedImagesRows(
   groupedEntries: ReadonlyArray<WorkLogEntry>,
 ): Array<Extract<MessagesTimelineRow, { kind: "viewed-images" }>> {
   const images = workEntriesViewedImages(groupedEntries);
-  return images.length === 0
-    ? []
-    : [{ kind: "viewed-images", id: `${groupId}:viewed-images`, createdAt, images }];
+  if (images.length === 0) return [];
+  const runId =
+    groupedEntries.find((entry) => (entry.runId ?? entry.projectedItem?.item.runId) != null)
+      ?.runId ??
+    groupedEntries.find((entry) => entry.projectedItem?.item.runId != null)?.projectedItem?.item
+      .runId ??
+    null;
+  return [{ kind: "viewed-images", id: `${groupId}:viewed-images`, createdAt, runId, images }];
 }
 
 export function resolveAssistantMessageCopyState({
@@ -3794,6 +3800,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bv = b as typeof a;
       return (
         a.createdAt === bv.createdAt &&
+        a.runId === bv.runId &&
         a.images.length === bv.images.length &&
         a.images.every(
           (image, index) =>
