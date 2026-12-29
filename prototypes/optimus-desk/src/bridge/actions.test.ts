@@ -1,0 +1,265 @@
+// oxlint-disable t3code/no-manual-effect-runtime-in-tests, effecttsgo/any-unknown-in-error-context -- standalone node:test suite outside the workspace vitest runner
+import * as NodeAssert from "node:assert/strict";
+import * as NodeTest from "node:test";
+
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
+  type OrchestrationV2ShellSnapshot,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { answeredPageNames } from "@t3tools/shared/cardSignature";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+
+import {
+  AVAILABLE_CONNECTION_STATE,
+  BearerConnectionTarget,
+  type SupervisorConnectionState,
+} from "../../../../packages/client-runtime/src/connection/model.ts";
+import * as EnvironmentSupervisor from "../../../../packages/client-runtime/src/connection/supervisor.ts";
+import { RpcPermissionGuard } from "../../../../packages/client-runtime/src/rpc/client.ts";
+import { makeActions } from "./actions.ts";
+import { listMachines, pruneConfirmedKeys, putShells, readStack } from "./cards.ts";
+import type { Host, Reach } from "./host.ts";
+
+const ENV_ID = EnvironmentId.make("env-mac");
+const THREAD_ID = ThreadId.make("mcp:test-thread");
+const AT = DateTime.makeUnsafe("2026-12-29T15:43:13.000Z");
+
+function makeSnapshot(
+  waitingCards: ReadonlyArray<{
+    id: string;
+    name?: string;
+    kind: "decision" | "result";
+    title: string;
+    createdAt: string;
+  }>,
+): OrchestrationV2ShellSnapshot {
+  return {
+    schemaVersion: 1,
+    snapshotSequence: 1,
+    projects: [],
+    archivedThreads: [],
+    threads: [
+      {
+        createdBy: "agent",
+        creationSource: "mcp",
+        id: THREAD_ID,
+        projectId: ProjectId.make("proj-1"),
+        title: "Optimus Desk",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "main",
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: THREAD_ID },
+        forkedFrom: null,
+        latestRunId: null,
+        activeRunId: null,
+        status: "completed",
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: null,
+        latestUserMessageAt: AT,
+        hasActionableProposedPlan: false,
+        itemCount: 1,
+        visibleItemCount: 1,
+        createdAt: AT,
+        updatedAt: AT,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: AT,
+        deletedAt: null,
+        waitingCards,
+      },
+    ],
+  };
+}
+
+function makeFakeHost(snapshot: OrchestrationV2ShellSnapshot) {
+  const dispatched: OrchestrationV2Command[] = [];
+  const target = new BearerConnectionTarget({
+    environmentId: ENV_ID,
+    label: "Mac",
+    connectionId: ENV_ID,
+  });
+  const session = {
+    client: {
+      [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) => {
+        dispatched.push(command);
+        return Effect.succeed({ sequence: dispatched.length });
+      },
+      [WS_METHODS.assetsPersistChatAttachments]: (input: {
+        readonly attachments: ReadonlyArray<{
+          readonly name: string;
+          readonly mimeType: string;
+          readonly sizeBytes: number;
+        }>;
+      }) =>
+        Effect.succeed({
+          attachments: input.attachments.map((att, index) => ({
+            type: "image" as const,
+            id: `att-${index}`,
+            name: att.name,
+            mimeType: att.mimeType,
+            sizeBytes: att.sizeBytes,
+          })),
+        }),
+    },
+  };
+  type SupervisorSession =
+    Parameters<
+      typeof EnvironmentSupervisor.EnvironmentSupervisor.of
+    >[0]["session"] extends SubscriptionRef.SubscriptionRef<infer Value>
+      ? Value
+      : never;
+  const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+    target,
+    state: Effect.runSync(
+      SubscriptionRef.make<SupervisorConnectionState>({
+        ...AVAILABLE_CONNECTION_STATE,
+        phase: "connected",
+      }),
+    ),
+    session: Effect.runSync(SubscriptionRef.make<SupervisorSession>(Option.some(session as never))),
+    prepared: Effect.runSync(SubscriptionRef.make(Option.none())),
+    connect: Effect.void,
+    disconnect: Effect.void,
+    retryNow: Effect.void,
+  });
+  const machine = {
+    environmentId: ENV_ID,
+    label: "Mac",
+    httpBaseUrl: "http://127.0.0.1:3773",
+    supervisor,
+    prepared: supervisor.prepared,
+    run: Effect.void,
+  };
+  const host: Host = { machine: machine as never, shells: snapshot, problem: null };
+  const reach: Reach = {
+    run: async () => {
+      throw new Error("not used");
+    },
+    readThread: async () => {
+      throw new Error("not used");
+    },
+    readOlder: async () => {
+      throw new Error("not used");
+    },
+    operate: async (_h, command) => {
+      await Effect.runPromise(
+        command.pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
+        ) as Effect.Effect<unknown, unknown>,
+      );
+      return { ok: true };
+    },
+  };
+  listMachines([machine as never]);
+  putShells(machine as never, snapshot, true);
+  return { host, machine, reach, dispatched };
+}
+
+NodeTest.describe("optimus-desk bridge actions card-signature and sync parity", () => {
+  NodeTest.it(
+    "preserves exact page signature (answersPage: true), signs photo-only answers, refuses forged signatures, and prunes confirmed keys on reopen",
+    async () => {
+      const card = {
+        id: "reply-5-html",
+        name: "reply-5",
+        kind: "decision" as const,
+        title: "Додати Web Share Target?",
+        createdAt: "2026-12-29T15:43:13.000Z",
+      };
+      const otherCard = {
+        id: "other-html",
+        name: "gate--11223344",
+        kind: "decision" as const,
+        title: "Gate",
+        createdAt: "2026-12-29T15:44:00.000Z",
+      };
+      const snap = makeSnapshot([card, otherCard]);
+      const { host, machine, reach, dispatched } = makeFakeHost(snap);
+      const hosts = new Map<string, Host>([[ENV_ID, host]]);
+      const actions = makeActions({
+        hosts,
+        reach,
+        optimus: { environmentId: ENV_ID, threadId: THREAD_ID },
+        refresh: () => {},
+        onChange: () => {},
+        optimusThread: () => snap.threads[0],
+      });
+      const key = `${ENV_ID}:${THREAD_ID}:reply-5-html`;
+
+      // 1. Forged signature for another card is refused before dispatching
+      const forged = await actions.answer({
+        requestId: "11111111-1111-4111-8111-111111111111",
+        key,
+        text: "✓ Так\n\n— зі сторінки gate--11223344",
+      });
+      NodeAssert.equal(forged.ok, false);
+      NodeAssert.equal(dispatched.length, 0);
+
+      // 2. Normal page answer keeps exact unquoted signature so the server closes the card
+      const ok = await actions.answer({
+        requestId: "22222222-2222-4222-8222-222222222222",
+        key,
+        text: "✓ Так, додай\n\n— зі сторінки reply-5",
+      });
+      NodeAssert.equal(ok.ok, true);
+      NodeAssert.equal(dispatched.length, 1);
+      const firstCmd = dispatched[0]!;
+      NodeAssert.equal(firstCmd.type, "message.dispatch");
+      NodeAssert.deepEqual(answeredPageNames(firstCmd.text), ["reply-5"]);
+      NodeAssert.ok(!firstCmd.text.includes("> — зі сторінки reply-5"));
+
+      // 3. Server confirms card left waitingCards -> pruneConfirmedKeys clears local hide so reopen works
+      putShells(machine as never, makeSnapshot([otherCard]), true);
+      pruneConfirmedKeys();
+      putShells(machine as never, makeSnapshot([card, otherCard]), true);
+      NodeAssert.ok(readStack().waiting.some((item) => item.key === key));
+
+      // 4. Photo-only page answer still signs with the card's name so server closes it
+      const photoOnly = await actions.answer({
+        requestId: "33333333-3333-4333-8333-333333333333",
+        key,
+        text: "",
+        attachments: [
+          {
+            name: "shot.png",
+            mimeType: "image/png",
+            sizeBytes: 12,
+            dataUrl: "data:image/png;base64,AAAA",
+          },
+        ],
+      });
+      NodeAssert.equal(photoOnly.ok, true);
+      const photoCmd = dispatched.at(-1)!;
+      NodeAssert.equal(photoCmd.type, "message.dispatch");
+      NodeAssert.deepEqual(answeredPageNames(photoCmd.text), ["reply-5"]);
+
+      // 5. Plain chat send still quotes signature-like lines (answersPage is NOT set)
+      const chatRes = await actions.send({
+        requestId: "44444444-4444-4444-8444-444444444444",
+        text: "Ось цитата\n\n— зі сторінки gate--11223344",
+      });
+      NodeAssert.equal(chatRes.ok, true);
+      const chatCmd = dispatched.at(-1)!;
+      NodeAssert.equal(chatCmd.type, "message.dispatch");
+      NodeAssert.deepEqual(answeredPageNames(chatCmd.text), []);
+      NodeAssert.ok(chatCmd.text.includes("> — зі сторінки gate--11223344"));
+
+      // Clean up local state
+      putShells(machine as never, makeSnapshot([]), true);
+      pruneConfirmedKeys();
+    },
+  );
+});

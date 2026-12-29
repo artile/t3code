@@ -11,6 +11,7 @@ import {
   deskWork,
   hasRequest,
   listMachines,
+  pruneConfirmedKeys,
   putShells,
   readStack,
   watchStack,
@@ -118,6 +119,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
   const changed = new Set<Host>();
   const refresh = () => {
     for (const host of changed) putShells(host.machine, host.shells, host.problem === null);
+    if (changed.size > 0) pruneConfirmedKeys();
     changed.clear();
   };
   const recentPages = new Set<string>();

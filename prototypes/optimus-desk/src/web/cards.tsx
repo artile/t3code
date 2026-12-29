@@ -31,13 +31,7 @@ import {
 import { Button } from "~/components/ui/button";
 import { Kbd } from "~/components/ui/kbd";
 
-import type {
-  ActionResult,
-  DeskCard,
-  DeskImageAttachment,
-  DeskState,
-  DeskWork,
-} from "../shared/protocol.ts";
+import type { DeskCard, DeskImageAttachment, DeskState, DeskWork } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
 import { t3ThreadHref, workThreadHref } from "./deeplink.ts";
 import {
@@ -53,7 +47,6 @@ import {
   markSeen,
   onlineStore,
   pickedStore,
-  recordClosedCard,
   seenStore,
   setAside,
   setPicked,
@@ -64,7 +57,6 @@ import {
 import { putDrafts } from "./drafts.ts";
 import { helpStore } from "./help.tsx";
 import { driveCards, isResting, noteAdvance, noteSwap, setFront } from "./keys.ts";
-import { call } from "./net.ts";
 import {
   answerCard,
   failedOf,
@@ -90,20 +82,6 @@ import {
 import { hasPlainPicks, PlainCard } from "./plain.tsx";
 import { Sheet } from "./sheet.tsx";
 import { deskStore, minuteStore, useStore, visibleStore } from "./store.ts";
-
-const reported = new Set<string>();
-/** A failure is no news for him: the next change of the list tries again. */
-function reportSeen(keys: readonly string[]) {
-  for (const key of keys) {
-    if (reported.has(key)) continue;
-    reported.add(key);
-    call<ActionResult>("/api/cards/seen", { key })
-      .then((result) => result.ok || result.reason === "gone")
-      .catch(() => false)
-      .then((through) => through || reported.delete(key))
-      .catch(() => undefined);
-  }
-}
 
 const EmptyHead = lazy(() => import("./head.tsx"));
 
@@ -882,28 +860,6 @@ export function Cards(props: { readonly visible: boolean }) {
   useEffect(() => {
     if (inSight && frontKey !== null) markSeen(frontKey);
   }, [inSight, frontKey]);
-  // As in T3, a result needs nothing more once he saw it and went on.
-  const over = waiting
-    .filter(
-      (card) =>
-        card.kind === "result" &&
-        card.pageId !== null &&
-        card.key !== frontKey &&
-        seen.has(card.key) &&
-        !hasPicks(card) &&
-        !parcels.some((parcel) => parcel.key === card.key),
-    )
-    .map((card) => card.key)
-    .join("\n");
-  useEffect(() => {
-    if (!inSight || over === "") return;
-    const keys = over.split("\n");
-    for (const key of keys) {
-      const matched = waiting.find((card) => card.key === key);
-      if (matched) recordClosedCard(matched, "seen");
-    }
-    reportSeen(keys);
-  }, [inSight, over]);
 
   const move = (card: DeskCard | null) => {
     noteAdvance();

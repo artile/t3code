@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { signedByPage, signsForOtherCard } from "@t3tools/shared/cardSignature";
 
 import { settlesThread, type StackItem } from "../../../../apps/web/src/cosmos/cardStack.ts";
 import {
@@ -72,6 +73,7 @@ const turnOf = (
   text: string,
   { commandId, messageId }: Ids,
   attachments: readonly DeskImageAttachment[] = [],
+  options?: { readonly answersPage?: boolean },
 ): StartThreadTurnInput => ({
   modelSelection: source.modelSelection,
   runtimeMode: source.runtimeMode,
@@ -90,6 +92,7 @@ const turnOf = (
       dataUrl: image.dataUrl,
     })),
   },
+  ...(options?.answersPage ? { answersPage: true } : {}),
   waitForSession: true,
 });
 
@@ -200,7 +203,15 @@ export function makeActions(input: {
     if (item.cardId !== null) {
       if (text.trim() === "" && !hasImages) return refused("Відповідь порожня.");
       const body = text.trim() || IMAGES_ONLY;
-      command = startThreadTurn(turnOf(item.thread, item.threadId, body, ids, attachments));
+      const page = { attachmentId: item.cardId, cardName: item.name };
+      const knownCards = { waiting: item.thread.source?.waitingCards, shown: [] };
+      if (signsForOtherCard(body, page, knownCards)) {
+        return refused("Ця картка не може підписатися за іншу картку.");
+      }
+      const signedBody = signedByPage(body, page, knownCards);
+      command = startThreadTurn(
+        turnOf(item.thread, item.threadId, signedBody, ids, attachments, { answersPage: true }),
+      );
     } else {
       // Read again: another device may have answered it a moment ago.
       const request = hasRequest(item)

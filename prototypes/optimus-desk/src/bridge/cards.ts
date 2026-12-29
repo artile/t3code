@@ -10,6 +10,7 @@ import * as AtomRef from "effect/reactivity/Atom";
 import {
   cardStackAtom,
   type CardStack,
+  pruneConfirmedLocalKeys,
   type StackItem,
   type WorkingThread,
 } from "../../../../apps/web/src/cosmos/cardStack.ts";
@@ -37,7 +38,7 @@ import type {
 } from "../shared/protocol.ts";
 import type { Machine } from "./machine.ts";
 import { appAtomRegistry } from "./web-seam/atomRegistry.ts";
-import { catalogAtom, phaseAtom, shellAtom } from "./web-seam/threads.ts";
+import { catalogAtom, environmentThreadShells, phaseAtom, shellAtom } from "./web-seam/threads.ts";
 
 export function listMachines(machines: readonly Machine[]) {
   appAtomRegistry.set(catalogAtom, {
@@ -74,6 +75,8 @@ export function putShells(
 }
 
 export const readStack = (): CardStack => appAtomRegistry.get(cardStackAtom);
+export const pruneConfirmedKeys = () =>
+  pruneConfirmedLocalKeys(appAtomRegistry.get(environmentThreadShells.threadShellsAtom));
 export const watchStack = (listener: () => void) =>
   appAtomRegistry.subscribe(cardStackAtom, listener);
 
