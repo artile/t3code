@@ -72,6 +72,35 @@ function replyRowRunId(row: ReplyRow): RunId | null {
   return row.kind === "message" ? (row.message.runId ?? null) : (row.runId ?? null);
 }
 
+function timelineRowRunId(row: MessagesTimelineRow): RunId | null {
+  switch (row.kind) {
+    case "message":
+    case "assistant-meta":
+      return row.message.runId ?? null;
+    case "html-render":
+    case "mcp-app":
+    case "sent-message":
+    case "home-widget":
+    case "work-toggle":
+      return row.runId ?? null;
+    case "turn-fold":
+    case "attempt-fold":
+      return row.runId;
+    case "event":
+      return row.projectedItem.item.runId ?? null;
+    case "work":
+      return row.groupedEntries[0]?.projectedItem?.item.runId ?? null;
+    case "work-live":
+      return (
+        row.entry.projectedItem?.item.runId ??
+        row.groupedEntries[0]?.projectedItem?.item.runId ??
+        null
+      );
+    default:
+      return null;
+  }
+}
+
 function finalReplyRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
   return rows.findLast((row) => isReplyRow(row) && replyRowRunId(row) === runId);
 }
@@ -98,11 +127,7 @@ function replyStartRow(rows: ReadonlyArray<MessagesTimelineRow>, runId: RunId) {
     if (index >= end) return false;
     if (row.kind === "message" && row.message.role === "user") return true;
     if (row.kind === "html-render" && row.cardAnswer !== undefined) return true;
-    const rowRun = isReplyRow(row)
-      ? replyRowRunId(row)
-      : row.kind === "turn-fold"
-        ? row.runId
-        : null;
+    const rowRun = timelineRowRunId(row);
     return rowRun !== null && rowRun !== runId;
   });
   return boundary >= 0 ? rows[boundary + 1] : undefined;

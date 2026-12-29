@@ -693,13 +693,15 @@ export function HtmlRenderDocument(props: {
   const onFrameMessage = useEffectEvent((frame: HTMLIFrameElement, event: MessageEvent) => {
     const readyVersion = readHtmlRenderCardStatusReady(event.data);
     if (readyVersion !== undefined) {
-      const upgraded = readyVersion >= 3 && bridgeVersionRef.current < 3;
+      const wasLegacy = legacyFallbackRef.current;
       bridgeVersionRef.current = Math.max(bridgeVersionRef.current, readyVersion);
-      if (upgraded) {
+      if (readyVersion >= 3) {
         clearLegacyFallbackTimer();
-        legacyFallbackRef.current = false;
-        props.onLegacyCardStatus?.(false);
-        postCardStatus(false, false);
+        if (wasLegacy) {
+          legacyFallbackRef.current = false;
+          props.onLegacyCardStatus?.(false);
+          postCardStatus(false, false);
+        }
       }
       return;
     }
@@ -938,13 +940,16 @@ export function HtmlRenderDocument(props: {
           // Covers a theme change that landed while the page was loading.
           postTheme();
           postShortcuts();
-          postCardStatus(false, false);
+          // Reset per-document bridge state on every load so reloading from v3 to a legacy v2
+          // document re-probes via the v3 status ack before falling back to legacy v2.
           clearLegacyFallbackTimer();
-          if (bridgeVersionRef.current < 3) {
-            // Give an inline v3 bridge one short turn to deliver its queued ready postMessage
-            // before assuming the server only speaks legacy v2 card-status.
-            legacyFallbackTimerRef.current = setTimeout(() => sendLegacyCardStatus(), 50);
+          bridgeVersionRef.current = 0;
+          if (legacyFallbackRef.current) {
+            legacyFallbackRef.current = false;
+            props.onLegacyCardStatus?.(false);
           }
+          postCardStatus(false, false);
+          legacyFallbackTimerRef.current = setTimeout(() => sendLegacyCardStatus(), 50);
           props.onLoad?.();
           if (props.selectionBridge) {
             frameRef.current?.setAttribute("data-html-selection-ready", "true");

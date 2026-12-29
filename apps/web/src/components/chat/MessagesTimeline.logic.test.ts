@@ -2301,6 +2301,8 @@ describe("streaming v2 row projection", () => {
     const initial = fixture(before);
     const previous = deriveMessagesTimelineRowsWithState({
       ...initial.input,
+      sourceTimelineEntries: initial.input.timelineEntries,
+      unmergeableCardIds: new Set(["att-reopened"]),
       availableRevertTurnCounts: new Map([[null, 0]]),
       pendingApprovalRequestIds: new Set<RuntimeRequestId>(),
     });
@@ -2317,6 +2319,8 @@ describe("streaming v2 row projection", () => {
     const input = {
       ...initial.input,
       timelineEntries: timeline.entries,
+      sourceTimelineEntries: timeline.entries,
+      unmergeableCardIds: new Set(["att-reopened"]),
       latestRun: { ...initial.input.latestRun },
       turnDiffSummaries: initial.input.turnDiffSummaries.map((summary) => ({ ...summary })),
       availableRevertTurnCounts: new Map([[null, 0]]),

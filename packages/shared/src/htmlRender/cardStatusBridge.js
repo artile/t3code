@@ -635,6 +635,18 @@ export function installCardStatus(initialAnswered) {
     }
   }
 
+  const notifyReady = () => {
+    if (window.parent === window) return;
+    window.parent.postMessage(
+      {
+        jsonrpc: "2.0",
+        method: CARD_STATUS_READY_METHOD,
+        params: { version: STATUS_VERSION },
+      },
+      "*",
+    );
+  };
+
   const onMessage = (event) => {
     const allowedSource =
       window.parent !== window
@@ -648,6 +660,7 @@ export function installCardStatus(initialAnswered) {
       typeof data.params?.answered === "boolean"
     ) {
       apply(data.params.answered, data.params.animate === true, data.params.answer);
+      if (data.method === CARD_STATUS_METHOD) notifyReady();
     }
   };
   window.addEventListener("message", onMessage);
@@ -659,17 +672,6 @@ export function installCardStatus(initialAnswered) {
     window.removeEventListener("message", onMessage);
   };
 
-  const notifyReady = () => {
-    if (window.parent === window) return;
-    window.parent.postMessage(
-      {
-        jsonrpc: "2.0",
-        method: CARD_STATUS_READY_METHOD,
-        params: { version: STATUS_VERSION },
-      },
-      "*",
-    );
-  };
   notifyReady();
   if (document.readyState === "loading") {
     window.addEventListener("load", notifyReady, { once: true });

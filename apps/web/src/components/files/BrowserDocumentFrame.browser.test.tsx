@@ -1671,4 +1671,64 @@ describe("BrowserDocumentFrame", () => {
     await vi.waitFor(() => expect(legacyFlags).toContain(true));
     await vi.waitFor(() => expect(receivedMethods).toContain("t3/notifications/card-status"));
   });
+
+  it("re-probes and falls back to legacy v2 when an existing iframe reloads from v3 to a v2-only document", async () => {
+    const receivedMethods: string[] = [];
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener(
+      "message",
+      ({ data }) => {
+        if (data?.kind === "v2-reload-seen") receivedMethods.push(data.method);
+      },
+      { signal: listener.signal },
+    );
+
+    const v3Html = injectHtmlRenderBootstrap(
+      `<!doctype html><html><body style="margin:0"><div id="oui-shell"><div class="oui-title">V3</div></div></body></html>`,
+    );
+    const v2OnlyHtml = `<!doctype html><html><body style="margin:0"><div id="oui-shell">V2 after reload</div><script>
+      window.addEventListener("message", (event) => {
+        if (event.data?.method === "t3/notifications/card-status") {
+          parent.postMessage({ kind: "v2-reload-seen", method: event.data.method }, "*");
+        }
+      });
+    </script></body></html>`;
+    const v3Src = URL.createObjectURL(new Blob([v3Html], { type: "text/html;charset=utf-8" }));
+    const v2Src = URL.createObjectURL(new Blob([v2OnlyHtml], { type: "text/html;charset=utf-8" }));
+    using _urls = {
+      [Symbol.dispose]: () => {
+        URL.revokeObjectURL(v3Src);
+        URL.revokeObjectURL(v2Src);
+      },
+    };
+    const legacyFlags: boolean[] = [];
+    const frameRef = { current: null as HTMLIFrameElement | null };
+    let loadCount = 0;
+
+    await using _screen = await render(
+      <div style={{ width: 640, height: 240 }}>
+        <HtmlRenderDocument
+          frameRef={frameRef}
+          src={v3Src}
+          title="Reload v3 to v2"
+          answered
+          cardAnswer={{ preview: "✓ Так", entries: [{ text: "✓ Так" }] }}
+          onLoad={() => {
+            loadCount += 1;
+          }}
+          onLegacyCardStatus={(legacy) => legacyFlags.push(legacy)}
+          className="block size-full"
+        />
+      </div>,
+    );
+
+    await vi.waitFor(() => expect(loadCount).toBe(1));
+    expect(legacyFlags).toEqual([]);
+
+    frameRef.current!.src = v2Src;
+    await vi.waitFor(() => expect(loadCount).toBe(2));
+    await vi.waitFor(() => expect(legacyFlags).toContain(true));
+    await vi.waitFor(() => expect(receivedMethods).toContain("t3/notifications/card-status"));
+  });
 });

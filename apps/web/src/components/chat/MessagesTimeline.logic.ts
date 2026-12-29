@@ -803,12 +803,14 @@ type MessagesTimelineRowContent =
       kind: "sent-message";
       id: string;
       createdAt: string;
+      runId?: RunId | null;
       text: string;
     }
   | {
       kind: "home-widget";
       id: string;
       createdAt: string;
+      runId?: RunId | null;
       widgetId: string;
     }
   | {
@@ -3025,6 +3027,7 @@ export function deriveMessagesTimelineRows(
         id: timelineEntry.id,
         historyEndOrdinal: timelineEntry.historyOrdinal,
         createdAt: timelineEntry.createdAt,
+        runId: timelineEntry.runId,
         widgetId: timelineEntry.widgetId,
       });
       continue;
@@ -3036,6 +3039,7 @@ export function deriveMessagesTimelineRows(
         id: timelineEntry.id,
         historyEndOrdinal: timelineEntry.historyOrdinal,
         createdAt: timelineEntry.createdAt,
+        runId: timelineEntry.runId,
         text: timelineEntry.text,
       });
       continue;
@@ -3441,12 +3445,70 @@ function sameCheckpointSummaries(
   return true;
 }
 
+function isSameStreamingSourceTimeline(
+  previous: ReadonlyArray<TimelineEntry> | undefined,
+  next: ReadonlyArray<TimelineEntry> | undefined,
+): boolean {
+  if (previous === next) return true;
+  if (previous === undefined || next === undefined || previous.length !== next.length) {
+    return false;
+  }
+  for (let index = 0; index < next.length; index += 1) {
+    const entry = next[index]!;
+    const previousEntry = previous[index]!;
+    if (entry === previousEntry) continue;
+    if (
+      entry.kind !== previousEntry.kind ||
+      entry.id !== previousEntry.id ||
+      entry.createdAt !== previousEntry.createdAt ||
+      entry.attempt !== previousEntry.attempt
+    ) {
+      return false;
+    }
+    if (entry.kind === "work" && previousEntry.kind === "work") {
+      if (!isStreamingThoughtUpdate(previousEntry.entry, entry.entry)) return false;
+      continue;
+    }
+    if (entry.kind === "proposed-plan" && previousEntry.kind === "proposed-plan") {
+      const { planMarkdown: _before, updatedAt: _beforeAt, ...before } = previousEntry.proposedPlan;
+      const { planMarkdown: _after, updatedAt: _afterAt, ...after } = entry.proposedPlan;
+      if (!shallow(before, after)) return false;
+      continue;
+    }
+    if (
+      entry.kind !== "message" ||
+      previousEntry.kind !== "message" ||
+      entry.message.role !== "assistant"
+    ) {
+      return false;
+    }
+    if (
+      entry.projectedItem !== previousEntry.projectedItem &&
+      (entry.projectedItem === undefined ||
+        previousEntry.projectedItem === undefined ||
+        !isStreamingTurnItemTextUpdate(previousEntry.projectedItem, entry.projectedItem))
+    ) {
+      return false;
+    }
+    if (
+      entry.message === previousEntry.message &&
+      entry.projectedItem === previousEntry.projectedItem
+    ) {
+      continue;
+    }
+    if (!isStreamingMessageTextUpdate(previousEntry.message, entry.message)) return false;
+  }
+  return true;
+}
+
 function replaceStreamingMessageRows(
   input: MessagesTimelineRowsInput,
   previous: MessagesTimelineRowsProjection,
 ): MessagesTimelineRow[] | null {
   const {
     timelineEntries: previousEntries,
+    sourceTimelineEntries: previousSourceEntries,
+    unmergeableCardIds: previousUnmergeableCardIds,
     latestRun: previousRun,
     turnDiffSummaries: previousCheckpoints,
     expandedRunIds: previousExpandedRuns,
@@ -3458,6 +3520,8 @@ function replaceStreamingMessageRows(
   } = previous.input;
   const {
     timelineEntries,
+    sourceTimelineEntries,
+    unmergeableCardIds,
     latestRun,
     turnDiffSummaries,
     expandedRunIds,
@@ -3477,7 +3541,9 @@ function replaceStreamingMessageRows(
     !shallow(previousExpandedGroups, expandedWorkGroupIds) ||
     !shallow(previousPendingApprovalRequestIds, pendingApprovalRequestIds) ||
     !shallow(previousAvailableRevertTurnCounts, availableRevertTurnCounts) ||
-    !sameCheckpointSummaries(previousCheckpoints, turnDiffSummaries)
+    !shallow(previousUnmergeableCardIds, unmergeableCardIds) ||
+    !sameCheckpointSummaries(previousCheckpoints, turnDiffSummaries) ||
+    !isSameStreamingSourceTimeline(previousSourceEntries, sourceTimelineEntries)
   ) {
     return null;
   }
@@ -3753,12 +3819,12 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "sent-message": {
       const bs = b as typeof a;
-      return a.createdAt === bs.createdAt && a.text === bs.text;
+      return a.createdAt === bs.createdAt && a.runId === bs.runId && a.text === bs.text;
     }
 
     case "home-widget": {
       const bw = b as typeof a;
-      return a.createdAt === bw.createdAt && a.widgetId === bw.widgetId;
+      return a.createdAt === bw.createdAt && a.runId === bw.runId && a.widgetId === bw.widgetId;
     }
 
     case "mcp-app": {
