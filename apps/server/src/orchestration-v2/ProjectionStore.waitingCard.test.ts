@@ -263,13 +263,18 @@ it.layer(layerTest)("a question with many newer pages", (it) => {
     let shown = 0;
     const show = Effect.fn(function* (
       name: string,
-      page: { readonly asks?: true; readonly closes?: string; readonly hasFile?: false } = {},
+      page: {
+        readonly asks?: true;
+        readonly closes?: string;
+        readonly hasFile?: boolean;
+        readonly runId?: RunId;
+      } = {},
     ) {
       shown += 1;
       const attachmentId = `${threadId}-00000000-0000-4000-8000-${String(shown).padStart(12, "0")}-html`;
       const cfg = {
         parts: page.asks
-          ? [{ type: "questions", questions: [{ title: name }] }]
+          ? [{ type: "questions", questions: [{ title: name, opts: [{ label: "Yes" }] }] }]
           : [{ type: "oui", text: `Callout("success", "${name}", "Done")` }],
         reply: name,
         ...(page.closes === undefined ? {} : { closes: [page.closes] }),
@@ -285,11 +290,12 @@ it.layer(layerTest)("a question with many newer pages", (it) => {
           `${attachmentId}:shown`,
           makeDynamicToolItem(threadId, TurnItemId.make(attachmentId), time(shown), {
             ordinal: shown,
+            runId: page.runId ?? null,
             toolName: "mcp__t3-code__html_render",
             output: {
               htmlRender: {
                 attachmentId,
-                title: name,
+                title: `Page of ${name}`,
                 height: 200,
                 card: { name, ...(page.asks ? { asks: "decision" } : {}) },
               },
@@ -371,14 +377,25 @@ it.layer(layerTest)("a question with many newer pages", (it) => {
     }),
   );
 
-  it.effect("comes back once its file can be read again", () =>
+  it.effect("stays while its file cannot be read", () =>
     Effect.gen(function* () {
-      const { show, questions } = yield* showPages(ThreadId.make("unreadable"));
-      const { write } = yield* show("price", { asks: true, hasFile: false });
-      assert.deepStrictEqual(yield* questions, []);
+      const threadId = ThreadId.make("unreadable");
+      const { store, show, questions } = yield* showPages(threadId);
+      const gate = `gate--${"a1".repeat(16)}`;
+      const hasFile = false;
+      const { write } = yield* show("price", { asks: true, hasFile });
+      yield* show("report", { hasFile });
+      yield* show(gate, { asks: true, hasFile });
+      // Only the server's own page, which has no run, may say that it has a name of Aplink.
+      yield* show(`${gate}0`, { asks: true, hasFile, runId: RunId.make("run") });
+      assert.deepStrictEqual(yield* questions, ["price", gate]);
+      const titles = store
+        .getThreadShell(threadId)
+        .pipe(Effect.map((shell) => shell?.waitingCards?.map(({ title }) => title)));
+      assert.deepStrictEqual(yield* titles, ["Page of price", `Page of ${gate}`]);
       yield* write;
       yield* TestClock.adjust("31 seconds");
-      assert.deepStrictEqual(yield* questions, ["price"]);
+      assert.deepStrictEqual(yield* titles, ["price", `Page of ${gate}`]);
     }),
   );
 });

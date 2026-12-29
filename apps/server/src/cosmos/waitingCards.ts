@@ -4,7 +4,12 @@ import type {
   CosmosWaitingCard,
 } from "@t3tools/contracts/cosmosConsole";
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
-import { answeredPageNames, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
+import {
+  answeredPageNames,
+  isReservedCardName,
+  QUESTION_ANSWER_MESSAGE,
+} from "@t3tools/shared/cardSignature";
+import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 
 import type { OuiCard, ParsedOuiInbox } from "./OuiInboxParser.ts";
 import { isGateCard } from "./questionCard.ts";
@@ -20,6 +25,27 @@ export const shownCardOf = ({ card, pendingDecision, pendingNote }: ParsedOuiInb
   pendingDecision: pendingDecision && { question: pendingDecision.question },
   pendingNote: pendingNote && { kind: pendingNote.kind, title: pendingNote.title },
 });
+
+/**
+ * A question whose page cannot be read now, by what its tool call says: a list without it would tell
+ * Aplink that nobody waits. An agent's own call proves no name that only Aplink gives.
+ */
+export const cardOfToolCall = (
+  { card, title }: HtmlRenderReference,
+  shownByAgent: boolean,
+): ShownCard | null =>
+  card?.asks === undefined || (shownByAgent && isReservedCardName(card.name))
+    ? null
+    : {
+        card: {
+          name: card.name,
+          asks: true,
+          keepsQuestions: true,
+          urgent: card.asks === "urgent",
+          closes: [],
+        },
+        pendingDecision: { question: title },
+      };
 
 /** A page an agent showed in a thread, with what its document says about the card it is. */
 export interface ShownPage {

@@ -133,6 +133,7 @@ import { type ClosingMessage, openPromise, readPromise } from "../cosmos/openPro
 import { isQuestion } from "@t3tools/shared/cardAlerts";
 import { ANSWER_SIGNATURE, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
 import {
+  cardOfToolCall,
   lastAnswers,
   type ReaderMessage,
   type ShownCard,
@@ -14755,6 +14756,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const hasPageFiles = Option.isSome(optionalServerConfig) && Option.isSome(optionalFileSystem);
       interface ShownPageRow {
         readonly thread_id: string;
+        readonly run_id: string | null;
         readonly payload_json: string;
         readonly updated_at: string;
         readonly ordinal: number;
@@ -14770,7 +14772,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       /** Newest first. `wanted.value` is an object with the `id` of a thread. */
       const readShownPages = (threads: string, chosen: Statement.Fragment) =>
         sql<ShownPageRow>`
-          SELECT i.thread_id, i.payload_json, i.updated_at, i.ordinal
+          SELECT i.thread_id, i.run_id, i.payload_json, i.updated_at, i.ordinal
           FROM json_each(${threads}) AS wanted
           CROSS JOIN orchestration_v2_projection_threads t
             ON t.thread_id = json_extract(wanted.value, '$.id')
@@ -15234,11 +15236,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           const reference = shownPageOf(page.payload_json);
           if (reference === undefined) continue;
           if (!page.isOld) inWindow.add(reference.attachmentId);
-          const inbox = yield* readShownCard({
-            attachmentId: reference.attachmentId,
-            title: reference.title,
-            createdAt: page.updated_at,
-          });
+          const inbox =
+            (yield* readShownCard({
+              attachmentId: reference.attachmentId,
+              title: reference.title,
+              createdAt: page.updated_at,
+            })) ?? cardOfToolCall(reference, page.run_id !== null);
           if (inbox !== null)
             shownPages.push({
               attachmentId: reference.attachmentId,
