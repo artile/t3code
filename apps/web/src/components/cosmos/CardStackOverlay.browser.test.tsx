@@ -406,6 +406,37 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     );
     // Newer waiting card with the same name stays open in queue
     await expect.element(nav.getByRole("tab", { name: /Черга 1/ })).toBeVisible();
+
+    // Put the newer reply-1 aside and revise the old closed card again -> still protected
+    await userEvent.click(nav.getByRole("tab", { name: /Черга 1/ }));
+    await userEvent.click(page.getByRole("button", { name: /Відкласти/ }));
+    await expect.element(nav.getByRole("button", { name: /Відкладені 1/ })).toBeVisible();
+
+    await userEvent.click(nav.getByRole("tab", { name: /Закриті 1/ }));
+    const replyAside = vi.fn();
+    window.dispatchEvent(
+      new CustomEvent(HTML_RENDER_THREAD_MESSAGE_EVENT, {
+        cancelable: true,
+        detail: {
+          frame: fakeFrame,
+          threadRef: { environmentId: ENVIRONMENT_ID, threadId: threadWithNewer.id },
+          kind: "send",
+          text: "✓ Ще один варіант\n\n— зі сторінки reply-1",
+          reply: replyAside,
+        },
+      }),
+    );
+    expect(replyAside).toHaveBeenCalledOnce();
+    await vi.waitFor(() => {
+      const starts = dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch");
+      expect(starts).toHaveLength(2);
+    });
+    const revisedWhileAside = dispatchedCommands().filter(
+      (cmd) => cmd.type === "message.dispatch",
+    )[1]!;
+    expect(revisedWhileAside.text).toContain(
+      "— зі сторінки reply-1 (попередня версія: «Старе питання reply-1»)",
+    );
   });
 
   it("Cmd+2 from Optimus composer inside Highlight selects card #2 instead of jumping sidebar thread #2", async () => {

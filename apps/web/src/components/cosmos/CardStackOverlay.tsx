@@ -719,7 +719,7 @@ export function CardStackOverlay() {
       signature: signature ?? entry.signature,
       serverVerified: resolvedName !== undefined && item.serverVerifiedName === resolvedName,
     });
-    const supersededBy = newerVersionOf(item, inStack.waiting);
+    const supersededBy = newerVersionOf(item, [...waiting, ...aside]);
     reviseCardAnswer(
       item,
       revisedText,
