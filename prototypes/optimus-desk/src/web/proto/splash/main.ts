@@ -2,10 +2,17 @@
 import "@fontsource-variable/inter";
 import "./splash-proto.css";
 
-import { OPTIMUS_MARK_PATHS } from "./curve.ts";
+import {
+  computeSplashBaseSize,
+  OPTIMUS_CREST_SPAN_RATIO,
+  OPTIMUS_MARK_PATHS,
+  SPLASH_BASE_DURATION_MS,
+  SPLASH_FLY_IN_DURATION_MS,
+} from "./curve.ts";
 import {
   createSplashEngine,
   SPLASH_ENGINES,
+  type SplashCycleMode,
   type SplashEngineId,
   type SplashEngineInstance,
 } from "./engines.ts";
@@ -21,7 +28,15 @@ interface ProtoWindow extends Window {
       readonly coldLoad?: boolean;
       readonly reducedMotion?: boolean;
       readonly holdMs?: number;
+      readonly cycleMode?: SplashCycleMode;
     }) => Promise<FrameRunMetrics>;
+    renderFrame: (opts: {
+      readonly engine?: SplashEngineId;
+      readonly phase: "flyin" | "hold" | "exit";
+      readonly progressMs?: number;
+      readonly progress?: number;
+    }) => void;
+    cancel: () => void;
     getLastMetrics: () => FrameRunMetrics | null;
     getHistory: () => Record<string, FrameRunMetrics>;
   };
@@ -68,7 +83,6 @@ function simulateColdBootWork(container: HTMLElement): () => void {
     container.dataset.burst = String(Math.round(acc));
   };
 
-  // Three staggered cold-boot spikes (initial SSE parse, card layout, favicon/SW).
   for (const [delay, iterations] of [
     [25, 1_400_000],
     [150, 1_600_000],
@@ -89,7 +103,13 @@ function simulateColdBootWork(container: HTMLElement): () => void {
 function parseInitialEngine(): SplashEngineId {
   const raw = new URLSearchParams(location.search).get("engine");
   if (raw && SPLASH_ENGINES.some((e) => e.id === raw)) return raw as SplashEngineId;
-  return "gpu-bitmap";
+  return "canvas-2d";
+}
+
+function parseInitialCycleMode(): SplashCycleMode {
+  const raw = new URLSearchParams(location.search).get("mode");
+  if (raw === "exit-only") return "exit-only";
+  return "full";
 }
 
 function mount() {
@@ -100,6 +120,7 @@ function mount() {
     typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   let activeEngineId: SplashEngineId = parseInitialEngine();
+  let cycleMode: SplashCycleMode = parseInitialCycleMode();
   let speed: number = 1;
   let showHud = true;
   let coldLoad = false;
@@ -152,9 +173,11 @@ function mount() {
   const tapHint = document.createElement("div");
   tapHint.className = "sp-tap-hint";
   const tapText = document.createElement("span");
-  tapText.innerHTML = "<strong>Тапни будь-де</strong> по екрану — миттєвий повтор splash";
+  const tapStrong = document.createElement("strong");
+  tapStrong.textContent = "Тапни будь-де";
+  tapText.append(tapStrong, " — повтор запуску (0 fade-out)");
   const tapMode = document.createElement("span");
-  tapMode.textContent = "proto/splash";
+  tapMode.textContent = "1:1 X";
   tapHint.append(tapText, tapMode);
 
   const cardList = document.createElement("section");
@@ -166,10 +189,10 @@ function mount() {
       badgeClass: "sp-badge-blocker",
       ticket: "COSM-941",
       age: "2 хв",
-      title: "Опублікувати splash-прото на optimus.warmdevs.com?",
-      body: "3 плавні варіанти + старий 04364e08 для A/B тесту прямо на телефоні без змін у продовому splash.",
-      primary: "Опублікувати proto",
-      secondary: "Лише локально",
+      title: "1:1 X портал без fade-out — білий герб з прозоростями",
+      body: "Іконка летить знизу в центр, зупиняється без стрибка розміру, робить крок назад (0.76×) і вилітає суцільно білою (#FFF) через прозорий ромб.",
+      primary: "Затвердити",
+      secondary: "Деталі",
     },
     {
       badge: "Рішення",
@@ -177,7 +200,7 @@ function mount() {
       ticket: "MR-2184",
       age: "14 хв",
       title: "Увімкнути відкладену гідратацію карток під час splash",
-      body: "Пауза фонових iframe і favicon canvas на 510 мс прибирає фризи на холодному старті Android Chrome.",
+      body: "Пауза фонових iframe і favicon canvas на 528 мс прибирає фризи на холодному старті Android Chrome.",
       primary: "Підтвердити",
       secondary: "Пізніше",
     },
@@ -238,7 +261,7 @@ function mount() {
   const gateStatus = document.createElement("div");
   gateStatus.className = "sp-hydrated-pill";
   const gateStatusLabel = document.createElement("span");
-  gateStatusLabel.textContent = "Стан гідратації макету";
+  gateStatusLabel.textContent = "Калібрування / гідратація";
   const gateStatusValue = document.createElement("strong");
   gateStatusValue.textContent = "Готово";
   gateStatus.append(gateStatusLabel, gateStatusValue);
@@ -258,6 +281,29 @@ function mount() {
   const dock = document.createElement("section");
   dock.className = "sp-dock";
   dock.setAttribute("aria-label", "Керування тестом splash-анімації");
+
+  // Mode switch: Повний цикл (знизу -> центр -> старт) vs Тільки вихід із центру
+  const cycleSeg = document.createElement("div");
+  cycleSeg.className = "sp-cycle-seg";
+  const fullCycleBtn = document.createElement("button");
+  fullCycleBtn.type = "button";
+  fullCycleBtn.className = "sp-cycle-btn";
+  fullCycleBtn.textContent = "Повний цикл (знизу → центр)";
+  fullCycleBtn.addEventListener("click", () => {
+    cycleMode = "full";
+    syncUi();
+    void runReplay();
+  });
+  const exitOnlyBtn = document.createElement("button");
+  exitOnlyBtn.type = "button";
+  exitOnlyBtn.className = "sp-cycle-btn";
+  exitOnlyBtn.textContent = "Тільки вихід із центру";
+  exitOnlyBtn.addEventListener("click", () => {
+    cycleMode = "exit-only";
+    syncUi();
+    void runReplay();
+  });
+  cycleSeg.append(fullCycleBtn, exitOnlyBtn);
 
   const topRow = document.createElement("div");
   topRow.className = "sp-dock-row";
@@ -322,7 +368,7 @@ function mount() {
   const coldBtn = document.createElement("button");
   coldBtn.type = "button";
   coldBtn.className = "sp-chip sp-chip-warn";
-  coldBtn.textContent = "Холодний старт: вимк";
+  coldBtn.textContent = "Холодний: OFF";
   coldBtn.addEventListener("click", () => {
     coldLoad = !coldLoad;
     syncUi();
@@ -358,7 +404,7 @@ function mount() {
   });
 
   toggles.append(coldBtn, hudBtn, themeBtn, reducedBtn);
-  dock.append(topRow, enginesGrid, note, toggles);
+  dock.append(cycleSeg, topRow, enginesGrid, note, toggles);
 
   const overlayHost = document.createElement("div");
   app.append(desk, hud, dock, overlayHost);
@@ -371,6 +417,14 @@ function mount() {
   }
 
   const recorder = createFrameRecorder();
+
+  const updateCalibrationLabel = () => {
+    const vw = window.innerWidth;
+    const base = computeSplashBaseSize(vw);
+    const crest = Math.round(base * OPTIMUS_CREST_SPAN_RATIO);
+    const pct = ((crest / Math.max(1, vw)) * 100).toFixed(1);
+    gateStatusLabel.textContent = `Герб ${crest}px (${pct}vw, X=21.9vw) · 0px стик`;
+  };
 
   const updateHud = (metrics: FrameRunMetrics | null) => {
     hud.hidden = !showHud;
@@ -397,6 +451,10 @@ function mount() {
       SPLASH_ENGINES.find((item) => item.id === activeEngineId) ?? SPLASH_ENGINES[0]!;
     note.textContent = activeInfo.summary;
 
+    fullCycleBtn.setAttribute("aria-pressed", String(cycleMode === "full"));
+    exitOnlyBtn.setAttribute("aria-pressed", String(cycleMode === "exit-only"));
+    tapMode.textContent = cycleMode === "full" ? "Повний цикл" : "З центру";
+
     for (const [s, btn] of speedButtons) {
       btn.setAttribute("aria-pressed", String(s === speed));
     }
@@ -414,16 +472,22 @@ function mount() {
     reducedBtn.setAttribute("aria-pressed", String(reducedMotion));
     themeBtn.textContent = document.documentElement.classList.contains("dark") ? "Dark" : "Light";
     dock.dataset.playing = playing ? "1" : "0";
+    updateCalibrationLabel();
     updateHud(lastMetrics);
   };
 
-  const runReplay = (holdMs = 140): Promise<FrameRunMetrics> => {
+  const cancelAll = () => {
     if (cancelColdWork) {
       cancelColdWork();
       cancelColdWork = null;
     }
     recorder.cancel();
     for (const inst of instances.values()) inst.cancel();
+    playing = false;
+  };
+
+  const runReplay = (holdMs = 220): Promise<FrameRunMetrics> => {
+    cancelAll();
 
     const engineInfo = SPLASH_ENGINES.find((e) => e.id === activeEngineId)!;
     const engine = instances.get(activeEngineId)!;
@@ -442,6 +506,7 @@ function mount() {
         speed,
         reducedMotion,
         holdMs,
+        cycleMode,
         onExitStart: ({ maxScale }) => {
           recorder.start({ engineId: activeEngineId, maxScale, coldLoad, speed });
           if (coldLoad && !engineInfo.defersHydration) {
@@ -456,7 +521,6 @@ function mount() {
           }
           if (coldLoad && engineInfo.defersHydration) {
             gateStatusValue.textContent = "Виконано після splash (0 впливу)";
-            // Run deferred hydration cleanly after overlay is removed.
             setTimeout(() => {
               const stop = simulateColdBootWork(desk);
               setTimeout(stop, 320);
@@ -492,24 +556,44 @@ function mount() {
     }
   });
 
-  // Expose deterministic test hook for Playwright frame benchmarking.
+  window.addEventListener("resize", updateCalibrationLabel);
+
+  // Expose deterministic test & frame-seek hook for Playwright benchmarking and visual verification.
   (window as ProtoWindow).__splashProto = {
     play: (opts = {}) => {
       if (opts.engine) activeEngineId = opts.engine;
       if (opts.speed !== undefined) speed = opts.speed;
       if (opts.coldLoad !== undefined) coldLoad = opts.coldLoad;
       if (opts.reducedMotion !== undefined) reducedMotion = opts.reducedMotion;
+      if (opts.cycleMode) cycleMode = opts.cycleMode;
       syncUi();
-      return runReplay(opts.holdMs ?? 80);
+      return runReplay(opts.holdMs ?? 120);
+    },
+    renderFrame: (opts) => {
+      cancelAll();
+      if (opts.engine) activeEngineId = opts.engine;
+      const engine = instances.get(activeEngineId)!;
+      const baseDur = opts.phase === "flyin" ? SPLASH_FLY_IN_DURATION_MS : SPLASH_BASE_DURATION_MS;
+      const progress =
+        opts.progress !== undefined
+          ? opts.progress
+          : Math.min(1, Math.max(0, (opts.progressMs ?? 0) / baseDur));
+      playing = true;
+      showHud = false;
+      syncUi();
+      engine.renderAt?.({ phase: opts.phase, progress });
+    },
+    cancel: () => {
+      cancelAll();
+      syncUi();
     },
     getLastMetrics: () => lastMetrics,
     getHistory: () => ({ ...history }),
   };
 
   syncUi();
-  // Auto-play once on initial open so Tao immediately sees the portal reveal.
   if (new URLSearchParams(location.search).get("autoplay") !== "0") {
-    void runReplay(180);
+    void runReplay(220);
   }
 }
 

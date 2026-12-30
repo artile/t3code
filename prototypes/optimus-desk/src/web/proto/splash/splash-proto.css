@@ -354,8 +354,39 @@ button {
 }
 
 .sp-dock[data-playing="1"] {
-  opacity: 0.15;
+  opacity: 0;
   pointer-events: none;
+}
+
+.sp-cycle-seg {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 11px;
+  background: var(--sp-surface-2);
+  border: 1px solid var(--sp-border);
+}
+
+.sp-cycle-btn {
+  height: 32px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sp-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sp-cycle-btn[aria-pressed="true"] {
+  background: var(--sp-surface);
+  color: var(--sp-fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
 }
 
 .sp-dock-row {
@@ -420,13 +451,13 @@ button {
 }
 
 .sp-engine-btn {
-  height: 36px;
-  padding: 0 9px;
+  min-height: 36px;
+  padding: 0 8px;
   border-radius: 10px;
   border: 1px solid var(--sp-border);
   background: var(--sp-surface-2);
   color: var(--sp-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   display: flex;
@@ -434,6 +465,7 @@ button {
   justify-content: space-between;
   gap: 4px;
   text-align: left;
+  white-space: nowrap;
 }
 
 .sp-engine-btn[aria-pressed="true"] {
