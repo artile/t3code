@@ -38,7 +38,7 @@ import { getDraft, pageScope, setDraft } from "./drafts.ts";
 import { ALLOW, keepReload, spoilProof } from "./guard.ts";
 import { type NavKey, onPageNav, onPageSize, PAGE_SHORTCUTS, submittedAt } from "./keys.ts";
 import { showImages } from "./lightbox.tsx";
-import { isSplashDone, subscribeSplash } from "./splash.ts";
+import { holdSplashForContent, isSplashDone, subscribeSplash } from "./splash.ts";
 import { createKeptStore, darkStore, useStore } from "./store.ts";
 import { say } from "./toast.tsx";
 
@@ -183,11 +183,16 @@ export function PageFrame(props: {
   useLayoutEffect(() => {
     frontSince.current = front ? performance.now() : 0;
   }, [front]);
+  const allowLoad = placed && (front || splashDone);
+  useLayoutEffect(() => {
+    if (!front || state !== "loading" || splashDone) return;
+    return holdSplashForContent();
+  }, [front, state, splashDone]);
   useEffect(() => {
-    if (state !== "loading" || !splashDone) return;
+    if (state !== "loading" || !allowLoad) return;
     const timer = setTimeout(() => setState("stuck"), 8_000);
     return () => clearTimeout(timer);
-  }, [state, splashDone]);
+  }, [state, allowLoad]);
 
   const refusal = (frame: HTMLIFrameElement) => {
     const { noReaderAction, tooFrequent } = HTML_RENDER_THREAD_MESSAGE_ERRORS;
@@ -343,7 +348,7 @@ export function PageFrame(props: {
       <iframe
         key={tries}
         ref={frameRef}
-        src={placed && splashDone ? src : undefined}
+        src={allowLoad ? src : undefined}
         title={props.title}
         data-page-id={pageId}
         // Never allow-same-origin: the page must not reach the desk's session.

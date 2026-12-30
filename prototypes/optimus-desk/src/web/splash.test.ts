@@ -16,6 +16,7 @@ import {
 import {
   createSplashController,
   SPLASH_CLEANUP_BUFFER_MS,
+  SPLASH_CONTENT_WAIT_MS,
   SPLASH_ELEMENT_ID,
   SPLASH_EXIT_MS,
   SPLASH_FAILSAFE_MS,
@@ -188,6 +189,10 @@ NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
       NodeAssert.equal(h.splash.dataset.state, undefined);
 
       // Remaining hold time: 220 - 40 = 180ms.
+      // Canvas renderer is pre-warmed during arm() so startExit() does not stall allocating it.
+      NodeAssert.equal(h.rendererCreated(), 1);
+      NodeAssert.deepEqual(h.drawnProgress, [0]);
+
       h.setNow(SPLASH_MIN_HOLD_MS);
       h.runTimerByDelay(SPLASH_MIN_HOLD_MS - 40);
       NodeAssert.equal(h.controller.phase(), "exiting");
@@ -350,6 +355,14 @@ NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
         NodeAssert.ok(html.includes(`d="${item.d}"`), `missing mark path ${item.d}`);
       }
 
+      // Standalone Android WebAPK calibration aligns HTML SVG to WebAPK maskable splash (0px handoff).
+      NodeAssert.match(
+        html,
+        /@media\s*\(display-mode:\s*standalone\)\s*and\s*\(pointer:\s*coarse\)/,
+      );
+      NodeAssert.match(html, /--splash-size:\s*162px/);
+      NodeAssert.match(html, /--splash-offset-y:\s*-10\.5px/);
+
       // Old 04364e08 piecewise/fade-out CSS animations must be gone.
       NodeAssert.doesNotMatch(html, /optimus-splash-logo-scale/);
       NodeAssert.doesNotMatch(html, /optimus-splash-logo-fade/);
@@ -363,6 +376,98 @@ NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
         NodeAssert.match(attrs ?? "", /\bsrc="/);
         NodeAssert.equal((body ?? "").trim(), "");
       }
+    },
+  );
+
+  NodeTest.it(
+    "holds exit until front card content finishes loading, or caps wait at SPLASH_CONTENT_WAIT_MS",
+    () => {
+      const h = createHarness({ nowMs: 300 });
+      h.controller.arm();
+      const release = h.controller.holdForContent();
+      h.controller.ready();
+      h.flushNextFrame();
+      h.flushNextFrame();
+
+      // Still armed while front card iframe is loading behind the static splash.
+      NodeAssert.equal(h.controller.phase(), "armed");
+      NodeAssert.ok(h.activeTimers().some((t) => t.delay === SPLASH_CONTENT_WAIT_MS));
+
+      // Releasing content composites one frame then starts the 528ms exit immediately.
+      release();
+      NodeAssert.equal(h.controller.phase(), "armed");
+      h.flushNextFrame();
+      NodeAssert.equal(h.controller.phase(), "exiting");
+
+      // Separate run: if content never reports ready, SPLASH_CONTENT_WAIT_MS starts exit anyway.
+      const stalled = createHarness({ nowMs: 300 });
+      stalled.controller.arm();
+      stalled.controller.holdForContent();
+      stalled.controller.ready();
+      stalled.flushNextFrame();
+      stalled.flushNextFrame();
+      NodeAssert.equal(stalled.controller.phase(), "armed");
+      stalled.runTimerByDelay(SPLASH_CONTENT_WAIT_MS);
+      NodeAssert.equal(stalled.controller.phase(), "exiting");
+    },
+  );
+
+  NodeTest.it(
+    "anchors real rAF timestamps so earlier vsync or startup stall never duplicates t=0 or jumps",
+    () => {
+      const runCase = (firstFrameTs: number) => {
+        const drawn: number[] = [];
+        const frames: Array<(ts: number) => void> = [];
+        const splash: SplashElementLike = { dataset: {}, remove() {} };
+        const doc: SplashDocumentLike = {
+          documentElement: { dataset: {} },
+          getElementById: (id) => (id === SPLASH_ELEMENT_ID ? splash : null),
+        };
+        const controller = createSplashController({
+          doc,
+          now: () => 1000,
+          anchorFirstFrame: true,
+          prefersReducedMotion: () => false,
+          createPortalRenderer: () => ({
+            draw: (t) => drawn.push(t),
+            destroy: () => {},
+          }),
+          setTimeout: () => 1 as unknown as ReturnType<typeof globalThis.setTimeout>,
+          clearTimeout: () => {},
+          requestAnimationFrame: (fn) => {
+            frames.push(fn);
+            return frames.length;
+          },
+          cancelAnimationFrame: () => {},
+          minHoldMs: 0,
+        });
+
+        controller.arm();
+        NodeAssert.deepEqual(drawn, [0]);
+        controller.ready();
+        frames.shift()?.(980);
+        frames.shift()?.(991);
+        NodeAssert.equal(controller.phase(), "exiting");
+
+        frames.shift()?.(firstFrameTs);
+        return drawn;
+      };
+
+      // Case 1: vsync timestamp slightly earlier than exitTriggeredAt -> never repeats t=0.
+      const earlyVsync = runCase(995);
+      NodeAssert.equal(earlyVsync.length, 2);
+      NodeAssert.ok(
+        Math.abs(earlyVsync[1]! - 8 / SPLASH_EXIT_MS) < 1e-6,
+        `expected 8ms step on early vsync, got ${earlyVsync[1]! * SPLASH_EXIT_MS}ms`,
+      );
+
+      // Case 2: 65ms startup stall before first rAF -> clamped to <= 16ms, never teleports +65ms.
+      const stalledStart = runCase(1065);
+      NodeAssert.equal(stalledStart.length, 2);
+      NodeAssert.ok(
+        Math.abs(stalledStart[1]! - 16 / SPLASH_EXIT_MS) < 1e-6,
+        `expected 16ms clamp on startup stall, got ${stalledStart[1]! * SPLASH_EXIT_MS}ms`,
+      );
     },
   );
 });

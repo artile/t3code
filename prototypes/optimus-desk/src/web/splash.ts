@@ -13,19 +13,29 @@ export const SPLASH_ELEMENT_ID = "optimus-splash";
 export const SPLASH_LOGO_ID = "optimus-splash-logo";
 export const SPLASH_CANVAS_CLASS = "optimus-splash-canvas";
 export const SPLASH_MIN_HOLD_MS = 220;
+export const SPLASH_CONTENT_WAIT_MS = 650;
 export const SPLASH_FAILSAFE_MS = 1600;
 export const SPLASH_EXIT_MS = SPLASH_BASE_DURATION_MS;
 export const SPLASH_REDUCED_EXIT_MS = SPLASH_REDUCED_DURATION_MS;
 export const SPLASH_CLEANUP_BUFFER_MS = 120;
 
 const REDUCED_EXIT_ANIMATION_NAME = "optimus-splash-fade-exit";
+const MIN_FIRST_FRAME_STEP_MS = 8;
+const MAX_FIRST_FRAME_STEP_MS = 16;
 
 export type SplashPhase = "idle" | "armed" | "exiting" | "done";
+
+export interface SplashRectLike {
+  readonly top?: number;
+  readonly left?: number;
+  readonly width: number;
+  readonly height: number;
+}
 
 export interface SplashElementLike {
   readonly dataset: Record<string, string | undefined>;
   appendChild?(node: unknown): unknown;
-  getBoundingClientRect?(): { readonly width: number; readonly height: number };
+  getBoundingClientRect?(): SplashRectLike;
   addEventListener?(
     type: "animationend",
     listener: (event: { animationName?: string }) => void,
@@ -64,6 +74,8 @@ export interface SplashControllerOptions {
     doc: SplashDocumentLike,
   ) => SplashPortalRenderer | null;
   readonly minHoldMs?: number;
+  readonly contentWaitMs?: number;
+  readonly anchorFirstFrame?: boolean;
   readonly failsafeMs?: number;
   readonly exitMs?: number;
   readonly reducedExitMs?: number;
@@ -76,6 +88,8 @@ export interface SplashController {
   subscribe(listener: () => void): () => void;
   arm(): void;
   ready(): void;
+  /** Registers an active front content frame loading behind the splash; returns a release fn. */
+  holdForContent(): () => void;
   dismissNow(): void;
 }
 
@@ -118,7 +132,19 @@ function createCanvasPortalRenderer(
 
   const { portal, marks } = getPath2DCache();
 
-  const draw = (t: number) => {
+  interface CachedMetrics {
+    readonly vw: number;
+    readonly vh: number;
+    readonly dpr: number;
+    readonly baseSize: number;
+    readonly offsetY: number;
+    readonly target: ReturnType<typeof computePortalTarget>;
+  }
+
+  let dirty = true;
+  let metrics: CachedMetrics | null = null;
+
+  const measure = (): CachedMetrics => {
     const rect = splash.getBoundingClientRect?.();
     const fallbackW = typeof window !== "undefined" ? window.innerWidth : 390;
     const fallbackH = typeof window !== "undefined" ? window.innerHeight : 844;
@@ -132,16 +158,56 @@ function createCanvasPortalRenderer(
       canvas.height = targetH;
     }
 
-    const baseSize = computeSplashBaseSize(vw);
+    let baseSize = metrics ? metrics.baseSize : computeSplashBaseSize(vw);
+    let offsetY = metrics ? metrics.offsetY : 0;
+    const logo = doc.getElementById(SPLASH_LOGO_ID) as SplashElementLike | null;
+    const logoRect = logo?.getBoundingClientRect?.();
+    if (logoRect && logoRect.width > 0) {
+      baseSize = logoRect.width;
+      if (
+        rect &&
+        rect.height > 0 &&
+        typeof logoRect.top === "number" &&
+        typeof rect.top === "number"
+      ) {
+        offsetY = logoRect.top + logoRect.height * 0.5 - (rect.top + rect.height * 0.5);
+      }
+    }
     const target = computePortalTarget(vw, vh, baseSize);
+    dirty = false;
+    return { vw, vh, dpr, baseSize, offsetY, target };
+  };
+
+  const onResize = () => {
+    dirty = true;
+  };
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("resize", onResize, { passive: true });
+  }
+
+  // Measure once immediately so backing store allocation happens during arm(), never mid-exit.
+  metrics = measure();
+
+  const draw = (t: number) => {
+    if (dirty || metrics === null) {
+      metrics = measure();
+    }
+    const { vw, vh, dpr, baseSize, offsetY, target } = metrics;
     const sample = sampleSmoothSplash(t, target.clearanceScale, target.focalY);
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, vw, vh);
 
     const cx = vw * 0.5;
-    const cy = vh * 0.5;
+    // Glide vertical WebAPK offset smoothly to 0 alongside focalY so all 4 corners clear evenly.
+    const focalSpan = target.focalY - 50;
+    const glide = focalSpan !== 0 ? (sample.focalY - 50) / focalSpan : 0;
+    const cy = vh * 0.5 + offsetY * (1 - glide);
     const unit = (baseSize * sample.scale) / 100;
+
+    // Only clear when cutout transparency is active; during pre-dip opaque #000000 overwrites all.
+    if (sample.scrimOpacity < 0.999) {
+      ctx.clearRect(0, 0, vw, vh);
+    }
 
     // 1. Solid #000000 outer veil (never fades out).
     ctx.globalCompositeOperation = "source-over";
@@ -186,6 +252,9 @@ function createCanvasPortalRenderer(
   return {
     draw,
     destroy: () => {
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("resize", onResize);
+      }
       canvas.remove?.();
     },
   };
@@ -219,6 +288,8 @@ export function createSplashController(options: SplashControllerOptions = {}): S
   const makePortalRenderer = options.createPortalRenderer ?? createCanvasPortalRenderer;
 
   const minHoldMs = options.minHoldMs ?? SPLASH_MIN_HOLD_MS;
+  const contentWaitMs = options.contentWaitMs ?? SPLASH_CONTENT_WAIT_MS;
+  const anchorFirstFrame = options.anchorFirstFrame ?? !customNow;
   const failsafeMs = options.failsafeMs ?? SPLASH_FAILSAFE_MS;
   const exitMs = options.exitMs ?? SPLASH_EXIT_MS;
   const reducedExitMs = options.reducedExitMs ?? SPLASH_REDUCED_EXIT_MS;
@@ -226,13 +297,18 @@ export function createSplashController(options: SplashControllerOptions = {}): S
 
   let phase: SplashPhase = "idle";
   let readyQueued = false;
+  let readyCommitted = false;
+  let pendingContentCount = 0;
+  let contentWaitExpired = false;
   let failsafeHandle: ReturnType<typeof globalThis.setTimeout> | null = null;
   let holdHandle: ReturnType<typeof globalThis.setTimeout> | null = null;
+  let contentWaitHandle: ReturnType<typeof globalThis.setTimeout> | null = null;
   let cleanupHandle: ReturnType<typeof globalThis.setTimeout> | null = null;
   let frameHandle1: number | null = null;
   let frameHandle2: number | null = null;
   let exitFrameHandle: number | null = null;
   let activeRenderer: SplashPortalRenderer | null = null;
+  let rendererPrePainted = false;
   let activeFadeTarget: SplashElementLike | null = null;
   let activeAnimationEnd: ((event: { animationName?: string }) => void) | null = null;
   const listeners = new Set<() => void>();
@@ -250,7 +326,7 @@ export function createSplashController(options: SplashControllerOptions = {}): S
     notify();
   };
 
-  const clearPending = () => {
+  const clearTimersAndFrames = () => {
     if (failsafeHandle !== null) {
       cancelTimer(failsafeHandle);
       failsafeHandle = null;
@@ -258,6 +334,10 @@ export function createSplashController(options: SplashControllerOptions = {}): S
     if (holdHandle !== null) {
       cancelTimer(holdHandle);
       holdHandle = null;
+    }
+    if (contentWaitHandle !== null) {
+      cancelTimer(contentWaitHandle);
+      contentWaitHandle = null;
     }
     if (cleanupHandle !== null) {
       cancelTimer(cleanupHandle);
@@ -280,10 +360,19 @@ export function createSplashController(options: SplashControllerOptions = {}): S
       activeFadeTarget = null;
       activeAnimationEnd = null;
     }
+  };
+
+  const destroyRenderer = () => {
     if (activeRenderer !== null) {
       activeRenderer.destroy();
       activeRenderer = null;
     }
+    rendererPrePainted = false;
+  };
+
+  const clearPending = () => {
+    clearTimersAndFrames();
+    destroyRenderer();
   };
 
   const finish = () => {
@@ -295,6 +384,7 @@ export function createSplashController(options: SplashControllerOptions = {}): S
   };
 
   const startFadeExit = (splash: SplashElementLike) => {
+    destroyRenderer();
     splash.dataset.motion = "reduced";
     splash.dataset.state = "exiting";
     if (doc) doc.documentElement.dataset.splash = "exiting";
@@ -314,7 +404,7 @@ export function createSplashController(options: SplashControllerOptions = {}): S
 
   const startExit = () => {
     if (phase === "exiting" || phase === "done") return;
-    clearPending();
+    clearTimersAndFrames();
     const splash = getSplash();
     if (!splash || !doc) {
       finish();
@@ -327,28 +417,44 @@ export function createSplashController(options: SplashControllerOptions = {}): S
       return;
     }
 
-    const renderer = makePortalRenderer(splash, doc);
+    let renderer = activeRenderer;
+    if (!renderer) {
+      renderer = makePortalRenderer(splash, doc);
+      rendererPrePainted = false;
+    }
     if (!renderer) {
       startFadeExit(splash);
       return;
     }
 
     activeRenderer = renderer;
-    // Paint t=0 synchronously before hiding the static SVG mark for an atomic 0.0px handoff.
-    renderer.draw(0);
+    // Reuse pre-warmed t=0 frame when painted in arm(), or paint synchronously as fallback.
+    if (!rendererPrePainted) {
+      renderer.draw(0);
+      rendererPrePainted = true;
+    }
     splash.dataset.canvas = "on";
     splash.dataset.state = "exiting";
     doc.documentElement.dataset.splash = "exiting";
     setPhase("exiting");
 
-    const startedAt = now();
+    const exitTriggeredAt = now();
+    let startedAt: number | null = anchorFirstFrame ? null : exitTriggeredAt;
     const duration = Math.max(1, exitMs);
     cleanupHandle = scheduleTimer(finish, duration + cleanupBufferMs);
 
     const stepExit = (frameTime: number) => {
       exitFrameHandle = null;
       if (phase !== "exiting" || activeRenderer !== renderer) return;
-      const currentNow = !customNow && typeof frameTime === "number" ? frameTime : now();
+      const currentNow =
+        (anchorFirstFrame || !customNow) && typeof frameTime === "number" ? frameTime : now();
+      if (startedAt === null) {
+        const initialStep = Math.min(
+          MAX_FIRST_FRAME_STEP_MS,
+          Math.max(MIN_FIRST_FRAME_STEP_MS, currentNow - exitTriggeredAt),
+        );
+        startedAt = currentNow - initialStep;
+      }
       const t = Math.min(1, Math.max(0, (currentNow - startedAt) / duration));
       renderer.draw(t);
       if (t >= 1) {
@@ -361,14 +467,56 @@ export function createSplashController(options: SplashControllerOptions = {}): S
     exitFrameHandle = scheduleFrame(stepExit);
   };
 
+  const maybeStartExitAfterHold = () => {
+    if (phase !== "armed" || !readyCommitted) return;
+    if (prefersReducedMotion()) {
+      startExit();
+      return;
+    }
+    if (pendingContentCount > 0 && !contentWaitExpired) {
+      if (contentWaitHandle === null) {
+        contentWaitHandle = scheduleTimer(() => {
+          contentWaitHandle = null;
+          contentWaitExpired = true;
+          maybeStartExitAfterHold();
+        }, contentWaitMs);
+      }
+      return;
+    }
+    if (contentWaitHandle !== null) {
+      cancelTimer(contentWaitHandle);
+      contentWaitHandle = null;
+    }
+    const holdRemaining = Math.max(0, minHoldMs - now());
+    if (holdRemaining <= 0) {
+      startExit();
+    } else if (holdHandle === null) {
+      holdHandle = scheduleTimer(() => {
+        holdHandle = null;
+        startExit();
+      }, holdRemaining);
+    }
+  };
+
   const arm = () => {
     if (phase !== "idle") return;
-    if (!getSplash()) {
+    const splash = getSplash();
+    if (!splash || !doc) {
       finish();
       return;
     }
     if (typeof Path2D !== "undefined") getPath2DCache();
-    if (doc) doc.documentElement.dataset.splash = "armed";
+    // Pre-allocate the Canvas 2D backing store and upload t=0 while the static splash holds,
+    // eliminating the 54ms first-frame stall when startExit() begins.
+    if (!prefersReducedMotion() && activeRenderer === null) {
+      const renderer = makePortalRenderer(splash, doc);
+      if (renderer) {
+        renderer.draw(0);
+        activeRenderer = renderer;
+        rendererPrePainted = true;
+      }
+    }
+    doc.documentElement.dataset.splash = "armed";
     setPhase("armed");
     failsafeHandle = scheduleTimer(startExit, failsafeMs);
   };
@@ -385,14 +533,30 @@ export function createSplashController(options: SplashControllerOptions = {}): S
       frameHandle2 = scheduleFrame(() => {
         frameHandle2 = null;
         if (phase !== "armed") return;
-        const holdRemaining = prefersReducedMotion() ? 0 : Math.max(0, minHoldMs - now());
-        if (holdRemaining <= 0) {
-          startExit();
-        } else {
-          holdHandle = scheduleTimer(startExit, holdRemaining);
-        }
+        readyCommitted = true;
+        maybeStartExitAfterHold();
       });
     });
+  };
+
+  const holdForContent = () => {
+    if (phase === "exiting" || phase === "done") return () => {};
+    pendingContentCount += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      pendingContentCount = Math.max(0, pendingContentCount - 1);
+      if (pendingContentCount === 0 && readyCommitted && phase === "armed") {
+        // Give the freshly painted content frame one rAF to composite before revealing it.
+        if (frameHandle1 === null) {
+          frameHandle1 = scheduleFrame(() => {
+            frameHandle1 = null;
+            maybeStartExitAfterHold();
+          });
+        }
+      }
+    };
   };
 
   const isDone = () => phase === "done" || (phase === "idle" && getSplash() === null);
@@ -408,6 +572,7 @@ export function createSplashController(options: SplashControllerOptions = {}): S
     },
     arm,
     ready,
+    holdForContent,
     dismissNow: finish,
   };
 }
@@ -417,6 +582,7 @@ const controller = () => (singleton ??= createSplashController());
 
 export const armSplash = () => controller().arm();
 export const signalSplashReady = () => controller().ready();
+export const holdSplashForContent = () => controller().holdForContent();
 export const dismissSplashNow = () => controller().dismissNow();
 export const isSplashDone = () => controller().isDone();
 export const subscribeSplash = (listener: () => void) => controller().subscribe(listener);

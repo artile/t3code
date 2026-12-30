@@ -198,14 +198,34 @@ export function App() {
   }, []);
   useEffect(() => {
     if (!splashDone) return;
-    void ensureServiceWorker();
-    void refreshPushState();
+    let canceled = false;
+    const run = () => {
+      if (canceled) return;
+      void ensureServiceWorker();
+      void refreshPushState();
+    };
+    const ric = window.requestIdleCallback;
+    if (typeof ric === "function") {
+      const handle = ric(run, { timeout: 250 });
+      return () => {
+        canceled = true;
+        window.cancelIdleCallback?.(handle);
+      };
+    }
+    const timer = window.setTimeout(run, 120);
+    return () => {
+      canceled = true;
+      window.clearTimeout(timer);
+    };
   }, [splashDone]);
   useEffect(() => {
     document.title = count > 0 ? `(${count}) Optimus` : "Optimus";
     if (!splashDone) return;
-    syncAppBadge(count);
-    syncFavicon(count);
+    const timer = window.setTimeout(() => {
+      syncAppBadge(count);
+      syncFavicon(count);
+    }, 80);
+    return () => window.clearTimeout(timer);
   }, [count, splashDone]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
