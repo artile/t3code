@@ -1,4 +1,5 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { ouiDraftFor, signOuiDraft } from "../lib/ouiDrafts";
@@ -10,7 +11,7 @@ import {
   sendToOptimus,
   writeOptimusText,
 } from "./cardAnswers";
-import { addCardImages, readCardImages } from "./cardImages";
+import { addCardImages, putCardImages, readCardImages } from "./cardImages";
 import { failedAnswersAtom, failedMessagesAtom, OPTIMUS_KEY, optimusTextAtom } from "./cardStack";
 
 const card = (cardId: string) => ({
@@ -133,5 +134,39 @@ describe("sendToOptimus", () => {
     sendToOptimus(thread, turn, async () => "sent");
     await vi.waitFor(() => expect(kept()).toHaveLength(0));
     expect(appAtomRegistry.get(failedMessagesAtom).inField).toBeNull();
+  });
+
+  it("sends uploaded file attachments to Optimus with a file fallback text when no caption is typed", async () => {
+    localStorage.clear();
+    const sent: Array<{ text: string; attachments: readonly unknown[] }> = [];
+    putCardImages(OPTIMUS_KEY, [
+      {
+        type: "file",
+        id: ChatAttachmentId.make("pending-00000000-0000-4000-8000-000000000001-mp4"),
+        name: "demo.mp4",
+        mimeType: "video/mp4",
+        sizeBytes: 1234,
+      },
+    ]);
+    writeOptimusText("");
+    sendToOptimus(thread, turn, async (answer, attachments) => {
+      sent.push({ text: answer.text, attachments });
+      return "sent";
+    });
+    await vi.waitFor(() => expect(kept()).toHaveLength(0), 3_000);
+    expect(sent).toEqual([
+      {
+        text: "Дивись вкладення.",
+        attachments: [
+          {
+            type: "file",
+            id: "pending-00000000-0000-4000-8000-000000000001-mp4",
+            name: "demo.mp4",
+            mimeType: "video/mp4",
+            sizeBytes: 1234,
+          },
+        ],
+      },
+    ]);
   });
 });

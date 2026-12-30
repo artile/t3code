@@ -13,6 +13,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/components/ChatView";
 import { HTML_RENDER_THREAD_MESSAGE_EVENT } from "~/components/files/BrowserDocumentFrame";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { cardImagesAtom } from "~/cosmos/cardImages";
 import {
   cardKey,
   closeCardStack,
@@ -20,6 +21,7 @@ import {
   markStackKeySeen,
   openCardStack,
   openOptimus,
+  optimusTextAtom,
   recentClosedRecordsAtom,
   reopenedCardRecordsAtom,
   seenStackKeysAtom,
@@ -87,6 +89,8 @@ function resetCardState() {
   appAtomRegistry.set(recentClosedRecordsAtom, []);
   appAtomRegistry.set(sessionClosedPlainAtom, []);
   appAtomRegistry.set(reopenedCardRecordsAtom, []);
+  appAtomRegistry.set(cardImagesAtom, new Map());
+  appAtomRegistry.set(optimusTextAtom, "");
 }
 
 describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision revision", () => {
@@ -1568,5 +1572,223 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
       expect(order).toEqual(["close1:ok", "settle"]);
     });
     await expect.element(nav.getByRole("tab", { name: /Черга 0/ })).toBeVisible();
+  });
+});
+
+describe("CardStackOverlay drag-and-drop file uploads", () => {
+  const PNG_BYTES = Uint8Array.from(
+    atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    ),
+    (char) => char.charCodeAt(0),
+  );
+
+  it("uploads dropped mp4, pdf, zip, and png files in Optimus Desk chat and sends them in a turn", async () => {
+    resetCardState();
+    const optimusThread: FakeThread = {
+      ...threadWithHistory("thread-optimus-drop", 1),
+      title: "Optimus",
+    };
+    const minted: Array<{ type?: string; name: string; mimeType: string; sizeBytes: number }> = [];
+    let counter = 0;
+    using _mint = answerRpc(
+      WS_METHODS.attachmentsCreateUploadUrl,
+      (input: { type?: string; name: string; mimeType: string; sizeBytes: number }) => {
+        minted.push(input);
+        counter += 1;
+        const ext = input.name.split(".").at(-1)?.toLowerCase() ?? "bin";
+        const attachmentId = `pending-00000000-0000-4000-8000-${String(counter).padStart(12, "0")}-${ext}`;
+        return Effect.succeed({
+          attachmentId,
+          relativeUrl: `/api/attachments/upload/${attachmentId}`,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+        });
+      },
+    );
+    using _persist = answerRpc(
+      WS_METHODS.assetsPersistChatAttachments,
+      (input: {
+        attachments: ReadonlyArray<{
+          name: string;
+          mimeType: string;
+          sizeBytes: number;
+        }>;
+      }) =>
+        Effect.succeed({
+          attachments: input.attachments.map((att, index) => ({
+            type: "image" as const,
+            id: `img-persisted-${index + 1}`,
+            name: att.name,
+            mimeType: att.mimeType,
+            sizeBytes: att.sizeBytes,
+          })),
+        }),
+    );
+    using _status = vi.spyOn(XMLHttpRequest.prototype, "status", "get").mockReturnValue(204);
+    using _send = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (
+      this: XMLHttpRequest,
+    ) {
+      queueMicrotask(() => this.dispatchEvent(new ProgressEvent("load")));
+    });
+    using _env = installFakeEnvironment([optimusThread], {
+      acceptCommands: true,
+      project: { title: "Optimus" },
+    });
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${optimusThread.id}`);
+
+    openOptimus();
+    const dropTarget = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-desk-chat-drop-target="true"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    const fileInput = dropTarget.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(fileInput).not.toBeNull();
+    expect(fileInput!.getAttribute("accept")).toBeNull();
+
+    const files = [
+      new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], "clip.mp4", {
+        type: "video/mp4",
+      }),
+      new File(["%PDF-1.4\n"], "spec.pdf", { type: "application/pdf" }),
+      new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "archive.zip", {
+        type: "application/zip",
+      }),
+      new File([PNG_BYTES], "shot.png", { type: "image/png" }),
+    ];
+    const dataTransfer = new DataTransfer();
+    for (const file of files) dataTransfer.items.add(file);
+
+    dropTarget.dispatchEvent(
+      new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer }),
+    );
+    dropTarget.dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }),
+    );
+
+    await vi.waitFor(() => {
+      for (const name of ["clip.mp4", "spec.pdf", "archive.zip"]) {
+        const chip = dropTarget.querySelector(`[data-file-attachment="${name}"]`);
+        expect(chip?.getAttribute("data-upload-state")).toBe("ready");
+      }
+      expect(dropTarget.querySelector('img[alt="shot.png"]')).not.toBeNull();
+    });
+
+    expect(minted.map((item) => [item.type, item.name, item.mimeType])).toEqual([
+      ["file", "clip.mp4", "video/mp4"],
+      ["file", "spec.pdf", "application/pdf"],
+      ["file", "archive.zip", "application/zip"],
+    ]);
+
+    await userEvent.click(page.getByRole("button", { name: "Надіслати" }));
+
+    await vi.waitFor(
+      () =>
+        expect(dispatchedCommands()).toContainEqual(
+          expect.objectContaining({
+            type: "message.dispatch",
+            threadId: optimusThread.id,
+            text: "Дивись вкладення.",
+            attachments: expect.arrayContaining([
+              expect.objectContaining({ type: "file", name: "clip.mp4", mimeType: "video/mp4" }),
+              expect.objectContaining({
+                type: "file",
+                name: "spec.pdf",
+                mimeType: "application/pdf",
+              }),
+              expect.objectContaining({
+                type: "file",
+                name: "archive.zip",
+                mimeType: "application/zip",
+              }),
+              expect.objectContaining({ type: "image", name: "shot.png", mimeType: "image/png" }),
+            ]),
+          }),
+        ),
+      { timeout: 5_000 },
+    );
+  });
+
+  it("uploads dropped mp4, pdf, zip, and png files onto a waiting card and shows file chips", async () => {
+    resetCardState();
+    const cardThread: FakeThread = {
+      ...threadWithHistory("thread-card-drop", 1),
+      title: "Card drop worker",
+      waitingCards: [
+        {
+          id: "card-drop-html",
+          name: "card-drop",
+          kind: "decision",
+          title: "Картка для файлів",
+          createdAt: "2026-12-29T11:00:00.000Z",
+        },
+      ],
+    };
+    const minted: Array<{ type?: string; name: string; mimeType: string }> = [];
+    let counter = 0;
+    using _mint = answerRpc(
+      WS_METHODS.attachmentsCreateUploadUrl,
+      (input: { type?: string; name: string; mimeType: string }) => {
+        minted.push(input);
+        counter += 1;
+        const ext = input.name.split(".").at(-1)?.toLowerCase() ?? "bin";
+        const attachmentId = `pending-00000000-0000-4000-8000-${String(counter).padStart(12, "0")}-${ext}`;
+        return Effect.succeed({
+          attachmentId,
+          relativeUrl: `/api/attachments/upload/${attachmentId}`,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+        });
+      },
+    );
+    using _status = vi.spyOn(XMLHttpRequest.prototype, "status", "get").mockReturnValue(204);
+    using _send = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (
+      this: XMLHttpRequest,
+    ) {
+      queueMicrotask(() => this.dispatchEvent(new ProgressEvent("load")));
+    });
+    using _env = installFakeEnvironment([cardThread], { acceptCommands: true });
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${cardThread.id}`);
+
+    openCardStack();
+    const stack = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-card-stack]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    const files = [
+      new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], "clip.mp4", {
+        type: "video/mp4",
+      }),
+      new File(["%PDF-1.4\n"], "spec.pdf", { type: "application/pdf" }),
+      new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "archive.zip", {
+        type: "application/zip",
+      }),
+      new File([PNG_BYTES], "shot.png", { type: "image/png" }),
+    ];
+    const dataTransfer = new DataTransfer();
+    for (const file of files) dataTransfer.items.add(file);
+
+    stack.dispatchEvent(
+      new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer }),
+    );
+    stack.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+
+    await vi.waitFor(() => {
+      for (const name of ["clip.mp4", "spec.pdf", "archive.zip"]) {
+        const chip = stack.querySelector(`[data-file-attachment="${name}"]`);
+        expect(chip?.getAttribute("data-upload-state")).toBe("ready");
+      }
+      expect(stack.querySelector('img[alt="shot.png"]')).not.toBeNull();
+    });
+
+    expect(minted.map((item) => [item.type, item.name, item.mimeType])).toEqual([
+      ["file", "clip.mp4", "video/mp4"],
+      ["file", "spec.pdf", "application/pdf"],
+      ["file", "archive.zip", "application/zip"],
+    ]);
   });
 });

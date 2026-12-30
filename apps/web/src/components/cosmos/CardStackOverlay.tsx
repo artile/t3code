@@ -12,7 +12,6 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import {
   CardVoiceBar,
-  clearScopePhotos,
   CollapsedQueueHint,
   DeskCardsSidebar,
   DeskChatView,
@@ -23,11 +22,7 @@ import {
   type DeskView,
   type DeskWork,
   OptimusDeskShell,
-  PhotoPickButton,
-  photosByScopeStore,
-  readScopePhotos,
   showSent,
-  useStore,
 } from "@t3tools/optimus-desk-ui";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { CheckIcon, ExternalLinkIcon } from "lucide-react";
@@ -54,9 +49,11 @@ import {
 } from "../../cosmos/cardAnswers";
 import {
   addCardImages,
+  attachmentFilesOf,
   cardImagesAtom,
   dropCardImages,
-  imageFilesOf,
+  hasFailedCardAttachments,
+  isCardAttachmentsPreparing,
   putCardImages,
   readCardImages,
 } from "../../cosmos/cardImages";
@@ -135,6 +132,7 @@ import {
   unmarkCardDone,
 } from "../../cosmos/cosmosDecisions";
 import { useDesktopDeskDictation } from "../../cosmos/desktopDictation";
+import { useDesktopDeskFileUploader } from "../../cosmos/desktopFileUpload";
 import {
   buildDesktopOptimusChatState,
   buildDesktopOptimusOutgoing,
@@ -166,6 +164,10 @@ import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
+import {
+  clipboardHtmlImageContent,
+  shouldHandleComposerAttachmentPaste,
+} from "../chat/composerAttachmentFiles";
 import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
 import { useEnvironmentLookups } from "../CommandPaletteLookups";
 import {
@@ -177,7 +179,7 @@ import { Kbd } from "../ui/kbd";
 import { toastManager } from "../ui/toast";
 import { changeCard, replayStackEdits, seeCard, syncCardState } from "../../cosmos/cardSync";
 import { CardMetadata } from "./CardMetadata";
-import { CardImageStrip } from "./CardImageStrip";
+import { CardFilePickButton, CardImageStrip } from "./CardImageStrip";
 import { OptimusHead } from "./OptimusHead";
 import { PlainStackItem } from "./PlainStackItem";
 
@@ -238,27 +240,6 @@ function playArrival(card: HTMLElement) {
       { opacity: 1, transform: "none" },
     ],
     { duration: 160, easing: "cubic-bezier(0.2, 0, 0, 1)" },
-  );
-}
-
-/** Bridges `PhotoPickButton` from optimus-desk-ui into desktop `cardImagesAtom`. */
-function CardPhotoAttachBridge(props: { readonly cardKey: string }) {
-  const scope = `desktop-card:${props.cardKey}`;
-  const photos = useStore(photosByScopeStore)[scope];
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- transfers photos picked via optimus-desk-ui into desktop cardImagesAtom
-  useEffect(() => {
-    if (!photos || photos.length === 0) return;
-    putCardImages(props.cardKey, deskAttachmentsToCardImages(readScopePhotos(scope)));
-    clearScopePhotos(scope);
-  }, [photos, props.cardKey, scope]);
-
-  return (
-    <PhotoPickButton
-      scope={scope}
-      icon="attach"
-      className="size-8 rounded-lg hover:bg-muted pointer-coarse:size-9"
-    />
   );
 }
 
@@ -654,6 +635,8 @@ export function CardStackOverlay() {
   );
   // Installs T3's desktop speech transcriber (fv-stt / cloud / Apple Speech) while open.
   const voiceReady = useDesktopDeskDictation(optimus?.environmentId ?? primaryEnvironmentId, open);
+  // Installs T3's direct attachment file uploader into optimus-desk-ui while open.
+  useDesktopDeskFileUploader(optimus?.environmentId ?? primaryEnvironmentId, open);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks whether an OUI page in Optimus Desk has unsent local picks or text
   useEffect(() => {
@@ -900,6 +883,15 @@ export function CardStackOverlay() {
 
   const answer = (item: StackItem, text: string) => {
     if (isCardAnswered(item.key)) return;
+    const attachKey = item.cardId ?? item.key;
+    if (isCardAttachmentsPreparing(attachKey)) {
+      toastManager.add({ type: "error", title: "Зачекай, вкладення ще завантажуються." });
+      return;
+    }
+    if (hasFailedCardAttachments(attachKey)) {
+      toastManager.add({ type: "error", title: "Прибери або перезавантаж файл із помилкою." });
+      return;
+    }
     clearPickedKey(item.key);
     forgetReopenedCard(item.key);
     const { modelSelection, runtimeMode, interactionMode } = item.thread;
@@ -923,6 +915,15 @@ export function CardStackOverlay() {
 
   const reviseClosed = (entry: ClosedStackItem, text: string) => {
     const { item } = entry;
+    const attachKey = item.cardId ?? item.key;
+    if (isCardAttachmentsPreparing(attachKey)) {
+      toastManager.add({ type: "error", title: "Зачекай, вкладення ще завантажуються." });
+      return;
+    }
+    if (hasFailedCardAttachments(attachKey)) {
+      toastManager.add({ type: "error", title: "Прибери або перезавантаж файл із помилкою." });
+      return;
+    }
     const { modelSelection, runtimeMode, interactionMode } = item.thread;
     const turn = { modelSelection, runtimeMode, interactionMode };
     const revisedText = formatRevisedDecisionMessage({
@@ -1278,13 +1279,38 @@ export function CardStackOverlay() {
 
   if (!open) return null;
 
-  const takeImages = (event: SyntheticEvent, data: DataTransfer) => {
+  const takeDroppedFiles = (event: SyntheticEvent, data: DataTransfer) => {
     if (composing) return;
-    const files = imageFilesOf(data);
+    const files = attachmentFilesOf(data);
     if (files.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
-    void addCardImages(shown === null ? OPTIMUS_KEY : (shown.cardId ?? shown.key), files);
+    void addCardImages(shown === null ? OPTIMUS_KEY : (shown.cardId ?? shown.key), files, {
+      environmentId: shown?.environmentId ?? optimus?.environmentId ?? primaryEnvironmentId,
+    });
+  };
+
+  const takePastedFiles = (event: SyntheticEvent, data: DataTransfer) => {
+    if (composing) return;
+    const files = Array.from(data.files);
+    if (files.length === 0) return;
+    const plainText = data.getData("text/plain");
+    const htmlImageContent =
+      plainText.length > 0 ? clipboardHtmlImageContent(data.getData("text/html")) : "none";
+    if (
+      !shouldHandleComposerAttachmentPaste({
+        files,
+        plainText,
+        htmlIsOnlyImage: htmlImageContent === "only-image",
+      })
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    void addCardImages(shown === null ? OPTIMUS_KEY : (shown.cardId ?? shown.key), files, {
+      environmentId: shown?.environmentId ?? optimus?.environmentId ?? primaryEnvironmentId,
+    });
   };
 
   const upcoming = shown ? selectNextCard(visibleWaiting, shown) : null;
@@ -1498,11 +1524,14 @@ export function CardStackOverlay() {
       data-card-stack
       data-voice-ready={voiceReady ? "true" : undefined}
       className="fixed inset-0 z-50 flex flex-col bg-background text-foreground"
-      onPaste={(event) => takeImages(event, event.clipboardData)}
+      onPaste={(event) => takePastedFiles(event, event.clipboardData)}
       onDragOver={(event) => {
-        if (!composing && event.dataTransfer.types.includes("Files")) event.preventDefault();
+        if (!composing && event.dataTransfer.types.includes("Files")) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+        }
       }}
-      onDrop={(event) => takeImages(event, event.dataTransfer)}
+      onDrop={(event) => takeDroppedFiles(event, event.dataTransfer)}
       onClick={(event) => {
         if (
           !composing &&
@@ -1679,13 +1708,22 @@ export function CardStackOverlay() {
                           threadRef={refOf(item)}
                           highlightCard
                         />
-                        <CardImageStrip cardKey={item.cardId!} className="pt-2" />
+                        <CardImageStrip
+                          cardKey={item.cardId!}
+                          environmentId={item.environmentId}
+                          className="pt-2"
+                        />
                         {isShown ? (
                           <CardVoiceBar
                             owner={`desktop-card:${item.cardId!}`}
                             active={!composing && isShown}
                             className="px-0 pt-2 pb-0 md:px-0"
-                            leading={<CardPhotoAttachBridge cardKey={item.cardId!} />}
+                            leading={
+                              <CardFilePickButton
+                                cardKey={item.cardId!}
+                                environmentId={item.environmentId}
+                              />
+                            }
                             onText={(spoken) => {
                               const frame = cardRef.current?.querySelector<HTMLIFrameElement>(
                                 `[data-html-render-id="${CSS.escape(item.cardId!)}"] iframe`,

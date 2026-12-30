@@ -597,7 +597,13 @@ function PageRow({ row }: { row: Extract<TimelineRow, { kind: "html-render" }> }
           onFullscreenChange={onFullscreenChange}
         />
       </AssistantCitationSource>
-      {inFront ? null : <CardImageStrip cardKey={row.htmlRender.attachmentId} className="pt-2" />}
+      {inFront ? null : (
+        <CardImageStrip
+          cardKey={row.htmlRender.attachmentId}
+          environmentId={ctx.activeThreadEnvironmentId}
+          className="pt-2"
+        />
+      )}
       {/* The highlight observer needs a data-thread-find-text node to notice this row mounting. */}
       <span
         aria-hidden

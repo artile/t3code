@@ -2066,3 +2066,113 @@ it("the Cite shortcut quotes HTML preview text when the last input in the chat w
 
   await expect.element(page.getByTestId("composer-editor")).toHaveTextContent("Revenue");
 });
+
+it("drags and drops mp4, pdf, zip, and png files into the composer and sends them in a turn", async () => {
+  const thread = threadWithHistory("thread-drop-formats", 1);
+  let nextUploadIndex = 0;
+  const mintedUploads: Array<{ type?: string; name: string; mimeType: string; sizeBytes: number }> =
+    [];
+  using _mint = answerRpc(
+    WS_METHODS.attachmentsCreateUploadUrl,
+    (input: { type?: string; name: string; mimeType: string; sizeBytes: number }) => {
+      mintedUploads.push(input);
+      nextUploadIndex += 1;
+      const ext = input.name.split(".").at(-1)?.toLowerCase() ?? "bin";
+      const attachmentId = `pending-00000000-0000-4000-8000-${String(nextUploadIndex).padStart(12, "0")}-${ext}`;
+      return Effect.succeed({
+        attachmentId,
+        relativeUrl: `/api/attachments/upload/${attachmentId}`,
+        expiresAt: Number.MAX_SAFE_INTEGER,
+      });
+    },
+  );
+  using _verify = answerRpc(WS_METHODS.assetsCreateUrl, () =>
+    Effect.succeed({
+      relativeUrl: "/api/assets/verified/file",
+      expiresAt: Number.MAX_SAFE_INTEGER,
+    }),
+  );
+  using _status = vi.spyOn(XMLHttpRequest.prototype, "status", "get").mockReturnValue(204);
+  using _send = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (
+    this: XMLHttpRequest,
+  ) {
+    queueMicrotask(() => this.dispatchEvent(new ProgressEvent("load")));
+  });
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await page.viewport(1400, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+
+  const dropTarget = document.querySelector<HTMLElement>(
+    '[data-chat-workspace-drop-target="true"]',
+  );
+  expect(dropTarget).not.toBeNull();
+
+  const droppedFiles = [
+    new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], "clip.mp4", {
+      type: "video/mp4",
+    }),
+    new File(["%PDF-1.4\n"], "spec.pdf", { type: "application/pdf" }),
+    new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "archive.zip", {
+      type: "application/zip",
+    }),
+    new File([PNG], "shot.png", { type: "image/png" }),
+  ];
+  const dataTransfer = new DataTransfer();
+  for (const file of droppedFiles) dataTransfer.items.add(file);
+
+  await act(() => {
+    dropTarget!.dispatchEvent(
+      new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer }),
+    );
+    dropTarget!.dispatchEvent(
+      new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer }),
+    );
+    dropTarget!.dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }),
+    );
+  });
+
+  await expect.element(page.getByRole("button", { name: "Play clip.mp4" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Preview shot.png" })).toBeVisible();
+  await expect.element(editor.getByText("spec.pdf")).toBeVisible();
+  await expect.element(editor.getByText("archive.zip")).toBeVisible();
+
+  await vi.waitFor(() => expect(mintedUploads).toHaveLength(4), { timeout: 5_000 });
+  expect(mintedUploads.map((item) => [item.name, item.mimeType])).toEqual(
+    expect.arrayContaining([
+      ["clip.mp4", "video/mp4"],
+      ["spec.pdf", "application/pdf"],
+      ["archive.zip", "application/zip"],
+      ["shot.png", "image/png"],
+    ]),
+  );
+
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(
+    () =>
+      expect(dispatchedCommands()).toContainEqual(
+        expect.objectContaining({
+          type: "message.dispatch",
+          attachments: expect.arrayContaining([
+            expect.objectContaining({ type: "image", name: "shot.png", mimeType: "image/png" }),
+            expect.objectContaining({ type: "file", name: "clip.mp4", mimeType: "video/mp4" }),
+            expect.objectContaining({
+              type: "file",
+              name: "spec.pdf",
+              mimeType: "application/pdf",
+            }),
+            expect.objectContaining({
+              type: "file",
+              name: "archive.zip",
+              mimeType: "application/zip",
+            }),
+          ]),
+        }),
+      ),
+    { timeout: 5_000 },
+  );
+});

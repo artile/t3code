@@ -20,9 +20,9 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted } from "../state/use-orchestration-command";
 import {
-  type CardImage,
+  attachmentFallbackText,
+  type CardSendAttachment,
   dropCardImages,
-  IMAGES_ONLY,
   putCardImages,
   readCardImages,
 } from "./cardImages";
@@ -112,7 +112,7 @@ async function withImages<A>(
   }
 }
 const loadImages = (key: string) =>
-  withImages<readonly CardImage[] | undefined>("readonly", (store) => store.get(key)).then(
+  withImages<readonly CardSendAttachment[] | undefined>("readonly", (store) => store.get(key)).then(
     (images) => images ?? [],
     () => [],
   );
@@ -190,7 +190,7 @@ function setFailed(key: string, answer: CardAnswer | null) {
 
 type SendAttempt = (
   answer: CardAnswer,
-  images: readonly CardImage[],
+  images: readonly CardSendAttachment[],
 ) => Promise<"sent" | "again" | "refused">;
 
 const sendToServer: SendAttempt = async (answer, images) => {
@@ -225,7 +225,7 @@ const lastInThread = new Map<string, Promise<void>>();
 
 function deliver(
   answer: CardAnswer,
-  images: readonly CardImage[] | Promise<readonly CardImage[]>,
+  images: readonly CardSendAttachment[] | Promise<readonly CardSendAttachment[]>,
   send: SendAttempt = sendToServer,
 ) {
   const thread = `${answer.environmentId}:${answer.threadId}`;
@@ -251,7 +251,7 @@ function deliver(
 
 async function attempt(
   answer: CardAnswer,
-  images: readonly CardImage[],
+  images: readonly CardSendAttachment[],
   send: SendAttempt,
 ): Promise<CardAnswer["failed"]> {
   if (images.length < answer.imageCount) return "images-lost";
@@ -264,7 +264,7 @@ async function attempt(
   }
 }
 
-function arrived(answer: CardAnswer, images: readonly CardImage[]) {
+function arrived(answer: CardAnswer, images: readonly CardSendAttachment[]) {
   forget(answer);
   if (answer.toOptimus) return;
   if (answer.hubCardId) syncCardState(answer, "answered");
@@ -272,7 +272,7 @@ function arrived(answer: CardAnswer, images: readonly CardImage[]) {
   dropCardImages(answer.imagesKey, images);
 }
 
-async function bringBack(back: CardAnswer, images: readonly CardImage[]) {
+async function bringBack(back: CardAnswer, images: readonly CardSendAttachment[]) {
   if (back.toOptimus) {
     keep(back);
     returnMessage(back, images);
@@ -300,7 +300,7 @@ async function bringBack(back: CardAnswer, images: readonly CardImage[]) {
   });
 }
 
-function returnMessage(back: CardAnswer, images?: readonly CardImage[]) {
+function returnMessage(back: CardAnswer, images?: readonly CardSendAttachment[]) {
   appAtomRegistry.update(failedMessagesAtom, ({ inField, next }) => ({
     inField,
     next: [...next, back],
@@ -309,14 +309,17 @@ function returnMessage(back: CardAnswer, images?: readonly CardImage[]) {
 }
 
 /** Puts the first message that did not arrive back into the field, if the reader left it empty. */
-function fillField(images?: readonly CardImage[]) {
+function fillField(images?: readonly CardSendAttachment[]) {
   const { inField, next } = appAtomRegistry.get(failedMessagesAtom);
   const [back, ...rest] = next;
   if (inField !== null || back === undefined) return;
   if (appAtomRegistry.get(optimusTextAtom) !== "" || readCardImages(OPTIMUS_KEY).length > 0) return;
   appAtomRegistry.set(failedMessagesAtom, { inField: back, next: rest });
   // The text has the tokens of its images, so it goes first: images without a token get a new one.
-  appAtomRegistry.set(optimusTextAtom, back.text === IMAGES_ONLY ? "" : back.text);
+  appAtomRegistry.set(
+    optimusTextAtom,
+    back.text === "Дивись зображення." || back.text === "Дивись вкладення." ? "" : back.text,
+  );
   if (images !== undefined && rest.length === 0) putCardImages(OPTIMUS_KEY, images);
   else if (back.imageCount > 0)
     void loadImages(back.messageId).then((stored) => {
@@ -410,7 +413,7 @@ export function sendToOptimus(
     label: "Optimus",
     imagesKey: OPTIMUS_KEY,
     imageCount: images.length,
-    text: appAtomRegistry.get(optimusTextAtom).trim() || IMAGES_ONLY,
+    text: appAtomRegistry.get(optimusTextAtom).trim() || attachmentFallbackText(images),
     turn,
     commandId: CommandId.make(randomUUID()),
     messageId,

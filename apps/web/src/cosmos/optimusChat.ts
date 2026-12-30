@@ -14,6 +14,7 @@ import type {
 } from "@t3tools/client-runtime/state/models";
 import type { ThreadHistoryMeta } from "@t3tools/client-runtime/state/threads";
 import { turnItemIsWithdrawnReply } from "@t3tools/client-runtime/state/turn-item-presentation";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
@@ -44,7 +45,7 @@ import { useProviderWorkspaceSnapshotRefresh } from "../components/chat/useProvi
 import { randomUUID } from "../lib/utils";
 import { EMPTY_SERVER_PROVIDERS, providersIgnoringCheckedAtAtom } from "../state/server";
 import type { CardAnswer } from "./cardAnswers";
-import { type CardImage, IMAGES_ONLY } from "./cardImages";
+import { type CardSendAttachment, FILES_ONLY, IMAGES_ONLY } from "./cardImages";
 import type { ClosedStackItem, StackItem, WorkingThread } from "./cardStack";
 import { isThreadActivelyRunning } from "./cosmosDecisions";
 import { timingText } from "./workWaits";
@@ -300,11 +301,11 @@ export function buildDesktopOptimusOutgoing(input: {
     seen.add(answer.messageId);
     out.push({
       requestId: answer.messageId,
-      text: answer.text === IMAGES_ONLY ? "" : answer.text,
+      text: answer.text === IMAGES_ONLY || answer.text === FILES_ONLY ? "" : answer.text,
       attachmentCount: answer.imageCount,
       failed:
         answer.failed === "images-lost"
-          ? "Зображення не збереглися: додай їх ще раз."
+          ? "Вкладення не збереглися: додай їх ще раз."
           : "Спробуй ще раз.",
       missingAttachments: answer.failed === "images-lost",
     });
@@ -321,27 +322,33 @@ export function buildDesktopOptimusOutgoing(input: {
     seen.add(waiting.messageId);
     out.push({
       requestId: waiting.messageId,
-      text: waiting.text === IMAGES_ONLY ? "" : waiting.text,
+      text: waiting.text === IMAGES_ONLY || waiting.text === FILES_ONLY ? "" : waiting.text,
       attachmentCount: waiting.imageCount,
     });
   }
   return out;
 }
 
-export function deskAttachmentsToCardImages(attachments: readonly DeskAttachment[]): CardImage[] {
-  return attachments.flatMap((attachment) =>
+export function deskAttachmentsToCardImages(
+  attachments: readonly DeskAttachment[],
+): CardSendAttachment[] {
+  return attachments.map((attachment) =>
     isDeskFileAttachment(attachment)
-      ? []
-      : [
-          {
-            type: "image" as const,
-            id: randomUUID(),
-            name: attachment.name,
-            mimeType: attachment.mimeType,
-            sizeBytes: attachment.sizeBytes,
-            dataUrl: attachment.dataUrl,
-          },
-        ],
+      ? {
+          type: "file" as const,
+          id: ChatAttachmentId.make(attachment.id),
+          name: attachment.name,
+          mimeType: attachment.mimeType,
+          sizeBytes: attachment.sizeBytes,
+        }
+      : {
+          type: "image" as const,
+          id: randomUUID(),
+          name: attachment.name,
+          mimeType: attachment.mimeType,
+          sizeBytes: attachment.sizeBytes,
+          dataUrl: attachment.dataUrl,
+        },
   );
 }
 

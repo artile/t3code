@@ -6,7 +6,7 @@ interface WorkspaceFileDragEvent {
       readonly kind: string;
       readonly type?: string;
       getAsFile(): File | null;
-      webkitGetAsEntry(): { readonly isDirectory: boolean } | null;
+      webkitGetAsEntry?: () => { readonly isDirectory: boolean } | null;
     }>;
     dropEffect: string;
   };
@@ -53,11 +53,14 @@ export function splitTransferredFiles(
       if (item.type?.toLowerCase().startsWith("image/")) unreadyImages += 1;
       continue;
     }
-    if (item.webkitGetAsEntry()?.isDirectory === true) {
+    if (item.webkitGetAsEntry?.()?.isDirectory === true) {
       folders.push(file);
     } else {
       files.push(file);
     }
+  }
+  if (files.length === 0 && folders.length === 0 && unreadyImages === 0) {
+    return { files: Array.from(dataTransfer.files), folders: [], unreadyImages: 0 };
   }
   return { files, folders, unreadyImages };
 }

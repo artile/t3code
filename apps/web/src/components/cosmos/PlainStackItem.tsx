@@ -25,7 +25,13 @@ import {
 } from "@t3tools/optimus-desk-ui";
 import { useEffect, useRef, useState } from "react";
 
-import { cardImagesAtom, IMAGES_ONLY } from "../../cosmos/cardImages";
+import {
+  attachmentFallbackText,
+  cardImagesAtom,
+  hasFailedCardAttachments,
+  isCardAttachmentsPreparing,
+  readCardImages,
+} from "../../cosmos/cardImages";
 import type { StackItem } from "../../cosmos/cardStack";
 import {
   decisionDraftsAtom,
@@ -39,7 +45,7 @@ import { cn } from "../../lib/utils";
 import { useEnvironmentThread } from "../../state/threads";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
-import { CardImageStrip } from "./CardImageStrip";
+import { CardFilePickButton, CardImageStrip } from "./CardImageStrip";
 import { useImageTokens } from "./useImageTokens";
 
 function InlineCodeText({ text }: { readonly text: string }) {
@@ -328,13 +334,20 @@ export function PlainStackItem(props: {
         ? current.selectedOptionIds.filter((id) => id !== optionId)
         : [...current.selectedOptionIds, optionId],
     }));
-  const hasImages = (useAtomValue(cardImagesAtom).get(item.key)?.length ?? 0) > 0;
+  const attachments = useAtomValue(cardImagesAtom).get(item.key) ?? [];
+  const hasImages = attachments.length > 0;
+  const preparing = isCardAttachmentsPreparing(item.key);
+  const hasFailed = hasFailedCardAttachments(item.key);
   const chosen = isDraftReady(draft);
   const ready = chosen || hasImages;
-  const canSend = ready || shown.options.length > 0;
+  const canSend = !preparing && !hasFailed && (ready || shown.options.length > 0);
   const submit = () => {
     if (canSend) {
-      props.onSend(!chosen && hasImages ? IMAGES_ONLY : formatDecisionReplyText(shown, draft));
+      props.onSend(
+        !chosen && hasImages
+          ? attachmentFallbackText(readCardImages(item.key))
+          : formatDecisionReplyText(shown, draft),
+      );
     }
   };
 
@@ -438,16 +451,23 @@ export function PlainStackItem(props: {
               className="min-w-0 flex-1 resize-y rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm focus:border-primary/70 focus:outline-none"
             />
             {recordingHere ? null : (
-              <MicButton
-                owner={dictationOwner}
-                label="Надиктувати коментар"
-                className="size-8"
-                onText={(spoken) => {
-                  const next = appendDictatedText(commentText, spoken);
-                  setText(next);
-                  setCaret(next.length);
-                }}
-              />
+              <>
+                <CardFilePickButton
+                  cardKey={item.key}
+                  environmentId={item.environmentId}
+                  className="size-8"
+                />
+                <MicButton
+                  owner={dictationOwner}
+                  label="Надиктувати коментар"
+                  className="size-8"
+                  onText={(spoken) => {
+                    const next = appendDictatedText(commentText, spoken);
+                    setText(next);
+                    setCaret(next.length);
+                  }}
+                />
+              </>
             )}
             <Button size="sm" disabled={!canSend} onClick={submit}>
               <SendIcon className="size-3.5" />
@@ -460,7 +480,7 @@ export function PlainStackItem(props: {
             </div>
           ) : null}
         </div>
-        <CardImageStrip cardKey={item.key} className="mt-3" />
+        <CardImageStrip cardKey={item.key} environmentId={item.environmentId} className="mt-3" />
       </div>
     </div>
   );

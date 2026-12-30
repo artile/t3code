@@ -2,6 +2,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 import {
   classifyComposerAttachmentFile,
+  composerFileAttachmentMimeType,
   fileAttachmentCapabilityBlockReason,
   imagesToAttachBesidePastedText,
   normalizeComposerImageFileMimeType,
@@ -134,5 +135,40 @@ describe("composer attachment files", () => {
     expect(reason({ ...stored, uploadEnvironmentId: EnvironmentId.make("env-2") })).toContain(
       "big.zip",
     );
+  });
+
+  it("infers MIME types for video, audio, document, and archive drops when the browser gives none or octet-stream", () => {
+    const cases: ReadonlyArray<readonly [{ name: string; type: string }, string]> = [
+      [{ name: "clip.mp4", type: "" }, "video/mp4"],
+      [{ name: "clip.mov", type: "application/octet-stream" }, "video/quicktime"],
+      [{ name: "clip.webm", type: "" }, "video/webm"],
+      [{ name: "clip.m4v", type: "" }, "video/mp4"],
+      [{ name: "clip.mkv", type: "" }, "video/x-matroska"],
+      [{ name: "clip.3gp", type: "" }, "video/3gpp"],
+      [{ name: "voice.m4a", type: "" }, "audio/mp4"],
+      [{ name: "song.mp3", type: "application/octet-stream" }, "audio/mpeg"],
+      [{ name: "spec.pdf", type: "" }, "application/pdf"],
+      [{ name: "notes.md", type: "" }, "text/markdown"],
+      [{ name: "data.csv", type: "" }, "text/csv"],
+      [{ name: "config.json", type: "" }, "application/json"],
+      [
+        { name: "brief.docx", type: "" },
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      ],
+      [
+        { name: "sheet.xlsx", type: "" },
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      ],
+      [
+        { name: "deck.pptx", type: "" },
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      ],
+      [{ name: "bundle.zip", type: "" }, "application/zip"],
+      [{ name: "raw.bin", type: "" }, "application/octet-stream"],
+    ];
+    for (const [file, expected] of cases) {
+      expect(classifyComposerAttachmentFile(file)).toBe("file");
+      expect(composerFileAttachmentMimeType(file)).toBe(expected);
+    }
   });
 });

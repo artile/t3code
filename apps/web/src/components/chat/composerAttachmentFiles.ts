@@ -19,9 +19,12 @@ import { mSource, msg } from "gt-react";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
 import type { MessageResolver } from "../../i18n/messages";
 import { isHeicImageFile } from "../../lib/imageCompression";
-import { isVideoAttachment, videoMimeType } from "../../types";
+import { isVideoAttachment } from "../../types";
 import { GENERIC_MIME_TYPES, imageMimeType, isSvgAttachment } from "@t3tools/shared/image";
-import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import {
+  inferAttachmentFileMimeType,
+  isWorkspaceImagePreviewPath,
+} from "@t3tools/shared/mediaPreview";
 
 type ComposerAttachmentFileKind = "image" | "file" | "unsupported-image";
 
@@ -184,10 +187,7 @@ export function composerFileAttachmentMimeType(file: Pick<File, "name" | "type">
   // Downstream image detection uses MIME, even for attachments staged as files.
   if (isDngFile(file)) return "image/x-adobe-dng";
   if (isSvgAttachment({ name: file.name, mimeType: file.type })) return "image/svg+xml";
-  return (
-    videoMimeType({ name: file.name, mimeType: file.type }) ??
-    (file.type || "application/octet-stream")
-  );
+  return inferAttachmentFileMimeType({ name: file.name, mimeType: file.type });
 }
 
 export function classifyComposerAttachmentFile(
