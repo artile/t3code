@@ -6,6 +6,7 @@ import {
   sortCardsCanonical,
 } from "../../../../packages/shared/src/cardPriority.ts";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -522,8 +523,10 @@ export async function startFakeBridge(): Promise<Bridge> {
     send: (input) =>
       once(input.requestId, () => {
         const files = input.attachments?.length ?? 0;
+        const hasFile = input.attachments?.some((item) => item.type === "file") ?? false;
         const text = [
-          input.text.trim() || (files > 0 ? "Дивись зображення." : ""),
+          input.text.trim() ||
+            (files > 0 ? (hasFile ? "Дивись вкладення." : "Дивись зображення.") : ""),
           ...(files > 0 ? [`_Вкладень: ${files}_`] : []),
         ]
           .filter(Boolean)
@@ -546,6 +549,31 @@ export async function startFakeBridge(): Promise<Bridge> {
         return { ok: true };
       }),
     replyThread: (input) => once(input.requestId, () => ({ ok: true })),
+    uploadFile: async (input) => {
+      let received = 0;
+      for await (const chunk of input.body) {
+        received += chunk.byteLength;
+      }
+      if (received !== input.sizeBytes) {
+        return {
+          ok: false,
+          reason: "refused",
+          message: `Отримано ${received} байт замість ${input.sizeBytes}.`,
+        };
+      }
+      const extMatch = /\.([a-z0-9]{1,10})$/i.exec(input.name);
+      const suffix = extMatch ? `-${extMatch[1]!.toLowerCase()}` : "-bin";
+      return {
+        ok: true,
+        attachment: {
+          type: "file",
+          id: `pending-${NodeCrypto.randomUUID()}${suffix}`,
+          name: input.name,
+          mimeType: input.mimeType,
+          sizeBytes: received,
+        },
+      };
+    },
     findRemoteThreads: (words) =>
       Promise.resolve(
         [

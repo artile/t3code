@@ -1,5 +1,6 @@
-// oxlint-disable t3code/no-manual-effect-runtime-in-tests, effecttsgo/any-unknown-in-error-context, effecttsgo/global-error-in-effect-failure -- standalone node:test suite outside the workspace vitest runner
+// oxlint-disable t3code/no-manual-effect-runtime-in-tests, effecttsgo/any-unknown-in-error-context, effecttsgo/global-error-in-effect-failure, effecttsgo/node-builtin-import -- standalone node:test suite outside the workspace vitest runner
 import * as NodeAssert from "node:assert/strict";
+import * as NodeHttp from "node:http";
 import * as NodeTest from "node:test";
 
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -771,5 +772,102 @@ NodeTest.it(
 
     putShells(machine as never, makeSnapshot([]), true);
     pruneConfirmedKeys();
+  },
+);
+
+NodeTest.it(
+  "uploads generic files via attachmentsCreateUploadUrl + HTTP stream and dispatches type=file attachments",
+  async () => {
+    const mp4Bytes = Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
+    let uploadedPath = "";
+    let uploadedBody = Buffer.alloc(0);
+    let uploadedContentType = "";
+    const mockT3 = NodeHttp.createServer((req, res) => {
+      uploadedPath = req.url ?? "";
+      uploadedContentType = String(req.headers["content-type"] ?? "");
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        uploadedBody = Buffer.concat(chunks);
+        res.writeHead(204).end();
+      });
+    });
+    await new Promise<void>((resolve) => mockT3.listen(0, "127.0.0.1", resolve));
+    const t3Port = (mockT3.address() as { port: number }).port;
+
+    try {
+      const snap = makeSnapshot([]);
+      const { host, machine, reach, dispatched } = makeFakeHost(snap);
+      (machine as { httpBaseUrl: string }).httpBaseUrl = `http://127.0.0.1:${t3Port}`;
+      const sessionOpt = Effect.runSync(SubscriptionRef.get(machine.supervisor.session));
+      const client = Option.getOrThrow(sessionOpt).client as Record<string, unknown>;
+      client[WS_METHODS.attachmentsCreateUploadUrl] = (input: {
+        readonly type: string;
+        readonly name: string;
+        readonly mimeType: string;
+        readonly sizeBytes: number;
+      }) =>
+        Effect.succeed({
+          attachmentId: "pending-33333333-3333-4333-8333-333333333333-mp4",
+          relativeUrl: `/api/attachments/upload/mock-token-${input.type}`,
+          expiresAt: 1_800_000_000_000,
+        });
+      client[WS_METHODS.attachmentsDelete] = () => Effect.void;
+
+      const actions = makeActions({
+        hosts: new Map([[ENV_ID, host]]),
+        reach,
+        optimus: { environmentId: ENV_ID, threadId: THREAD_ID },
+        refresh: () => {},
+        onChange: () => {},
+        optimusThread: () => snap.threads[0],
+      });
+
+      const uploaded = await actions.uploadFile({
+        name: "screen-20261230-174721.mp4",
+        mimeType: "video/mp4",
+        sizeBytes: mp4Bytes.length,
+        body: (async function* () {
+          yield mp4Bytes.subarray(0, 6);
+          yield mp4Bytes.subarray(6);
+        })(),
+      });
+      NodeAssert.equal(uploaded.ok, true);
+      if (!uploaded.ok) throw new Error("expected upload ok");
+      NodeAssert.equal(uploadedPath, "/api/attachments/upload/mock-token-file");
+      NodeAssert.equal(uploadedContentType, "video/mp4");
+      NodeAssert.deepEqual(uploadedBody, mp4Bytes);
+      NodeAssert.deepEqual(uploaded.attachment, {
+        type: "file",
+        id: "pending-33333333-3333-4333-8333-333333333333-mp4",
+        name: "screen-20261230-174721.mp4",
+        mimeType: "video/mp4",
+        sizeBytes: mp4Bytes.length,
+      });
+
+      const sent = await actions.send({
+        requestId: "55555555-5555-4555-8555-555555555555",
+        text: "",
+        attachments: [uploaded.attachment],
+      });
+      NodeAssert.equal(sent.ok, true);
+      const cmd = dispatched.at(-1)!;
+      NodeAssert.equal(cmd.type, "message.dispatch");
+      NodeAssert.equal(cmd.text, "Дивись вкладення.");
+      NodeAssert.deepEqual(cmd.attachments, [
+        {
+          type: "file",
+          id: "pending-33333333-3333-4333-8333-333333333333-mp4",
+          name: "screen-20261230-174721.mp4",
+          mimeType: "video/mp4",
+          sizeBytes: mp4Bytes.length,
+        },
+      ]);
+
+      putShells(machine as never, makeSnapshot([]), true);
+      pruneConfirmedKeys();
+    } finally {
+      mockT3.close();
+    }
   },
 );

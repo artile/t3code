@@ -1,5 +1,6 @@
 // T3's own card stack, fed from both servers, and what the desk shows of a card without a page.
 import { cardBucketOf } from "@t3tools/shared/cardPriority";
+import { EMPTY_SHELL_STATE } from "@t3tools/client-runtime/state/shell";
 import type { CosmosStatusLine } from "@t3tools/contracts/cosmosConsole";
 import type {
   OrchestrationV2ShellSnapshot,
@@ -61,8 +62,14 @@ export function putShells(
   { environmentId }: Machine,
   snapshot: OrchestrationV2ShellSnapshot | null,
   online: boolean,
+  options?: { readonly clearWhenOffline?: boolean },
 ) {
   AtomRef.batch(() => {
+    if (!online && options?.clearWhenOffline) {
+      appAtomRegistry.set(phaseAtom(environmentId), "offline");
+      appAtomRegistry.set(shellAtom(environmentId), EMPTY_SHELL_STATE);
+      return;
+    }
     appAtomRegistry.set(phaseAtom(environmentId), online ? "connected" : "reconnecting");
     if (snapshot === null) return;
     appAtomRegistry.set(shellAtom(environmentId), {

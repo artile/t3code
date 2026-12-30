@@ -1,7 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- plain Node code of the desk's Promise side
 import * as NodeCrypto from "node:crypto";
+import * as NodeHttp from "node:http";
+import * as NodeHttps from "node:https";
 
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import type { SyncCardState } from "@t3tools/contracts/cosmosConsole";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { signedByPage, signsForOtherCard } from "@t3tools/shared/cardSignature";
@@ -31,10 +34,12 @@ import type {
   AnswerInput,
   BridgeConfig,
   CardUpdate,
-  DeskImageAttachment,
+  DeskAttachment,
   ReopenCardInput,
   ReplyThreadInput,
   SendInput,
+  UploadFileInput,
+  UploadFileResult,
 } from "../shared/protocol.ts";
 import {
   type CardRequest,
@@ -74,6 +79,71 @@ function idsOf(requestId: string) {
 type Ids = ReturnType<typeof idsOf>;
 
 const IMAGES_ONLY = "Дивись зображення.";
+const FILES_ONLY = "Дивись вкладення.";
+
+const attachmentFallbackText = (attachments?: readonly DeskAttachment[]) =>
+  attachments?.some((item) => item.type === "file") ? FILES_ONLY : IMAGES_ONLY;
+
+async function streamUploadToT3(
+  url: URL,
+  mimeType: string,
+  sizeBytes: number,
+  body: AsyncIterable<Buffer | Uint8Array>,
+): Promise<{ readonly status: number; readonly detail: string }> {
+  const transport = url.protocol === "https:" ? NodeHttps : NodeHttp;
+  return await new Promise((resolve, reject) => {
+    const req = transport.request(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": mimeType,
+          "Content-Length": String(sizeBytes),
+        },
+        timeout: 300_000,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => {
+          if (chunks.length < 16) chunks.push(chunk);
+        });
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            detail: Buffer.concat(chunks).toString("utf8").trim().slice(0, 300),
+          });
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("Upload timed out")));
+    req.on("error", reject);
+
+    void (async () => {
+      let sent = 0;
+      try {
+        for await (const chunk of body) {
+          if (req.destroyed) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          sent += buf.length;
+          if (sent > sizeBytes) {
+            req.destroy(new Error("Upload exceeded declared Content-Length"));
+            return;
+          }
+          if (!req.write(buf)) {
+            await new Promise<void>((resume, fail) => {
+              req.once("drain", resume);
+              req.once("error", fail);
+              req.once("close", resume);
+            });
+          }
+        }
+        if (!req.destroyed) req.end();
+      } catch (error) {
+        req.destroy(error instanceof Error ? error : new Error(String(error)));
+      }
+    })();
+  });
+}
 
 /** The turn that CardStackOverlay.tsx starts for an answer and for a message to Optimus. */
 const turnOf = (
@@ -81,7 +151,7 @@ const turnOf = (
   threadId: ThreadId,
   text: string,
   { commandId, messageId }: Ids,
-  attachments: readonly DeskImageAttachment[] = [],
+  attachments: readonly DeskAttachment[] = [],
   options?: { readonly answersPage?: boolean },
 ): StartThreadTurnInput => ({
   modelSelection: source.modelSelection,
@@ -93,13 +163,23 @@ const turnOf = (
     messageId,
     role: "user",
     text,
-    attachments: attachments.map((image) => ({
-      type: "image" as const,
-      name: image.name,
-      mimeType: image.mimeType,
-      sizeBytes: image.sizeBytes,
-      dataUrl: image.dataUrl,
-    })),
+    attachments: attachments.map((attachment) =>
+      attachment.type === "file"
+        ? {
+            type: "file" as const,
+            id: ChatAttachmentId.make(attachment.id),
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.sizeBytes,
+          }
+        : {
+            type: "image" as const,
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.sizeBytes,
+            dataUrl: attachment.dataUrl,
+          },
+    ),
   },
   ...(options?.answersPage ? { answersPage: true } : {}),
   waitForSession: true,
@@ -109,7 +189,7 @@ function plainCommand(
   item: StackItem,
   answer: Exclude<PlainAnswer, { readonly type: "incomplete" }>,
   ids: Ids,
-  attachments?: readonly DeskImageAttachment[],
+  attachments?: readonly DeskAttachment[],
 ) {
   const target = { commandId: ids.commandId, threadId: item.threadId };
   if (answer.type === "message")
@@ -229,7 +309,7 @@ export function makeActions(input: {
     let command: ReturnType<typeof plainCommand>;
     if (item.cardId !== null) {
       if (text.trim() === "" && !hasImages) return refused("Відповідь порожня.");
-      const body = text.trim() || IMAGES_ONLY;
+      const body = text.trim() || attachmentFallbackText(attachments);
       const page = { attachmentId: item.cardId, cardName: item.name };
       const knownCards = { waiting: item.thread.source?.waitingCards, shown: [] };
       if (signsForOtherCard(body, page, knownCards)) {
@@ -546,7 +626,7 @@ export function makeActions(input: {
     const source = input.optimusThread();
     if (source === undefined) return refused("Тред Optimus не знайдено.");
     const threadId = ThreadId.make(input.optimus.threadId);
-    const body = text.trim() || IMAGES_ONLY;
+    const body = text.trim() || attachmentFallbackText(attachments);
     const turn = turnOf(source, threadId, body, idsOf(requestId), attachments);
     return () => reach.operate(host, startThreadTurn(turn));
   }
@@ -567,9 +647,95 @@ export function makeActions(input: {
       host.shells?.threads.find(({ id }) => id === threadId) ??
       input.recentThread?.(environmentId, threadId);
     if (source === undefined) return refused("Тред не знайдено.");
-    const body = text.trim() || IMAGES_ONLY;
+    const body = text.trim() || attachmentFallbackText(attachments);
     const turn = turnOf(source, ThreadId.make(threadId), body, idsOf(requestId), attachments);
     return () => reach.operate(host, startThreadTurn(turn));
+  }
+
+  async function uploadFile(upload: UploadFileInput): Promise<UploadFileResult> {
+    const targetEnvId = upload.environmentId ?? input.optimus.environmentId;
+    const host = hosts.get(targetEnvId);
+    if (host === undefined) {
+      return { ok: false, reason: "refused", message: "Машини немає в налаштуваннях." };
+    }
+    if (host.problem !== null) {
+      return {
+        ok: false,
+        reason: "offline",
+        message: `Немає зв'язку з ${host.machine.label}. Спробуй ще раз, коли він повернеться.`,
+      };
+    }
+    let minted: { readonly attachmentId: string; readonly relativeUrl: string };
+    try {
+      minted = await reach.run(
+        host,
+        requestGuarded(WS_METHODS.attachmentsCreateUploadUrl, {
+          type: "file",
+          name: upload.name,
+          mimeType: upload.mimeType,
+          sizeBytes: upload.sizeBytes,
+        }),
+      );
+    } catch (error) {
+      const msg = error instanceof Error && error.message ? error.message : String(error);
+      return {
+        ok: false,
+        reason: host.problem !== null ? "offline" : "refused",
+        message: `Не вдалося підготувати завантаження в T3: ${msg}`,
+      };
+    }
+
+    let uploadUrl: URL;
+    try {
+      uploadUrl = new URL(minted.relativeUrl, host.machine.httpBaseUrl);
+    } catch {
+      return { ok: false, reason: "refused", message: "Некоректна адреса завантаження T3." };
+    }
+
+    try {
+      const response = await streamUploadToT3(
+        uploadUrl,
+        upload.mimeType,
+        upload.sizeBytes,
+        upload.body,
+      );
+      if (response.status >= 200 && response.status < 300) {
+        return {
+          ok: true,
+          attachment: {
+            type: "file",
+            id: minted.attachmentId,
+            name: upload.name,
+            mimeType: upload.mimeType,
+            sizeBytes: upload.sizeBytes,
+          },
+        };
+      }
+      await reach
+        .run(
+          host,
+          requestGuarded(WS_METHODS.attachmentsDelete, { attachmentId: minted.attachmentId }),
+        )
+        .catch(() => undefined);
+      return {
+        ok: false,
+        reason: response.status >= 500 ? "offline" : "refused",
+        message: response.detail || `T3 відхилив файл (HTTP ${response.status}).`,
+      };
+    } catch (error) {
+      await reach
+        .run(
+          host,
+          requestGuarded(WS_METHODS.attachmentsDelete, { attachmentId: minted.attachmentId }),
+        )
+        .catch(() => undefined);
+      const msg = error instanceof Error && error.message ? error.message : String(error);
+      return {
+        ok: false,
+        reason: "offline",
+        message: `Збій передачі файлу в T3: ${msg}`,
+      };
+    }
   }
 
   return {
@@ -582,5 +748,6 @@ export function makeActions(input: {
     send: (message: SendInput) => once(message.requestId, () => prepareMessage(message)),
     replyThread: (reply: ReplyThreadInput) =>
       once(reply.requestId, () => prepareReplyThread(reply)),
+    uploadFile,
   };
 }

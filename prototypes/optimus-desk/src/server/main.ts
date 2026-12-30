@@ -2,28 +2,30 @@
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 
-import type { Bridge } from "../shared/protocol.ts";
+import type { Bridge, BridgeConfig } from "../shared/protocol.ts";
 import { openBridgeSocket } from "./bridgeSocket.ts";
-import { FAKE, OPEN, readConfig, STATE, type DeskConfig } from "./config.ts";
+import { FAKE, headlessConfig, OPEN, readConfig, STATE, type DeskConfig } from "./config.ts";
 import { openEvents } from "./events.ts";
-import { openDesk } from "./http.ts";
+import { openDesk, openHeadlessBridge } from "./http.ts";
 import { openPush } from "./push.ts";
 import { openSignIn } from "./signIn.ts";
 import { keepVoice } from "./voice.ts";
 
-const key = process.env.ELEVENLABS_API_KEY;
+const headless =
+  process.argv.includes("--headless-bridge") || process.env.DESK_HEADLESS_BRIDGE === "1";
+const config = headless ? headlessConfig() : readConfig();
+const key = headless ? undefined : process.env.ELEVENLABS_API_KEY;
 for (const name of Object.keys(process.env))
   if (/KEY|SECRET|TOKEN|INFISICAL/.test(name)) delete process.env[name];
 process.umask(0o077);
 
-async function openBridge(config: DeskConfig): Promise<Bridge> {
+async function openBridge(bridgeConfig: BridgeConfig): Promise<Bridge> {
   if (FAKE) return (await import("./fakeBridge.ts")).startFakeBridge();
   // @ts-ignore -- the other part of the desk
-  return (await import("../bridge/index.ts")).startBridge(config);
+  return (await import("../bridge/index.ts")).startBridge(bridgeConfig);
 }
 
-const config = readConfig();
-NodeFS.chmodSync(STATE, 0o700);
+if (!headless) NodeFS.chmodSync(STATE, 0o700);
 const servers: NodeHttp.Server[] = [];
 let answer: ReturnType<typeof openDesk>["handle"] | null = null;
 
@@ -36,7 +38,7 @@ const listen = (host: string, port: number) =>
     });
     server.headersTimeout = 10_000;
     server.maxConnections = 200;
-    server.requestTimeout = 120_000;
+    server.requestTimeout = 300_000;
     server.keepAliveTimeout = 75_000;
     server.on("error", (error: NodeJS.ErrnoException) => {
       if (error.code !== "EADDRNOTAVAIL") {
@@ -58,14 +60,30 @@ const listen = (host: string, port: number) =>
 // The ports come first: a second copy stops here, before it touches the sockets of the first.
 await Promise.all(config.listen.map(([host, port]) => listen(host, port)));
 const bridge = await openBridge(config);
-const signIn = openSignIn(STATE);
 const events = openEvents(bridge);
-const push = openPush(STATE, bridge);
-const desk = openDesk(config, bridge, signIn, events, { push });
-const remote = openBridgeSocket(bridge);
-const voice = keepVoice(!FAKE || (key !== undefined && !OPEN), key);
+
+function openFullDesk(full: DeskConfig) {
+  const signIn = openSignIn(STATE);
+  const push = openPush(STATE, bridge);
+  const desk = openDesk(full, bridge, signIn, events, { push });
+  const remote = openBridgeSocket(bridge);
+  const voice = keepVoice(!FAKE || (key !== undefined && !OPEN), key);
+  return {
+    handle: desk.handle,
+    close() {
+      desk.close();
+      push.close();
+      voice.stop();
+      remote.close();
+    },
+  };
+}
+
+const desk = headless ? openHeadlessBridge(bridge, events) : openFullDesk(config as DeskConfig);
 answer = desk.handle;
-console.log(`the desk is ready${FAKE ? ` with fake data${OPEN ? ", no sign-in" : ""}` : ""}`);
+console.log(
+  `the desk is ready${headless ? " (headless bridge)" : FAKE ? ` with fake data${OPEN ? ", no sign-in" : ""}` : ""}`,
+);
 
 let stopping = false;
 const stop = () => {
@@ -73,10 +91,7 @@ const stop = () => {
   stopping = true;
   setTimeout(() => process.exit(0), 3000).unref();
   desk.close();
-  push.close();
   events.close();
-  voice.stop();
-  remote.close();
   servers.forEach((server) => {
     server.close();
     server.closeAllConnections();

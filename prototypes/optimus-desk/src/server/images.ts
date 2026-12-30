@@ -1,14 +1,23 @@
-// oxlint-disable effecttsgo/extends-native-error -- plain Node image validator for optimus-desk
-import type { DeskImageAttachment, DeskImageMimeType } from "../shared/protocol.ts";
+// oxlint-disable effecttsgo/extends-native-error -- plain Node attachment validator for optimus-desk
+import type {
+  DeskAttachment,
+  DeskFileAttachment,
+  DeskImageAttachment,
+  DeskImageMimeType,
+} from "../shared/protocol.ts";
 
 export const MAX_IMAGES_PER_MESSAGE = 6;
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 export const MAX_TOTAL_IMAGE_BYTES = 12 * 1024 * 1024;
+export const MAX_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_TOTAL_FILE_BYTES = 100 * 1024 * 1024;
 /** JSON body cap when a message or card reply carries base64 images (12 MiB raw ≈ 16 MiB base64). */
 export const MAX_ATTACH_BODY_BYTES = 18 * 1024 * 1024;
 const MAX_INFLIGHT_ATTACH_BODIES = 4;
+const MAX_INFLIGHT_FILE_UPLOADS = 4;
 
 let inflightAttachBodies = 0;
+let inflightFileUploads = 0;
 
 /** Caps concurrent multi-MB JSON bodies buffered into RAM on send/answer routes. */
 export function acquireAttachBodySlot(): (() => void) | null {
@@ -19,6 +28,18 @@ export function acquireAttachBodySlot(): (() => void) | null {
     if (released) return;
     released = true;
     inflightAttachBodies -= 1;
+  };
+}
+
+/** Caps concurrent raw binary file uploads streaming through the desk bridge. */
+export function acquireFileUploadSlot(): (() => void) | null {
+  if (inflightFileUploads >= MAX_INFLIGHT_FILE_UPLOADS) return null;
+  inflightFileUploads += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    inflightFileUploads -= 1;
   };
 }
 
@@ -37,6 +58,9 @@ const EXT_BY_MIME: Readonly<Record<DeskImageMimeType, string>> = {
 };
 
 const DATA_URL = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/i;
+const MIME_TYPE_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
+export const PENDING_ATTACHMENT_ID_RE =
+  /^pending-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-[a-z0-9]{1,10})?$/i;
 
 export class ImageValidationError extends Error {
   readonly status: number;
@@ -92,8 +116,12 @@ function matchesMagicBytes(bytes: Buffer, mimeType: DeskImageMimeType): boolean 
   return false;
 }
 
-function sanitizeName(raw: unknown, mimeType: DeskImageMimeType, index: number): string {
+function sanitizeImageName(raw: unknown, mimeType: DeskImageMimeType, index: number): string {
   const fallback = `photo-${index + 1}.${EXT_BY_MIME[mimeType]}`;
+  return sanitizeFileName(raw, fallback, 120);
+}
+
+export function sanitizeFileName(raw: unknown, fallback = "file.bin", maxLength = 255): string {
   if (typeof raw !== "string") return fallback;
   const base = raw
     .replaceAll("\\", "/")
@@ -102,30 +130,74 @@ function sanitizeName(raw: unknown, mimeType: DeskImageMimeType, index: number):
     ?.replace(/[\p{Cc}<>:"|?*]/gu, "")
     .trim();
   if (!base || base === "." || base === "..") return fallback;
-  return base.slice(0, 120);
+  return base.slice(0, maxLength);
 }
 
-/** Validates and normalizes image attachments from JSON request bodies. */
-export function parseAttachments(raw: unknown): readonly DeskImageAttachment[] | undefined {
+export function normalizeUploadMimeType(raw: unknown): string {
+  if (typeof raw !== "string") return "application/octet-stream";
+  const bare = raw.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (bare.length > 0 && bare.length <= 100 && MIME_TYPE_RE.test(bare)) return bare;
+  return "application/octet-stream";
+}
+
+function parseFileAttachment(item: Record<string, unknown>, index: number): DeskFileAttachment {
+  const { id, name, mimeType, sizeBytes } = item;
+  if (typeof id !== "string" || !PENDING_ATTACHMENT_ID_RE.test(id.trim())) {
+    throw new ImageValidationError(400, "Некоректний ідентифікатор завантаженого файлу.");
+  }
+  if (
+    typeof sizeBytes !== "number" ||
+    !Number.isInteger(sizeBytes) ||
+    sizeBytes <= 0 ||
+    sizeBytes > MAX_FILE_BYTES
+  ) {
+    throw new ImageValidationError(
+      sizeBytes && typeof sizeBytes === "number" && sizeBytes > MAX_FILE_BYTES ? 413 : 400,
+      "Файл завеликий (максимум 50 МБ).",
+    );
+  }
+  return {
+    type: "file",
+    id: id.trim(),
+    name: sanitizeFileName(name, `file-${index + 1}.bin`),
+    mimeType: normalizeUploadMimeType(mimeType),
+    sizeBytes,
+  };
+}
+
+/** Validates and normalizes image and uploaded-file attachments from JSON request bodies. */
+export function parseAttachments(raw: unknown): readonly DeskAttachment[] | undefined {
   if (raw === undefined) return undefined;
-  if (!Array.isArray(raw)) throw new ImageValidationError(400, "Некоректний список фото.");
+  if (!Array.isArray(raw)) throw new ImageValidationError(400, "Некоректний список вкладень.");
   if (raw.length === 0) return undefined;
   if (raw.length > MAX_IMAGES_PER_MESSAGE) {
     throw new ImageValidationError(
       400,
-      `Можна додати не більше ${MAX_IMAGES_PER_MESSAGE} фото за раз.`,
+      `Можна додати не більше ${MAX_IMAGES_PER_MESSAGE} вкладень за раз.`,
     );
   }
 
-  const out: DeskImageAttachment[] = [];
-  let totalBytes = 0;
+  const out: DeskAttachment[] = [];
+  let totalImageBytes = 0;
+  let totalFileBytes = 0;
 
   for (let i = 0; i < raw.length; i += 1) {
     const item = raw[i];
     if (typeof item !== "object" || item === null || Array.isArray(item)) {
       throw new ImageValidationError(400, "Некоректне вкладення.");
     }
-    const { name, mimeType, dataUrl } = item as Record<string, unknown>;
+    const record = item as Record<string, unknown>;
+    if (record.type === "file") {
+      const parsed = parseFileAttachment(record, i);
+      totalFileBytes += parsed.sizeBytes;
+      if (totalFileBytes > MAX_TOTAL_FILE_BYTES) {
+        throw new ImageValidationError(413, "Загальний розмір файлів перевищує 100 МБ.");
+      }
+      out.push(parsed);
+      continue;
+    }
+
+    const { name, mimeType, dataUrl } = record;
     if (typeof mimeType !== "string") {
       throw new ImageValidationError(415, "Підтримуються лише фото PNG, JPEG, GIF або WebP.");
     }
@@ -162,19 +234,20 @@ export function parseAttachments(raw: unknown): readonly DeskImageAttachment[] |
     if (bytes.length > MAX_IMAGE_BYTES) {
       throw new ImageValidationError(413, "Фото завелике (максимум 4 МБ).");
     }
-    totalBytes += bytes.length;
-    if (totalBytes > MAX_TOTAL_IMAGE_BYTES) {
+    totalImageBytes += bytes.length;
+    if (totalImageBytes > MAX_TOTAL_IMAGE_BYTES) {
       throw new ImageValidationError(413, "Загальний розмір фото перевищує 12 МБ.");
     }
     if (!matchesMagicBytes(bytes, normalizedMime)) {
       throw new ImageValidationError(415, "Файл не є коректним зображенням.");
     }
-    out.push({
-      name: sanitizeName(name, normalizedMime, i),
+    const image: DeskImageAttachment = {
+      name: sanitizeImageName(name, normalizedMime, i),
       mimeType: normalizedMime,
       sizeBytes: bytes.length,
       dataUrl: `data:${normalizedMime};base64,${b64}`,
-    });
+    };
+    out.push(image);
   }
 
   return out;

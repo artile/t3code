@@ -106,8 +106,7 @@ export function makeChat(input: {
 
   const readElsewhere: Bridge["readRemoteThread"] = async (environmentId, threadId, count) => {
     const host = hosts.get(environmentId);
-    if (host === undefined || environmentId === optimus.environmentId)
-      throw new Error("Not a linked machine.");
+    if (host === undefined) throw new Error("Not a linked machine.");
     const wanted = Math.min(Math.max(1, Math.floor(count)), MAX_REMOTE_ENTRIES);
     const id = ThreadId.make(threadId);
     const found = await reach.readThread(host, id);

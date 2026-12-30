@@ -47,6 +47,7 @@ const ASK_AGAIN_MS = 5_000;
 const SKILLS_REFRESH_COOLDOWN_MS = 10_000;
 const SKILLS_REFRESH_MAX_ATTEMPTS = 3;
 const REMOTE_ANSWER_MS = 5_000;
+const OPTIONAL_REMOTE_ANSWER_MS = 600;
 
 const PROBLEM: Readonly<Record<MachineProblem, string>> = {
   connecting: "З'єднуюся з машиною.",
@@ -99,12 +100,17 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     const { waiting, aside, working, later } = readStack();
     const labelOf = (id: string) => hosts.get(id)?.machine.label ?? "";
     return {
-      environments: [...hosts.values()].map(({ machine, problem }) => ({
-        id: machine.environmentId,
-        label: machine.label,
-        online: problem === null,
-        problem: problem === null ? null : PROBLEM[problem],
-      })),
+      environments: [...hosts.values()]
+        .filter(
+          ({ optional, problem }) =>
+            !optional || problem === null || problem === "refused" || problem === "version",
+        )
+        .map(({ machine, problem }) => ({
+          id: machine.environmentId,
+          label: machine.label,
+          online: problem === null,
+          problem: problem === null ? null : PROBLEM[problem],
+        })),
       cards: [...waiting, ...aside].map((item) =>
         deskCard(item, labelOf(item.environmentId), requests.get(item.key)),
       ),
@@ -159,7 +165,10 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
 
   const changed = new Set<Host>();
   const refresh = () => {
-    for (const host of changed) putShells(host.machine, host.shells, host.problem === null);
+    for (const host of changed)
+      putShells(host.machine, host.shells, host.problem === null, {
+        clearWhenOffline: host.optional === true,
+      });
     if (changed.size > 0) pruneConfirmedKeys();
     changed.clear();
   };
@@ -287,19 +296,28 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     }
   }
 
+  const searchable = (host: Host) => config.includeLocalThreads || host !== optimusHost();
   const notAnswering = (host: Host | undefined) =>
     new Error(`${host?.machine.label ?? "The machine"} does not answer.`);
   /** The voice takes a failure for "the machine does not answer", and a list for the truth. */
-  const inTime = <A>(host: Host | undefined, reading: Promise<A>): Promise<A> => {
+  const inTime = <A>(
+    host: Host | undefined,
+    reading: Promise<A>,
+    ms = REMOTE_ANSWER_MS,
+  ): Promise<A> => {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(notAnswering(host)), REMOTE_ANSWER_MS);
+      timer = setTimeout(() => reject(notAnswering(host)), ms);
     });
     return Promise.race([reading, late]).finally(() => clearTimeout(timer));
   };
   async function answersNow(host: Host) {
     if (host.problem !== null) throw notAnswering(host);
-    await inTime(host, reach.run(host, request(WS_METHODS.serverProbe, {})));
+    await inTime(
+      host,
+      reach.run(host, request(WS_METHODS.serverProbe, {})),
+      host.optional ? OPTIONAL_REMOTE_ANSWER_MS : REMOTE_ANSWER_MS,
+    );
   }
 
   const lostTimers = new Map<Host, NodeJS.Timeout>();
@@ -308,6 +326,14 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
       lostTimers.delete(host);
       if (host.problem === problem) return;
       host.problem = problem;
+      if (host.optional && problem !== null) {
+        host.shells = null;
+        const prefix = `${host.machine.environmentId}:`;
+        for (const key of recentPages) if (key.startsWith(prefix)) recentPages.delete(key);
+        for (const key of recentThreads.keys())
+          if (key.startsWith(prefix)) recentThreads.delete(key);
+        loadPage.clearEnvironment(host.machine.environmentId);
+      }
       changed.add(host);
       schedule();
     };
@@ -344,7 +370,13 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
           : {}),
       }),
     );
-    const host: Host = { machine, shells: null, config: null, problem: "connecting" };
+    const host: Host = {
+      machine,
+      optional: environment.optional === true,
+      shells: null,
+      config: null,
+      problem: "connecting",
+    };
     hosts.set(environment.id, host);
   }
   listMachines([...hosts.values()].map(({ machine }) => machine));
@@ -354,7 +386,8 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
 
   const deadline = performance.now() + FIRST_STATE_MS;
   const isReady = () =>
-    chat.isLoaded() && [...hosts.values()].every(({ problem }) => problem === null);
+    chat.isLoaded() &&
+    [...hosts.values()].every(({ optional, problem }) => optional || problem === null);
   while (!isReady() && performance.now() < deadline)
     await new Promise((resolve) => setTimeout(resolve, 50));
   publish();
@@ -370,9 +403,9 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     chatBefore: chat.before,
     cardPage: async (environmentId, pageId) => {
       const host = hosts.get(environmentId);
+      if (host === undefined || (host.optional && host.problem !== null)) return null;
       const { waiting, aside } = readStack();
       const matchesHostThread =
-        host !== undefined &&
         pageId.endsWith("-html") &&
         (host.shells?.threads.some((t) => pageId.startsWith(`${t.id.replace(/:/g, "-")}-`)) ??
           false);
@@ -383,7 +416,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
         recentPages.has(`${environmentId}:${pageId}`) ||
         matchesHostThread ||
         (environmentId === config.optimus.environmentId && chat.hasPage(pageId));
-      return host === undefined || !allowed ? null : loadPage(host, pageId);
+      return !allowed ? null : loadPage(host, pageId);
     },
     answer: actions.answer,
     done: actions.done,
@@ -391,15 +424,24 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     reopen: actions.reopen,
     send: actions.send,
     replyThread: actions.replyThread,
+    uploadFile: actions.uploadFile,
     findRemoteThreads: async (words) => {
-      const remote = [...hosts.values()].filter((host) => host !== optimusHost());
-      await Promise.all(remote.map((host) => answersNow(host)));
+      const remote = [...hosts.values()].filter(searchable);
+      const required = remote.filter((host) => !host.optional);
+      const optional = remote.filter((host) => host.optional && host.problem === null);
+      const optionalProbe = Promise.allSettled(optional.map((host) => answersNow(host)));
+      await Promise.all(required.map((host) => answersNow(host)));
+      const settled = await optionalProbe;
+      const liveIds = new Set(required.map(({ machine }) => machine.environmentId));
+      optional.forEach((host, index) => {
+        if (settled[index]?.status === "fulfilled") liveIds.add(host.machine.environmentId);
+      });
       refresh();
-      return findThreads(new Set(remote.map(({ machine }) => machine.environmentId)), words);
+      return findThreads(liveIds, words);
     },
     readRemoteThread: async (environmentId, threadId, count) => {
       const host = hosts.get(environmentId);
-      if (host !== undefined && host.problem !== null) throw notAnswering(host);
+      if (!host || !searchable(host) || host.problem !== null) throw notAnswering(host);
       return inTime(host, chat.readElsewhere(environmentId, threadId, count));
     },
     close: async () => {

@@ -13,6 +13,7 @@ import type {
   ReplyThreadInput,
   SendInput,
 } from "../shared/protocol.ts";
+import { serveBridgeRead } from "./bridgeSocket.ts";
 import {
   createCfAccessVerifier,
   hasCloudflareEdgeHeaders,
@@ -23,9 +24,13 @@ import { FAKE, OPEN, type DeskConfig } from "./config.ts";
 import type { Events } from "./events.ts";
 import {
   acquireAttachBodySlot,
+  acquireFileUploadSlot,
   ImageValidationError,
   MAX_ATTACH_BODY_BYTES,
+  MAX_FILE_BYTES,
+  normalizeUploadMimeType,
   parseAttachments,
+  sanitizeFileName,
 } from "./images.ts";
 import { WEB } from "./paths.ts";
 import type { PushService } from "./push.ts";
@@ -218,6 +223,214 @@ export interface DeskOptions {
   readonly push?: PushService;
 }
 
+const BRIDGE_PREFIX = "/desk-bridge/";
+
+function decodedSegment(part: string): string {
+  try {
+    const value = decodeURIComponent(part);
+    if (/^[\w:.-]{1,300}$/.test(value) && !value.includes("..")) return value;
+  } catch {
+    // Refused below.
+  }
+  throw new Refusal(404);
+}
+
+function startEventsStream(res: NodeHttp.ServerResponse, events: Events) {
+  res.writeHead(200, {
+    ...API_HEADERS,
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "X-Accel-Buffering": "no",
+  });
+  res.socket?.setNoDelay(true);
+  return events.add(res);
+}
+
+async function serveChatResponse(res: NodeHttp.ServerResponse, bridge: Bridge, query: string) {
+  const before = new URLSearchParams(query).get("before");
+  if (before !== null && before.length > 1000) return refuse(res, 400);
+  return json(res, 200, await (before ? bridge.chatBefore(before) : bridge.chat()));
+}
+
+async function serveCardResponse(
+  res: NodeHttp.ServerResponse,
+  bridge: Bridge,
+  card: RegExpExecArray,
+) {
+  const [environment, page] = [card[1], card[2]].map((part) => decodedSegment(part!));
+  const html = await bridge.cardPage(environment!, page!);
+  if (html === null) return refuse(res, 404);
+  res.writeHead(200, CARD_HEADERS);
+  return res.end(withDeskCardStyle(html));
+}
+
+async function uploadFileAttachment(
+  req: NodeHttp.IncomingMessage,
+  res: NodeHttp.ServerResponse,
+  query: string,
+  bridge: Bridge,
+  isLive: () => boolean,
+) {
+  if (!bridge.uploadFile) {
+    return refuse(res, 501, "Завантаження файлів не підтримується на цьому сервері.");
+  }
+  const rawLength = req.headers["content-length"];
+  if (rawLength === undefined || !/^\d+$/.test(rawLength.trim())) {
+    return refuse(res, 400, "Потрібен точний розмір файлу (Content-Length).");
+  }
+  const sizeBytes = Number(rawLength.trim());
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
+    return refuse(res, 400, "Файл порожній.");
+  }
+  if (sizeBytes > MAX_FILE_BYTES) {
+    return refuse(res, 413, "Файл завеликий (максимум 50 МБ).");
+  }
+  const releaseSlot = acquireFileUploadSlot();
+  if (releaseSlot === null) {
+    return refuse(res, 429, "Забагато одночасних завантажень. Зачекай кілька секунд.");
+  }
+  try {
+    if (!isLive()) return refuse(res, 401);
+    const params = new URLSearchParams(query);
+    const name = sanitizeFileName(params.get("name"), "file.bin");
+    const mimeType = normalizeUploadMimeType(params.get("mimeType") ?? req.headers["content-type"]);
+    const rawEnv = params.get("environmentId")?.trim();
+    const environmentId = rawEnv && /^[\w.-]{1,128}$/.test(rawEnv) ? rawEnv : undefined;
+    req.setTimeout(300_000);
+    const result = await bridge.uploadFile({
+      ...(environmentId ? { environmentId } : {}),
+      name,
+      mimeType,
+      sizeBytes,
+      body: req,
+    });
+    if (!isLive()) return refuse(res, 401);
+    if (result.ok) return json(res, 200, result.attachment);
+    return json(res, result.reason === "offline" ? 503 : 400, { error: result.message });
+  } catch (error) {
+    if (error instanceof Refusal || error instanceof ImageValidationError) throw error;
+    console.error("file upload failed:", brief(error));
+    return json(res, 502, { error: "Не вдалося завантажити файл у T3." });
+  } finally {
+    releaseSlot();
+  }
+}
+
+async function postBridgeJson(
+  req: NodeHttp.IncomingMessage,
+  res: NodeHttp.ServerResponse,
+  path: string,
+  bridge: Bridge,
+  isLive: () => boolean,
+  local?: (body: Record<string, unknown>) => Promise<void>,
+) {
+  const act = async (run: () => Promise<ActionResult>) => {
+    try {
+      json(res, 200, await run());
+    } catch (error) {
+      if (error instanceof Refusal || error instanceof ImageValidationError) throw error;
+      console.error("the bridge failed:", brief(error));
+      json(res, 500, {
+        ok: false,
+        reason: "offline",
+        message: "Збій на сервері. Перевір у T3, чи дійшла відповідь.",
+      } satisfies ActionResult);
+    }
+  };
+
+  const allowsAttachments =
+    path === "/api/chat/send" || path === "/api/cards/answer" || path === "/api/threads/reply";
+  const bodyLimit = allowsAttachments ? MAX_ATTACH_BODY_BYTES : BODY_LIMIT;
+  const rawLength = req.headers["content-length"];
+  if (rawLength !== undefined) {
+    if (!/^\d+$/.test(rawLength.trim())) return refuse(res, 400);
+    if (Number(rawLength) > bodyLimit) return refuse(res, 413);
+  }
+  const needsLargeSlot =
+    allowsAttachments && (rawLength === undefined || Number(rawLength) > BODY_LIMIT);
+  const releaseLargeSlot = needsLargeSlot ? acquireAttachBodySlot() : () => {};
+  if (releaseLargeSlot === null)
+    return refuse(res, 429, "Забагато одночасних завантажень. Зачекай кілька секунд.");
+  try {
+    const body = await readBody(req, bodyLimit);
+    if (!isLive()) return refuse(res, 401);
+    if (path === "/api/cards/answer") return await act(() => bridge.answer(answerOf(body)));
+    if (path === "/api/cards/done") return await act(() => bridge.done(text(body.key, 500)));
+    if (path === "/api/cards/seen")
+      return await act(() => bridge.updateCard(text(body.key, 500), { action: "seen" }));
+    if (path === "/api/cards/state") {
+      const update = readCardUpdate(body);
+      if (!update) throw new Refusal(400);
+      return await act(() => bridge.updateCard(text(body.key, 500), update));
+    }
+    if (path === "/api/cards/reopen") return await act(() => bridge.reopen(reopenCardOf(body)));
+    if (path === "/api/chat/send") return await act(() => bridge.send(sendOf(body)));
+    if (path === "/api/threads/reply")
+      return await act(() => bridge.replyThread(replyThreadOf(body)));
+    if (local) return await local(body);
+    return refuse(res, 404);
+  } finally {
+    releaseLargeSlot();
+  }
+}
+
+function withErrorHandling(
+  handler: (req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) => Promise<void>,
+) {
+  return (req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) => {
+    handler(req, res).catch((error: unknown) => {
+      if (!(error instanceof Refusal) && !(error instanceof ImageValidationError) && !req.destroyed)
+        console.error("a request failed:", brief(error));
+      if (res.headersSent) return void res.destroy();
+      if (error instanceof ImageValidationError)
+        return json(res, error.status, { error: error.publicMessage });
+      refuse(res, error instanceof Refusal ? error.status : 500);
+    });
+  };
+}
+
+/** Loopback-only headless bridge behind the Cloudflare Tunnel (`/desk-bridge/*`). */
+export function openHeadlessBridge(bridge: Bridge, events: Events) {
+  const handle = withErrorHandling(async (req, res) => {
+    if (!isLoopbackAddress(req.socket.remoteAddress) || !isLoopbackAddress(req.socket.localAddress))
+      return refuse(res, 403);
+    const [raw = "", query = ""] = (req.url ?? "").split(/\?(.*)/s, 2);
+    if (!raw.startsWith(BRIDGE_PREFIX)) return refuse(res, 404);
+    const path = raw.slice(BRIDGE_PREFIX.length - 1);
+    if (req.method === "POST") {
+      if (req.headers.origin !== undefined) return refuse(res, 403);
+      if (path === "/api/attachments/upload") {
+        await uploadFileAttachment(req, res, query, bridge, () => true);
+        return;
+      }
+      if (!/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers["content-type"] ?? ""))
+        return refuse(res, 415);
+      await postBridgeJson(req, res, path, bridge, () => true);
+      return;
+    }
+    if (req.method !== "GET") return refuse(res, 405);
+    if (path === "/health") return json(res, 200, { ok: true });
+    if (path === "/api/events") {
+      startEventsStream(res, events);
+      return;
+    }
+    if (path === "/api/chat") {
+      await serveChatResponse(res, bridge, query);
+      return;
+    }
+    if (path === "/api/skills") return json(res, 200, bridge.skills());
+    const card = /^\/card\/([^/]+)\/([^/]+)$/.exec(path);
+    if (card) {
+      await serveCardResponse(res, bridge, card);
+      return;
+    }
+    serveBridgeRead(bridge, res, path, query);
+  });
+  return {
+    handle,
+    close() {},
+  };
+}
+
 interface HeldConnection {
   readonly close: () => void;
   readonly expiresAtMs?: number;
@@ -334,20 +547,6 @@ export function openDesk(
     res.end();
   };
 
-  const act = async (res: NodeHttp.ServerResponse, run: () => Promise<ActionResult>) => {
-    try {
-      json(res, 200, await run());
-    } catch (error) {
-      if (error instanceof Refusal || error instanceof ImageValidationError) throw error;
-      console.error("the bridge failed:", brief(error));
-      json(res, 500, {
-        ok: false,
-        reason: "offline",
-        message: "Збій на сервері. Перевір у T3, чи дійшла відповідь.",
-      } satisfies ActionResult);
-    }
-  };
-
   const handle = async (req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) => {
     const [path = "", query = ""] = (req.url ?? "").split(/\?(.*)/s, 2);
     const get = req.method === "GET";
@@ -387,6 +586,11 @@ export function openDesk(
     if (!path.startsWith("/")) return refuse(res, 400);
     if (!get && req.method !== "POST") return refuse(res, 405);
 
+    if (path === "/share" && (get || req.method === "POST")) {
+      res.writeHead(get ? 302 : 303, { ...API_HEADERS, Location: "/#chat", "Content-Length": 0 });
+      return res.end();
+    }
+
     const site = req.headers["sec-fetch-site"];
     if (!get) {
       if (req.headers.origin !== origin) return refuse(res, 403);
@@ -395,7 +599,9 @@ export function openDesk(
       const allowedType =
         path === "/api/transcribe"
           ? parseAudioContentType(ctype) !== null
-          : /^application\/json(; ?charset=utf-8)?$/i.test(ctype);
+          : path === "/api/attachments/upload"
+            ? true
+            : /^application\/json(; ?charset=utf-8)?$/i.test(ctype);
       if (!allowedType) return refuse(res, 415);
       if (path === "/api/login") return await postLogin(req, res, origin);
     }
@@ -429,63 +635,39 @@ export function openDesk(
 
     if (!get) {
       if (path === "/api/transcribe") return await transcribe(req, res, session.id);
+      if (path === "/api/attachments/upload")
+        return await uploadFileAttachment(req, res, query, bridge, () => isLive(session.id));
       if (path.startsWith("/api/voice/")) return await voice(req, res, path, query, session.id);
-      const allowsAttachments =
-        path === "/api/chat/send" || path === "/api/cards/answer" || path === "/api/threads/reply";
-      const bodyLimit = allowsAttachments ? MAX_ATTACH_BODY_BYTES : BODY_LIMIT;
-      const rawLength = req.headers["content-length"];
-      if (rawLength !== undefined) {
-        if (!/^\d+$/.test(rawLength.trim())) return refuse(res, 400);
-        if (Number(rawLength) > bodyLimit) return refuse(res, 413);
-      }
-      const needsLargeSlot =
-        allowsAttachments && (rawLength === undefined || Number(rawLength) > BODY_LIMIT);
-      const releaseLargeSlot = needsLargeSlot ? acquireAttachBodySlot() : () => {};
-      if (releaseLargeSlot === null)
-        return refuse(res, 429, "Забагато одночасних завантажень. Зачекай кілька секунд.");
-      try {
-        const body = await readBody(req, bodyLimit);
-        if (!isLive(session.id)) return refuse(res, 401);
-        if (path === "/api/cards/answer")
-          return await act(res, () => bridge.answer(answerOf(body)));
-        if (path === "/api/cards/done")
-          return await act(res, () => bridge.done(text(body.key, 500)));
-        if (path === "/api/cards/seen")
-          return await act(res, () => bridge.updateCard(text(body.key, 500), { action: "seen" }));
-        if (path === "/api/cards/state") {
-          const update = readCardUpdate(body);
-          if (!update) throw new Refusal(400);
-          return await act(res, () => bridge.updateCard(text(body.key, 500), update));
-        }
-        if (path === "/api/cards/reopen")
-          return await act(res, () => bridge.reopen(reopenCardOf(body)));
-        if (path === "/api/chat/send") return await act(res, () => bridge.send(sendOf(body)));
-        if (path === "/api/threads/reply")
-          return await act(res, () => bridge.replyThread(replyThreadOf(body)));
-        if (path === "/api/push/subscribe") {
-          if (!push) return refuse(res, 503);
-          const result = push.subscribe(body, req.headers["user-agent"] ?? "");
-          if (!result.ok) return refuse(res, 400, "Некоректна push-підписка.");
-          return json(res, 200, result);
-        }
-        if (path === "/api/push/unsubscribe") {
-          if (!push) return refuse(res, 503);
-          return json(res, 200, push.unsubscribe(body.endpoint));
-        }
-        if (path === "/api/push/test") {
-          if (!push) return refuse(res, 503);
-          return json(res, 200, await push.sendTest(body.endpoint));
-        }
-        if (path === "/api/logout") {
-          if (cfSessionId === null) signIn.revoke(session.id);
-          res.writeHead(204, { ...API_HEADERS, "Set-Cookie": cookieOf("", 0) });
-          res.end();
-          return closeDead();
-        }
-        return refuse(res, 404);
-      } finally {
-        releaseLargeSlot();
-      }
+      return await postBridgeJson(
+        req,
+        res,
+        path,
+        bridge,
+        () => isLive(session.id),
+        async (body) => {
+          if (path === "/api/push/subscribe") {
+            if (!push) return refuse(res, 503);
+            const result = push.subscribe(body, req.headers["user-agent"] ?? "");
+            if (!result.ok) return refuse(res, 400, "Некоректна push-підписка.");
+            return json(res, 200, result);
+          }
+          if (path === "/api/push/unsubscribe") {
+            if (!push) return refuse(res, 503);
+            return json(res, 200, push.unsubscribe(body.endpoint));
+          }
+          if (path === "/api/push/test") {
+            if (!push) return refuse(res, 503);
+            return json(res, 200, await push.sendTest(body.endpoint));
+          }
+          if (path === "/api/logout") {
+            if (cfSessionId === null) signIn.revoke(session.id);
+            res.writeHead(204, { ...API_HEADERS, "Set-Cookie": cookieOf("", 0) });
+            res.end();
+            return closeDead();
+          }
+          return refuse(res, 404);
+        },
+      );
     }
 
     if (path.startsWith("/api/")) {
@@ -524,11 +706,7 @@ export function openDesk(
       const framed = site === "same-origin" && req.headers["sec-fetch-dest"] === "iframe";
       const opened = site === "none" && req.headers["sec-fetch-dest"] === "document";
       if (!framed && !opened) return refuse(res, 403);
-      const [environment, page] = [card[1], card[2]].map((part) => decoded(part!));
-      const html = await bridge.cardPage(environment!, page!);
-      if (html === null) return refuse(res, 404);
-      res.writeHead(200, CARD_HEADERS);
-      return res.end(withDeskCardStyle(html));
+      return await serveCardResponse(res, bridge, card);
     }
 
     if (path !== "/") return asset(res, path);
@@ -540,16 +718,6 @@ export function openDesk(
     if (token !== undefined && !OPEN && cfSessionId === null)
       res.setHeader("Set-Cookie", cookieOf(token, SESSION_LIFE / 1000));
     return file(res, web.get("/index.html"), PAGE_HEADERS);
-  };
-
-  const decoded = (part: string): string => {
-    try {
-      const value = decodeURIComponent(part);
-      if (/^[\w:.-]{1,300}$/.test(value) && !value.includes("..")) return value;
-    } catch {
-      // Refused below.
-    }
-    throw new Refusal(404);
   };
 
   const transcribe = async (

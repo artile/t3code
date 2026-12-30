@@ -65,7 +65,7 @@ export function makePageCache(reach: Reach) {
       pages.delete(key);
     }
   };
-  return (host: Host, pageId: string): Promise<string | null> => {
+  const load = (host: Host, pageId: string): Promise<string | null> => {
     const key = `${host.machine.environmentId}:${pageId}`;
     const page = pages.get(key) ?? { html: fetchPage(reach, host, pageId), size: 0 };
     // The one asked for last goes to the end, away from the trim.
@@ -81,4 +81,9 @@ export function makePageCache(reach: Reach) {
     );
     return page.html;
   };
+  load.clearEnvironment = (environmentId: string) => {
+    const prefix = `${environmentId}:`;
+    for (const key of pages.keys()) if (key.startsWith(prefix)) pages.delete(key);
+  };
+  return load;
 }

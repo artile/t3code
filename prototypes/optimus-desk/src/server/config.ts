@@ -30,6 +30,10 @@ export interface DeskConfig extends BridgeConfig {
   readonly cloudflareAccess?: CloudflareAccessConfig;
 }
 
+export interface HeadlessBridgeConfig extends BridgeConfig {
+  readonly listen: readonly (readonly [host: string, port: number])[];
+}
+
 export const FAKE = process.env.OPTIMUS_DESK_FAKE === "1";
 /** No sign-in at all: only with fake data, on loopback. */
 export const OPEN = FAKE && process.env.OPTIMUS_DESK_OPEN === "1";
@@ -159,11 +163,98 @@ export function readConfig(state = STATE): DeskConfig {
     const protectedHosts = new Set(cloudflareAccess?.hosts ?? []);
     const unprotected = nonTailnetHosts.find((host) => !protectedHosts.has(host));
     if (unprotected !== undefined)
-      throw new Error(`config.json: non-tailnet origin host ${unprotected} requires cloudflareAccess`);
+      throw new Error(
+        `config.json: non-tailnet origin host ${unprotected} requires cloudflareAccess`,
+      );
   }
   return {
     ...config,
     listen,
     ...(cloudflareAccess === undefined ? {} : { cloudflareAccess }),
+  };
+}
+
+function parseOptionalEnvironments(
+  raw: string | undefined,
+  primaryId: string,
+): readonly BridgeConfig["environments"][number][] {
+  if (!raw?.trim()) return [];
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error("DESK_OPTIONAL_ENVIRONMENTS must be a JSON array");
+  const seen = new Set([primaryId]);
+  const out: BridgeConfig["environments"][number][] = [];
+  for (const entry of parsed) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new Error("DESK_OPTIONAL_ENVIRONMENTS entries must be objects");
+    }
+    const { id, label, origin, tokenFile } = entry as Record<string, unknown>;
+    if (typeof id !== "string" || !/^[\w.-]{1,128}$/.test(id.trim())) {
+      throw new Error(
+        "DESK_OPTIONAL_ENVIRONMENTS: each entry requires an id of 1..128 safe chars (no ':')",
+      );
+    }
+    if (seen.has(id.trim())) {
+      throw new Error(`DESK_OPTIONAL_ENVIRONMENTS: duplicate environment id ${id.trim()}`);
+    }
+    if (typeof label !== "string" || label.trim() === "") {
+      throw new Error("DESK_OPTIONAL_ENVIRONMENTS: each entry requires a non-empty label");
+    }
+    if (typeof origin !== "string" || origin.trim() === "") {
+      throw new Error("DESK_OPTIONAL_ENVIRONMENTS: each entry requires an origin");
+    }
+    let url: URL;
+    try {
+      url = new URL(origin);
+    } catch {
+      throw new Error("DESK_OPTIONAL_ENVIRONMENTS: invalid origin URL");
+    }
+    const loopback =
+      url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "[::1]");
+    if (url.origin !== origin || (url.protocol !== "https:" && !loopback)) {
+      throw new Error(
+        "DESK_OPTIONAL_ENVIRONMENTS: origin must be a plain https origin or loopback http origin",
+      );
+    }
+    if (typeof tokenFile !== "string" || !NodePath.isAbsolute(tokenFile)) {
+      throw new Error("DESK_OPTIONAL_ENVIRONMENTS: tokenFile must be an absolute path");
+    }
+    seen.add(id.trim());
+    out.push({
+      id: id.trim(),
+      label: label.trim(),
+      origin,
+      tokenFile,
+      optional: true,
+    });
+  }
+  return out;
+}
+
+/** The tunnel terminates on this host. Never inherit the full Desk's listeners or origins. */
+export function headlessConfig(env: NodeJS.ProcessEnv = process.env): HeadlessBridgeConfig {
+  const required = (name: string) => {
+    const value = env[name]?.trim();
+    if (!value) throw new Error(`--headless-bridge requires ${name}`);
+    return value;
+  };
+  const id = required("OPTIMUS_ENVIRONMENT_ID");
+  const port = Number(env.OPTIMUS_DESK_BRIDGE_PORT) || 4470;
+  const optional = parseOptionalEnvironments(env.DESK_OPTIONAL_ENVIRONMENTS, id);
+  return {
+    listen: [["127.0.0.1", port]],
+    environments: [
+      {
+        id,
+        label: "cosmobox",
+        origin: "http://127.0.0.1:3773",
+        tokenFile: required("T3_AUTH_TOKEN_FILE"),
+      },
+      ...optional,
+    ],
+    optimus: {
+      environmentId: id,
+      threadId: required("OPTIMUS_THREAD_ID"),
+    },
+    includeLocalThreads: true,
   };
 }

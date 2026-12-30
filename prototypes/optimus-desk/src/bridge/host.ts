@@ -21,6 +21,7 @@ const LOST_CHECK_MS = 200;
 /** A machine as the desk holds it: its last shells stay when it goes offline. */
 export interface Host {
   readonly machine: Machine;
+  readonly optional?: boolean;
   shells: OrchestrationV2ShellSnapshot | null;
   config: ServerConfig | null;
   problem: MachineProblem | null;
