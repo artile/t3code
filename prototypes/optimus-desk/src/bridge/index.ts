@@ -2,6 +2,7 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as DateTime from "effect/DateTime";
 
 import type {
   Bridge,
@@ -20,6 +21,7 @@ import {
   listMachines,
   pruneConfirmedKeys,
   putShells,
+  readSnoozedItems,
   readStack,
   watchStack,
 } from "./cards.ts";
@@ -97,7 +99,9 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
   const loadPage = makePageCache(reach);
 
   function buildState(): DeskState {
+    const nowMs = DateTime.toEpochMillis(DateTime.nowUnsafe());
     const { waiting, aside, working, later } = readStack();
+    const snoozed = readSnoozedItems(nowMs);
     const labelOf = (id: string) => hosts.get(id)?.machine.label ?? "";
     return {
       environments: [...hosts.values()]
@@ -111,8 +115,8 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
           online: problem === null,
           problem: problem === null ? null : PROBLEM[problem],
         })),
-      cards: [...waiting, ...aside].map((item) =>
-        deskCard(item, labelOf(item.environmentId), requests.get(item.key)),
+      cards: [...waiting, ...aside, ...snoozed].map((item) =>
+        deskCard(item, labelOf(item.environmentId), requests.get(item.key), nowMs),
       ),
       work: [
         ...working.map((row) =>
@@ -182,7 +186,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
   >();
   const rememberStack = () => {
     const { waiting, aside } = readStack();
-    for (const item of [...waiting, ...aside]) {
+    for (const item of [...waiting, ...aside, ...readSnoozedItems()]) {
       actions.rememberPage(item);
       if (item.cardId !== null) {
         recentPages.add(`${item.environmentId}:${item.cardId}`);
@@ -410,7 +414,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
         (host.shells?.threads.some((t) => pageId.startsWith(`${t.id.replace(/:/g, "-")}-`)) ??
           false);
       const allowed =
-        [...waiting, ...aside].some(
+        [...waiting, ...aside, ...readSnoozedItems()].some(
           (item) => item.cardId === pageId && item.environmentId === environmentId,
         ) ||
         recentPages.has(`${environmentId}:${pageId}`) ||

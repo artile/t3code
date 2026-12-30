@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, ClockIcon } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 
 import { cn } from "./cn.ts";
@@ -15,6 +15,7 @@ import {
 } from "./groups.ts";
 import { DESK_KIND, DeskBadge, DeskEnvIcon, DeskKindPill, NOT_SENT } from "./icons.tsx";
 import { DeskButton } from "./primitives.tsx";
+import { formatDeskSnoozeShort } from "./snooze.ts";
 import { ageOf, formatClockTime, minuteStore, useStore } from "./store.ts";
 import type { DeskCard, DeskClosedAction, DeskClosedCard, DeskWork } from "./types.ts";
 
@@ -140,6 +141,12 @@ export function DeskStackRow(props: {
         ⌘{props.place}
       </span>
     ) : null;
+  const snoozeBadge = card.snoozedUntil ? (
+    <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
+      <ClockIcon className="size-2.5" />
+      {formatDeskSnoozeShort(card.snoozedUntil, props.now)}
+    </span>
+  ) : null;
 
   return (
     <button
@@ -181,13 +188,14 @@ export function DeskStackRow(props: {
         <span className="line-clamp-2 min-w-0 flex-1 text-foreground/90 text-sm leading-snug">
           {displayTitle}
         </span>
-        {props.grouped ? placeBadge : null}
+        {props.grouped ? (snoozeBadge ?? placeBadge) : null}
       </span>
       {props.grouped ? null : (
         <span className="flex w-full items-center gap-1.5 text-2xs text-muted-foreground">
           <DeskBadge {...spec} />
           <DeskEnvIcon label={card.environmentLabel} className="size-3.5" />
           <span className="flex-1" />
+          {snoozeBadge}
           {placeBadge}
         </span>
       )}

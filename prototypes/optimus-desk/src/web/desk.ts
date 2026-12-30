@@ -5,8 +5,10 @@ import {
   createKeptStore,
   createStore,
   type DeskSlashCatalog,
+  isIndefiniteSnooze,
   keep,
   readKept,
+  say,
 } from "@t3tools/optimus-desk-ui";
 import { cardBucketOf } from "@t3tools/shared/cardPriority";
 
@@ -140,18 +142,26 @@ export function recordClosedCard(
 
 const EDITS_KEY = "desk:card-edits";
 let edits = readCardEdits(JSON.stringify(readKept(EDITS_KEY, [])));
+const pendingSnooze = new Map<string, string | null>();
 function saveEdits(next: CardEdits) {
   if (next === edits) return;
   edits = next;
   keep(EDITS_KEY, [...edits]);
 }
 function project(state: DeskState) {
-  if (!edits.size) return state;
+  if (!edits.size && !pendingSnooze.size) return state;
   return {
     ...state,
     cards: state.cards.map((card) => {
-      const edited = withCardEdits(card, edits);
-      return card === edited ? card : { ...edited, bucket: cardBucketOf(edited) };
+      let next = edits.size ? withCardEdits(card, edits) : card;
+      if (pendingSnooze.has(card.key)) {
+        const target = pendingSnooze.get(card.key) ?? null;
+        next =
+          target === null
+            ? { ...next, status: "open", snoozedUntil: null }
+            : { ...next, status: "aside", snoozedUntil: target };
+      }
+      return next === card ? card : { ...next, bucket: cardBucketOf(next) };
     }),
   };
 }
@@ -168,6 +178,52 @@ export function changeCard(card: DeskCard, change: CardEdit) {
   saveEdits(editCard(edits, card.key, change));
   deskStateStore.set((state) => state && project(state));
   sendCardEdit(card, change);
+}
+export function snoozeCard(card: DeskCard, snoozedUntil: string) {
+  const { key } = card;
+  const localOnlyAside =
+    !card.cardId && card.canSnooze === false && isIndefiniteSnooze(snoozedUntil);
+  if (localOnlyAside) {
+    setAside(key, true);
+    return;
+  }
+  pendingSnooze.set(key, snoozedUntil);
+  deskStateStore.set((state) => state && project(state));
+  void write(key, async () => {
+    const result = await update(key, { action: "snooze", snoozedUntil }).catch(() => null);
+    if (!result) {
+      pendingSnooze.delete(key);
+      deskStateStore.set((state) => state && project(state));
+      say("Не вдалося відкласти картку: немає зв'язку з сервером.", { tone: "error" });
+      return;
+    }
+    if (!result.ok) {
+      pendingSnooze.delete(key);
+      deskStateStore.set((state) => state && project(state));
+      if (result.reason !== "gone") say(result.message, { tone: "error" });
+    }
+  });
+}
+export function unsnoozeCard(card: DeskCard) {
+  const { key } = card;
+  setAside(key, false);
+  clearCardAsideEdit(key);
+  pendingSnooze.set(key, null);
+  deskStateStore.set((state) => state && project(state));
+  void write(key, async () => {
+    const result = await update(key, { action: "unsnooze" }).catch(() => null);
+    if (!result) {
+      pendingSnooze.delete(key);
+      deskStateStore.set((state) => state && project(state));
+      say("Не вдалося повернути картку: немає зв'язку з сервером.", { tone: "error" });
+      return;
+    }
+    if (!result.ok && result.reason !== "gone") {
+      pendingSnooze.delete(key);
+      deskStateStore.set((state) => state && project(state));
+      say(result.message, { tone: "error" });
+    }
+  });
 }
 function sendCardEdit(card: DeskCard, change: CardEdit | "seen") {
   const { key } = card;
@@ -292,6 +348,22 @@ const stream = listen("/api/events", (data) => {
     }
     const synced = event.state.cards.filter((card) => card.cardId);
     saveEdits(confirmCardEdits(edits, synced));
+    if (pendingSnooze.size > 0) {
+      const byKey = new Map(event.state.cards.map((card) => [card.key, card] as const));
+      for (const [key, target] of pendingSnooze) {
+        const live = byKey.get(key);
+        if (!live) {
+          pendingSnooze.delete(key);
+        } else if (target === null) {
+          if (!live.snoozedUntil && live.status !== "aside") pendingSnooze.delete(key);
+        } else if (
+          live.snoozedUntil === target ||
+          (live.status === "aside" && isIndefiniteSnooze(target))
+        ) {
+          pendingSnooze.delete(key);
+        }
+      }
+    }
     const known = new Set(
       prev?.cards
         .filter((card) => card.cardId && !isMachineOff(prev, card))

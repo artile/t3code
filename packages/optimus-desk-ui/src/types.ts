@@ -49,6 +49,8 @@ export interface DeskCard {
   readonly tier?: DeskTier | undefined;
   readonly tierOverride?: DeskTier | undefined;
   readonly bucket?: number | string | undefined;
+  readonly snoozedUntil?: string | null | undefined;
+  readonly canSnooze?: boolean | undefined;
 }
 
 export type DeskClosedAction = "answered" | "done" | "seen" | "closed" | "dismissed";

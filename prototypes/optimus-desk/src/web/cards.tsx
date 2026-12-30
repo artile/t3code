@@ -16,6 +16,7 @@ import {
   DeskEnvIcon,
   type DeskGroupScope,
   DeskKbd,
+  DeskSnoozeMenu,
   deskBucketGroupKey,
   deskGroupKey,
   deskStore,
@@ -23,6 +24,7 @@ import {
   dictationStore,
   extractDroppedFiles,
   findCollapsedDeskGroupIdFor,
+  formatDeskSnoozeDetail,
   groupDeskItems,
   hasFailedScopePhotos,
   hasPlainPicks,
@@ -37,6 +39,7 @@ import {
   removeScopePhotoAt,
   removeScopePhotoById,
   restoreScopePhotos,
+  say,
   Sheet,
   SlashCommandMenu,
   t3ThreadHref,
@@ -45,6 +48,7 @@ import {
   useStore,
   visibleDeskGroupItems,
   visibleStore,
+  wideStore,
 } from "@t3tools/optimus-desk-ui";
 import { cardBucketOf, selectNextCard } from "@t3tools/shared/cardPriority";
 import {
@@ -91,7 +95,9 @@ import {
   setPicked,
   showCard,
   skillsStore,
+  snoozeCard,
   talkPagesStore,
+  unsnoozeCard,
 } from "./desk.ts";
 import { getDraft, putDrafts, setDraft } from "./drafts.ts";
 import { helpStore } from "./help.tsx";
@@ -793,8 +799,10 @@ export function Cards(props: { readonly visible: boolean }) {
   const now = useStore(minuteStore);
   const online = useStore(onlineStore);
   const onDesk = useStore(deskStore);
+  const wide = useStore(wideStore);
   const inSight = useStore(visibleStore) && visible;
   const [listOpen, setListOpen] = useState(false);
+  const [snoozeOpenForKey, setSnoozeOpenForKey] = useState<string | null>(null);
   const [sidebarTab, setSidebarTab] = useState<"waiting" | "closed">("waiting");
   const [viewingClosedKey, setViewingClosedKey] = useState<string | null>(null);
   const [swipe, setSwipe] = useState<{
@@ -888,6 +896,8 @@ export function Cards(props: { readonly visible: boolean }) {
   }, [shown, front.key]);
 
   const frontKey = viewingClosed === null ? (shown?.key ?? null) : null;
+  const snoozeOpen = visible && frontKey !== null && snoozeOpenForKey === frontKey;
+  const setSnoozeOpen = (next: boolean) => setSnoozeOpenForKey(next ? frontKey : null);
   const swipeDx = swipe.key === frontKey ? swipe.dx : 0;
   const swipeExit = swipe.key === frontKey ? swipe.exit : null;
   useLayoutEffect(() => {
@@ -926,10 +936,31 @@ export function Cards(props: { readonly visible: boolean }) {
     setViewingClosedKey(null);
     if (card.key !== shown?.key) showCard(card.key, index > shownIndex ? "next" : "previous");
   };
-  const toggleAside = () => {
+  const handleSnooze = (snoozedUntil: string) => {
     if (shown === null || closed || viewingClosed !== null) return;
-    if (!shownIsAside) move(selectNextCard(visibleWaiting, shown) ?? null);
-    changeCard(shown, { status: shownIsAside ? "open" : "aside" });
+    const target = shown;
+    setSnoozeOpen(false);
+    if (!shownIsAside) move(selectNextCard(visibleWaiting, target) ?? null);
+    snoozeCard(target, snoozedUntil);
+    say(`Відкладено ${formatDeskSnoozeDetail(snoozedUntil)}`, {
+      action: {
+        label: "Скасувати",
+        run: () => {
+          unsnoozeCard(target);
+          showCard(target.key, "open");
+        },
+      },
+    });
+  };
+  const handleUnsnooze = () => {
+    if (shown === null || closed || viewingClosed !== null) return;
+    setSnoozeOpen(false);
+    unsnoozeCard(shown);
+  };
+  const triggerSnoozeKey = () => {
+    if (shown === null || closed || viewingClosed !== null) return;
+    if (shownIsAside) handleUnsnooze();
+    else setSnoozeOpen(!snoozeOpen);
   };
   const finish = () => {
     if (shown === null || closed || viewingClosed !== null || isResting()) return;
@@ -987,12 +1018,17 @@ export function Cards(props: { readonly visible: boolean }) {
     swipeArmedRef.current = false;
     swipeTouchRef.current = null;
     if (closed || swipeExit !== null) return;
+    if (direction === "left" && !shownIsAside) {
+      setSwipe({ key: frontKey, dx: 0, exit: null });
+      setSnoozeOpen(true);
+      return;
+    }
     setSwipe({ key: frontKey, dx: 0, exit: direction });
     clearTimeout(swipeTimerRef.current);
     swipeTimerRef.current = setTimeout(() => {
       setSwipe({ key: frontKey, dx: 0, exit: null });
       if (direction === "right") finish();
-      else toggleAside();
+      else handleUnsnooze();
     }, 190);
   };
   const onCardTouchStart = (event: React.TouchEvent) => {
@@ -1054,7 +1090,7 @@ export function Cards(props: { readonly visible: boolean }) {
 
   const onStep = useEffectEvent(step);
   const onJump = useEffectEvent(jump);
-  const onAside = useEffectEvent(toggleAside);
+  const onAside = useEffectEvent(triggerSnoozeKey);
   const onDone = useEffectEvent(finish);
   useEffect(() => {
     if (!visible || viewingClosed !== null) return;
@@ -1251,14 +1287,35 @@ export function Cards(props: { readonly visible: boolean }) {
                       <DeskButton variant="ghost" size="xs" onClick={finish}>
                         <CheckIcon className="size-3.5" /> Виконано <DeskKbd>⇧⌘S</DeskKbd>
                       </DeskButton>
-                      <DeskButton variant="ghost" size="xs" onClick={toggleAside}>
-                        {shownIsAside ? "Повернути" : "Відкласти"} <DeskKbd>⌫</DeskKbd>
-                      </DeskButton>
+                      <DeskSnoozeMenu
+                        variant="desktop"
+                        open={snoozeOpen && wide}
+                        onOpenChange={setSnoozeOpen}
+                        isAside={shownIsAside}
+                        snoozedUntil={shown.snoozedUntil}
+                        canSnooze={shown.canSnooze}
+                        onSnooze={handleSnooze}
+                        onUnsnooze={handleUnsnooze}
+                      />
                     </span>
                   )}
                 </div>
               </header>
               <div className="mx-auto w-full max-w-240 px-1.5">
+                {shownIsAside && !closed ? (
+                  <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card/60 px-3 py-1.5 text-xs md:hidden">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-muted-foreground">
+                      <ClockIcon className="size-3.5" />
+                      {shown.snoozedUntil
+                        ? `Відкладено ${formatDeskSnoozeDetail(shown.snoozedUntil, now)}`
+                        : "Відкладена"}
+                    </span>
+                    <span className="flex-1" />
+                    <DeskButton variant="outline" size="xs" onClick={() => setSnoozeOpen(true)}>
+                      Змінити час
+                    </DeskButton>
+                  </div>
+                ) : null}
                 <CardMetadata
                   cardId={shown.cardId}
                   ticketId={shown.ticketId}
@@ -1393,7 +1450,7 @@ export function Cards(props: { readonly visible: boolean }) {
               type="button"
               className={BAR_BUTTON}
               disabled={viewingClosed !== null || shown === null || closed}
-              onClick={toggleAside}
+              onClick={() => (shownIsAside ? handleUnsnooze() : setSnoozeOpen(true))}
             >
               {shownIsAside ? <ArchiveRestoreIcon /> : <ClockIcon />}
               {shownIsAside ? "Повернути" : "Відкласти"}
@@ -1475,6 +1532,18 @@ export function Cards(props: { readonly visible: boolean }) {
           onOpenClosedCard={(card) => openClosedFromSidebar(card, () => setListOpen(false))}
         />
       </Sheet>
+      {shown !== null && viewingClosed === null && !closed && !wide ? (
+        <DeskSnoozeMenu
+          variant="sheet"
+          open={snoozeOpen}
+          onOpenChange={setSnoozeOpen}
+          isAside={shownIsAside}
+          snoozedUntil={shown.snoozedUntil}
+          canSnooze={shown.canSnooze}
+          onSnooze={handleSnooze}
+          onUnsnooze={handleUnsnooze}
+        />
+      ) : null}
     </div>
   );
 }

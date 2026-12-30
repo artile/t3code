@@ -170,9 +170,14 @@ function actOnPage({ key, code, shiftKey }: BareKey, repeat: boolean) {
 let deck: Deck | null = null;
 
 function onKeyDown(event: KeyboardEvent) {
-  if (deck === null || event.isComposing || document.querySelector("dialog[open]")) return;
+  if (
+    deck === null ||
+    event.isComposing ||
+    document.querySelector("dialog[open], [data-snooze-menu-open]")
+  )
+    return;
   const target = event.target instanceof HTMLElement ? event.target : null;
-  if (target?.closest('[role="combobox"], [role="listbox"]')) return;
+  if (target?.closest('[role="combobox"], [role="listbox"], [role="menu"]')) return;
   const typing =
     target !== null &&
     !target.matches(FRONT_INPUT) &&

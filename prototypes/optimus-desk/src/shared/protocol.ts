@@ -6,12 +6,30 @@ export type { CardTier };
 export type CardKind = Exclude<CardPriorityKind, "current">;
 export type CardUpdate =
   | { readonly action: "seen" | "aside" | "unaside" | "reopened" }
+  | { readonly action: "snooze"; readonly snoozedUntil: string }
+  | { readonly action: "unsnooze" }
   | { readonly tierOverride: CardTier | null };
 
 export function readCardUpdate(body: Record<string, unknown>): CardUpdate | null {
-  const { action, tierOverride } = body;
-  if (action === "seen" || action === "aside" || action === "unaside" || action === "reopened")
+  const { action, tierOverride, snoozedUntil } = body;
+  if (
+    action === "seen" ||
+    action === "aside" ||
+    action === "unaside" ||
+    action === "reopened" ||
+    action === "unsnooze"
+  )
     return { action };
+  if (action === "snooze") {
+    if (
+      typeof snoozedUntil !== "string" ||
+      snoozedUntil.trim() === "" ||
+      snoozedUntil.length > 100 ||
+      Number.isNaN(Date.parse(snoozedUntil))
+    )
+      return null;
+    return { action: "snooze", snoozedUntil };
+  }
   if (
     tierOverride === null ||
     tierOverride === "client" ||
@@ -54,6 +72,8 @@ export interface DeskCard {
   readonly bucket: number;
   readonly status?: "open" | "aside" | undefined;
   readonly seenAt?: number | undefined;
+  readonly snoozedUntil?: string | null | undefined;
+  readonly canSnooze?: boolean | undefined;
   readonly title: string;
   readonly createdAt: string;
   /** The page's attachment id; its HTML is at `cardPagePath`. Null: draw `plain`. */

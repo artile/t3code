@@ -150,7 +150,7 @@ function card(
   thread: string,
   threadTitle: string,
   minutes: number,
-  rest: Pick<DeskCard, "kind" | "title" | "pageId" | "plain" | "label">,
+  rest: Pick<DeskCard, "kind" | "title" | "pageId" | "plain" | "label" | "canSnooze">,
 ): DeskCard {
   return {
     key: `${environmentId}:${thread}:${rest.pageId ?? "ask-1"}`,
@@ -165,6 +165,7 @@ function card(
     tier: "internal",
     bucket: cardBucketOf(rest),
     status: "open",
+    canSnooze: rest.canSnooze ?? true,
   };
 }
 const page = (pageId: string) => ({ pageId, title: PAGES[pageId]!.title, plain: null });
@@ -217,6 +218,7 @@ const firstCards = (): DeskCard[] => [
     kind: "decision",
     label: "T3 Code",
     title: "Дозвіл на команду",
+    canSnooze: false,
     pageId: null,
     plain: {
       body: "Агент хоче виконати команду:\n\n```sh\ngit push origin --delete old/calendar-prototype\n```",
@@ -512,7 +514,37 @@ export async function startFakeBridge(): Promise<Bridge> {
       const next = { ...card };
       if ("tierOverride" in update) next.tierOverride = update.tierOverride ?? undefined;
       else if (update.action === "seen") next.seenAt = Date.now();
-      else next.status = update.action === "aside" ? "aside" : "open";
+      else if (update.action === "snooze") {
+        const wakeMs = Date.parse(update.snoozedUntil);
+        if (Number.isNaN(wakeMs) || wakeMs <= Date.now()) {
+          return {
+            ok: false,
+            reason: "refused",
+            message: "Обраний час уже минув. Обери інший час.",
+          };
+        }
+        next.status = "aside";
+        next.snoozedUntil = update.snoozedUntil;
+        const delayMs = wakeMs - Date.now();
+        if (delayMs > 0 && delayMs < 24 * 60 * 60 * 1_000) {
+          later(delayMs, () => {
+            cards = sortCardsCanonical(
+              cards.map((entry) =>
+                entry.key === key && entry.snoozedUntil === update.snoozedUntil
+                  ? { ...entry, status: "open", snoozedUntil: null }
+                  : entry,
+              ),
+            );
+            emitState();
+          });
+        }
+      } else if (update.action === "unsnooze") {
+        next.status = "open";
+        next.snoozedUntil = null;
+      } else {
+        next.status = update.action === "aside" ? "aside" : "open";
+        if (update.action !== "aside") next.snoozedUntil = null;
+      }
       next.bucket = cardBucketOf(next);
       closed.delete(key);
       cards = sortCardsCanonical([...cards.filter((c) => c.key !== key), next]);

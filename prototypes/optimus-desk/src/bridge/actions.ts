@@ -24,11 +24,15 @@ import {
   respondToThreadApproval,
   respondToThreadUserInput,
   settleThread,
+  snoozeThread,
   startThreadTurn,
   type StartThreadTurnInput,
   unsettleThread,
+  unsnoozeThread,
   visitThread,
 } from "../../../../packages/client-runtime/src/operations/commands.ts";
+import { isIndefiniteSnooze } from "../../../../packages/client-runtime/src/state/threadSettled.ts";
+import { isFrontThreadPinOrderKey } from "@t3tools/shared/pinOrderKey";
 import type {
   ActionResult,
   AnswerInput,
@@ -42,11 +46,13 @@ import type {
   UploadFileResult,
 } from "../shared/protocol.ts";
 import {
+  canSnoozeCardThread,
   type CardRequest,
   hasRequest,
   type PlainAnswer,
   plainAnswer,
   readRequest,
+  readSnoozedItems,
   readStack,
   readThreadShell,
   requestIdOf,
@@ -302,7 +308,9 @@ export function makeActions(input: {
     if (host.problem !== null) return offline(host.machine.label);
     refresh();
     const { waiting, aside } = readStack();
-    const item = [...waiting, ...aside].find((candidate) => candidate.key === key);
+    const item = [...waiting, ...aside, ...readSnoozedItems()].find(
+      (candidate) => candidate.key === key,
+    );
     if (item === undefined) return GONE;
     const ids = idsOf(requestId);
     const hasImages = (attachments?.length ?? 0) > 0;
@@ -435,7 +443,9 @@ export function makeActions(input: {
     if (host.problem !== null) return offline(host.machine.label);
     refresh();
     const { waiting, aside } = readStack();
-    const item = [...waiting, ...aside].find((candidate) => candidate.key === key);
+    const item = [...waiting, ...aside, ...readSnoozedItems()].find(
+      (candidate) => candidate.key === key,
+    );
     if (item === undefined || isThreadSettled(item.thread)) return GONE;
     const { threadId, cardId } = item;
     const threadKey = threadKeyOf(host, threadId);
@@ -485,7 +495,7 @@ export function makeActions(input: {
   async function sync(
     host: Host,
     item: Pick<StackItem, "hubCardId">,
-    update: CardUpdate | Pick<SyncCardState, "action">,
+    update: Pick<SyncCardState, "action"> | Extract<CardUpdate, { readonly tierOverride: unknown }>,
   ): Promise<ActionResult> {
     const cardId = item.hubCardId;
     if (!cardId) return { ok: true };
@@ -508,7 +518,55 @@ export function makeActions(input: {
     if (host.problem !== null) return offline(host.machine.label);
     refresh();
     const { waiting, aside } = readStack();
-    const item = [...waiting, ...aside].find((card) => card.key === key);
+    const snoozedItems = readSnoozedItems();
+    const item = [...waiting, ...aside, ...snoozedItems].find((card) => card.key === key);
+    if ("action" in update && update.action === "snooze") {
+      if (!item) return GONE;
+      const wakeMs = Date.parse(update.snoozedUntil);
+      const nowMs = DateTime.toEpochMillis(DateTime.nowUnsafe());
+      if (Number.isNaN(wakeMs) || wakeMs <= nowMs) {
+        return refused("Обраний час уже минув. Обери інший час.");
+      }
+      if (canSnoozeCardThread(item.thread, DateTime.formatIso(DateTime.makeUnsafe(nowMs)))) {
+        const snoozed = await reach.operate(
+          host,
+          snoozeThread({ threadId: item.threadId, snoozedUntil: update.snoozedUntil }),
+        );
+        if (!snoozed.ok) return snoozed;
+        // Clear any prior Cosmohub `aside` so the card wakes straight back into `waiting` when `snoozedUntil` expires.
+        if (item.hubCardId && item.status === "aside") {
+          await sync(host, item, { action: "unaside" });
+        }
+        onChange();
+        return { ok: true };
+      }
+      if (isIndefiniteSnooze(update.snoozedUntil)) {
+        if (item.hubCardId) return sync(host, item, { action: "aside" });
+        return { ok: true };
+      }
+      return refused(
+        isFrontThreadPinOrderKey(item.thread.pinOrderKey)
+          ? "Головний тред Optimus не можна відкласти за таймером. Обери «Безкінечно»."
+          : "Цей тред зараз не можна відкласти за таймером.",
+      );
+    }
+    if ("action" in update && update.action === "unsnooze") {
+      if (!item) return GONE;
+      if (item.thread.source?.snoozedUntil != null) {
+        const woken = await reach.operate(
+          host,
+          unsnoozeThread({ threadId: item.threadId, reason: "user" }),
+        );
+        if (!woken.ok) return woken;
+      }
+      if (item.hubCardId && item.status === "aside") {
+        const synced = await sync(host, item, { action: "unaside" });
+        if (!synced.ok) return synced;
+      }
+      bringBackKey(key);
+      onChange();
+      return { ok: true };
+    }
     if ("action" in update && update.action === "reopened") {
       if (item) return { ok: true };
       // Resolve the exact attachment and hub ID from a page this bridge actually served.

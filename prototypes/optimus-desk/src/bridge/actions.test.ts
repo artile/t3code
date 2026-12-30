@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { FRONT_THREAD_PIN_ORDER_KEY } from "@t3tools/shared/pinOrderKey";
 import { selectNextCard } from "@t3tools/shared/cardPriority";
 import type { CosmosWaitingCard } from "@t3tools/contracts/cosmosConsole";
 import { answeredPageNames } from "@t3tools/shared/cardSignature";
@@ -34,7 +35,15 @@ import {
   markDecisionDispatched,
 } from "../../../../apps/web/src/cosmos/cosmosDecisions.ts";
 import { makeActions } from "./actions.ts";
-import { deskCard, listMachines, pruneConfirmedKeys, putShells, readStack } from "./cards.ts";
+import {
+  deskCard,
+  listMachines,
+  pruneConfirmedKeys,
+  putShells,
+  readSnoozedItems,
+  readStack,
+} from "./cards.ts";
+import { readCardUpdate } from "../shared/protocol.ts";
 import type { Host, Reach } from "./host.ts";
 import { appAtomRegistry } from "./web-seam/atomRegistry.ts";
 
@@ -47,6 +56,8 @@ function makeSnapshot(
   options?: {
     readonly settledOverride?: "settled" | "active" | null;
     readonly settledAt?: typeof AT | null;
+    readonly snoozedUntil?: typeof AT | null;
+    readonly pinOrderKey?: string | null;
   },
 ): OrchestrationV2ShellSnapshot {
   return {
@@ -84,6 +95,8 @@ function makeSnapshot(
         archivedAt: null,
         settledOverride: options?.settledOverride ?? null,
         settledAt: options?.settledAt ?? null,
+        ...(options?.snoozedUntil === undefined ? {} : { snoozedUntil: options.snoozedUntil }),
+        ...(options?.pinOrderKey === undefined ? {} : { pinOrderKey: options.pinOrderKey }),
         lastVisitedAt: AT,
         deletedAt: null,
         waitingCards,
@@ -871,3 +884,111 @@ NodeTest.it(
     }
   },
 );
+
+NodeTest.describe("optimus-desk snooze end-to-end", () => {
+  NodeTest.it(
+    "validates snooze/unsnooze payloads, dispatches thread.snooze/thread.unsnooze, surfaces snoozed cards, and guards front-thread",
+    async () => {
+      const tomorrow = "2099-01-02T07:00:00.000Z";
+      const indefinite = "9999-12-31T23:59:59.000Z";
+
+      NodeAssert.deepEqual(readCardUpdate({ action: "snooze", snoozedUntil: tomorrow }), {
+        action: "snooze",
+        snoozedUntil: tomorrow,
+      });
+      NodeAssert.deepEqual(readCardUpdate({ action: "unsnooze" }), { action: "unsnooze" });
+      NodeAssert.equal(readCardUpdate({ action: "snooze" }), null);
+      NodeAssert.equal(readCardUpdate({ action: "snooze", snoozedUntil: "not-a-date" }), null);
+
+      const card: CosmosWaitingCard = {
+        id: "snooze-1-html",
+        cardId: "CRD-201",
+        kind: "decision",
+        tier: "internal",
+        title: "Відкласти рішення?",
+        createdAt: "2026-12-29T16:00:00.000Z",
+        status: "aside",
+      };
+      const snap = makeSnapshot([card]);
+      const { host, machine, reach, dispatched, mutations } = makeFakeHost(snap);
+      const actions = makeActions({
+        hosts: new Map([[ENV_ID, host]]),
+        reach,
+        optimus: { environmentId: ENV_ID, threadId: ThreadId.make("other-optimus") },
+        refresh: () => {},
+        onChange: () => {},
+        optimusThread: () => snap.threads[0],
+      });
+      const key = `${ENV_ID}:${THREAD_ID}:snooze-1-html`;
+
+      const past = await actions.updateCard(key, {
+        action: "snooze",
+        snoozedUntil: "2020-01-01T00:00:00.000Z",
+      });
+      NodeAssert.equal(past.ok, false);
+      NodeAssert.equal(past.ok === false && past.reason, "refused");
+      NodeAssert.equal(dispatched.length, 0);
+
+      const snoozed = await actions.updateCard(key, {
+        action: "snooze",
+        snoozedUntil: tomorrow,
+      });
+      NodeAssert.equal(snoozed.ok, true);
+      NodeAssert.equal(dispatched.length, 1);
+      NodeAssert.equal(dispatched[0]!.type, "thread.snooze");
+      if (dispatched[0]!.type === "thread.snooze") {
+        NodeAssert.equal(dispatched[0]!.snoozedUntil, tomorrow);
+      }
+      NodeAssert.deepEqual(mutations, [{ cardId: "CRD-201", action: "unaside" }]);
+
+      const snoozedSnap = makeSnapshot([{ ...card, status: "open" }], {
+        snoozedUntil: DateTime.makeUnsafe(tomorrow),
+      });
+      host.shells = snoozedSnap;
+      putShells(machine as never, snoozedSnap, true);
+      NodeAssert.equal(readStack().waiting.length, 0);
+      const snoozedItems = readSnoozedItems();
+      NodeAssert.equal(snoozedItems.length, 1);
+      const projected = deskCard(snoozedItems[0]!, "Mac", undefined);
+      NodeAssert.equal(projected.status, "aside");
+      NodeAssert.equal(projected.snoozedUntil, tomorrow);
+      NodeAssert.equal(projected.canSnooze, true);
+
+      dispatched.length = 0;
+      mutations.length = 0;
+      const woken = await actions.updateCard(key, { action: "unsnooze" });
+      NodeAssert.equal(woken.ok, true);
+      NodeAssert.equal(dispatched.length, 1);
+      NodeAssert.equal(dispatched[0]!.type, "thread.unsnooze");
+      NodeAssert.deepEqual(mutations, []);
+
+      dispatched.length = 0;
+      mutations.length = 0;
+      const frontSnap = makeSnapshot([{ ...card, status: "open" }], {
+        pinOrderKey: FRONT_THREAD_PIN_ORDER_KEY,
+      });
+      host.shells = frontSnap;
+      putShells(machine as never, frontSnap, true);
+      const frontItem = readStack().waiting[0]!;
+      NodeAssert.equal(deskCard(frontItem, "Mac", undefined).canSnooze, false);
+
+      const frontTimed = await actions.updateCard(key, {
+        action: "snooze",
+        snoozedUntil: tomorrow,
+      });
+      NodeAssert.equal(frontTimed.ok, false);
+      NodeAssert.equal(dispatched.length, 0);
+
+      const frontIndefinite = await actions.updateCard(key, {
+        action: "snooze",
+        snoozedUntil: indefinite,
+      });
+      NodeAssert.equal(frontIndefinite.ok, true);
+      NodeAssert.equal(dispatched.length, 0);
+      NodeAssert.deepEqual(mutations, [{ cardId: "CRD-201", action: "aside" }]);
+
+      putShells(machine as never, makeSnapshot([]), true);
+      pruneConfirmedKeys();
+    },
+  );
+});

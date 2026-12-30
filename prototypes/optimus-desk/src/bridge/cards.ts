@@ -1,15 +1,18 @@
 // T3's own card stack, fed from both servers, and what the desk shows of a card without a page.
 import { cardBucketOf } from "@t3tools/shared/cardPriority";
 import { EMPTY_SHELL_STATE } from "@t3tools/client-runtime/state/shell";
+import { isFrontThreadPinOrderKey } from "@t3tools/shared/pinOrderKey";
 import type { CosmosStatusLine } from "@t3tools/contracts/cosmosConsole";
 import type {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as AtomRef from "effect/reactivity/Atom";
 
 import {
+  cardKey,
   cardStackAtom,
   type CardStack,
   pruneConfirmedLocalKeys,
@@ -18,8 +21,13 @@ import {
 } from "../../../../apps/web/src/cosmos/cardStack.ts";
 import {
   type DecisionDraft,
+  dispatchedDecisionKeysAtom,
+  doneCardKeysAtom,
   formatDecisionReplyText,
+  isThreadSettled,
+  isThreadSnoozed,
   type LiveDecisionItem,
+  roleBadgeFor,
 } from "../../../../apps/web/src/cosmos/cosmosDecisions.ts";
 import type { ConnectionCatalogEntry } from "../../../../packages/client-runtime/src/connection/catalog.ts";
 import {
@@ -31,6 +39,7 @@ import {
   type ThreadPendingApproval,
   type ThreadPendingUserInput,
 } from "../../../../packages/client-runtime/src/state/threadRequests.ts";
+import { canSnooze as canSnoozeThread } from "../../../../packages/client-runtime/src/state/threadSettled.ts";
 import type {
   AnswerInput,
   DeskCard,
@@ -83,6 +92,61 @@ export function putShells(
 }
 
 export const readStack = (): CardStack => appAtomRegistry.get(cardStackAtom);
+
+function isoOf(value: DateTime.Utc | string | null | undefined): string | null {
+  if (value == null) return null;
+  return typeof value === "string" ? value : DateTime.formatIso(value);
+}
+
+/**
+ * Waiting cards belonging to snoozed threads that `buildCardStack` hides from `waiting`.
+ * Surfaced under «Відкладені» in Optimus Desk so snoozed cards remain visible and reversible.
+ */
+export function readSnoozedItems(
+  nowMs: number = DateTime.toEpochMillis(DateTime.nowUnsafe()),
+): readonly StackItem[] {
+  const stack = readStack();
+  const existingKeys = new Set([...stack.waiting, ...stack.aside].map((item) => item.key));
+  const doneKeys = appAtomRegistry.get(doneCardKeysAtom);
+  const dispatchedKeys = appAtomRegistry.get(dispatchedDecisionKeysAtom);
+  const threads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
+  const items: StackItem[] = [];
+  for (const thread of threads) {
+    if (thread.archivedAt != null || thread.deletedAt != null) continue;
+    if (isThreadSettled(thread) || !isThreadSnoozed(thread, nowMs)) continue;
+    const cards = thread.source?.waitingCards ?? [];
+    for (const card of cards) {
+      const key = cardKey(thread.environmentId, thread.id, card.id);
+      if (existingKeys.has(key) || doneKeys.has(key) || dispatchedKeys.has(key)) continue;
+      items.push({
+        key,
+        cardId: card.id,
+        hubCardId: card.cardId,
+        tier: card.tier,
+        tierOverride: card.tierOverride,
+        ticketId: card.ticketId,
+        seenAt: card.seenAt,
+        status: card.status,
+        environmentId: thread.environmentId,
+        threadId: thread.id,
+        label: roleBadgeFor(thread),
+        summary: card.title,
+        createdAt: card.createdAt,
+        thread,
+        kind: card.kind,
+        name: card.name,
+        ...(card.name === undefined ? {} : { serverVerifiedName: card.name }),
+      });
+    }
+  }
+  return items;
+}
+
+export const canSnoozeCardThread = (
+  thread: StackItem["thread"],
+  nowIso: string = DateTime.formatIso(DateTime.nowUnsafe()),
+): boolean =>
+  !isFrontThreadPinOrderKey(thread.pinOrderKey) && canSnoozeThread(thread, { now: nowIso });
 export const readThreadShell = (
   environmentId: Machine["environmentId"],
   threadId: StackItem["threadId"],
@@ -253,8 +317,13 @@ export function deskCard(
   item: StackItem,
   environmentLabel: string,
   request: CardRequest | undefined,
+  nowMs: number = DateTime.toEpochMillis(DateTime.nowUnsafe()),
 ): DeskCard {
   const kind = item.kind === "current" ? "result" : item.kind;
+  const snoozedUntil = isThreadSnoozed(item.thread, nowMs)
+    ? isoOf(item.thread.source?.snoozedUntil)
+    : null;
+  const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
   return {
     key: item.key,
     environmentId: item.environmentId,
@@ -269,7 +338,9 @@ export function deskCard(
     ticketId: item.ticketId,
     bucket: cardBucketOf({ kind, tier: item.tier, tierOverride: item.tierOverride }),
     seenAt: item.seenAt,
-    status: item.status,
+    status: snoozedUntil !== null ? "aside" : item.status,
+    ...(snoozedUntil === null ? {} : { snoozedUntil }),
+    canSnooze: canSnoozeCardThread(item.thread, nowIso),
     title: item.summary,
     createdAt: item.createdAt,
     pageId: item.cardId,

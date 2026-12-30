@@ -21,7 +21,9 @@
     "./plain": "./src/plain.tsx",
     "./DeskShell": "./src/DeskShell.tsx",
     "./DeskChatView": "./src/DeskChatView.tsx",
-    "./DeskCardsSidebar": "./src/DeskCardsSidebar.tsx"
+    "./DeskCardsSidebar": "./src/DeskCardsSidebar.tsx",
+    "./DeskSnoozeMenu": "./src/DeskSnoozeMenu.tsx",
+    "./snooze": "./src/snooze.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit"
