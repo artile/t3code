@@ -1,5 +1,7 @@
 /// <reference types="node" />
 import * as NodeAssert from "node:assert/strict";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import {
@@ -219,6 +221,30 @@ NodeTest.describe("optimus-desk Twitter/X splash controller", () => {
       empty.controller.arm();
       NodeAssert.equal(empty.controller.phase(), "done");
       NodeAssert.equal(empty.doc.documentElement.dataset.splash, "done");
+    },
+  );
+
+  NodeTest.it(
+    "index.html keeps splash markup, 510ms X-matched timings, reduced-motion, and PAGE_CSP compliance in sync",
+    () => {
+      const html = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "index.html"), "utf8");
+      NodeAssert.equal(SPLASH_EXIT_MS, 510);
+      NodeAssert.match(html, new RegExp(`id="${SPLASH_ELEMENT_ID}"`));
+      NodeAssert.match(html, new RegExp(`id="${SPLASH_LOGO_ID}"`));
+      NodeAssert.match(html, /class="optimus-splash-scrim"/);
+      NodeAssert.match(html, /class="optimus-splash-mask"/);
+      NodeAssert.match(html, /class="optimus-splash-mark"/);
+      NodeAssert.match(html, new RegExp(`optimus-splash-logo-scale\\s+${SPLASH_EXIT_MS}ms`));
+      NodeAssert.match(html, new RegExp(`optimus-splash-scrim-fade\\s+${SPLASH_EXIT_MS}ms`));
+      NodeAssert.match(html, new RegExp(`optimus-splash-logo-fade\\s+${SPLASH_EXIT_MS}ms`));
+      NodeAssert.match(html, new RegExp(`optimus-splash-fade-exit\\s+${SPLASH_REDUCED_EXIT_MS}ms`));
+      // PAGE_CSP forbids inline scripts: every <script> tag must load via src.
+      const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+      NodeAssert.ok(scripts.length >= 2);
+      for (const [, attrs, body] of scripts) {
+        NodeAssert.match(attrs ?? "", /\bsrc="/);
+        NodeAssert.equal((body ?? "").trim(), "");
+      }
     },
   );
 });

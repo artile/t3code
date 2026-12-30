@@ -4,7 +4,7 @@ export const SPLASH_ELEMENT_ID = "optimus-splash";
 export const SPLASH_LOGO_ID = "optimus-splash-logo";
 export const SPLASH_MIN_HOLD_MS = 220;
 export const SPLASH_FAILSAFE_MS = 1600;
-export const SPLASH_EXIT_MS = 480;
+export const SPLASH_EXIT_MS = 510;
 export const SPLASH_REDUCED_EXIT_MS = 180;
 export const SPLASH_CLEANUP_BUFFER_MS = 120;
 

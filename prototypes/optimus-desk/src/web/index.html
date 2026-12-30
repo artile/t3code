@@ -18,6 +18,7 @@
         background-color: #000000;
       }
       #optimus-splash {
+        --splash-size: clamp(86px, 25vw, 108px);
         position: fixed;
         inset: 0;
         z-index: 9999;
@@ -30,68 +31,130 @@
       #optimus-splash[data-state="exiting"] {
         pointer-events: none;
       }
-      .optimus-splash-bg {
+      .optimus-splash-scrim {
         position: absolute;
         inset: 0;
         background-color: #000000;
       }
-      .optimus-splash-logo {
+      /* 2x natural stage scaled from 0.5 keeps zoomed SVG strokes crisp without huge textures. */
+      .optimus-splash-stage {
         position: relative;
-        width: 88px;
-        height: 88px;
-        color: #ffffff;
+        width: calc(var(--splash-size) * 2);
+        height: calc(var(--splash-size) * 2);
         transform-origin: 50% 50%;
-        transform: scale(1) translateZ(0);
+        transform: scale(0.5) translateZ(0);
       }
-      #optimus-splash[data-state="exiting"] .optimus-splash-bg {
+      .optimus-splash-wing {
+        position: absolute;
+        background-color: #000000;
+      }
+      .optimus-splash-wing-t {
+        left: -260vmax;
+        right: -260vmax;
+        bottom: calc(100% - 2px);
+        height: 260vmax;
+      }
+      .optimus-splash-wing-b {
+        left: -260vmax;
+        right: -260vmax;
+        top: calc(100% - 2px);
+        height: 260vmax;
+      }
+      .optimus-splash-wing-l {
+        top: -2px;
+        bottom: -2px;
+        right: calc(100% - 2px);
+        width: 260vmax;
+      }
+      .optimus-splash-wing-r {
+        top: -2px;
+        bottom: -2px;
+        left: calc(100% - 2px);
+        width: 260vmax;
+      }
+      .optimus-splash-mask,
+      .optimus-splash-mark {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .optimus-splash-mark {
+        color: #ffffff;
+      }
+      #optimus-splash[data-state="exiting"] .optimus-splash-scrim {
         will-change: opacity;
-        animation: optimus-splash-bg-fade 480ms linear forwards;
+        animation: optimus-splash-scrim-fade 510ms linear forwards;
       }
-      #optimus-splash[data-state="exiting"] .optimus-splash-logo {
-        will-change: transform, opacity;
-        animation:
-          optimus-splash-logo-scale 480ms linear forwards,
-          optimus-splash-logo-fade 480ms linear forwards;
+      #optimus-splash[data-state="exiting"] .optimus-splash-stage {
+        will-change: transform;
+        animation: optimus-splash-logo-scale 510ms linear forwards;
       }
+      #optimus-splash[data-state="exiting"] .optimus-splash-mark {
+        will-change: opacity;
+        animation: optimus-splash-logo-fade 510ms linear forwards;
+      }
+      /* Fitted frame-by-frame to Android X splash (510ms: 260ms 1->0.76 dip + 250ms exp zoom to 46x). */
       @keyframes optimus-splash-logo-scale {
         0% {
-          transform: scale(1) translateZ(0);
-          animation-timing-function: cubic-bezier(0.33, 0, 0.3, 1);
+          transform: scale(0.5) translateZ(0);
+          animation-timing-function: cubic-bezier(0.25, 0.46, 0.45, 0.94);
         }
-        24% {
-          transform: scale(0.84) translateZ(0);
-          animation-timing-function: cubic-bezier(0.55, 0, 0.78, 0.12);
+        51% {
+          transform: scale(0.38) translateZ(0);
+          animation-timing-function: cubic-bezier(0.45, 0, 0.82, 0.35);
+        }
+        65% {
+          transform: scale(0.485) translateZ(0);
+          animation-timing-function: cubic-bezier(0.42, 0.08, 0.76, 0.46);
+        }
+        74% {
+          transform: scale(0.98) translateZ(0);
+          animation-timing-function: cubic-bezier(0.42, 0.14, 0.72, 0.56);
+        }
+        83% {
+          transform: scale(2.525) translateZ(0);
+          animation-timing-function: cubic-bezier(0.42, 0.14, 0.72, 0.56);
+        }
+        91% {
+          transform: scale(6.75) translateZ(0);
+          animation-timing-function: cubic-bezier(0.42, 0.14, 0.72, 0.56);
         }
         100% {
-          transform: scale(9.5) translateZ(0);
+          transform: scale(23) translateZ(0);
         }
       }
       @keyframes optimus-splash-logo-fade {
         0%,
-        62% {
+        84% {
           opacity: 1;
-          animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+          animation-timing-function: cubic-bezier(0.5, 0, 0.85, 0.35);
         }
+        93.5%,
         100% {
           opacity: 0;
         }
       }
-      @keyframes optimus-splash-bg-fade {
+      @keyframes optimus-splash-scrim-fade {
         0%,
-        30% {
+        63% {
           opacity: 1;
-          animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+          animation-timing-function: linear;
         }
-        86%,
         100% {
           opacity: 0;
         }
       }
       @media (prefers-reduced-motion: reduce) {
-        #optimus-splash[data-state="exiting"] .optimus-splash-bg,
-        #optimus-splash[data-state="exiting"] .optimus-splash-logo {
+        #optimus-splash[data-state="exiting"] .optimus-splash-scrim,
+        #optimus-splash[data-state="exiting"] .optimus-splash-stage {
           will-change: opacity;
           animation: optimus-splash-fade-exit 180ms ease-out forwards;
+        }
+        #optimus-splash[data-state="exiting"] .optimus-splash-mark {
+          will-change: auto;
+          animation: none;
         }
       }
       @keyframes optimus-splash-fade-exit {
@@ -108,34 +171,46 @@
   <body>
     <div id="root"></div>
     <div id="optimus-splash" role="presentation" aria-hidden="true">
-      <div class="optimus-splash-bg"></div>
-      <svg
-        id="optimus-splash-logo"
-        class="optimus-splash-logo"
-        viewBox="0 0 100 100"
-        fill="currentColor"
-        aria-hidden="true"
-      >
-        <path
-          fill-rule="evenodd"
-          d="M20 10.5Q50 0.5 80 10.5L76.5 19.5L50 30.5L23.5 19.5ZM39 14.5Q50 11 61 14.5L50 21.5Z"
-        />
-        <path
-          fill-rule="evenodd"
-          d="M6 8L17 8L20.5 21.5L38.5 29L41.5 46.5L22.5 46.5L11.5 37ZM14.5 22L33.5 30L34.3 33.5L15.3 25.5ZM16.3 29.5L35.2 37.5L35.8 41L17.2 33Z"
-        />
-        <path
-          fill-rule="evenodd"
-          d="M94 8L83 8L79.5 21.5L61.5 29L58.5 46.5L77.5 46.5L88.5 37ZM85.5 22L66.5 30L65.7 33.5L84.7 25.5ZM83.7 29.5L64.8 37.5L64.2 41L82.8 33Z"
-        />
-        <path d="M42 30.5L50 34.5L58 30.5L55.2 46.5L54.6 73L45.4 73L44.8 46.5Z" />
-        <path d="M12 41.5L19 47L20.5 54.5L31 61L31 89.5L14.5 82.5Z" />
-        <path d="M88 41.5L81 47L79.5 54.5L69 61L69 89.5L85.5 82.5Z" />
-        <path
-          d="M33.5 60.5L42.5 54L42.5 75.5L57.5 75.5L57.5 54L66.5 60.5L66.5 90.5L60.5 93.2L58 80L42 80L39.5 93.2L33.5 90.5Z"
-        />
-        <path d="M43.8 83L56.2 83L58.2 95L41.8 95Z" />
-      </svg>
+      <div class="optimus-splash-scrim"></div>
+      <div id="optimus-splash-logo" class="optimus-splash-stage">
+        <div class="optimus-splash-wing optimus-splash-wing-t"></div>
+        <div class="optimus-splash-wing optimus-splash-wing-b"></div>
+        <div class="optimus-splash-wing optimus-splash-wing-l"></div>
+        <div class="optimus-splash-wing optimus-splash-wing-r"></div>
+        <svg class="optimus-splash-mask" viewBox="0 0 100 100" aria-hidden="true">
+          <path
+            fill-rule="evenodd"
+            fill="#000000"
+            d="M-2 -2H102V102H-2ZM6 8H17L18.5 14L20 10.5Q50 0.5 80 10.5L81.5 14L83 8H94L88.5 37L88 41.5L85.5 82.5L69 89.5L66.5 90.5L60.5 93.2L58.2 95H41.8L39.5 93.2L33.5 90.5L31 89.5L14.5 82.5L12 41.5L11.5 37Z"
+          />
+        </svg>
+        <svg
+          class="optimus-splash-mark"
+          viewBox="0 0 100 100"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path
+            fill-rule="evenodd"
+            d="M20 10.5Q50 0.5 80 10.5L76.5 19.5L50 30.5L23.5 19.5ZM39 14.5Q50 11 61 14.5L50 21.5Z"
+          />
+          <path
+            fill-rule="evenodd"
+            d="M6 8L17 8L20.5 21.5L38.5 29L41.5 46.5L22.5 46.5L11.5 37ZM14.5 22L33.5 30L34.3 33.5L15.3 25.5ZM16.3 29.5L35.2 37.5L35.8 41L17.2 33Z"
+          />
+          <path
+            fill-rule="evenodd"
+            d="M94 8L83 8L79.5 21.5L61.5 29L58.5 46.5L77.5 46.5L88.5 37ZM85.5 22L66.5 30L65.7 33.5L84.7 25.5ZM83.7 29.5L64.8 37.5L64.2 41L82.8 33Z"
+          />
+          <path d="M42 30.5L50 34.5L58 30.5L55.2 46.5L54.6 73L45.4 73L44.8 46.5Z" />
+          <path d="M12 41.5L19 47L20.5 54.5L31 61L31 89.5L14.5 82.5Z" />
+          <path d="M88 41.5L81 47L79.5 54.5L69 61L69 89.5L85.5 82.5Z" />
+          <path
+            d="M33.5 60.5L42.5 54L42.5 75.5L57.5 75.5L57.5 54L66.5 60.5L66.5 90.5L60.5 93.2L58 80L42 80L39.5 93.2L33.5 90.5Z"
+          />
+          <path d="M43.8 83L56.2 83L58.2 95L41.8 95Z" />
+        </svg>
+      </div>
     </div>
     <script type="module" src="/main.tsx"></script>
   </body>
