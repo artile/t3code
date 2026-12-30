@@ -1,5 +1,9 @@
 import { decodeHtmlAttribute } from "../project/ProjectFaviconResolver.ts";
-import { extractOuiInboxFromHtml, readOuiQuestion } from "./OuiInboxParser.ts";
+import {
+  extractOuiInboxFromHtml,
+  parseStaticDomQuestions,
+  readOuiQuestion,
+} from "./OuiInboxParser.ts";
 
 const CONTEXT_LIMIT = 3000;
 
@@ -138,20 +142,49 @@ const undrawnContent = (html: string) => {
 /** What a question page says, for a reader away from T3. `shown` is what T3 lists it under. */
 export function readQuestionPage(html: string, shown: string): QuestionText {
   const { parts, blocker, ticketId } = readOuiQuestion(html);
-  const questions = parts.flatMap((part) =>
-    part.type === "questions" || part.type === "turn"
-      ? (part.questions ?? []).flatMap(({ title, opts }) => {
-          const options = (opts ?? []).flatMap(({ label, why }) =>
-            label?.trim()
-              ? [{ label: label.trim(), ...(why?.trim() ? { why: why.trim() } : {}) }]
-              : [],
-          );
-          return title?.trim() || options.length > 0
-            ? [{ title: title?.trim() || shown, options }]
-            : [];
-        })
-      : [],
-  );
+  const cfgQuestions: Array<{
+    readonly title: string;
+    readonly options: ReadonlyArray<QuestionOption>;
+  }> = parts.flatMap((part) => {
+    if (part.type !== "questions" && part.type !== "turn") return [];
+    const list: ReadonlyArray<{
+      readonly title?: string;
+      readonly opts?: ReadonlyArray<{ readonly label?: string; readonly why?: string }>;
+      readonly opt?: ReadonlyArray<{ readonly label?: string; readonly why?: string }>;
+    }> =
+      part.questions !== undefined && part.questions.length > 0
+        ? part.questions
+        : part.type === "questions" && Array.isArray(part.items)
+          ? part.items
+          : [];
+    return list.flatMap((q) => {
+      const rawOpts = q.opts !== undefined && q.opts.length > 0 ? q.opts : (q.opt ?? []);
+      const options: QuestionOption[] = rawOpts.flatMap(({ label, why }) =>
+        label?.trim() ? [{ label: label.trim(), ...(why?.trim() ? { why: why.trim() } : {}) }] : [],
+      );
+      return q.title?.trim() || options.length > 0
+        ? [{ title: q.title?.trim() || shown, options }]
+        : [];
+    });
+  });
+  const staticQuestion =
+    cfgQuestions.length === 0 && parts.some((p) => p.type === "questions" || p.type === "turn")
+      ? parseStaticDomQuestions(html)
+      : null;
+  const questions =
+    cfgQuestions.length > 0
+      ? cfgQuestions
+      : staticQuestion !== null
+        ? [
+            {
+              title: staticQuestion.question,
+              options: staticQuestion.options.map(({ label, why }) => ({
+                label,
+                ...(why ? { why } : {}),
+              })),
+            },
+          ]
+        : [];
   const single =
     questions.length === 1 && !parts.some(({ type }) => type === "tradeoff" || type === "decision")
       ? questions[0]!

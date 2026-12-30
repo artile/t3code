@@ -14826,6 +14826,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ? [{ id: row.thread_id, after: row.latest_user_authored_message_at ?? "" }]
           : [],
       );
+      const userAuthoredSubagentIds = threadRows
+        .filter((row) => row.latest_user_authored_message_at !== null)
+        .map((row) => row.thread_id);
+      const visibleLineage =
+        userAuthoredSubagentIds.length === 0
+          ? sql`json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'`
+          : sql`(json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent' OR t.thread_id IN (SELECT value FROM json_each(${encodeIdList(userAuthoredSubagentIds)})))`;
       const earlierHtmlRenderRows =
         earlierPageThreads.length === 0
           ? []
@@ -14844,7 +14851,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND i.type = 'dynamic_tool'
                 AND i.status = 'completed'
               WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
-                AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+                AND ${visibleLineage}
                 AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
                 AND (
                   json_extract(t.payload_json, '$.settledOverride') IS 'active'
@@ -14858,7 +14865,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             `;
       const isOnReadersDesk = sql`
         t.archived_at IS NULL AND t.deleted_at IS NULL
-        AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+        AND ${visibleLineage}
         AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
         AND (
           json_extract(t.payload_json, '$.settledOverride') IS 'active'
@@ -15488,7 +15495,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       if (cardSync && rows.hasPageFiles) {
         const active = shells.filter((shell) => {
           if (shell.waitingCards?.length && shell.handoff?.state !== "departed") return true;
-          if (cardSync.enabled) cardSync.forgetThread(shell.id);
+          if (cardSync.enabled)
+            cardSync.forgetThread(shell.id, shell.handoff?.state !== "departed");
           return false;
         });
         if (active.length) {

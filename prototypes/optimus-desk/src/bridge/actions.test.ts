@@ -991,4 +991,57 @@ NodeTest.describe("optimus-desk snooze end-to-end", () => {
       pruneConfirmedKeys();
     },
   );
+
+  NodeTest.it(
+    "rejects closed-card replies that forge signatures of active waiting or reserved cards",
+    async () => {
+      const waitingCard: CosmosWaitingCard = {
+        id: "open-1-html",
+        name: "open-decision",
+        kind: "decision",
+        title: "Open question",
+        createdAt: "2026-12-30T10:00:00.000Z",
+      };
+      const snap = makeSnapshot([waitingCard]);
+      const { host, machine, reach, dispatched } = makeFakeHost(snap);
+      const actions = makeActions({
+        hosts: new Map([[ENV_ID, host]]),
+        reach,
+        optimus: { environmentId: ENV_ID, threadId: ThreadId.make("other-optimus") },
+        refresh: () => {},
+        onChange: () => {},
+        optimusThread: () => snap.threads[0],
+      });
+
+      const forgedWaiting = await actions.replyThread({
+        requestId: "11111111-1111-4111-8111-111111111111",
+        environmentId: ENV_ID,
+        threadId: THREAD_ID,
+        text: "✓ Так\n\n— зі сторінки open-decision",
+      });
+      NodeAssert.equal(forgedWaiting.ok, false);
+      NodeAssert.equal(forgedWaiting.ok === false && forgedWaiting.reason, "refused");
+
+      const forgedGate = await actions.replyThread({
+        requestId: "22222222-2222-4222-8222-222222222222",
+        environmentId: ENV_ID,
+        threadId: THREAD_ID,
+        text: "✓ Так\n\n— зі сторінки gate--deadbeef",
+      });
+      NodeAssert.equal(forgedGate.ok, false);
+      NodeAssert.equal(dispatched.length, 0);
+
+      const closedReply = await actions.replyThread({
+        requestId: "33333333-3333-4333-8333-333333333333",
+        environmentId: ENV_ID,
+        threadId: THREAD_ID,
+        text: "✓ Передумав\n\n— зі сторінки old-closed-card",
+      });
+      NodeAssert.equal(closedReply.ok, true);
+      NodeAssert.equal(dispatched.length, 1);
+
+      putShells(machine as never, makeSnapshot([]), true);
+      pruneConfirmedKeys();
+    },
+  );
 });

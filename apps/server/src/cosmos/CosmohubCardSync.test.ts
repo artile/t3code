@@ -146,3 +146,79 @@ it.live("upserts only metadata once, follows SSE and syncs local state and prior
     }).pipe(Effect.provide(testLayer(url.url)));
   }).pipe(Effect.scoped),
 );
+
+it.live(
+  "auto-dismisses open remote cards when a thread is forgotten, except departed handoffs",
+  () =>
+    Effect.gen(function* () {
+      const sent: string[] = [];
+      const dismissed = Promise.withResolvers<void>();
+      const url = yield* Effect.acquireRelease(
+        Effect.promise(async () => {
+          const server = NodeHttp.createServer((req, res) => {
+            if (req.url === "/api/v1/cards/stream") {
+              res.writeHead(200, { "Content-Type": "text/event-stream" });
+              res.flushHeaders();
+              return;
+            }
+            let body = "";
+            req.on("data", (chunk) => (body += chunk));
+            req.on("end", () => {
+              sent.push(req.method + " " + req.url + " " + body);
+              if (req.url === "/api/v1/cards/upsert") {
+                const parsed = JSON.parse(body) as { source_key: string };
+                const cardId = parsed.source_key.endsWith(":a-html") ? "CRD-10" : "CRD-11";
+                res.end(
+                  JSON.stringify({
+                    card_id: cardId,
+                    source_key: parsed.source_key,
+                    status: "open",
+                    updated_at: 1,
+                  }),
+                );
+                return;
+              }
+              if (req.url === "/api/v1/cards/CRD-10/state") dismissed.resolve();
+              res.end(JSON.stringify({ card_id: "CRD-10", status: "dismissed", updated_at: 2 }));
+            });
+          });
+          await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+          const address = server.address();
+          return {
+            server,
+            url: "http://127.0.0.1:" + (typeof address === "object" && address?.port),
+          };
+        }),
+        ({ server }) =>
+          Effect.sync(() => {
+            server.close();
+            server.closeAllConnections();
+          }),
+      );
+      const thread2 = { id: ThreadId.make("thread:2"), title: "departed" };
+      const page2 = { ...page, id: "b-html" } as const;
+      yield* Effect.gen(function* () {
+        const sync = yield* Sync.CosmohubCardSync;
+        const changes = yield* sync.subscribeChanges;
+        const enrich = yield* sync.prepare;
+        enrich(thread, [page]);
+        enrich(thread2, [page2]);
+        yield* PubSub.take(changes);
+        yield* PubSub.take(changes);
+
+        // Departed thread forgets locally without dismissing in Cosmohub.
+        sync.forgetThread(thread2.id, false);
+        // Settled/closed thread auto-dismisses its open remote card after grace.
+        sync.forgetThread(thread.id, true);
+        yield* Effect.promise(() => dismissed.promise);
+        expect(
+          sent.some(
+            (entry) =>
+              entry.includes("POST /api/v1/cards/CRD-10/state") &&
+              entry.includes('"action":"dismissed"'),
+          ),
+        ).toBe(true);
+        expect(sent.some((entry) => entry.includes("CRD-11/state"))).toBe(false);
+      }).pipe(Effect.provide(testLayer(url.url)), Effect.provideService(Sync.CloseGraceMs, 10));
+    }).pipe(Effect.scoped),
+);

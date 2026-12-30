@@ -222,7 +222,8 @@ function ClosedCardView(props: {
   };
 
   const effectivePageId = effectivePageIdOf(card);
-  const canReopen = effectivePageId !== null && card.canReopen !== false;
+  const canReopen =
+    effectivePageId !== null && card.action !== "answered" && card.canReopen !== false;
   const deskCardShape: DeskCard = {
     ...card,
     bucket: card.bucket ?? cardBucketOf(card),

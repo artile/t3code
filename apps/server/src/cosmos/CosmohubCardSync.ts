@@ -98,11 +98,15 @@ interface CardThread {
 }
 
 type Enrich = (thread: CardThread, cards: readonly CosmosWaitingCard[]) => CosmosWaitingCard[];
+export const CloseGraceMs = Context.Reference("t3/cosmos/CosmohubCardSync/CloseGraceMs", {
+  defaultValue: () => 2500,
+});
+
 export class CosmohubCardSync extends Context.Service<
   CosmohubCardSync,
   {
     readonly enabled: boolean;
-    readonly forgetThread: (id: ThreadId) => void;
+    readonly forgetThread: (id: ThreadId, closeActive?: boolean) => void;
     readonly prepare: Effect.Effect<Enrich>;
     readonly subscribeChanges: Effect.Effect<PubSub.Subscription<ThreadId>, never, Scope.Scope>;
     readonly activeThreads: Effect.Effect<readonly ThreadId[]>;
@@ -144,13 +148,16 @@ const make = Effect.gen(function* () {
   const consoleConfig = Option.getOrUndefined(yield* readCosmosConsole())?.config;
   const client = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
   const changes = yield* Effect.acquireRelease(PubSub.sliding<ThreadId>(1024), PubSub.shutdown);
+  const closeGraceMs = yield* CloseGraceMs;
   const entries = new Map<string, Entry>();
   const byId = new Map<string, Entry>();
   const pending = new Set<Entry>();
   const active = new Map<ThreadId, Set<Entry>>();
   // A close RPC can arrive just after the local projection drops its page.
   const recent = new Map<string, Entry>();
-  const retain = (id: ThreadId, current?: Set<Entry>) => {
+  const pendingClose = new Map<string, Entry>();
+  const closeWake = yield* Queue.sliding<void>(1);
+  const retain = (id: ThreadId, current?: Set<Entry>, closeActive = true) => {
     for (const entry of active.get(id) ?? []) {
       if (current?.has(entry)) continue;
       pending.delete(entry);
@@ -159,6 +166,10 @@ const make = Effect.gen(function* () {
         byId.delete(entry.remote.card_id);
         recent.set(entry.remote.card_id, entry);
         if (recent.size > 512) recent.delete(recent.keys().next().value!);
+        if (closeActive && (entry.remote.status === "open" || entry.remote.status === "aside")) {
+          pendingClose.set(entry.remote.card_id, entry);
+          Queue.offerUnsafe(closeWake, undefined);
+        }
       }
     }
     if (current?.size) active.set(id, current);
@@ -192,6 +203,7 @@ const make = Effect.gen(function* () {
           pending.add(entry);
           Queue.offerUnsafe(wake, undefined);
         }
+        if (entry.remote) pendingClose.delete(entry.remote.card_id);
         current.add(entry);
         const remote = entry.remote;
         if (!remote) return [{ ...card, tier }];
@@ -225,6 +237,7 @@ const make = Effect.gen(function* () {
     if ((prev?.updated_at ?? 0) > (row.updated_at ?? Infinity)) return true;
     if (entries.get(entry.payload.source_key) !== entry) return true;
     entry.remote = row;
+    if (row.status !== "open" && row.status !== "aside") pendingClose.delete(row.card_id);
     recent.delete(row.card_id);
     byId.set(row.card_id, entry);
     if (
@@ -277,6 +290,32 @@ const make = Effect.gen(function* () {
     });
     yield* forkParked(flush().pipe(Effect.forever));
 
+    // Close cards in Cosmohub when they leave T3's waitingCards outside explicit client RPCs
+    // (e.g. settled threads, Telegram/Optimus Desk answers, --closes, or LinkApprovals).
+    const flushClosures = Effect.fn("CosmohubCardSync.flushClosures")(function* () {
+      yield* Queue.take(closeWake);
+      if (closeGraceMs > 0) yield* Effect.sleep(closeGraceMs);
+      const batch = [...pendingClose].slice(0, 16);
+      yield* Effect.forEach(
+        batch,
+        ([cardId, entry]) =>
+          Effect.gen(function* () {
+            if (!pendingClose.delete(cardId)) return;
+            if (entries.has(entry.payload.source_key)) return;
+            if (entry.remote?.status !== "open" && entry.remote?.status !== "aside") return;
+            yield* send(
+              Request.post(`${config.base}/${cardId}/state`).pipe(
+                Request.bodyJsonUnsafe({ action: "dismissed", surface: "t3" }),
+              ),
+              entry,
+            );
+          }),
+        { concurrency: 4, discard: true },
+      );
+      if (pendingClose.size) yield* Queue.offer(closeWake, undefined);
+    });
+    yield* forkParked(flushClosures().pipe(Effect.forever));
+
     // The hub has no replay cursor. Read state after subscribing so events missed while
     // disconnected are covered, without repeating writes or creating more audit events.
     const reconcile = Effect.fn("CosmohubCardSync.reconcile")(function* () {
@@ -328,6 +367,7 @@ const make = Effect.gen(function* () {
     route: string,
     body: object,
   ) {
+    pendingClose.delete(id);
     const entry = byId.get(id) ?? recent.get(id);
     if (!config || !entry) return false;
     return yield* send(
@@ -342,7 +382,7 @@ const make = Effect.gen(function* () {
     prepare: prepare(),
     subscribeChanges: PubSub.subscribe(changes),
     activeThreads: Effect.sync(() => [...active.keys()]),
-    forgetThread: (id) => retain(id),
+    forgetThread: (id, closeActive = true) => retain(id, undefined, closeActive),
     syncCardState: Effect.fn("CosmohubCardSync.syncCardState")(function* ({ cardId, action }) {
       return yield* post(cardId, "state", { action });
     }),

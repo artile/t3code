@@ -26,6 +26,19 @@ export interface OuiCard {
   readonly closes: ReadonlyArray<string>;
 }
 
+interface OuiCfgQuestionOption {
+  readonly label?: string;
+  readonly why?: string;
+  readonly rec?: boolean;
+}
+
+interface OuiCfgQuestion {
+  readonly title?: string;
+  readonly hint?: string;
+  readonly opts?: ReadonlyArray<OuiCfgQuestionOption>;
+  readonly opt?: ReadonlyArray<OuiCfgQuestionOption>;
+}
+
 interface OuiCfgPart {
   readonly type?: string;
   readonly cap?: string;
@@ -46,20 +59,16 @@ interface OuiCfgPart {
     readonly indent?: number;
     readonly text?: string;
   }>;
-  readonly questions?: ReadonlyArray<{
-    readonly title?: string;
-    readonly hint?: string;
-    readonly opts?: ReadonlyArray<{
-      readonly label?: string;
-      readonly why?: string;
-      readonly rec?: boolean;
-    }>;
-  }>;
+  readonly questions?: ReadonlyArray<OuiCfgQuestion>;
   readonly items?: ReadonlyArray<{
     readonly state?: string;
     readonly text?: string;
     readonly indent?: number;
     readonly depth?: number;
+    readonly title?: string;
+    readonly hint?: string;
+    readonly opts?: ReadonlyArray<OuiCfgQuestionOption>;
+    readonly opt?: ReadonlyArray<OuiCfgQuestionOption>;
   }>;
   readonly paths?: ReadonlyArray<string>;
   readonly files?: ReadonlyArray<string | { readonly path?: string }>;
@@ -336,27 +345,44 @@ function parseStaticDomStatusLines(html: string): ReadonlyArray<CosmosStatusLine
   return lines;
 }
 
-function parseStaticDomQuestions(html: string): {
+function extractFirstDivInner(html: string, openMatch: RegExpExecArray): string {
+  const start = openMatch.index + openMatch[0].length;
+  const tagRegex = /<\/?div(?=[\s>])/gi;
+  tagRegex.lastIndex = start;
+  let depth = 1;
+  let m: RegExpExecArray | null;
+  while ((m = tagRegex.exec(html)) !== null) {
+    if (m[0].startsWith("</")) {
+      depth -= 1;
+      if (depth === 0) return html.slice(start, m.index);
+    } else {
+      depth += 1;
+    }
+  }
+  return html.slice(start);
+}
+
+export function parseStaticDomQuestions(html: string): {
   readonly question: string;
   readonly options: ReadonlyArray<CosmosDecisionOption>;
 } | null {
-  const blockMatch =
-    /<div\s+class="oui-q"[^>]*>([\s\S]*?)<\/div>\s*(?:<div\s+class="oui-q"|<div\s+class="oui-qsend-row")/.exec(
-      html,
-    );
-  if (!blockMatch) return null;
-  const block = blockMatch[1] ?? "";
-  const titleMatch = /<h5[^>]*>([\s\S]*?)<\/h5>/.exec(block);
-  const question = stripTags(titleMatch?.[1] ?? "");
+  const openMatch = /<div\b[^>]*\bclass="[^"]*\boui-q\b[^"]*"[^>]*>/i.exec(html);
+  if (!openMatch) return null;
+  const block = extractFirstDivInner(html, openMatch);
+  const titleMatch = /<h5[^>]*>([\s\S]*?)<\/h5>/i.exec(block);
+  const dataTitleMatch = /\bdata-title="([^"]*)"/i.exec(openMatch[0]);
+  const question = stripTags(titleMatch?.[1] ?? dataTitleMatch?.[1] ?? "");
   if (question.length === 0) return null;
   const options: CosmosDecisionOption[] = [];
-  const labelRegex = /<label[^>]*>([\s\S]*?)<\/label>/g;
+  const labelRegex = /<label[^>]*>([\s\S]*?)<\/label>/gi;
   let m: RegExpExecArray | null;
   while ((m = labelRegex.exec(block)) !== null) {
+    const fullTag = m[0];
     const inner = m[1] ?? "";
-    const optLabel = stripTags(/<span\s+class="l"[^>]*>([\s\S]*?)<\/span>/.exec(inner)?.[1] ?? "");
-    const why = stripTags(/<small[^>]*>([\s\S]*?)<\/small>/.exec(inner)?.[1] ?? "");
-    const recommended = inner.includes('class="rec"');
+    const optLabel = stripTags(/<span\s+class="l"[^>]*>([\s\S]*?)<\/span>/i.exec(inner)?.[1] ?? "");
+    const why = stripTags(/<small[^>]*>([\s\S]*?)<\/small>/i.exec(inner)?.[1] ?? "");
+    const recommended =
+      inner.includes('class="rec"') || /\bclass="[^"]*\brecd\b[^"]*"/i.test(fullTag);
     if (optLabel.length === 0) continue;
     options.push({
       id: `opt-${options.length + 1}`,
@@ -366,6 +392,32 @@ function parseStaticDomQuestions(html: string): {
     });
   }
   return options.length > 0 ? { question, options } : null;
+}
+
+function questionOptionsOf(q: OuiCfgQuestion): ReadonlyArray<OuiCfgQuestionOption> {
+  if (q.opts !== undefined && q.opts.length > 0) return q.opts;
+  return q.opt ?? [];
+}
+
+function mapQuestionOptions(
+  rawOptions: ReadonlyArray<OuiCfgQuestionOption>,
+): CosmosDecisionOption[] {
+  return rawOptions
+    .filter((opt) => typeof opt.label === "string" && opt.label.trim().length > 0)
+    .map((opt, idx) => ({
+      id: `q-${idx + 1}`,
+      label: opt.label!.trim(),
+      ...(typeof opt.why === "string" && opt.why.trim().length > 0 ? { why: opt.why.trim() } : {}),
+      ...(opt.rec ? { recommended: true } : {}),
+    }));
+}
+
+function partQuestionsOf(part: OuiCfgPart): ReadonlyArray<OuiCfgQuestion> {
+  if (part.questions !== undefined && part.questions.length > 0) return part.questions;
+  if (part.type === "questions" && Array.isArray(part.items) && part.items.length > 0) {
+    return part.items;
+  }
+  return [];
 }
 
 /**
@@ -386,7 +438,11 @@ export function extractOuiInboxFromHtml(input: {
       inbox?.pendingDecision !== undefined ||
       cfg?.urgent === true ||
       cfg?.blocker === true ||
-      (cfg?.parts ?? []).some(({ type }) => type !== undefined && ASKING_PARTS.has(type));
+      (cfg?.parts ?? []).some(
+        (part) =>
+          (part.type !== undefined && ASKING_PARTS.has(part.type)) ||
+          (part.type === "turn" && (part.questions?.length ?? 0) > 0),
+      );
     if (inbox === null && !asks) return null;
     return {
       ...inbox,
@@ -450,19 +506,21 @@ function extractOuiInboxFromHtmlInner(input: {
   }
   callout ??= parseStaticDomCallout(input.html);
 
-  // 1. `@turn` with questions -> Decision
-  if (turnPart !== null && turnPart.questions !== undefined && turnPart.questions.length > 0) {
-    const firstQ = turnPart.questions[0]!;
-    const options: CosmosDecisionOption[] = (firstQ.opts ?? [])
-      .filter((opt) => typeof opt.label === "string" && opt.label.trim().length > 0)
-      .map((opt, idx) => ({
-        id: `q-${idx + 1}`,
-        label: opt.label!.trim(),
-        ...(typeof opt.why === "string" && opt.why.trim().length > 0
-          ? { why: opt.why.trim() }
-          : {}),
-        ...(opt.rec ? { recommended: true } : {}),
-      }));
+  // 1. `@turn` with questions (live CFG `opts`/`opt` or static snapshot DOM) -> Decision
+  if (turnPart !== null) {
+    let questionText = "";
+    let options: CosmosDecisionOption[] = [];
+    if (turnPart.questions !== undefined && turnPart.questions.length > 0) {
+      const firstQ = turnPart.questions[0]!;
+      questionText = asSingleLine(firstQ.title);
+      options = mapQuestionOptions(questionOptionsOf(firstQ));
+    } else if (questionsPart === null) {
+      const staticQ = parseStaticDomQuestions(input.html);
+      if (staticQ !== null) {
+        questionText = staticQ.question;
+        options = [...staticQ.options];
+      }
+    }
     const turnStatus: CosmosStatusLine[] = (turnPart.actions ?? [])
       .filter((a) => typeof a.text === "string" && a.text.trim().length > 0)
       .map((a) => {
@@ -478,7 +536,7 @@ function extractOuiInboxFromHtmlInner(input: {
     const turnAuthor = asSingleLine(turnPart.author) || asSingleLine(turnPart.cap);
     const turnContext = asTextLines(turnPart.context) || asSingleLine(turnPart.verdict);
     const turnReply = asTextLines(turnPart.reply);
-    if (options.length > 0 && typeof firstQ.title === "string" && firstQ.title.trim().length > 0) {
+    if (options.length > 0 && questionText.length > 0) {
       return {
         pendingDecision: {
           id: input.attachmentId,
@@ -488,7 +546,7 @@ function extractOuiInboxFromHtmlInner(input: {
           ...(turnReply ? { proposal: turnReply } : {}),
           ...(combinedStatus.length > 0 ? { statusLines: combinedStatus } : {}),
           ...(files.length > 0 ? { files } : {}),
-          question: firstQ.title.trim(),
+          question: questionText,
           options,
           createdAt: input.createdAt,
         },
@@ -496,23 +554,15 @@ function extractOuiInboxFromHtmlInner(input: {
     }
   }
 
-  // 2. `@questions` (live CFG or static snapshot DOM) -> Decision
+  // 2. `@questions` (live CFG `questions`/`items` with `opts`/`opt`, or static snapshot DOM) -> Decision
   if (questionsPart !== null) {
     let questionText = "";
     let options: CosmosDecisionOption[] = [];
-    if (questionsPart.questions !== undefined && questionsPart.questions.length > 0) {
-      const firstQ = questionsPart.questions[0]!;
+    const cfgQuestions = partQuestionsOf(questionsPart);
+    if (cfgQuestions.length > 0) {
+      const firstQ = cfgQuestions[0]!;
       questionText = asSingleLine(firstQ.title);
-      options = (firstQ.opts ?? [])
-        .filter((opt) => typeof opt.label === "string" && opt.label.trim().length > 0)
-        .map((opt, idx) => ({
-          id: `q-${idx + 1}`,
-          label: opt.label!.trim(),
-          ...(typeof opt.why === "string" && opt.why.trim().length > 0
-            ? { why: opt.why.trim() }
-            : {}),
-          ...(opt.rec ? { recommended: true } : {}),
-        }));
+      options = mapQuestionOptions(questionOptionsOf(firstQ));
     } else {
       const staticQ = parseStaticDomQuestions(input.html);
       if (staticQ !== null) {

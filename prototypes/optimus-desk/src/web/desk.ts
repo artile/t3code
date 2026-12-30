@@ -85,10 +85,11 @@ export interface ClosedCard extends Partial<
 
 /** Recovers the page attachment ID from ClosedCard.pageId or legacy `env:thread:pageId` keys. */
 export function effectivePageIdOf(card: Pick<ClosedCard, "pageId" | "key">): string | null {
+  if (card.pageId === null) return null;
   if (typeof card.pageId === "string" && card.pageId.trim() !== "") return card.pageId;
   const parts = card.key.split(":");
   const tail = parts.at(-1);
-  return parts.length >= 3 && tail && !tail.startsWith("plain-") ? tail : null;
+  return parts.length >= 3 && tail && tail.endsWith("-html") ? tail : null;
 }
 
 /** In-memory snapshot of attachments sent with reviewed cards (avoids blowing localStorage quota). */
@@ -338,7 +339,11 @@ const stream = listen("/api/events", (data) => {
       const nextKeys = new Set(event.state.cards.map((card) => card.key));
       const existingClosed = new Set(closedCardsStore.get().map((item) => item.key));
       for (const card of prev.cards) {
-        if (!nextKeys.has(card.key) && !existingClosed.has(card.key)) {
+        if (
+          !nextKeys.has(card.key) &&
+          !existingClosed.has(card.key) &&
+          !isMachineOff(event.state, card)
+        ) {
           recordClosedCard(card, "closed");
         }
       }

@@ -96,11 +96,12 @@ function makeStubBridge(initial: readonly DeskCard[]) {
       return () => listeners.delete(listener);
     },
   } as unknown as Bridge;
-  const emitCards = (cards: readonly DeskCard[]) => {
-    state = { ...state, cards };
+  const emitState = (next: Partial<DeskState>) => {
+    state = { ...state, ...next };
     for (const listener of listeners) listener({ type: "state", state });
   };
-  return { bridge, emitCards };
+  const emitCards = (cards: readonly DeskCard[]) => emitState({ cards });
+  return { bridge, emitCards, emitState };
 }
 
 describe("optimus-desk Web Push (RFC 8291 + RFC 8292)", () => {
@@ -256,6 +257,66 @@ describe("optimus-desk Web Push (RFC 8291 + RFC 8292)", () => {
         const summary = await push.sendTest("https://fcm.googleapis.com/fcm/send/pixel6-device");
         assert.equal(summary.pruned, 1);
         assert.equal(push.count(), 0);
+      } finally {
+        push.close();
+      }
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("notifies when an aside card wakes to open and does not re-notify after an environment reconnects", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "desk-push-wake-test-"));
+    try {
+      const uaEcdh = NodeCrypto.createECDH("prime256v1");
+      uaEcdh.generateKeys();
+      const authSecret = NodeCrypto.randomBytes(16);
+      const sent: Array<{ body: Buffer }> = [];
+
+      const stub = makeStubBridge([
+        makeCard("c-open", "Already open"),
+        { ...makeCard("c-snoozed", "Snoozed card"), status: "aside" },
+      ]);
+      const push = openPush(dir, stub.bridge, {
+        fetchFn: (async (_input: string | URL | Request, init?: RequestInit) => {
+          const raw = init?.body instanceof Uint8Array ? Buffer.from(init.body) : Buffer.alloc(0);
+          sent.push({ body: raw });
+          return new Response(null, { status: 201 });
+        }) as typeof fetch,
+      });
+
+      try {
+        push.subscribe(
+          {
+            endpoint: "https://fcm.googleapis.com/fcm/send/pixel6-wake",
+            keys: {
+              p256dh: uaEcdh.getPublicKey().toString("base64url"),
+              auth: authSecret.toString("base64url"),
+            },
+          },
+          "Pixel 6",
+        );
+
+        // Waking a previously aside card must notify
+        stub.emitCards([
+          makeCard("c-open", "Already open"),
+          { ...makeCard("c-snoozed", "Snoozed card"), status: "open" },
+        ]);
+        assert.equal(sent.length, 1);
+
+        // Environment going offline and coming back must NOT re-notify existing open cards
+        stub.emitState({
+          environments: [{ id: "env-1", label: "Mac", online: false, problem: "offline" }],
+          cards: [],
+        });
+        stub.emitState({
+          environments: [{ id: "env-1", label: "Mac", online: true, problem: null }],
+          cards: [
+            makeCard("c-open", "Already open"),
+            { ...makeCard("c-snoozed", "Snoozed card"), status: "open" },
+          ],
+        });
+        assert.equal(sent.length, 1);
       } finally {
         push.close();
       }

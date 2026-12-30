@@ -6,6 +6,7 @@ import {
   buildDecisionFromUserInputRequest,
   extractOuiInboxFromHtml,
 } from "./OuiInboxParser.ts";
+import { readQuestionPage } from "./questionPage.ts";
 
 function wrapCfg(cfg: unknown, body = ""): string {
   return `<!doctype html><html><body>${body}<script>const CFG = ${JSON.stringify(cfg)};</script></body></html>`;
@@ -256,6 +257,96 @@ describe("extractOuiInboxFromHtml", () => {
       title: "Needs pricing confirmation",
       body: "Line 1 from email\nLine 2 about +2 inspectors",
       statusLines: [{ state: "+", text: "Checked CRM" }],
+    });
+  });
+
+  it("extracts asks and pendingDecision from oui build @turn with opt[] and @questions with items[].opt[]", () => {
+    const turnHtml = wrapCfg({
+      parts: [
+        {
+          type: "turn",
+          title: "coop MAL",
+          source: "telegram",
+          tone: "ok",
+          verdict: "Потрібне рішення",
+          questions: [
+            {
+              title: "Запускати міграцію?",
+              opt: [
+                { label: "Так, запускати", why: "Без простою", rec: true },
+                { label: "Ні, відкласти" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const parsedTurn = extractOuiInboxFromHtml({
+      html: turnHtml,
+      attachmentId: "att-turn-opt",
+      fallbackTitle: "Fallback",
+      createdAt: "2026-12-30T00:00:00Z",
+    });
+    expect(parsedTurn?.card?.asks).toBe(true);
+    expect(parsedTurn?.pendingDecision).toMatchObject({
+      question: "Запускати міграцію?",
+      options: [
+        { id: "q-1", label: "Так, запускати", why: "Без простою", recommended: true },
+        { id: "q-2", label: "Ні, відкласти" },
+      ],
+    });
+    expect(readQuestionPage(turnHtml, "Fallback")).toMatchObject({
+      question: "Запускати міграцію?",
+      answer: "one",
+      options: [{ label: "Так, запускати", why: "Без простою" }, { label: "Ні, відкласти" }],
+    });
+
+    const questionsItemsHtml = wrapCfg({
+      parts: [
+        {
+          type: "questions",
+          items: [
+            {
+              title: "Який варіант обрати?",
+              opt: [{ label: "Варіант А", why: "Швидший", rec: true }, { label: "Варіант Б" }],
+            },
+          ],
+        },
+      ],
+    });
+    const parsedItems = extractOuiInboxFromHtml({
+      html: questionsItemsHtml,
+      attachmentId: "att-q-items",
+      fallbackTitle: "Fallback",
+      createdAt: "2026-12-30T00:00:00Z",
+    });
+    expect(parsedItems?.card?.asks).toBe(true);
+    expect(parsedItems?.pendingDecision?.question).toBe("Який варіант обрати?");
+    expect(parsedItems?.pendingDecision?.options).toHaveLength(2);
+    expect(readQuestionPage(questionsItemsHtml, "Fallback").options).toHaveLength(2);
+  });
+
+  it("extracts a single-question static snapshot DOM even with nested divs and no trailing oui-q", () => {
+    const body = `<div class="oui-part"><div class="oui-q" data-title="Обери крок"><h5>Обери крок</h5><p class="qh">Коротко</p><label class="recd"><input type="checkbox"><span><span class="l">Зробити зараз</span><span class="rec">рекомендую</span><small>Безпечно</small></span></label><label><input type="checkbox"><span><span class="l">Відкласти</span></span></label><div class="oui-wi-wrap"><input type="text"></div></div></div>`;
+    const html = wrapCfg({ parts: [{ type: "questions" }], reply: "single-q.oui" }, body);
+    const parsed = extractOuiInboxFromHtml({
+      html,
+      attachmentId: "att-static-single",
+      fallbackTitle: "Fallback",
+      createdAt: "2026-12-30T00:00:00Z",
+    });
+    expect(parsed?.card?.asks).toBe(true);
+    expect(parsed?.pendingDecision).toMatchObject({
+      question: "Обери крок",
+      options: [
+        { id: "opt-1", label: "Зробити зараз", why: "Безпечно", recommended: true },
+        { id: "opt-2", label: "Відкласти" },
+      ],
+    });
+    expect(readQuestionPage(html, "Fallback")).toMatchObject({
+      question: "Обери крок",
+      answer: "one",
+      options: [{ label: "Зробити зараз", why: "Безпечно" }, { label: "Відкласти" }],
     });
   });
 });

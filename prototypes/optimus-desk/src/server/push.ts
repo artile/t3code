@@ -389,18 +389,29 @@ export function openPush(stateDir: string, bridge?: Bridge, options?: OpenPushOp
     };
   };
 
-  // Seed seen card keys from the initial bridge snapshot so restarts never spam old cards.
-  const seenKeys = new Set<string>((bridge?.state().cards ?? []).map((card) => card.key));
+  // Seed seen active card keys from the initial bridge snapshot so restarts never spam old cards.
+  // Aside/snoozed cards are excluded so waking back to open notifies; keys of offline environments
+  // are preserved so reconnecting never re-notifies already-seen cards.
+  const seenKeys = new Map<string, string>();
+  for (const card of bridge?.state().cards ?? []) {
+    if (card.status !== "aside") seenKeys.set(card.key, card.environmentId);
+  }
   const unsubscribeBridge = bridge
     ? bridge.subscribe((event) => {
         if (event.type !== "state") return;
         const currentCards = event.state.cards;
+        const offlineEnvs = new Set(
+          event.state.environments.filter((env) => !env.online).map((env) => env.id),
+        );
         const newlyArrived = currentCards.filter(
           (card) => card.status !== "aside" && !seenKeys.has(card.key),
         );
-        // Keep seenKeys synced to current cards so a re-opened card can notify again, while ignoring already-open cards.
-        seenKeys.clear();
-        for (const card of currentCards) seenKeys.add(card.key);
+        for (const [key, envId] of seenKeys) {
+          if (!offlineEnvs.has(envId)) seenKeys.delete(key);
+        }
+        for (const card of currentCards) {
+          if (card.status !== "aside") seenKeys.set(card.key, card.environmentId);
+        }
         if (newlyArrived.length === 0 || store.subscriptions.length === 0) return;
         const payload = formatCardNotification(
           newlyArrived,

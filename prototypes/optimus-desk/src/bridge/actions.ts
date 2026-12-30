@@ -701,11 +701,14 @@ export function makeActions(input: {
     if (host.problem !== null) return offline(host.machine.label);
     const hasImages = (attachments?.length ?? 0) > 0;
     if (text.trim() === "" && !hasImages) return refused("Відповідь порожня.");
-    const source =
-      host.shells?.threads.find(({ id }) => id === threadId) ??
-      input.recentThread?.(environmentId, threadId);
+    const liveThread = host.shells?.threads.find(({ id }) => id === threadId);
+    const source = liveThread ?? input.recentThread?.(environmentId, threadId);
     if (source === undefined) return refused("Тред не знайдено.");
     const body = text.trim() || attachmentFallbackText(attachments);
+    const knownCards = { waiting: liveThread?.waitingCards, shown: [] };
+    if (signsForOtherCard(body, {}, knownCards)) {
+      return refused("Ця картка не може підписатися за іншу картку.");
+    }
     const turn = turnOf(source, ThreadId.make(threadId), body, idsOf(requestId), attachments);
     return () => reach.operate(host, startThreadTurn(turn));
   }
