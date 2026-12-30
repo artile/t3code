@@ -1,15 +1,34 @@
-// oxlint-disable effecttsgo/crypto-random-uuid -- browser UI photo draft IDs without Effect runtime
-import { ImagePlusIcon, LoaderCircleIcon, PaperclipIcon, XIcon } from "lucide-react";
+// oxlint-disable effecttsgo/crypto-random-uuid -- browser UI attachment draft IDs without Effect runtime
+import {
+  FileArchiveIcon,
+  FileIcon,
+  FileTextIcon,
+  FilmIcon,
+  ImagePlusIcon,
+  LoaderCircleIcon,
+  MusicIcon,
+  PaperclipIcon,
+  RotateCwIcon,
+  XIcon,
+} from "lucide-react";
 import { useRef } from "react";
 
 import { cn } from "./cn.ts";
 import { createStore, useStore } from "./store.ts";
 import { say } from "./toast.tsx";
-import type { DeskImageAttachment, DeskImageMimeType } from "./types.ts";
+import {
+  type DeskAttachment,
+  type DeskFileAttachment,
+  type DeskImageAttachment,
+  type DeskImageMimeType,
+  isDeskFileAttachment,
+} from "./types.ts";
 
 export const MAX_PHOTOS = 6;
+export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_TOTAL_FILE_BYTES = 100 * 1024 * 1024;
 const COMPRESS_ABOVE_BYTES = 1_500_000;
 const MAX_SOURCE_BYTES = 35 * 1024 * 1024;
 const MAX_EDGE = 2048;
@@ -22,8 +41,129 @@ const DIRECT_MIMES = new Set<DeskImageMimeType>([
   "image/webp",
 ]);
 
-export interface PhotoDraft extends DeskImageAttachment {
+export interface DeskFileUploadContext {
+  readonly scope: string;
+  readonly environmentId?: string | undefined;
+  readonly signal: AbortSignal;
+  readonly onProgress: (ratio: number) => void;
+}
+
+export type DeskFileUploader = (
+  file: File,
+  context: DeskFileUploadContext,
+) => Promise<DeskFileAttachment>;
+
+const fileUploaderStore = createStore<DeskFileUploader | null>(null);
+
+export function setDeskFileUploader(uploader: DeskFileUploader | null): void {
+  fileUploaderStore.set(() => uploader);
+}
+
+export function hasDeskFileUploader(): boolean {
+  return fileUploaderStore.get() !== null;
+}
+
+/** Uploads a non-image file as a raw binary POST so large videos stream without base64 bloat. */
+export function httpDeskFileUploader(
+  endpoint: string,
+  onUnauthorized?: () => void,
+): DeskFileUploader {
+  return (file, context) =>
+    new Promise<DeskFileAttachment>((resolve, reject) => {
+      const mimeType =
+        file.type.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream";
+      const params = new URLSearchParams({
+        name: file.name || "file.bin",
+        mimeType,
+      });
+      if (context.environmentId) params.set("environmentId", context.environmentId);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `${endpoint}?${params.toString()}`);
+      xhr.timeout = 300_000;
+      xhr.setRequestHeader("Content-Type", mimeType);
+
+      const onAbort = () => xhr.abort();
+      if (context.signal.aborted) {
+        reject(new Error("Завантаження скасовано."));
+        return;
+      }
+      context.signal.addEventListener("abort", onAbort, { once: true });
+      const cleanup = () => context.signal.removeEventListener("abort", onAbort);
+
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          context.onProgress(Math.min(1, event.loaded / event.total));
+        }
+      };
+      xhr.onload = () => {
+        cleanup();
+        if (xhr.status === 401) {
+          onUnauthorized?.();
+          reject(new Error("Потрібен вхід."));
+          return;
+        }
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = JSON.parse(xhr.responseText) as Record<string, unknown>;
+        } catch {
+          parsed = null;
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && parsed && typeof parsed.id === "string") {
+          resolve({
+            type: "file",
+            id: parsed.id,
+            name: typeof parsed.name === "string" ? parsed.name : file.name || "file.bin",
+            mimeType: typeof parsed.mimeType === "string" ? parsed.mimeType : mimeType,
+            sizeBytes: typeof parsed.sizeBytes === "number" ? parsed.sizeBytes : file.size,
+          });
+          return;
+        }
+        const message =
+          (typeof parsed?.error === "string" && parsed.error) ||
+          (typeof parsed?.message === "string" && parsed.message) ||
+          `Не вдалося завантажити файл (HTTP ${xhr.status}).`;
+        reject(new Error(message));
+      };
+      xhr.onerror = () => {
+        cleanup();
+        reject(new Error("Немає зв'язку під час завантаження файлу."));
+      };
+      xhr.ontimeout = () => {
+        cleanup();
+        reject(new Error("Завантаження файлу тривало занадто довго."));
+      };
+      xhr.onabort = () => {
+        cleanup();
+        reject(new Error("Завантаження скасовано."));
+      };
+      xhr.send(file);
+    });
+}
+
+export interface ImagePhotoDraft extends DeskImageAttachment {
+  readonly type?: "image" | undefined;
   readonly id: string;
+}
+
+export interface FilePhotoDraft {
+  readonly type: "file";
+  readonly id: string;
+  readonly attachmentId?: string | undefined;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly uploading?: boolean | undefined;
+  readonly progress?: number | undefined;
+  readonly error?: string | undefined;
+  readonly sourceFile?: File | undefined;
+  readonly environmentId?: string | undefined;
+}
+
+export type PhotoDraft = ImagePhotoDraft | FilePhotoDraft;
+
+export function isFilePhotoDraft(draft: PhotoDraft): draft is FilePhotoDraft {
+  return draft.type === "file";
 }
 
 const EMPTY_PHOTOS: readonly PhotoDraft[] = [];
@@ -31,17 +171,60 @@ const EMPTY_PHOTOS: readonly PhotoDraft[] = [];
 export const photosByScopeStore = createStore<Readonly<Record<string, readonly PhotoDraft[]>>>({});
 const preparingByScopeStore = createStore<Readonly<Record<string, number>>>({});
 const scopeEpoch = new Map<string, number>();
+const uploadControllers = new Map<string, AbortController>();
 
-export const readScopePhotos = (scope: string): readonly PhotoDraft[] =>
-  photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS;
+function abortDraftUpload(draftId: string) {
+  const controller = uploadControllers.get(draftId);
+  if (controller) {
+    uploadControllers.delete(draftId);
+    controller.abort();
+  }
+}
 
-export const isScopePreparingPhotos = (scope: string): boolean =>
-  (preparingByScopeStore.get()[scope] ?? 0) > 0;
+export function readScopePhotos(scope: string): readonly DeskAttachment[] {
+  const drafts = photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS;
+  const out: DeskAttachment[] = [];
+  for (const draft of drafts) {
+    if (isFilePhotoDraft(draft)) {
+      if (draft.attachmentId && !draft.uploading && !draft.error) {
+        out.push({
+          type: "file",
+          id: draft.attachmentId,
+          name: draft.name,
+          mimeType: draft.mimeType,
+          sizeBytes: draft.sizeBytes,
+        });
+      }
+    } else {
+      out.push({
+        type: "image",
+        name: draft.name,
+        mimeType: draft.mimeType,
+        sizeBytes: draft.sizeBytes,
+        dataUrl: draft.dataUrl,
+      });
+    }
+  }
+  return out;
+}
+
+export function isScopePreparingPhotos(scope: string): boolean {
+  if ((preparingByScopeStore.get()[scope] ?? 0) > 0) return true;
+  const drafts = photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS;
+  return drafts.some((draft) => isFilePhotoDraft(draft) && draft.uploading === true);
+}
+
+export function hasFailedScopePhotos(scope: string): boolean {
+  const drafts = photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS;
+  return drafts.some((draft) => isFilePhotoDraft(draft) && Boolean(draft.error));
+}
 
 export function useScopePhotos(scope: string) {
   const photos = useStore(photosByScopeStore)[scope] ?? EMPTY_PHOTOS;
-  const preparing = (useStore(preparingByScopeStore)[scope] ?? 0) > 0;
-  return { photos, preparing };
+  const preparingCount = useStore(preparingByScopeStore)[scope] ?? 0;
+  const uploading = photos.some((draft) => isFilePhotoDraft(draft) && draft.uploading === true);
+  const hasFailed = photos.some((draft) => isFilePhotoDraft(draft) && Boolean(draft.error));
+  return { photos, preparing: preparingCount > 0 || uploading, hasFailed };
 }
 
 function setScopePhotos(
@@ -76,44 +259,85 @@ function bumpPreparing(scope: string, delta: number) {
 
 export function clearScopePhotos(scope: string) {
   scopeEpoch.set(scope, (scopeEpoch.get(scope) ?? 0) + 1);
+  for (const draft of photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS) {
+    abortDraftUpload(draft.id);
+  }
   setScopePhotos(scope, () => EMPTY_PHOTOS);
 }
 
 export function removeScopePhotoById(scope: string, id: string) {
+  abortDraftUpload(id);
   setScopePhotos(scope, (prev) => prev.filter((item) => item.id !== id));
 }
 
 export function removeScopePhotoAt(scope: string, index: number) {
+  const target = (photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS)[index];
+  if (target) abortDraftUpload(target.id);
   setScopePhotos(scope, (prev) => prev.filter((_, i) => i !== index));
 }
 
-/** Returns false without mutating the draft if restoring would exceed 6 photos or 12 MiB. */
-export function restoreScopePhotos(
-  scope: string,
-  attachments: readonly DeskImageAttachment[],
-): boolean {
+/** Returns false without mutating the draft if restoring would exceed attachment limits. */
+export function restoreScopePhotos(scope: string, attachments: readonly DeskAttachment[]): boolean {
   if (attachments.length === 0) return true;
-  const current = readScopePhotos(scope);
-  const currentBytes = current.reduce((sum, item) => sum + item.sizeBytes, 0);
-  const addedBytes = attachments.reduce((sum, item) => sum + item.sizeBytes, 0);
+  const current = photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS;
   if (current.length + attachments.length > MAX_PHOTOS) {
     say(
-      `У чернетці не вистачає місця для ${attachments.length} фото (максимум ${MAX_PHOTOS}). Прибери зайві й спробуй ще раз.`,
+      `У чернетці не вистачає місця для ${attachments.length} вкладень (максимум ${MAX_PHOTOS}). Прибери зайві й спробуй ще раз.`,
       { tone: "error" },
     );
     return false;
   }
-  if (currentBytes + addedBytes > MAX_TOTAL_IMAGE_BYTES) {
+  const currentImageBytes = current.reduce(
+    (sum, item) => sum + (isFilePhotoDraft(item) ? 0 : item.sizeBytes),
+    0,
+  );
+  const addedImageBytes = attachments.reduce(
+    (sum, item) => sum + (isDeskFileAttachment(item) ? 0 : item.sizeBytes),
+    0,
+  );
+  if (currentImageBytes + addedImageBytes > MAX_TOTAL_IMAGE_BYTES) {
     say("Разом із чернеткою фото перевищують 12 МБ. Прибери зайві й спробуй ще раз.", {
+      tone: "error",
+    });
+    return false;
+  }
+  const currentFileBytes = current.reduce(
+    (sum, item) => sum + (isFilePhotoDraft(item) ? item.sizeBytes : 0),
+    0,
+  );
+  const addedFileBytes = attachments.reduce(
+    (sum, item) => sum + (isDeskFileAttachment(item) ? item.sizeBytes : 0),
+    0,
+  );
+  if (currentFileBytes + addedFileBytes > MAX_TOTAL_FILE_BYTES) {
+    say("Разом із чернеткою файли перевищують 100 МБ. Прибери зайві й спробуй ще раз.", {
       tone: "error",
     });
     return false;
   }
   setScopePhotos(scope, (prev) => [
     ...prev,
-    ...attachments.map((item) => ({ ...item, id: crypto.randomUUID() })),
+    ...attachments.map<PhotoDraft>((item) =>
+      isDeskFileAttachment(item)
+        ? {
+            type: "file",
+            id: crypto.randomUUID(),
+            attachmentId: item.id,
+            name: item.name,
+            mimeType: item.mimeType,
+            sizeBytes: item.sizeBytes,
+          }
+        : { ...item, type: "image", id: crypto.randomUUID() },
+    ),
   ]);
   return true;
+}
+
+export function formatFileSize(sizeBytes: number): string {
+  if (sizeBytes < 1024) return `${sizeBytes} Б`;
+  const kb = sizeBytes / 1024;
+  if (kb < 1024) return `${Math.max(1, Math.round(kb))} КБ`;
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} МБ`;
 }
 
 function readAsDataUrl(blob: Blob): Promise<string> {
@@ -163,14 +387,18 @@ function renameExt(name: string, ext: string): string {
   return `${base.slice(0, 100)}.${ext}`;
 }
 
-async function normalizeOne(file: File): Promise<PhotoDraft | null> {
-  const rawType = file.type.trim().toLowerCase();
-  const looksImage =
-    rawType.startsWith("image/") || /\.(png|jpe?g|gif|webp|heic|heif|avif|bmp)$/i.test(file.name);
-  if (!looksImage) {
-    say("Додавати можна лише зображення (PNG, JPEG, GIF, WebP).", { tone: "error" });
-    return null;
-  }
+function isRasterImageFile(file: File): boolean {
+  const rawType = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (rawType === "image/svg+xml") return false;
+  if (rawType.startsWith("image/")) return true;
+  return (
+    (rawType === "" || rawType === "application/octet-stream") &&
+    /\.(png|jpe?g|gif|webp|heic|heif|avif|bmp)$/i.test(file.name)
+  );
+}
+
+async function normalizeImage(file: File): Promise<ImagePhotoDraft | null> {
+  const rawType = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (file.size === 0) {
     say("Порожній файл зображення.", { tone: "error" });
     return null;
@@ -182,6 +410,7 @@ async function normalizeOne(file: File): Promise<PhotoDraft | null> {
 
   if (rawType === "image/gif" && file.size <= MAX_IMAGE_BYTES) {
     return {
+      type: "image",
       id: crypto.randomUUID(),
       name: file.name || "photo.gif",
       mimeType: "image/gif",
@@ -192,6 +421,7 @@ async function normalizeOne(file: File): Promise<PhotoDraft | null> {
 
   if (DIRECT_MIMES.has(rawType as DeskImageMimeType) && file.size <= COMPRESS_ABOVE_BYTES) {
     return {
+      type: "image",
       id: crypto.randomUUID(),
       name: file.name || `photo.${rawType.split("/")[1]}`,
       mimeType: rawType as DeskImageMimeType,
@@ -206,6 +436,7 @@ async function normalizeOne(file: File): Promise<PhotoDraft | null> {
   } catch {
     if (DIRECT_MIMES.has(rawType as DeskImageMimeType) && file.size <= MAX_IMAGE_BYTES) {
       return {
+        type: "image",
         id: crypto.randomUUID(),
         name: file.name || "photo.jpg",
         mimeType: rawType as DeskImageMimeType,
@@ -237,6 +468,7 @@ async function normalizeOne(file: File): Promise<PhotoDraft | null> {
         const blob = await canvasToBlob(canvas, "image/jpeg", quality);
         if (blob && blob.size > 0 && blob.size <= MAX_IMAGE_BYTES) {
           return {
+            type: "image",
             id: crypto.randomUUID(),
             name: renameExt(file.name || "photo", "jpg"),
             mimeType: "image/jpeg",
@@ -253,50 +485,225 @@ async function normalizeOne(file: File): Promise<PhotoDraft | null> {
   }
 }
 
+function startFileDraftUpload(
+  scope: string,
+  draftId: string,
+  file: File,
+  uploader: DeskFileUploader,
+  environmentId?: string,
+) {
+  const epoch = scopeEpoch.get(scope) ?? 0;
+  const controller = new AbortController();
+  uploadControllers.set(draftId, controller);
+
+  void uploader(file, {
+    scope,
+    environmentId,
+    signal: controller.signal,
+    onProgress: (ratio) => {
+      if ((scopeEpoch.get(scope) ?? 0) !== epoch || controller.signal.aborted) return;
+      setScopePhotos(scope, (prev) =>
+        prev.map((item) =>
+          item.id === draftId && isFilePhotoDraft(item)
+            ? { ...item, progress: Math.round(ratio * 100) }
+            : item,
+        ),
+      );
+    },
+  }).then(
+    (uploaded) => {
+      if (uploadControllers.get(draftId) === controller) uploadControllers.delete(draftId);
+      if ((scopeEpoch.get(scope) ?? 0) !== epoch || controller.signal.aborted) return;
+      setScopePhotos(scope, (prev) =>
+        prev.map((item) =>
+          item.id === draftId && isFilePhotoDraft(item)
+            ? {
+                ...item,
+                attachmentId: uploaded.id,
+                name: uploaded.name,
+                mimeType: uploaded.mimeType,
+                sizeBytes: uploaded.sizeBytes,
+                uploading: false,
+                progress: 100,
+                error: undefined,
+                sourceFile: undefined,
+              }
+            : item,
+        ),
+      );
+    },
+    (error: unknown) => {
+      if (uploadControllers.get(draftId) === controller) uploadControllers.delete(draftId);
+      if ((scopeEpoch.get(scope) ?? 0) !== epoch || controller.signal.aborted) return;
+      const message = error instanceof Error && error.message ? error.message : "Збій завантаження";
+      setScopePhotos(scope, (prev) =>
+        prev.map((item) =>
+          item.id === draftId && isFilePhotoDraft(item)
+            ? { ...item, uploading: false, error: message }
+            : item,
+        ),
+      );
+      say(`Не вдалося завантажити «${file.name || "файл"}».`, {
+        detail: message,
+        tone: "error",
+      });
+    },
+  );
+}
+
+export function retryScopeFileUpload(scope: string, id: string): void {
+  const uploader = fileUploaderStore.get();
+  if (!uploader) return;
+  const draft = (photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS).find(
+    (item): item is FilePhotoDraft => item.id === id && isFilePhotoDraft(item),
+  );
+  if (!draft || !draft.sourceFile || draft.uploading) return;
+  setScopePhotos(scope, (prev) =>
+    prev.map((item) =>
+      item.id === id && isFilePhotoDraft(item)
+        ? { ...item, uploading: true, progress: 0, error: undefined }
+        : item,
+    ),
+  );
+  startFileDraftUpload(scope, id, draft.sourceFile, uploader, draft.environmentId);
+}
+
 export async function addPhotosToScope(
   scope: string,
   files: FileList | readonly File[],
+  options?: { readonly environmentId?: string | undefined },
 ): Promise<void> {
   const list = Array.from(files);
   if (list.length === 0) return;
   const epoch = scopeEpoch.get(scope) ?? 0;
+  const uploader = fileUploaderStore.get();
   bumpPreparing(scope, 1);
   try {
     for (const file of list) {
       if ((scopeEpoch.get(scope) ?? 0) !== epoch) return;
-      if (readScopePhotos(scope).length >= MAX_PHOTOS) {
-        say(`Можна додати не більше ${MAX_PHOTOS} фото за раз.`);
+      if ((photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS).length >= MAX_PHOTOS) {
+        say(`Можна додати не більше ${MAX_PHOTOS} вкладень за раз.`);
         break;
       }
-      const photo = await normalizeOne(file);
-      if (photo === null) continue;
-      if ((scopeEpoch.get(scope) ?? 0) !== epoch) return;
 
+      if (isRasterImageFile(file)) {
+        const photo = await normalizeImage(file);
+        if (photo === null) continue;
+        if ((scopeEpoch.get(scope) ?? 0) !== epoch) return;
+
+        let refused: string | null = null;
+        setScopePhotos(scope, (prev) => {
+          if (prev.length >= MAX_PHOTOS) {
+            refused = `Можна додати не більше ${MAX_PHOTOS} вкладень за раз.`;
+            return prev;
+          }
+          const total = prev.reduce(
+            (sum, item) => sum + (isFilePhotoDraft(item) ? 0 : item.sizeBytes),
+            0,
+          );
+          if (total + photo.sizeBytes > MAX_TOTAL_IMAGE_BYTES) {
+            refused = "Загальний розмір фото перевищує 12 МБ.";
+            return prev;
+          }
+          return [...prev, photo];
+        });
+        if (refused !== null) {
+          say(refused, { tone: "error" });
+          break;
+        }
+        continue;
+      }
+
+      if (uploader === null) {
+        say("Додавати можна лише зображення (PNG, JPEG, GIF, WebP).", { tone: "error" });
+        continue;
+      }
+      if (file.size <= 0) {
+        say(`Файл «${file.name || "без назви"}» порожній.`, { tone: "error" });
+        continue;
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        say(`Файл «${file.name || "без назви"}» завеликий (максимум 50 МБ).`, { tone: "error" });
+        continue;
+      }
+
+      const draftId = crypto.randomUUID();
+      const mimeType =
+        file.type.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream";
       let refused: string | null = null;
       setScopePhotos(scope, (prev) => {
         if (prev.length >= MAX_PHOTOS) {
-          refused = `Можна додати не більше ${MAX_PHOTOS} фото за раз.`;
+          refused = `Можна додати не більше ${MAX_PHOTOS} вкладень за раз.`;
           return prev;
         }
-        const total = prev.reduce((sum, item) => sum + item.sizeBytes, 0);
-        if (total + photo.sizeBytes > MAX_TOTAL_IMAGE_BYTES) {
-          refused = "Загальний розмір фото перевищує 12 МБ.";
+        const totalFiles = prev.reduce(
+          (sum, item) => sum + (isFilePhotoDraft(item) ? item.sizeBytes : 0),
+          0,
+        );
+        if (totalFiles + file.size > MAX_TOTAL_FILE_BYTES) {
+          refused = "Загальний розмір файлів перевищує 100 МБ.";
           return prev;
         }
-        return [...prev, photo];
+        return [
+          ...prev,
+          {
+            type: "file",
+            id: draftId,
+            name: file.name || "file.bin",
+            mimeType,
+            sizeBytes: file.size,
+            uploading: true,
+            progress: 0,
+            sourceFile: file,
+            environmentId: options?.environmentId,
+          },
+        ];
       });
       if (refused !== null) {
         say(refused, { tone: "error" });
         break;
       }
+      startFileDraftUpload(scope, draftId, file, uploader, options?.environmentId);
     }
   } finally {
     bumpPreparing(scope, -1);
   }
 }
 
+export function AttachmentKindIcon(props: {
+  readonly mimeType: string;
+  readonly name: string;
+  readonly className?: string;
+}) {
+  const mime = props.mimeType.toLowerCase();
+  const lower = props.name.toLowerCase();
+  if (mime.startsWith("video/") || /\.(mp4|mov|webm|m4v|mkv|3gp)$/.test(lower)) {
+    return <FilmIcon className={props.className} />;
+  }
+  if (mime.startsWith("audio/") || /\.(mp3|m4a|ogg|wav|opus|aac|flac)$/.test(lower)) {
+    return <MusicIcon className={props.className} />;
+  }
+  if (mime === "application/zip" || /\.(zip|tar|gz|7z|rar)$/.test(lower)) {
+    return <FileArchiveIcon className={props.className} />;
+  }
+  if (
+    mime === "application/pdf" ||
+    mime.startsWith("text/") ||
+    mime.includes("json") ||
+    mime.includes("document") ||
+    mime.includes("msword") ||
+    mime.includes("spreadsheet") ||
+    mime.includes("presentation") ||
+    /\.(pdf|txt|md|csv|json|docx?|xlsx?|pptx?)$/.test(lower)
+  ) {
+    return <FileTextIcon className={props.className} />;
+  }
+  return <FileIcon className={props.className} />;
+}
+
 export function PhotoPickButton(props: {
   readonly scope: string;
+  readonly environmentId?: string | undefined;
   readonly disabled?: boolean;
   readonly className?: string;
   readonly label?: string;
@@ -304,13 +711,16 @@ export function PhotoPickButton(props: {
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const { photos, preparing } = useScopePhotos(props.scope);
+  const supportsFiles = useStore(fileUploaderStore) !== null;
   const full = photos.length >= MAX_PHOTOS;
+  const icon = props.icon ?? (supportsFiles ? "attach" : "photo");
+  const label = props.label ?? (supportsFiles ? "Додати файл або фото" : "Додати фото");
   return (
     <>
       <input
         ref={inputRef}
         type="file"
-        accept="image/*"
+        accept={supportsFiles ? undefined : "image/*"}
         multiple
         className="hidden"
         onChange={(event) => {
@@ -318,13 +728,13 @@ export function PhotoPickButton(props: {
           if (!files || files.length === 0) return;
           const picked = Array.from(files);
           event.target.value = "";
-          void addPhotosToScope(props.scope, picked);
+          void addPhotosToScope(props.scope, picked, { environmentId: props.environmentId });
         }}
       />
       <button
         type="button"
         data-photo-button={props.scope}
-        aria-label={props.label ?? "Додати фото"}
+        aria-label={label}
         aria-busy={preparing || undefined}
         disabled={props.disabled || full}
         onPointerDown={(event) => event.preventDefault()}
@@ -336,7 +746,7 @@ export function PhotoPickButton(props: {
       >
         {preparing ? (
           <LoaderCircleIcon className="size-4 animate-spin" />
-        ) : props.icon === "attach" ? (
+        ) : icon === "attach" ? (
           <PaperclipIcon className="size-4" />
         ) : (
           <ImagePlusIcon className="size-4.5" />
@@ -349,6 +759,7 @@ export function PhotoPickButton(props: {
 export function PhotoStrip(props: {
   readonly photos: readonly PhotoDraft[];
   readonly numbered?: boolean;
+  readonly scope?: string | undefined;
   readonly onRemove: (id: string, index: number) => void;
   readonly className?: string;
 }) {
@@ -358,29 +769,89 @@ export function PhotoStrip(props: {
       data-photo-strip={props.photos.length}
       className={cn("flex flex-wrap gap-2", props.className)}
     >
-      {props.photos.map((photo, index) => (
-        <div key={photo.id} className="relative shrink-0">
-          <img
-            src={photo.dataUrl}
-            alt={photo.name}
-            className="size-16 rounded-xl border border-border object-cover"
-          />
-          {props.numbered ? (
-            <span className="absolute bottom-1 left-1 rounded bg-background/85 px-1 font-mono text-2xs">
-              IMG{index + 1}
-            </span>
-          ) : null}
-          <button
-            type="button"
-            aria-label={`Прибрати фото ${index + 1}`}
-            onPointerDown={(event) => event.preventDefault()}
-            onClick={() => props.onRemove(photo.id, index)}
-            className="-top-1.5 -right-1.5 absolute flex size-6 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-xs hover:text-foreground"
+      {props.photos.map((item, index) =>
+        isFilePhotoDraft(item) ? (
+          <div
+            key={item.id}
+            data-file-attachment={item.name}
+            data-upload-state={item.error ? "failed" : item.uploading ? "uploading" : "ready"}
+            className={cn(
+              "relative flex h-16 max-w-56 shrink-0 items-center gap-2.5 rounded-xl border bg-muted/40 pr-3 pl-2.5",
+              item.error ? "border-destructive/60 bg-destructive/10" : "border-border",
+            )}
           >
-            <XIcon className="size-3.5" />
-          </button>
-        </div>
-      ))}
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background/80 text-muted-foreground">
+              {item.uploading ? (
+                <LoaderCircleIcon className="size-4.5 animate-spin text-foreground" />
+              ) : (
+                <AttachmentKindIcon
+                  mimeType={item.mimeType}
+                  name={item.name}
+                  className="size-4.5"
+                />
+              )}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium text-xs leading-tight">{item.name}</p>
+              <p className="mt-0.5 truncate text-2xs text-muted-foreground tabular-nums">
+                {item.error ? (
+                  <span className="text-destructive-foreground">Помилка завантаження</span>
+                ) : item.uploading ? (
+                  item.progress && item.progress > 0 ? (
+                    `Завантаження ${item.progress}%`
+                  ) : (
+                    "Завантаження…"
+                  )
+                ) : (
+                  formatFileSize(item.sizeBytes)
+                )}
+              </p>
+            </div>
+            {item.error && props.scope && item.sourceFile ? (
+              <button
+                type="button"
+                aria-label={`Повторити завантаження ${item.name}`}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => retryScopeFileUpload(props.scope!, item.id)}
+                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-background text-foreground hover:bg-accent"
+              >
+                <RotateCwIcon className="size-3.5" />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              aria-label={`Прибрати файл ${item.name}`}
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={() => props.onRemove(item.id, index)}
+              className="-top-1.5 -right-1.5 absolute flex size-6 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-xs hover:text-foreground"
+            >
+              <XIcon className="size-3.5" />
+            </button>
+          </div>
+        ) : (
+          <div key={item.id} className="relative shrink-0">
+            <img
+              src={item.dataUrl}
+              alt={item.name}
+              className="size-16 rounded-xl border border-border object-cover"
+            />
+            {props.numbered ? (
+              <span className="absolute bottom-1 left-1 rounded bg-background/85 px-1 font-mono text-2xs">
+                IMG{index + 1}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              aria-label={`Прибрати фото ${index + 1}`}
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={() => props.onRemove(item.id, index)}
+              className="-top-1.5 -right-1.5 absolute flex size-6 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-xs hover:text-foreground"
+            >
+              <XIcon className="size-3.5" />
+            </button>
+          </div>
+        ),
+      )}
     </div>
   );
 }

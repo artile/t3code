@@ -11,6 +11,7 @@ import {
   DeskChatView,
   deskChatTextStore,
   type DeskOutgoingMessage,
+  hasFailedScopePhotos,
   isScopePreparingPhotos,
   PhotoPickButton,
   PhotoStrip,
@@ -52,6 +53,7 @@ import {
   clearShareFromUrl,
   consumeSharedPayload,
   extractShareToken,
+  hasShareError,
   mergeSharedDraft,
 } from "./share.ts";
 
@@ -84,7 +86,9 @@ function InlinePage(props: {
   const frameReadyRef = useRef(false);
   const [near, setNear] = useState(false);
   const addFiles = (files: readonly File[]) => {
-    void addPhotosToScope(photoScope, files);
+    void addPhotosToScope(photoScope, files, {
+      environmentId: card?.environmentId ?? props.environmentId,
+    });
   };
   const removePhoto = (index: number) => removeScopePhotoAt(photoScope, index);
   const flushPendingComments = () => {
@@ -185,7 +189,10 @@ function InlinePage(props: {
               onAnswer={
                 card && !sent
                   ? (text) => {
-                      if (isScopePreparingPhotos(photoScope)) return "Зачекай, фото ще готуються.";
+                      if (isScopePreparingPhotos(photoScope))
+                        return "Зачекай, вкладення ще завантажуються.";
+                      if (hasFailedScopePhotos(photoScope))
+                        return "Прибери або перезавантаж файл із помилкою.";
                       const attached = readScopePhotos(photoScope);
                       if (!answerCard(card, text, undefined, attached))
                         return "Відповідь уже пішла.";
@@ -221,6 +228,7 @@ function InlinePage(props: {
       {live && !stopped && card && !sent && photos.length > 0 ? (
         <PhotoStrip
           photos={photos}
+          scope={photoScope}
           numbered
           onRemove={(_id, index) => removePhoto(index)}
           className="border-border/60 border-t px-2.5 pt-2.5 pb-1 md:px-3"
@@ -233,6 +241,7 @@ function InlinePage(props: {
           leading={
             <PhotoPickButton
               scope={photoScope}
+              environmentId={card.environmentId}
               icon="attach"
               className="size-8 rounded-lg hover:bg-muted pointer-coarse:size-9"
             />
@@ -257,6 +266,13 @@ export function Chat({ visible }: { readonly visible: boolean }) {
   useLayoutEffect(() => setTalking(visible), [visible]);
   useEffect(() => {
     const consume = async () => {
+      if (hasShareError(window.location)) {
+        clearShareFromUrl();
+        say("Не вдалося зберегти отриманий файл. Спробуй ще раз або додай через скріпку.", {
+          tone: "error",
+        });
+        return;
+      }
       const token = extractShareToken(window.location);
       if (!token) return;
       clearShareFromUrl();
@@ -272,8 +288,25 @@ export function Chat({ visible }: { readonly visible: boolean }) {
         cancelDictation(CHAT_MIC_OWNER);
         shareFocusPendingStore.set(true);
       }
-      if (payload.droppedCount > 0) {
-        say(`Додано лише до 6 зображень (пропущено: ${payload.droppedCount}).`);
+      if (payload.droppedTooLarge > 0) {
+        say(`Файл завеликий (макс. 50 МБ), пропущено: ${payload.droppedTooLarge}.`, {
+          tone: "error",
+        });
+      }
+      if (payload.droppedTooMany > 0) {
+        say(`Можна додати не більше 6 файлів за раз (пропущено: ${payload.droppedTooMany}).`);
+      } else if (
+        payload.droppedCount > 0 &&
+        payload.droppedTooLarge === 0 &&
+        payload.droppedEmpty > 0
+      ) {
+        say(`Порожні файли пропущено (${payload.droppedEmpty}).`);
+      } else if (
+        payload.droppedCount > 0 &&
+        payload.droppedTooLarge === 0 &&
+        payload.droppedEmpty === 0
+      ) {
+        say(`Частину вкладень пропущено (${payload.droppedCount}).`);
       }
     };
     void consume();

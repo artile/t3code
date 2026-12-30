@@ -25,9 +25,9 @@ import type {
   CardUpdate,
   ChatEntry,
   ChatState,
+  DeskAttachment,
   DeskCard,
   DeskEvent,
-  DeskImageAttachment,
   DeskState,
 } from "../shared/protocol.ts";
 import type { Drafts } from "./drafts.ts";
@@ -89,9 +89,9 @@ export function effectivePageIdOf(card: Pick<ClosedCard, "pageId" | "key">): str
   return parts.length >= 3 && tail && !tail.startsWith("plain-") ? tail : null;
 }
 
-/** In-memory snapshot of photos sent with reviewed cards (avoids blowing localStorage quota). */
-const closedPhotos = new Map<string, readonly DeskImageAttachment[]>();
-export const closedPhotosOf = (key: string): readonly DeskImageAttachment[] =>
+/** In-memory snapshot of attachments sent with reviewed cards (avoids blowing localStorage quota). */
+const closedPhotos = new Map<string, readonly DeskAttachment[]>();
+export const closedPhotosOf = (key: string): readonly DeskAttachment[] =>
   closedPhotos.get(key) ?? [];
 
 /** Cards closed on this device or seen disappearing from the live stack (latest 30). */
@@ -103,7 +103,7 @@ export function recordClosedCard(
   extra?: {
     readonly sentText?: string;
     readonly drafts?: Drafts;
-    readonly attachments?: readonly DeskImageAttachment[];
+    readonly attachments?: readonly DeskAttachment[];
   },
 ) {
   if (extra?.attachments && extra.attachments.length > 0) {

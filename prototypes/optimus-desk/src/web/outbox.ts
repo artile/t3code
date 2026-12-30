@@ -12,8 +12,8 @@ import type {
   ActionResult,
   AnswerInput,
   ChatEntry,
+  DeskAttachment,
   DeskCard,
-  DeskImageAttachment,
   ReopenCardInput,
   ReplyThreadInput,
   SendInput,
@@ -51,6 +51,7 @@ export interface Parcel {
   readonly text: string;
   readonly picks?: Picks;
   readonly attachmentCount?: number;
+  readonly hasFileAttachment?: boolean;
   readonly drafts: Drafts;
   readonly at: number;
   /** For a message: the last entry of the talk when he sent it. */
@@ -81,13 +82,13 @@ function readParcels(): Parcel[] {
   return found.toSorted((a, b) => a.at - b.at);
 }
 
-/** In-memory image payloads for outgoing parcels so multi-MB photos never blow localStorage quota. */
-const parcelAttachments = new Map<string, readonly DeskImageAttachment[]>();
-export const attachmentsOf = (requestId: string): readonly DeskImageAttachment[] =>
+/** In-memory attachment payloads for outgoing parcels so multi-MB photos never blow localStorage quota. */
+const parcelAttachments = new Map<string, readonly DeskAttachment[]>();
+export const attachmentsOf = (requestId: string): readonly DeskAttachment[] =>
   parcelAttachments.get(requestId) ?? [];
 export const hasMissingAttachments = (parcel: Parcel): boolean =>
   (parcel.attachmentCount ?? 0) > 0 && attachmentsOf(parcel.requestId).length === 0;
-export function takeParcelAttachments(requestId: string): readonly DeskImageAttachment[] {
+export function takeParcelAttachments(requestId: string): readonly DeskAttachment[] {
   const kept = parcelAttachments.get(requestId) ?? [];
   parcelAttachments.delete(requestId);
   return kept;
@@ -138,7 +139,7 @@ async function post(parcel: Parcel): Promise<ActionResult> {
     return {
       ok: false,
       reason: "refused",
-      message: "Фото не збереглися після перезавантаження. Додай їх ще раз.",
+      message: "Вкладення не збереглися після перезавантаження. Додай їх ще раз.",
     };
   }
   for (let tries = 0; ; tries += 1) {
@@ -243,7 +244,7 @@ function sendAway(
   card: DeskCard,
   rest: Pick<Parcel, "kind" | "text" | "drafts"> & {
     picks?: Picks;
-    attachments?: readonly DeskImageAttachment[];
+    attachments?: readonly DeskAttachment[];
   },
 ) {
   const before = failedOf(parcelsStore.get(), card.key);
@@ -252,6 +253,7 @@ function sendAway(
   const { attachments, ...restFields } = rest;
   const requestId = newId();
   if (attachments && attachments.length > 0) parcelAttachments.set(requestId, attachments);
+  const hasFileAttachment = attachments?.some((item) => item.type === "file") ?? false;
   const parcel: Parcel = {
     requestId,
     key: card.key,
@@ -259,6 +261,7 @@ function sendAway(
     at: Date.now(),
     ...restFields,
     ...(attachments && attachments.length > 0 ? { attachmentCount: attachments.length } : {}),
+    ...(hasFileAttachment ? { hasFileAttachment: true } : {}),
   };
   write(parcel);
   deliver(parcel);
@@ -268,7 +271,7 @@ export function answerCard(
   card: DeskCard,
   text: string,
   picks?: Picks,
-  attachments?: readonly DeskImageAttachment[],
+  attachments?: readonly DeskAttachment[],
 ) {
   if (isLeft(card.key)) return false;
   const scope =
@@ -292,7 +295,7 @@ export function answerCard(
 export async function replyClosedCard(
   card: ClosedCard,
   text: string,
-  attachments?: readonly DeskImageAttachment[],
+  attachments?: readonly DeskAttachment[],
 ): Promise<ActionResult> {
   const scope = card.pageId ? pageScope(card.environmentId, card.pageId) : plainScope(card.key);
   const drafts = takeDrafts(scope);
@@ -376,7 +379,8 @@ export function markDone(card: DeskCard) {
 const parcelMatchesEntry = (parcel: Parcel, entry: ChatEntry) => {
   const count = parcel.attachmentCount ?? 0;
   if (count > 0) {
-    const expected = [parcel.text.trim() || "Дивись зображення.", `_Вкладень: ${count}_`]
+    const fallback = parcel.hasFileAttachment ? "Дивись вкладення." : "Дивись зображення.";
+    const expected = [parcel.text.trim() || fallback, `_Вкладень: ${count}_`]
       .filter(Boolean)
       .join("\n\n");
     return entry.text.trim() === expected;
@@ -412,10 +416,11 @@ chatStore.subscribe(() => {
   }
 });
 
-export function sendMessage(text: string, attachments?: readonly DeskImageAttachment[]) {
+export function sendMessage(text: string, attachments?: readonly DeskAttachment[]) {
   const after = chatStore.get()?.entries.at(-1)?.id;
   const requestId = newId();
   if (attachments && attachments.length > 0) parcelAttachments.set(requestId, attachments);
+  const hasFileAttachment = attachments?.some((item) => item.type === "file") ?? false;
   const parcel: Parcel = {
     requestId,
     kind: "chat",
@@ -423,6 +428,7 @@ export function sendMessage(text: string, attachments?: readonly DeskImageAttach
     label: "Optimus",
     text,
     ...(attachments && attachments.length > 0 ? { attachmentCount: attachments.length } : {}),
+    ...(hasFileAttachment ? { hasFileAttachment: true } : {}),
     drafts: {},
     at: Date.now(),
     ...(after === undefined ? {} : { after }),
@@ -432,7 +438,7 @@ export function sendMessage(text: string, attachments?: readonly DeskImageAttach
 }
 export function resendMessage(parcel: Parcel) {
   if (hasMissingAttachments(parcel)) {
-    say("Фото загубились після перезавантаження. Натисни «Виправити» й додай їх ще раз.", {
+    say("Вкладення загубились після перезавантаження. Натисни «Виправити» й додай їх ще раз.", {
       tone: "error",
     });
     return;

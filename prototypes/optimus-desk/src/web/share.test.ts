@@ -1,16 +1,21 @@
-import * as assert from "node:assert/strict";
-import { describe, it } from "node:test";
+/// <reference types="node" />
+import * as NodeAssert from "node:assert/strict";
+import * as NodeTest from "node:test";
 
 import {
   extractShareToken,
   focusTextareaAtEnd,
   formatSharedDraft,
+  hasShareError,
+  inferSharedMimeType,
   mergeSharedDraft,
 } from "./share.ts";
 
+const { describe, it } = NodeTest;
+
 describe("optimus-desk Web Share Target helpers", () => {
   it("deduplicates URL when Android apps (X, YouTube, Telegram) include it inside text and leaves a trailing space", () => {
-    assert.equal(
+    NodeAssert.equal(
       formatSharedDraft({
         title: "",
         text: "Цікавий тред https://x.com/user/status/123456",
@@ -18,7 +23,7 @@ describe("optimus-desk Web Share Target helpers", () => {
       }),
       "Цікавий тред https://x.com/user/status/123456 ",
     );
-    assert.equal(
+    NodeAssert.equal(
       formatSharedDraft({
         title: "https://example.com/page/",
         text: "https://example.com/page",
@@ -29,7 +34,7 @@ describe("optimus-desk Web Share Target helpers", () => {
   });
 
   it("formats Chrome page share (title + url) cleanly with trailing space for immediate comment", () => {
-    assert.equal(
+    NodeAssert.equal(
       formatSharedDraft({
         title: "Cloudflare Access Docs",
         text: "",
@@ -40,7 +45,7 @@ describe("optimus-desk Web Share Target helpers", () => {
   });
 
   it("drops title when text already starts with or contains title", () => {
-    assert.equal(
+    NodeAssert.equal(
       formatSharedDraft({
         title: "Breaking News",
         text: "Breaking News — full details here",
@@ -51,13 +56,13 @@ describe("optimus-desk Web Share Target helpers", () => {
   });
 
   it("returns empty string for image-only shares and preserves existing unsent drafts", () => {
-    assert.equal(formatSharedDraft({ title: "", text: "", url: "" }), "");
-    assert.equal(mergeSharedDraft("Мій чернетка", ""), "Мій чернетка");
-    assert.equal(
+    NodeAssert.equal(formatSharedDraft({ title: "", text: "", url: "" }), "");
+    NodeAssert.equal(mergeSharedDraft("Мій чернетка", ""), "Мій чернетка");
+    NodeAssert.equal(
       mergeSharedDraft("Перевір ось це:", "https://example.com "),
       "Перевір ось це:\n\nhttps://example.com ",
     );
-    assert.equal(mergeSharedDraft("   ", "https://example.com "), "https://example.com ");
+    NodeAssert.equal(mergeSharedDraft("   ", "https://example.com "), "https://example.com ");
   });
 
   it("focuses the composer field and places caret at the very end after the trailing space", () => {
@@ -77,14 +82,31 @@ describe("optimus-desk Web Share Target helpers", () => {
       },
     };
     focusTextareaAtEnd(field);
-    assert.deepEqual(calls, ["focus", `select:${value.length}:${value.length}`]);
-    assert.deepEqual(range, [value.length, value.length]);
-    assert.equal(field.scrollTop, 180);
+    NodeAssert.deepEqual(calls, ["focus", `select:${value.length}:${value.length}`]);
+    NodeAssert.deepEqual(range, [value.length, value.length]);
+    NodeAssert.equal(field.scrollTop, 180);
   });
 
-  it("extracts share tokens from both #chat?share= and ?share=#chat URLs", () => {
-    assert.equal(extractShareToken({ hash: "#chat?share=tok-123", search: "" }), "tok-123");
-    assert.equal(extractShareToken({ hash: "#chat", search: "?share=tok-456" }), "tok-456");
-    assert.equal(extractShareToken({ hash: "#cards", search: "" }), null);
+  it("extracts share tokens and share_error from both #chat? and ? URLs", () => {
+    NodeAssert.equal(extractShareToken({ hash: "#chat?share=tok-123", search: "" }), "tok-123");
+    NodeAssert.equal(extractShareToken({ hash: "#chat", search: "?share=tok-456" }), "tok-456");
+    NodeAssert.equal(extractShareToken({ hash: "#cards", search: "" }), null);
+    NodeAssert.equal(hasShareError({ hash: "#chat", search: "?share_error=1" }), true);
+    NodeAssert.equal(hasShareError({ hash: "#chat?share_error=1", search: "" }), true);
+    NodeAssert.equal(hasShareError({ hash: "#chat", search: "" }), false);
+  });
+
+  it("infers MIME types for shared files without mislabeling videos or docs as JPEG", () => {
+    NodeAssert.equal(inferSharedMimeType("screen-20261230-174721.mp4", ""), "video/mp4");
+    NodeAssert.equal(
+      inferSharedMimeType("screen-20261230-174721.mp4", "application/octet-stream"),
+      "video/mp4",
+    );
+    NodeAssert.equal(inferSharedMimeType("contract.pdf", ""), "application/pdf");
+    NodeAssert.equal(inferSharedMimeType("unknown.xyz", ""), "application/octet-stream");
+    NodeAssert.equal(
+      inferSharedMimeType("clip.mov", "video/quicktime; codecs=h264"),
+      "video/quicktime",
+    );
   });
 });

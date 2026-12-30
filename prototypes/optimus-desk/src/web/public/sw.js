@@ -5,8 +5,62 @@ const SHARE_DB = "optimus-desk-share";
 const SHARE_STORE = "shares";
 const SHARE_TTL_MS = 15 * 60 * 1000;
 const MAX_SHARED_FILES = 6;
-const MAX_SHARED_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_SHARED_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_STORED_SHARES = 10;
+
+const MIME_BY_EXT = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+  ".avif": "image/avif",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".m4v": "video/mp4",
+  ".mkv": "video/x-matroska",
+  ".3gp": "video/3gpp",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".ogg": "audio/ogg",
+  ".wav": "audio/wav",
+  ".opus": "audio/opus",
+  ".aac": "audio/aac",
+  ".flac": "audio/flac",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+  ".csv": "text/csv",
+  ".json": "application/json",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".zip": "application/zip",
+};
+
+const EXT_BY_MIME = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "video/mp4": "mp4",
+  "video/quicktime": "mov",
+  "video/webm": "webm",
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/ogg": "ogg",
+  "audio/wav": "wav",
+  "application/pdf": "pdf",
+  "text/plain": "txt",
+  "application/json": "json",
+  "application/zip": "zip",
+};
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -66,15 +120,32 @@ function makeShareToken() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-function isImageShareEntry(entry) {
-  if (!entry || typeof entry === "string") return false;
-  if (typeof entry.size !== "number" || entry.size <= 0 || entry.size > MAX_SHARED_FILE_BYTES) {
-    return false;
+function inferMime(name, rawType) {
+  const normalized =
+    typeof rawType === "string" ? rawType.split(";", 1)[0].trim().toLowerCase() : "";
+  if (normalized && normalized !== "application/octet-stream") return normalized;
+  const lowerName = typeof name === "string" ? name.toLowerCase() : "";
+  const dot = lowerName.lastIndexOf(".");
+  if (dot >= 0) {
+    const ext = lowerName.slice(dot);
+    if (MIME_BY_EXT[ext]) return MIME_BY_EXT[ext];
   }
-  const type = typeof entry.type === "string" ? entry.type.toLowerCase() : "";
-  const name = typeof entry.name === "string" ? entry.name.toLowerCase() : "";
-  if (type.startsWith("image/")) return true;
-  return type === "" && /\.(?:png|jpe?g|gif|webp|heic|heif|avif)$/.test(name);
+  return normalized || "application/octet-stream";
+}
+
+function defaultShareName(mimeType, idx) {
+  const ext = EXT_BY_MIME[mimeType] || "bin";
+  return `shared-${idx + 1}.${ext}`;
+}
+
+function collectSharedFiles(form) {
+  const media = form.getAll("media").filter((entry) => entry && typeof entry !== "string");
+  if (media.length > 0) return media;
+  const fallback = [];
+  for (const [, entry] of form.entries()) {
+    if (entry && typeof entry !== "string") fallback.push(entry);
+  }
+  return fallback;
 }
 
 async function handleSharePost(req) {
@@ -88,15 +159,34 @@ async function handleSharePost(req) {
     const title = readStr("title", 1000);
     const text = readStr("text", 16_000);
     const url = readStr("url", 4000);
-    const rawMedia = form.getAll("media").filter((entry) => entry && typeof entry !== "string");
-    const valid = rawMedia.filter(isImageShareEntry);
+    const rawFiles = collectSharedFiles(form);
+    const valid = [];
+    let droppedEmpty = 0;
+    let droppedTooLarge = 0;
+    for (const entry of rawFiles) {
+      const size = typeof entry.size === "number" ? entry.size : 0;
+      if (size <= 0) {
+        droppedEmpty += 1;
+        continue;
+      }
+      if (size > MAX_SHARED_FILE_BYTES) {
+        droppedTooLarge += 1;
+        continue;
+      }
+      valid.push(entry);
+    }
     const accepted = valid.slice(0, MAX_SHARED_FILES);
-    const droppedCount = rawMedia.length - accepted.length;
-    const files = accepted.map((file, idx) => ({
-      name: typeof file.name === "string" && file.name ? file.name : `shared-${idx + 1}.jpg`,
-      type: typeof file.type === "string" && file.type ? file.type : "image/jpeg",
-      blob: file,
-    }));
+    const droppedTooMany = valid.length - accepted.length;
+    const droppedCount = droppedEmpty + droppedTooLarge + droppedTooMany;
+    const files = accepted.map((file, idx) => {
+      const rawName = typeof file.name === "string" ? file.name.trim() : "";
+      const type = inferMime(rawName, file.type);
+      return {
+        name: rawName || defaultShareName(type, idx),
+        type,
+        blob: file,
+      };
+    });
     await saveSharedPayload({
       token,
       createdAt: Date.now(),
@@ -105,13 +195,16 @@ async function handleSharePost(req) {
       url,
       files,
       droppedCount,
+      droppedTooLarge,
+      droppedTooMany,
+      droppedEmpty,
     });
     return Response.redirect(
       new URL(`/?share=${encodeURIComponent(token)}#chat`, self.location.origin).href,
       303,
     );
   } catch {
-    return Response.redirect(new URL("/#chat", self.location.origin).href, 303);
+    return Response.redirect(new URL("/?share_error=1#chat", self.location.origin).href, 303);
   }
 }
 
@@ -121,6 +214,10 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (req.method === "POST" && url.pathname === "/share") {
     event.respondWith(handleSharePost(req));
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/share") {
+    event.respondWith(Response.redirect(new URL("/#chat", self.location.origin).href, 302));
     return;
   }
   if (req.method !== "GET" || req.mode !== "navigate" || req.destination !== "document") return;

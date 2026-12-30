@@ -132,10 +132,25 @@ export interface DeskChatState {
 export type DeskImageMimeType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 
 export interface DeskImageAttachment {
+  readonly type?: "image" | undefined;
   readonly name: string;
   readonly mimeType: DeskImageMimeType;
   readonly sizeBytes: number;
   readonly dataUrl: string;
+}
+
+export interface DeskFileAttachment {
+  readonly type: "file";
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+}
+
+export type DeskAttachment = DeskImageAttachment | DeskFileAttachment;
+
+export function isDeskFileAttachment(attachment: DeskAttachment): attachment is DeskFileAttachment {
+  return attachment.type === "file";
 }
 
 export type DeskActionResult =
@@ -169,7 +184,7 @@ export interface DeskSlashCatalog {
 export interface DeskOutgoingMessage {
   readonly requestId: string;
   readonly text: string;
-  readonly attachments?: readonly DeskImageAttachment[] | undefined;
+  readonly attachments?: readonly DeskAttachment[] | undefined;
   readonly attachmentCount?: number | undefined;
   readonly failed?: string | undefined;
   readonly missingAttachments?: boolean | undefined;

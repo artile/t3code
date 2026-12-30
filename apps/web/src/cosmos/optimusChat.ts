@@ -21,18 +21,19 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import type {
-  DeskCard,
-  DeskChatEntry,
-  DeskChatPage,
-  DeskChatState,
-  DeskClosedCard,
-  DeskImageAttachment,
-  DeskOutgoingMessage,
-  DeskSkill,
-  DeskSlashCatalog,
-  DeskSlashCommand,
-  DeskWork,
+import {
+  type DeskAttachment,
+  type DeskCard,
+  type DeskChatEntry,
+  type DeskChatPage,
+  type DeskChatState,
+  type DeskClosedCard,
+  type DeskOutgoingMessage,
+  type DeskSkill,
+  type DeskSlashCatalog,
+  type DeskSlashCommand,
+  type DeskWork,
+  isDeskFileAttachment,
 } from "@t3tools/optimus-desk-ui";
 import { answeredPageNames, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
@@ -327,17 +328,21 @@ export function buildDesktopOptimusOutgoing(input: {
   return out;
 }
 
-export function deskAttachmentsToCardImages(
-  attachments: readonly DeskImageAttachment[],
-): CardImage[] {
-  return attachments.map((attachment) => ({
-    type: "image",
-    id: randomUUID(),
-    name: attachment.name,
-    mimeType: attachment.mimeType,
-    sizeBytes: attachment.sizeBytes,
-    dataUrl: attachment.dataUrl,
-  }));
+export function deskAttachmentsToCardImages(attachments: readonly DeskAttachment[]): CardImage[] {
+  return attachments.flatMap((attachment) =>
+    isDeskFileAttachment(attachment)
+      ? []
+      : [
+          {
+            type: "image" as const,
+            id: randomUUID(),
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.sizeBytes,
+            dataUrl: attachment.dataUrl,
+          },
+        ],
+  );
 }
 
 export function stackItemToDeskCard(item: StackItem, environmentLabel: string): DeskCard {

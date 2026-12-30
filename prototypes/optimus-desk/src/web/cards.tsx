@@ -23,6 +23,7 @@ import {
   dictationStore,
   findCollapsedDeskGroupIdFor,
   groupDeskItems,
+  hasFailedScopePhotos,
   hasPlainPicks,
   isScopePreparingPhotos,
   MicButton,
@@ -68,7 +69,7 @@ import {
 
 import { CardMetadata } from "~/components/cosmos/CardMetadata";
 import { splitCardQueue } from "../../../../packages/client-runtime/src/cardEdits.ts";
-import type { DeskCard, DeskImageAttachment, DeskState } from "../shared/protocol.ts";
+import type { DeskAttachment, DeskCard, DeskState } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
 import {
   asideStore,
@@ -179,7 +180,7 @@ function ClosedCardView(props: {
   }, [props.visible, dictationOwner]);
   useEffect(() => () => cancelDictation(dictationOwner), [dictationOwner]);
 
-  const sendAgain = async (bodyText: string, attachments?: readonly DeskImageAttachment[]) => {
+  const sendAgain = async (bodyText: string, attachments?: readonly DeskAttachment[]) => {
     setSending(true);
     setProblem(null);
     try {
@@ -282,13 +283,18 @@ function ClosedCardView(props: {
               front={props.visible}
               keys={false}
               imageIds={photos.map((photo) => photo.id)}
-              onAddImages={(files) => void addPhotosToScope(photoScope, files)}
+              onAddImages={(files) =>
+                void addPhotosToScope(photoScope, files, { environmentId: card.environmentId })
+              }
               onRemoveImage={(index) => removeScopePhotoAt(photoScope, index)}
               onCanComment={setCanComment}
               commentRef={commentRef}
               onAnswer={(replyText) => {
                 if (sending) return "Надсилаю…";
-                if (isScopePreparingPhotos(photoScope)) return "Зачекай, фото ще готуються.";
+                if (isScopePreparingPhotos(photoScope))
+                  return "Зачекай, вкладення ще завантажуються.";
+                if (hasFailedScopePhotos(photoScope))
+                  return "Прибери або перезавантаж файл із помилкою.";
                 const attachments = readScopePhotos(photoScope);
                 void sendAgain(replyText, attachments);
                 return undefined;
@@ -297,6 +303,7 @@ function ClosedCardView(props: {
             {photos.length > 0 ? (
               <PhotoStrip
                 photos={photos}
+                scope={photoScope}
                 numbered
                 onRemove={(id) => removeScopePhotoById(photoScope, id)}
                 className="px-3.5 pt-1 pb-2"
@@ -309,6 +316,7 @@ function ClosedCardView(props: {
                 leading={
                   <PhotoPickButton
                     scope={photoScope}
+                    environmentId={card.environmentId}
                     icon="attach"
                     className="size-8 rounded-lg hover:bg-muted pointer-coarse:size-9"
                   />
@@ -596,10 +604,7 @@ function CardPageBox(props: {
   readonly swipeExit: "left" | "right" | null;
   readonly cardRef: React.RefObject<HTMLDivElement | null>;
   readonly scrollerRef: React.RefObject<HTMLDivElement | null>;
-  readonly onAnswer: (
-    text: string,
-    attachments?: readonly DeskImageAttachment[],
-  ) => string | undefined;
+  readonly onAnswer: (text: string, attachments?: readonly DeskAttachment[]) => string | undefined;
   readonly onPicked: (picked: boolean) => void;
   readonly onSwipe: (direction: "left" | "right") => void;
   readonly onSwipeMove: (dx: number) => void;
@@ -611,7 +616,7 @@ function CardPageBox(props: {
   const { photos } = useScopePhotos(card.key);
 
   const addFiles = (files: readonly File[]) => {
-    void addPhotosToScope(card.key, files);
+    void addPhotosToScope(card.key, files, { environmentId: card.environmentId });
   };
   const removePhoto = (index: number) => removeScopePhotoAt(card.key, index);
   const dx = isShown ? props.swipeDx : 0;
@@ -646,7 +651,8 @@ function CardPageBox(props: {
           onSwipeMove={closed ? undefined : props.onSwipeMove}
           onSwipeEnd={props.onSwipeEnd}
           onAnswer={(text) => {
-            if (isScopePreparingPhotos(card.key)) return "Зачекай, фото ще готуються.";
+            if (isScopePreparingPhotos(card.key)) return "Зачекай, вкладення ще завантажуються.";
+            if (hasFailedScopePhotos(card.key)) return "Прибери або перезавантаж файл із помилкою.";
             const attached = readScopePhotos(card.key);
             const err = props.onAnswer(text, attached);
             if (err === undefined) clearScopePhotos(card.key);
@@ -659,6 +665,7 @@ function CardPageBox(props: {
         {isShown && !closed && photos.length > 0 ? (
           <PhotoStrip
             photos={photos}
+            scope={card.key}
             numbered
             onRemove={(_id, index) => removePhoto(index)}
             className="border-border/60 border-t px-2.5 pt-2.5 pb-1 md:px-3"
@@ -671,6 +678,7 @@ function CardPageBox(props: {
             leading={
               <PhotoPickButton
                 scope={card.key}
+                environmentId={card.environmentId}
                 icon="attach"
                 className="size-8 rounded-lg hover:bg-muted pointer-coarse:size-9"
               />
@@ -962,7 +970,7 @@ export function Cards(props: { readonly visible: boolean }) {
     card: DeskCard,
     text: string,
     picks?: Parameters<typeof answerCard>[2],
-    attachments?: readonly DeskImageAttachment[],
+    attachments?: readonly DeskAttachment[],
   ) => {
     if (closed) return "Картку вже закрито.";
     if (isResting()) return "Ця картка щойно вийшла наперед. Натисни ще раз.";

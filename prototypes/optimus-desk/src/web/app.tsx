@@ -20,7 +20,7 @@ import {
   sendTestPush,
   syncAppBadge,
 } from "./push.ts";
-import { extractShareToken } from "./share.ts";
+import { extractShareToken, hasShareError } from "./share.ts";
 import { dismissSplashNow, signalSplashReady } from "./splash.ts";
 
 const CallView = lazy(() => import("./call/view.tsx"));
@@ -186,7 +186,7 @@ export function App() {
   useEffect(() => {
     void ensureServiceWorker();
     void refreshPushState();
-    if (extractShareToken(window.location)) goTo("chat");
+    if (extractShareToken(window.location) || hasShareError(window.location)) goTo("chat");
   }, []);
   useEffect(() => {
     document.title = count > 0 ? `(${count}) Optimus` : "Optimus";

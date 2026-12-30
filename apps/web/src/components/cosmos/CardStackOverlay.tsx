@@ -16,8 +16,8 @@ import {
   CollapsedQueueHint,
   DeskCardsSidebar,
   DeskChatView,
+  type DeskAttachment,
   type DeskChatPage,
-  type DeskImageAttachment,
   type DeskOutgoingMessage,
   type DeskSlashCatalog,
   type DeskView,
@@ -25,6 +25,7 @@ import {
   OptimusDeskShell,
   PhotoPickButton,
   photosByScopeStore,
+  readScopePhotos,
   showSent,
   useStore,
 } from "@t3tools/optimus-desk-ui";
@@ -248,7 +249,7 @@ function CardPhotoAttachBridge(props: { readonly cardKey: string }) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- transfers photos picked via optimus-desk-ui into desktop cardImagesAtom
   useEffect(() => {
     if (!photos || photos.length === 0) return;
-    putCardImages(props.cardKey, deskAttachmentsToCardImages(photos));
+    putCardImages(props.cardKey, deskAttachmentsToCardImages(readScopePhotos(scope)));
     clearScopePhotos(scope);
   }, [photos, props.cardKey, scope]);
 
@@ -301,7 +302,7 @@ function DesktopOptimusChatPanel(props: {
   readonly onOpenThread: (environmentId: string, threadId: string) => void;
   readonly onOpenWork: (work: DeskWork) => void;
   readonly onOpenCardKey: (key: string) => void;
-  readonly onSend: (text: string, attachments: readonly DeskImageAttachment[]) => void;
+  readonly onSend: (text: string, attachments: readonly DeskAttachment[]) => void;
 }) {
   const { visible, optimus, threads, waiting, aside } = props;
   const emptyFieldRef = useRef<HTMLTextAreaElement>(null);
@@ -1008,7 +1009,7 @@ export function CardStackOverlay() {
     }
   };
 
-  const sendOptimusChatMessage = (text: string, attachments: readonly DeskImageAttachment[]) => {
+  const sendOptimusChatMessage = (text: string, attachments: readonly DeskAttachment[]) => {
     if (optimus === null) return;
     if (attachments.length > 0) {
       putCardImages(OPTIMUS_KEY, deskAttachmentsToCardImages(attachments));

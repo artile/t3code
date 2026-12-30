@@ -15,7 +15,11 @@ import { Markdown } from "./markdown.tsx";
 import { DictationBar, MicButton } from "./mic.tsx";
 import {
   addPhotosToScope,
+  AttachmentKindIcon,
   clearScopePhotos,
+  formatFileSize,
+  hasDeskFileUploader,
+  hasFailedScopePhotos,
   isScopePreparingPhotos,
   PhotoPickButton,
   PhotoStrip,
@@ -26,14 +30,15 @@ import {
 import { DeskButton } from "./primitives.tsx";
 import { SlashCommandMenu, useSlashCommandMenu } from "./SlashCommandMenu.tsx";
 import { createKeptStore, deskStore, minuteStore, useStore } from "./store.ts";
-import type {
-  DeskChatEntry,
-  DeskChatPage,
-  DeskChatState,
-  DeskImageAttachment,
-  DeskOutgoingMessage,
-  DeskSlashCatalog,
-  DeskWork,
+import {
+  type DeskAttachment,
+  type DeskChatEntry,
+  type DeskChatPage,
+  type DeskChatState,
+  type DeskOutgoingMessage,
+  type DeskSlashCatalog,
+  type DeskWork,
+  isDeskFileAttachment,
 } from "./types.ts";
 
 const clock = new Intl.DateTimeFormat("uk", { hour: "2-digit", minute: "2-digit" });
@@ -170,17 +175,34 @@ function OutgoingRow(props: {
       >
         {photos.length > 0 ? (
           <div className={cn("flex flex-wrap gap-1.5", message.text && "mb-2")}>
-            {photos.map((photo) => (
-              <img
-                key={`${photo.name}:${photo.sizeBytes}:${photo.dataUrl.slice(-24)}`}
-                src={photo.dataUrl}
-                alt={photo.name}
-                className="size-16 rounded-lg object-cover"
-              />
-            ))}
+            {photos.map((attachment) =>
+              isDeskFileAttachment(attachment) ? (
+                <div
+                  key={`${attachment.id}:${attachment.name}:${attachment.sizeBytes}`}
+                  className="flex max-w-52 items-center gap-2 rounded-lg bg-background/15 px-2.5 py-1.5 text-xs"
+                >
+                  <AttachmentKindIcon
+                    mimeType={attachment.mimeType}
+                    name={attachment.name}
+                    className="size-4 shrink-0 opacity-85"
+                  />
+                  <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
+                  <span className="shrink-0 text-2xs opacity-75 tabular-nums">
+                    {formatFileSize(attachment.sizeBytes)}
+                  </span>
+                </div>
+              ) : (
+                <img
+                  key={`${attachment.name}:${attachment.sizeBytes}:${attachment.dataUrl.slice(-24)}`}
+                  src={attachment.dataUrl}
+                  alt={attachment.name}
+                  className="size-16 rounded-lg object-cover"
+                />
+              ),
+            )}
           </div>
         ) : photoCount > 0 ? (
-          <p className={cn("text-xs opacity-80", message.text && "mb-1")}>Фото: {photoCount}</p>
+          <p className={cn("text-xs opacity-80", message.text && "mb-1")}>Вкладень: {photoCount}</p>
         ) : null}
         {message.text}
       </div>
@@ -313,7 +335,7 @@ function DeskComposer(props: {
   readonly onShareFocusHandled?: (() => void) | undefined;
   readonly onFocusLeave?: (() => void) | undefined;
   readonly placeholder?: string | undefined;
-  readonly onSend: (text: string, attachments: readonly DeskImageAttachment[]) => void;
+  readonly onSend: (text: string, attachments: readonly DeskAttachment[]) => void;
   readonly onAfterSend: () => void;
 }) {
   const { visible, photoScope, text, onTextChange, pendingShareFocus, onShareFocusHandled } = props;
@@ -322,8 +344,8 @@ function DeskComposer(props: {
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const [cursor, setCursor] = useState(text.length);
   const [dragging, setDragging] = useState(false);
-  const { photos, preparing } = useScopePhotos(photoScope);
-  const canSend = !preparing && (text.trim() !== "" || photos.length > 0);
+  const { photos, preparing, hasFailed } = useScopePhotos(photoScope);
+  const canSend = !preparing && !hasFailed && (text.trim() !== "" || photos.length > 0);
   const dictating = dictation.owner === photoScope && dictation.phase !== "idle";
 
   const slashMenu = useSlashCommandMenu({
@@ -381,7 +403,7 @@ function DeskComposer(props: {
   }, [visible, pendingShareFocus, dictating, onShareFocusHandled]);
 
   const submit = () => {
-    if (!canSend || isScopePreparingPhotos(photoScope)) return;
+    if (!canSend || isScopePreparingPhotos(photoScope) || hasFailedScopePhotos(photoScope)) return;
     const attached = readScopePhotos(photoScope);
     props.onSend(text.trim(), attached);
     onTextChange("");
@@ -406,9 +428,9 @@ function DeskComposer(props: {
       }}
       onDrop={(event) => {
         setDragging(false);
-        const files = Array.from(event.dataTransfer.files).filter((file) =>
-          file.type.startsWith("image/"),
-        );
+        const files = hasDeskFileUploader()
+          ? Array.from(event.dataTransfer.files)
+          : Array.from(event.dataTransfer.files).filter((file) => file.type.startsWith("image/"));
         if (files.length === 0) return;
         event.preventDefault();
         void addPhotosToScope(photoScope, files);
@@ -421,6 +443,7 @@ function DeskComposer(props: {
       <SlashCommandMenu controller={slashMenu} />
       <PhotoStrip
         photos={photos}
+        scope={photoScope}
         onRemove={(id) => removeScopePhotoById(photoScope, id)}
         className="px-3 pt-2.5 pb-1"
       />
@@ -445,9 +468,11 @@ function DeskComposer(props: {
               value={text}
               onBlur={props.onFocusLeave}
               onPaste={(event) => {
-                const files = Array.from(event.clipboardData.files).filter((file) =>
-                  file.type.startsWith("image/"),
-                );
+                const files = hasDeskFileUploader()
+                  ? Array.from(event.clipboardData.files)
+                  : Array.from(event.clipboardData.files).filter((file) =>
+                      file.type.startsWith("image/"),
+                    );
                 if (files.length === 0) return;
                 event.preventDefault();
                 void addPhotosToScope(photoScope, files);
@@ -522,7 +547,7 @@ export interface DeskChatViewProps {
   readonly onDraftChange?: ((next: string) => void) | undefined;
   readonly photoScope?: string | undefined;
   readonly slashCatalog?: DeskSlashCatalog | null | undefined;
-  readonly onSend: (text: string, attachments: readonly DeskImageAttachment[]) => void;
+  readonly onSend: (text: string, attachments: readonly DeskAttachment[]) => void;
   readonly renderInlinePage?:
     | ((
         page: DeskChatPage,

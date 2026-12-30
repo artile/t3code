@@ -152,11 +152,38 @@ export type DeskEvent =
 export type DeskImageMimeType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 
 export interface DeskImageAttachment {
+  readonly type?: "image" | undefined;
   readonly name: string;
   readonly mimeType: DeskImageMimeType;
   readonly sizeBytes: number;
   readonly dataUrl: string;
 }
+
+export interface DeskFileAttachment {
+  readonly type: "file";
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+}
+
+export type DeskAttachment = DeskImageAttachment | DeskFileAttachment;
+
+export interface UploadFileInput {
+  readonly environmentId?: string | undefined;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly body: AsyncIterable<Uint8Array>;
+}
+
+export type UploadFileResult =
+  | { readonly ok: true; readonly attachment: DeskFileAttachment }
+  | {
+      readonly ok: false;
+      readonly reason: "refused" | "offline";
+      readonly message: string;
+    };
 
 /** `requestId` is a UUID made once per answer, so a repeated POST reaches the thread once. */
 export interface AnswerInput {
@@ -168,19 +195,19 @@ export interface AnswerInput {
   readonly picks?: Readonly<
     Record<string, { readonly options: readonly string[]; readonly text: string }>
   >;
-  readonly attachments?: readonly DeskImageAttachment[];
+  readonly attachments?: readonly DeskAttachment[];
 }
 export interface SendInput {
   readonly requestId: string;
   readonly text: string;
-  readonly attachments?: readonly DeskImageAttachment[];
+  readonly attachments?: readonly DeskAttachment[];
 }
 export interface ReplyThreadInput {
   readonly requestId: string;
   readonly environmentId: string;
   readonly threadId: string;
   readonly text: string;
-  readonly attachments?: readonly DeskImageAttachment[];
+  readonly attachments?: readonly DeskAttachment[];
 }
 /** `gone`: answered or closed elsewhere meanwhile. `refused`: `message` says why, in Ukrainian. */
 export type ActionResult =
@@ -210,6 +237,7 @@ export interface Bridge {
   readonly reopen: (input: ReopenCardInput) => Promise<ActionResult>;
   readonly send: (input: SendInput) => Promise<ActionResult>;
   readonly replyThread: (input: ReplyThreadInput) => Promise<ActionResult>;
+  readonly uploadFile?: (input: UploadFileInput) => Promise<UploadFileResult>;
   /** Read only, for the voice: threads of the linked machine by words of the title, and one thread's last messages. */
   readonly findRemoteThreads: (words: string) => Promise<
     readonly {
@@ -236,7 +264,10 @@ export interface BridgeConfig {
     readonly origin: string;
     /** File that holds the bearer token. Never log its text. */
     readonly tokenFile: string;
+    /** Optional remote machine: hidden when offline instead of blocking startup. */
+    readonly optional?: boolean;
   }[];
   readonly optimus: { readonly environmentId: string; readonly threadId: string };
+  readonly includeLocalThreads?: boolean;
 }
 /** src/bridge/index.ts exports `startBridge: (config: BridgeConfig) => Promise<Bridge>`. */

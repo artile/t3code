@@ -3,6 +3,42 @@ const SHARE_DB = "optimus-desk-share";
 const SHARE_STORE = "shares";
 const SHARE_TTL_MS = 15 * 60 * 1000;
 
+const MIME_BY_EXT: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+  ".avif": "image/avif",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".m4v": "video/mp4",
+  ".mkv": "video/x-matroska",
+  ".3gp": "video/3gpp",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".ogg": "audio/ogg",
+  ".wav": "audio/wav",
+  ".opus": "audio/opus",
+  ".aac": "audio/aac",
+  ".flac": "audio/flac",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+  ".csv": "text/csv",
+  ".json": "application/json",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".zip": "application/zip",
+};
+
 export interface SharedFields {
   readonly title?: string | undefined;
   readonly text?: string | undefined;
@@ -13,6 +49,9 @@ export interface ConsumedShare {
   readonly draftText: string;
   readonly files: readonly File[];
   readonly droppedCount: number;
+  readonly droppedTooLarge: number;
+  readonly droppedTooMany: number;
+  readonly droppedEmpty: number;
 }
 
 interface StoredShareRecord {
@@ -27,6 +66,9 @@ interface StoredShareRecord {
     readonly blob: Blob;
   }>;
   readonly droppedCount?: number;
+  readonly droppedTooLarge?: number;
+  readonly droppedTooMany?: number;
+  readonly droppedEmpty?: number;
 }
 
 const stripTrailingSlash = (value: string) => value.replace(/\/+$/, "");
@@ -36,6 +78,19 @@ function textContainsUrl(text: string, url: string): boolean {
   if (text.includes(url)) return true;
   const bare = stripTrailingSlash(url);
   return bare.length > 0 && text.includes(bare);
+}
+
+/** Infers a clean MIME type from the reported type or file extension without mislabeling binaries as JPEG. */
+export function inferSharedMimeType(name: string, reportedType?: string): string {
+  const normalized = (reportedType ?? "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (normalized && normalized !== "application/octet-stream") return normalized;
+  const lower = name.trim().toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  if (dot >= 0) {
+    const byExt = MIME_BY_EXT[lower.slice(dot)];
+    if (byExt) return byExt;
+  }
+  return normalized || "application/octet-stream";
 }
 
 /**
@@ -105,12 +160,21 @@ export function extractShareToken(loc: {
   return null;
 }
 
-/** Removes `?share=<token>` from the address bar so a reload never replays the share. */
+export function hasShareError(loc: { readonly hash: string; readonly search: string }): boolean {
+  const hashQueryIndex = loc.hash.indexOf("?");
+  if (hashQueryIndex >= 0) {
+    if (new URLSearchParams(loc.hash.slice(hashQueryIndex + 1)).get("share_error")) return true;
+  }
+  return Boolean(loc.search && new URLSearchParams(loc.search).get("share_error"));
+}
+
+/** Removes `?share=<token>` / `?share_error=` from the address bar so a reload never replays it. */
 export function clearShareFromUrl(): void {
   if (typeof window === "undefined") return;
   try {
     const clean = new URL(window.location.href);
     clean.searchParams.delete("share");
+    clean.searchParams.delete("share_error");
     const hashBase = clean.hash.split("?", 1)[0] || "#chat";
     window.history.replaceState(
       window.history.state,
@@ -173,16 +237,18 @@ export async function consumeSharedPayload(token: string): Promise<ConsumedShare
     });
     const files = (record.files ?? [])
       .filter((entry) => entry && entry.blob instanceof Blob && entry.blob.size > 0)
-      .map(
-        (entry, index) =>
-          new File([entry.blob], entry.name || `shared-${index + 1}.jpg`, {
-            type: entry.type || entry.blob.type || "image/jpeg",
-          }),
-      );
+      .map((entry, index) => {
+        const name = entry.name?.trim() || `shared-${index + 1}.bin`;
+        const type = inferSharedMimeType(name, entry.type || entry.blob.type);
+        return new File([entry.blob], name, { type });
+      });
     return {
       draftText,
       files,
       droppedCount: typeof record.droppedCount === "number" ? record.droppedCount : 0,
+      droppedTooLarge: typeof record.droppedTooLarge === "number" ? record.droppedTooLarge : 0,
+      droppedTooMany: typeof record.droppedTooMany === "number" ? record.droppedTooMany : 0,
+      droppedEmpty: typeof record.droppedEmpty === "number" ? record.droppedEmpty : 0,
     };
   } catch {
     return null;
