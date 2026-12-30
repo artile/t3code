@@ -65,6 +65,7 @@ const config = {
       input: {
         index: NodePath.join(root, "index.html"),
         login: NodePath.join(root, "login.html"),
+        "proto-splash": NodePath.join(root, "proto/splash/index.html"),
       },
     },
   },

@@ -709,6 +709,9 @@ export function openDesk(
       return await serveCardResponse(res, bridge, card);
     }
 
+    if (path === "/proto/splash" || path === "/proto/splash/") {
+      return file(res, web.get("/proto/splash/index.html"), PAGE_HEADERS);
+    }
     if (path !== "/") return asset(res, path);
     if (query === "again") {
       res.writeHead(302, { ...API_HEADERS, Location: "/", "Content-Length": 0 });
