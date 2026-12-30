@@ -21,6 +21,7 @@ import {
   syncAppBadge,
 } from "./push.ts";
 import { extractShareToken } from "./share.ts";
+import { dismissSplashNow, signalSplashReady } from "./splash.ts";
 
 const CallView = lazy(() => import("./call/view.tsx"));
 
@@ -174,8 +175,14 @@ function PushButton() {
 export function App() {
   const view = useStore(viewStore);
   const count = useCount();
+  const deskReady = useStore(deskStateStore) !== null;
+  const chatReady = useStore(chatStore) !== null;
   const running = useStore(chatStore)?.running === true;
   const news = useNews();
+  const initialReady = view === "call" || (view === "chat" ? chatReady : deskReady);
+  useEffect(() => {
+    if (initialReady) signalSplashReady();
+  }, [initialReady]);
   useEffect(() => {
     void ensureServiceWorker();
     void refreshPushState();
@@ -230,6 +237,9 @@ export class Guard extends Component<
   override state = { broken: false };
   static getDerivedStateFromError() {
     return { broken: true };
+  }
+  override componentDidCatch() {
+    dismissSplashNow();
   }
   override render() {
     if (!this.state.broken) return this.props.children;

@@ -13,10 +13,130 @@
     <link rel="icon" href="/icon-192.png?v=2" type="image/png" sizes="192x192" />
     <link rel="apple-touch-icon" href="/icon-192.png?v=2" />
     <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <style>
+      html:not([data-splash="done"]) {
+        background-color: #000000;
+      }
+      #optimus-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        contain: layout style paint;
+        touch-action: none;
+      }
+      #optimus-splash[data-state="exiting"] {
+        pointer-events: none;
+      }
+      .optimus-splash-bg {
+        position: absolute;
+        inset: 0;
+        background-color: #000000;
+      }
+      .optimus-splash-logo {
+        position: relative;
+        width: 88px;
+        height: 88px;
+        color: #ffffff;
+        transform-origin: 50% 50%;
+        transform: scale(1) translateZ(0);
+      }
+      #optimus-splash[data-state="exiting"] .optimus-splash-bg {
+        will-change: opacity;
+        animation: optimus-splash-bg-fade 480ms linear forwards;
+      }
+      #optimus-splash[data-state="exiting"] .optimus-splash-logo {
+        will-change: transform, opacity;
+        animation:
+          optimus-splash-logo-scale 480ms linear forwards,
+          optimus-splash-logo-fade 480ms linear forwards;
+      }
+      @keyframes optimus-splash-logo-scale {
+        0% {
+          transform: scale(1) translateZ(0);
+          animation-timing-function: cubic-bezier(0.33, 0, 0.3, 1);
+        }
+        24% {
+          transform: scale(0.84) translateZ(0);
+          animation-timing-function: cubic-bezier(0.55, 0, 0.78, 0.12);
+        }
+        100% {
+          transform: scale(9.5) translateZ(0);
+        }
+      }
+      @keyframes optimus-splash-logo-fade {
+        0%,
+        62% {
+          opacity: 1;
+          animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        100% {
+          opacity: 0;
+        }
+      }
+      @keyframes optimus-splash-bg-fade {
+        0%,
+        30% {
+          opacity: 1;
+          animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        86%,
+        100% {
+          opacity: 0;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #optimus-splash[data-state="exiting"] .optimus-splash-bg,
+        #optimus-splash[data-state="exiting"] .optimus-splash-logo {
+          will-change: opacity;
+          animation: optimus-splash-fade-exit 180ms ease-out forwards;
+        }
+      }
+      @keyframes optimus-splash-fade-exit {
+        from {
+          opacity: 1;
+        }
+        to {
+          opacity: 0;
+        }
+      }
+    </style>
     <script src="/theme.js"></script>
   </head>
   <body>
     <div id="root"></div>
+    <div id="optimus-splash" role="presentation" aria-hidden="true">
+      <div class="optimus-splash-bg"></div>
+      <svg
+        id="optimus-splash-logo"
+        class="optimus-splash-logo"
+        viewBox="0 0 100 100"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <path
+          fill-rule="evenodd"
+          d="M20 10.5Q50 0.5 80 10.5L76.5 19.5L50 30.5L23.5 19.5ZM39 14.5Q50 11 61 14.5L50 21.5Z"
+        />
+        <path
+          fill-rule="evenodd"
+          d="M6 8L17 8L20.5 21.5L38.5 29L41.5 46.5L22.5 46.5L11.5 37ZM14.5 22L33.5 30L34.3 33.5L15.3 25.5ZM16.3 29.5L35.2 37.5L35.8 41L17.2 33Z"
+        />
+        <path
+          fill-rule="evenodd"
+          d="M94 8L83 8L79.5 21.5L61.5 29L58.5 46.5L77.5 46.5L88.5 37ZM85.5 22L66.5 30L65.7 33.5L84.7 25.5ZM83.7 29.5L64.8 37.5L64.2 41L82.8 33Z"
+        />
+        <path d="M42 30.5L50 34.5L58 30.5L55.2 46.5L54.6 73L45.4 73L44.8 46.5Z" />
+        <path d="M12 41.5L19 47L20.5 54.5L31 61L31 89.5L14.5 82.5Z" />
+        <path d="M88 41.5L81 47L79.5 54.5L69 61L69 89.5L85.5 82.5Z" />
+        <path
+          d="M33.5 60.5L42.5 54L42.5 75.5L57.5 75.5L57.5 54L66.5 60.5L66.5 90.5L60.5 93.2L58 80L42 80L39.5 93.2L33.5 90.5Z"
+        />
+        <path d="M43.8 83L56.2 83L58.2 95L41.8 95Z" />
+      </svg>
+    </div>
     <script type="module" src="/main.tsx"></script>
   </body>
 </html>
