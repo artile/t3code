@@ -17,6 +17,7 @@ import {
   addPhotosToScope,
   AttachmentKindIcon,
   clearScopePhotos,
+  extractDroppedFiles,
   formatFileSize,
   hasDeskFileUploader,
   hasFailedScopePhotos,
@@ -328,6 +329,8 @@ function focusTextareaAtEnd(field: HTMLTextAreaElement) {
 function DeskComposer(props: {
   readonly visible: boolean;
   readonly photoScope: string;
+  readonly environmentId?: string | undefined;
+  readonly dragging?: boolean | undefined;
   readonly text: string;
   readonly onTextChange: (next: string) => void;
   readonly slashCatalog?: DeskSlashCatalog | null | undefined;
@@ -338,12 +341,19 @@ function DeskComposer(props: {
   readonly onSend: (text: string, attachments: readonly DeskAttachment[]) => void;
   readonly onAfterSend: () => void;
 }) {
-  const { visible, photoScope, text, onTextChange, pendingShareFocus, onShareFocusHandled } = props;
+  const {
+    visible,
+    photoScope,
+    environmentId,
+    text,
+    onTextChange,
+    pendingShareFocus,
+    onShareFocusHandled,
+  } = props;
   const onDesk = useStore(deskStore);
   const dictation = useStore(dictationStore);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const [cursor, setCursor] = useState(text.length);
-  const [dragging, setDragging] = useState(false);
   const { photos, preparing, hasFailed } = useScopePhotos(photoScope);
   const canSend = !preparing && !hasFailed && (text.trim() !== "" || photos.length > 0);
   const dictating = dictation.owner === photoScope && dictation.phase !== "idle";
@@ -415,29 +425,9 @@ function DeskComposer(props: {
 
   return (
     <div
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) {
-          event.preventDefault();
-          if (!dragging) setDragging(true);
-        }
-      }}
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setDragging(false);
-        }
-      }}
-      onDrop={(event) => {
-        setDragging(false);
-        const files = hasDeskFileUploader()
-          ? Array.from(event.dataTransfer.files)
-          : Array.from(event.dataTransfer.files).filter((file) => file.type.startsWith("image/"));
-        if (files.length === 0) return;
-        event.preventDefault();
-        void addPhotosToScope(photoScope, files);
-      }}
       className={cn(
         "relative flex flex-col rounded-3xl border bg-card shadow-composer transition-[border-color] focus-within:border-foreground/16",
-        dragging ? "border-primary/60" : "border-foreground/8",
+        props.dragging ? "border-primary/60" : "border-foreground/8",
       )}
     >
       <SlashCommandMenu controller={slashMenu} />
@@ -455,7 +445,7 @@ function DeskComposer(props: {
           />
         ) : (
           <>
-            <PhotoPickButton scope={photoScope} className="mb-0.5" />
+            <PhotoPickButton scope={photoScope} environmentId={environmentId} className="mb-0.5" />
             <textarea
               ref={fieldRef}
               data-optimus-input
@@ -475,7 +465,7 @@ function DeskComposer(props: {
                     );
                 if (files.length === 0) return;
                 event.preventDefault();
-                void addPhotosToScope(photoScope, files);
+                void addPhotosToScope(photoScope, files, { environmentId });
               }}
               onChange={(event) => {
                 onTextChange(event.target.value);
@@ -575,6 +565,7 @@ export function DeskChatView(props: DeskChatViewProps) {
   const atEnd = useRef(true);
   const size = useRef("");
   const [away, setAway] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const anchor = useRef<{ id: string; top: number } | null>(null);
 
   const entries = chat?.entries ?? [];
@@ -673,7 +664,48 @@ export function DeskChatView(props: DeskChatViewProps) {
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div
+      data-desk-chat-drop-target="true"
+      onDragEnter={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        if (!dragging) setDragging(true);
+      }}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setDragging(false);
+        }
+      }}
+      onDrop={(event) => {
+        setDragging(false);
+        const dropped = extractDroppedFiles(event.dataTransfer);
+        const files = hasDeskFileUploader()
+          ? dropped
+          : dropped.filter((file) => file.type.startsWith("image/"));
+        if (files.length === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void addPhotosToScope(photoScope, files, { environmentId: chat.environmentId });
+      }}
+      className="relative flex min-h-0 flex-1 flex-col"
+    >
+      {dragging && visible ? (
+        <div
+          aria-hidden="true"
+          data-desk-file-drop-overlay="true"
+          className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-2xl border-2 border-primary/55 border-dashed bg-background/75 backdrop-blur-[2px]"
+        >
+          <span className="rounded-full border border-primary/30 bg-card px-4 py-2 font-medium text-foreground text-sm shadow-sm">
+            Відпусти файли, щоб прикріпити
+          </span>
+        </div>
+      ) : null}
       <DeskWorkTray work={props.work ?? []} onOpenWork={props.onOpenWork} />
       <div
         ref={scrollerRef}
@@ -747,6 +779,8 @@ export function DeskChatView(props: DeskChatViewProps) {
           <DeskComposer
             visible={visible}
             photoScope={photoScope}
+            environmentId={chat.environmentId}
+            dragging={dragging}
             text={text}
             onTextChange={setText}
             slashCatalog={props.slashCatalog}

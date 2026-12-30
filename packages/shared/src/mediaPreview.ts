@@ -1,3 +1,4 @@
+import { GENERIC_MIME_TYPES } from "./image.ts";
 import { videoMimeType } from "./video.ts";
 
 const ICON_EXTENSION_BY_MIME_TYPE: Readonly<Record<string, string>> = {
@@ -70,9 +71,44 @@ const AUDIO_MIME_TYPE_BY_EXTENSION = new Map([
   [".weba", "audio/webm"],
 ]);
 
+const DOCUMENT_ARCHIVE_MIME_TYPE_BY_EXTENSION = new Map([
+  [".pdf", "application/pdf"],
+  [".txt", "text/plain"],
+  [".md", "text/markdown"],
+  [".csv", "text/csv"],
+  [".json", "application/json"],
+  [".doc", "application/msword"],
+  [".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  [".xls", "application/vnd.ms-excel"],
+  [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  [".ppt", "application/vnd.ms-powerpoint"],
+  [".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  [".zip", "application/zip"],
+]);
+
 export function audioMimeTypeFromExtension(extension: string): string | null {
   if (!/^\.[a-z0-9-]+$/i.test(extension)) return null;
   return AUDIO_MIME_TYPE_BY_EXTENSION.get(extension.toLowerCase()) ?? null;
+}
+
+/** Infers a non-image attachment MIME type from extension only when the browser gives none or a generic one. */
+export function inferAttachmentFileMimeType(attachment: {
+  readonly name: string;
+  readonly mimeType: string;
+}): string {
+  const video = videoMimeType(attachment);
+  if (video !== null) return video;
+  const trimmed = attachment.mimeType.trim();
+  const bare = trimmed.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (bare !== "" && !GENERIC_MIME_TYPES.has(bare)) return trimmed;
+  const dotIndex = attachment.name.lastIndexOf(".");
+  if (dotIndex >= 0) {
+    const ext = attachment.name.slice(dotIndex).trim().toLowerCase();
+    const inferred =
+      audioMimeTypeFromExtension(ext) ?? DOCUMENT_ARCHIVE_MIME_TYPE_BY_EXTENSION.get(ext);
+    if (inferred) return inferred;
+  }
+  return trimmed || "application/octet-stream";
 }
 
 /** Classifies a literal filesystem extension, without URL decoding or suffix removal. */

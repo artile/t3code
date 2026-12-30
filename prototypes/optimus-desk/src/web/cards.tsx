@@ -21,6 +21,7 @@ import {
   deskStore,
   DictationBar,
   dictationStore,
+  extractDroppedFiles,
   findCollapsedDeskGroupIdFor,
   groupDeskItems,
   hasFailedScopePhotos,
@@ -148,6 +149,7 @@ function ClosedCardView(props: {
   const [sending, setSending] = useState(false);
   const [reopening, setReopening] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
 
   const recordingFallback = dictation.owner === dictationOwner && dictation.phase !== "idle";
 
@@ -272,7 +274,42 @@ function ClosedCardView(props: {
           {problem}
         </p>
       ) : null}
-      <div className="rounded-2xl border border-border bg-card shadow-xs">
+      <div
+        onDragOver={
+          effectivePageId
+            ? (event) => {
+                if (!event.dataTransfer.types.includes("Files")) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+                if (!draggingFiles) setDraggingFiles(true);
+              }
+            : undefined
+        }
+        onDragLeave={
+          effectivePageId
+            ? (event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                  setDraggingFiles(false);
+                }
+              }
+            : undefined
+        }
+        onDrop={
+          effectivePageId
+            ? (event) => {
+                setDraggingFiles(false);
+                const files = extractDroppedFiles(event.dataTransfer);
+                if (files.length === 0) return;
+                event.preventDefault();
+                void addPhotosToScope(photoScope, files, { environmentId: card.environmentId });
+              }
+            : undefined
+        }
+        className={cn(
+          "rounded-2xl border bg-card shadow-xs transition-[border-color]",
+          draggingFiles ? "border-primary/60 ring-2 ring-primary/25" : "border-border",
+        )}
+      >
         {effectivePageId ? (
           <>
             <PageFrame
@@ -613,6 +650,7 @@ function CardPageBox(props: {
   const { card, isShown, visible, closed } = props;
   const commentRef = useRef<((text: string) => void) | null>(null);
   const [canComment, setCanComment] = useState(false);
+  const [draggingFiles, setDraggingFiles] = useState(false);
   const { photos } = useScopePhotos(card.key);
 
   const addFiles = (files: readonly File[]) => {
@@ -635,7 +673,40 @@ function CardPageBox(props: {
     >
       {isShown && !closed ? <SwipeHint dx={dx} aside={props.shownIsAside} exit={exit} /> : null}
       <div
-        className="overflow-hidden rounded-2xl border border-border bg-card/55 shadow-lg will-change-transform"
+        onDragOver={
+          !closed
+            ? (event) => {
+                if (!event.dataTransfer.types.includes("Files")) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+                if (!draggingFiles) setDraggingFiles(true);
+              }
+            : undefined
+        }
+        onDragLeave={
+          !closed
+            ? (event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                  setDraggingFiles(false);
+                }
+              }
+            : undefined
+        }
+        onDrop={
+          !closed
+            ? (event) => {
+                setDraggingFiles(false);
+                const files = extractDroppedFiles(event.dataTransfer);
+                if (files.length === 0) return;
+                event.preventDefault();
+                addFiles(files);
+              }
+            : undefined
+        }
+        className={cn(
+          "overflow-hidden rounded-2xl border bg-card/55 shadow-lg will-change-transform transition-[border-color]",
+          draggingFiles ? "border-primary/60 ring-2 ring-primary/25" : "border-border",
+        )}
         style={swipeCardStyle(dx, exit)}
       >
         <PageFrame

@@ -7,6 +7,10 @@ describe("videoMimeType", () => {
     expect(videoMimeType({ name: "Recording.MOV", mimeType: "application/octet-stream" })).toBe(
       "video/quicktime",
     );
+    expect(videoMimeType({ name: "phone-clip.3gp", mimeType: "" })).toBe("video/3gpp");
+    expect(videoMimeType({ name: "clip.mkv", mimeType: "application/octet-stream" })).toBe(
+      "video/x-matroska",
+    );
   });
 
   it("recognizes MPEG transport-stream recordings without treating TypeScript files as video", () => {

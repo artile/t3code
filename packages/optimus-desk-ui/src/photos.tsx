@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/crypto-random-uuid -- browser UI attachment draft IDs without Effect runtime
+import { inferAttachmentFileMimeType } from "@t3tools/shared/mediaPreview";
 import {
   FileArchiveIcon,
   FileIcon,
@@ -63,6 +64,26 @@ export function hasDeskFileUploader(): boolean {
   return fileUploaderStore.get() !== null;
 }
 
+export function deskFileMimeType(file: Pick<File, "name" | "type">): string {
+  const inferred = inferAttachmentFileMimeType({ name: file.name, mimeType: file.type });
+  return inferred.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream";
+}
+
+export function extractDroppedFiles(dataTransfer: DataTransfer | null): File[] {
+  if (!dataTransfer) return [];
+  if (dataTransfer.items && dataTransfer.items.length > 0) {
+    const out: File[] = [];
+    for (const item of Array.from(dataTransfer.items)) {
+      if (item.kind !== "file") continue;
+      if (item.webkitGetAsEntry?.()?.isDirectory === true) continue;
+      const file = item.getAsFile();
+      if (file) out.push(file);
+    }
+    if (out.length > 0) return out;
+  }
+  return Array.from(dataTransfer.files);
+}
+
 /** Uploads a non-image file as a raw binary POST so large videos stream without base64 bloat. */
 export function httpDeskFileUploader(
   endpoint: string,
@@ -70,8 +91,7 @@ export function httpDeskFileUploader(
 ): DeskFileUploader {
   return (file, context) =>
     new Promise<DeskFileAttachment>((resolve, reject) => {
-      const mimeType =
-        file.type.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream";
+      const mimeType = deskFileMimeType(file);
       const params = new URLSearchParams({
         name: file.name || "file.bin",
         mimeType,
@@ -389,7 +409,15 @@ function renameExt(name: string, ext: string): string {
 
 function isRasterImageFile(file: File): boolean {
   const rawType = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  if (rawType === "image/svg+xml") return false;
+  if (
+    rawType === "image/svg+xml" ||
+    rawType === "image/dng" ||
+    rawType === "image/x-dng" ||
+    rawType === "image/x-adobe-dng" ||
+    /\.dng$/i.test(file.name)
+  ) {
+    return false;
+  }
   if (rawType.startsWith("image/")) return true;
   return (
     (rawType === "" || rawType === "application/octet-stream") &&
@@ -397,7 +425,10 @@ function isRasterImageFile(file: File): boolean {
   );
 }
 
-async function normalizeImage(file: File): Promise<ImagePhotoDraft | null> {
+async function normalizeImage(
+  file: File,
+  options?: { readonly fallbackToFileOnDecodeFailure?: boolean },
+): Promise<ImagePhotoDraft | "fallback-file" | null> {
   const rawType = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (file.size === 0) {
     say("Порожній файл зображення.", { tone: "error" });
@@ -443,6 +474,9 @@ async function normalizeImage(file: File): Promise<ImagePhotoDraft | null> {
         sizeBytes: file.size,
         dataUrl: await readAsDataUrl(file),
       };
+    }
+    if (options?.fallbackToFileOnDecodeFailure) {
+      return "fallback-file";
     }
     say("Не вдалося прочитати фото. Спробуй PNG, JPEG або WebP.", { tone: "error" });
     return null;
@@ -587,31 +621,35 @@ export async function addPhotosToScope(
       }
 
       if (isRasterImageFile(file)) {
-        const photo = await normalizeImage(file);
-        if (photo === null) continue;
-        if ((scopeEpoch.get(scope) ?? 0) !== epoch) return;
-
-        let refused: string | null = null;
-        setScopePhotos(scope, (prev) => {
-          if (prev.length >= MAX_PHOTOS) {
-            refused = `Можна додати не більше ${MAX_PHOTOS} вкладень за раз.`;
-            return prev;
-          }
-          const total = prev.reduce(
-            (sum, item) => sum + (isFilePhotoDraft(item) ? 0 : item.sizeBytes),
-            0,
-          );
-          if (total + photo.sizeBytes > MAX_TOTAL_IMAGE_BYTES) {
-            refused = "Загальний розмір фото перевищує 12 МБ.";
-            return prev;
-          }
-          return [...prev, photo];
+        const photo = await normalizeImage(file, {
+          fallbackToFileOnDecodeFailure: uploader !== null,
         });
-        if (refused !== null) {
-          say(refused, { tone: "error" });
-          break;
+        if (photo === null) continue;
+        if (photo !== "fallback-file") {
+          if ((scopeEpoch.get(scope) ?? 0) !== epoch) return;
+
+          let refused: string | null = null;
+          setScopePhotos(scope, (prev) => {
+            if (prev.length >= MAX_PHOTOS) {
+              refused = `Можна додати не більше ${MAX_PHOTOS} вкладень за раз.`;
+              return prev;
+            }
+            const total = prev.reduce(
+              (sum, item) => sum + (isFilePhotoDraft(item) ? 0 : item.sizeBytes),
+              0,
+            );
+            if (total + photo.sizeBytes > MAX_TOTAL_IMAGE_BYTES) {
+              refused = "Загальний розмір фото перевищує 12 МБ.";
+              return prev;
+            }
+            return [...prev, photo];
+          });
+          if (refused !== null) {
+            say(refused, { tone: "error" });
+            break;
+          }
+          continue;
         }
-        continue;
       }
 
       if (uploader === null) {
@@ -628,8 +666,7 @@ export async function addPhotosToScope(
       }
 
       const draftId = crypto.randomUUID();
-      const mimeType =
-        file.type.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream";
+      const mimeType = deskFileMimeType(file);
       let refused: string | null = null;
       setScopePhotos(scope, (prev) => {
         if (prev.length >= MAX_PHOTOS) {

@@ -1,6 +1,7 @@
 import { GENERIC_MIME_TYPES } from "./image.ts";
 
 const VIDEO_MIME_TYPE_BY_EXTENSION = new Map([
+  ["3gp", "video/3gpp"],
   ["avi", "video/x-msvideo"],
   ["m2t", "video/mp2t"],
   ["m2ts", "video/mp2t"],
