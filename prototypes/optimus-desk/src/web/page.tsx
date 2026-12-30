@@ -27,6 +27,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import { cardPagePath } from "../shared/protocol.ts";
@@ -37,6 +38,7 @@ import { getDraft, pageScope, setDraft } from "./drafts.ts";
 import { ALLOW, keepReload, spoilProof } from "./guard.ts";
 import { type NavKey, onPageNav, onPageSize, PAGE_SHORTCUTS, submittedAt } from "./keys.ts";
 import { showImages } from "./lightbox.tsx";
+import { isSplashDone, subscribeSplash } from "./splash.ts";
 import { createKeptStore, darkStore, useStore } from "./store.ts";
 import { say } from "./toast.tsx";
 
@@ -97,6 +99,7 @@ export function PageFrame(props: {
   const { environmentId, pageId, front } = props;
   const scope = pageScope(environmentId, pageId);
   const theme = THEMES[useStore(darkStore) ? "dark" : "light"];
+  const splashDone = useSyncExternalStore(subscribeSplash, isSplashDone, () => true);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   // The page keeps its first URL: a new one would load it again.
@@ -150,16 +153,20 @@ export function PageFrame(props: {
     toldImagesRef.current = ids;
     post({ jsonrpc: "2.0", method: "oui/nav", params: { action: "images", count: ids.length } });
   });
+  const hasImageIds = props.imageIds !== undefined;
   const imageIdsKey = (props.imageIds ?? []).join("\n");
   useEffect(() => {
-    if (props.imageIds !== undefined) tellImages(imageIdsKey === "" ? [] : imageIdsKey.split("\n"));
-  }, [imageIdsKey, props.imageIds !== undefined]);
+    if (hasImageIds) tellImages(imageIdsKey === "" ? [] : imageIdsKey.split("\n"));
+  }, [imageIdsKey, hasImageIds]);
   useEffect(() => {
     const ref = props.commentRef;
     if (!ref) return;
     ref.current = (text: string) => {
       frameRef.current?.focus();
-      post({ jsonrpc: "2.0", method: "oui/nav", params: { action: "comment", text } });
+      frameRef.current?.contentWindow?.postMessage(
+        { jsonrpc: "2.0", method: "oui/nav", params: { action: "comment", text } },
+        "*",
+      );
     };
     return () => {
       ref.current = null;
@@ -177,10 +184,10 @@ export function PageFrame(props: {
     frontSince.current = front ? performance.now() : 0;
   }, [front]);
   useEffect(() => {
-    if (state !== "loading") return;
+    if (state !== "loading" || !splashDone) return;
     const timer = setTimeout(() => setState("stuck"), 8_000);
     return () => clearTimeout(timer);
-  }, [state]);
+  }, [state, splashDone]);
 
   const refusal = (frame: HTMLIFrameElement) => {
     const { noReaderAction, tooFrequent } = HTML_RENDER_THREAD_MESSAGE_ERRORS;
@@ -336,7 +343,7 @@ export function PageFrame(props: {
       <iframe
         key={tries}
         ref={frameRef}
-        src={placed ? src : undefined}
+        src={placed && splashDone ? src : undefined}
         title={props.title}
         data-page-id={pageId}
         // Never allow-same-origin: the page must not reach the desk's session.

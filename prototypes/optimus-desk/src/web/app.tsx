@@ -1,6 +1,15 @@
 import { OptimusDeskShell, say, useLate, useStore } from "@t3tools/optimus-desk-ui";
 import { BellIcon, BellOffIcon, BellRingIcon } from "lucide-react";
-import { Component, lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import {
+  Component,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { isCardAside } from "../../../../packages/client-runtime/src/cardEdits.ts";
 import { CallBar } from "./call/bar.tsx";
@@ -21,7 +30,7 @@ import {
   syncAppBadge,
 } from "./push.ts";
 import { extractShareToken, hasShareError } from "./share.ts";
-import { dismissSplashNow, signalSplashReady } from "./splash.ts";
+import { dismissSplashNow, isSplashDone, signalSplashReady, subscribeSplash } from "./splash.ts";
 
 const CallView = lazy(() => import("./call/view.tsx"));
 
@@ -179,20 +188,25 @@ export function App() {
   const chatReady = useStore(chatStore) !== null;
   const running = useStore(chatStore)?.running === true;
   const news = useNews();
+  const splashDone = useSyncExternalStore(subscribeSplash, isSplashDone, () => true);
   const initialReady = view === "call" || (view === "chat" ? chatReady : deskReady);
   useEffect(() => {
     if (initialReady) signalSplashReady();
   }, [initialReady]);
   useEffect(() => {
-    void ensureServiceWorker();
-    void refreshPushState();
     if (extractShareToken(window.location) || hasShareError(window.location)) goTo("chat");
   }, []);
   useEffect(() => {
+    if (!splashDone) return;
+    void ensureServiceWorker();
+    void refreshPushState();
+  }, [splashDone]);
+  useEffect(() => {
     document.title = count > 0 ? `(${count}) Optimus` : "Optimus";
+    if (!splashDone) return;
     syncAppBadge(count);
     syncFavicon(count);
-  }, [count]);
+  }, [count, splashDone]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!event.metaKey || event.shiftKey || event.altKey || event.code !== "KeyG") return;

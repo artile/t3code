@@ -1,9 +1,18 @@
 /// <reference types="node" />
+// oxlint-disable effecttsgo/node-builtin-import -- standalone node:test suite outside Effect runtime
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
+import {
+  computeSplashBaseSize,
+  OPTIMUS_CREST_SPAN_RATIO,
+  OPTIMUS_MARK_PATHS,
+  sampleMarkOpacity,
+  SPLASH_BASE_DURATION_MS,
+  X_SPLASH_CREST_VW_RATIO,
+} from "./proto/splash/curve.ts";
 import {
   createSplashController,
   SPLASH_CLEANUP_BUFFER_MS,
@@ -14,6 +23,8 @@ import {
   SPLASH_MIN_HOLD_MS,
   SPLASH_REDUCED_EXIT_MS,
   type SplashDocumentLike,
+  type SplashElementLike,
+  type SplashPortalRenderer,
 } from "./splash.ts";
 
 interface ScheduledTask {
@@ -27,22 +38,25 @@ function createHarness(options?: {
   readonly nowMs?: number;
   readonly reducedMotion?: boolean;
   readonly missingSplash?: boolean;
+  readonly canvasUnavailable?: boolean;
 }) {
   let nowMs = options?.nowMs ?? 0;
   let nextTimerId = 1;
   let nextFrameId = 1;
   const timers: ScheduledTask[] = [];
-  const frames: Array<{ readonly id: number; readonly run: () => void; canceled: boolean }> = [];
+  const frames: Array<{
+    readonly id: number;
+    readonly run: (timestamp: number) => void;
+    canceled: boolean;
+  }> = [];
   const listeners = new Set<(event: { animationName?: string }) => void>();
-
+  const drawnProgress: number[] = [];
+  let rendererCreated = 0;
+  let rendererDestroyed = 0;
   let removed = false;
-  const splash = {
+
+  const splash: SplashElementLike = {
     dataset: {} as Record<string, string | undefined>,
-    remove() {
-      removed = true;
-    },
-  };
-  const logo = {
     addEventListener(_type: "animationend", listener: (event: { animationName?: string }) => void) {
       listeners.add(listener);
     },
@@ -52,12 +66,14 @@ function createHarness(options?: {
     ) {
       listeners.delete(listener);
     },
+    remove() {
+      removed = true;
+    },
   };
   const doc: SplashDocumentLike = {
     documentElement: { dataset: {} },
     getElementById(id: string) {
       if (id === SPLASH_ELEMENT_ID) return options?.missingSplash || removed ? null : splash;
-      if (id === SPLASH_LOGO_ID) return options?.missingSplash || removed ? null : logo;
       return null;
     },
   };
@@ -66,6 +82,18 @@ function createHarness(options?: {
     doc,
     now: () => nowMs,
     prefersReducedMotion: () => options?.reducedMotion === true,
+    createPortalRenderer: (): SplashPortalRenderer | null => {
+      if (options?.canvasUnavailable) return null;
+      rendererCreated += 1;
+      return {
+        draw(t: number) {
+          drawnProgress.push(t);
+        },
+        destroy() {
+          rendererDestroyed += 1;
+        },
+      };
+    },
     setTimeout: (run, delay) => {
       const task: ScheduledTask = { id: nextTimerId++, delay, run, canceled: false };
       timers.push(task);
@@ -86,10 +114,19 @@ function createHarness(options?: {
     },
   });
 
-  const flushFrames = () => {
+  const flushNextFrame = () => {
     while (frames.length > 0) {
       const next = frames.shift();
-      if (next && !next.canceled) next.run();
+      if (next && !next.canceled) {
+        next.run(nowMs);
+        return true;
+      }
+    }
+    return false;
+  };
+  const flushFrames = () => {
+    while (flushNextFrame()) {
+      // drain queued frames
     }
   };
   const activeTimers = () => timers.filter((entry) => !entry.canceled);
@@ -108,10 +145,14 @@ function createHarness(options?: {
     doc,
     splash,
     listeners,
+    drawnProgress,
+    rendererCreated: () => rendererCreated,
+    rendererDestroyed: () => rendererDestroyed,
     isRemoved: () => removed,
     setNow: (ms: number) => {
       nowMs = ms;
     },
+    flushNextFrame,
     flushFrames,
     activeTimers,
     runTimerByDelay,
@@ -119,13 +160,20 @@ function createHarness(options?: {
   };
 }
 
-NodeTest.describe("optimus-desk Twitter/X splash controller", () => {
+NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
   NodeTest.it(
-    "holds for minHoldMs, exits after two painted frames, and removes overlay on scale animationend",
+    "holds for minHoldMs, paints t=0 synchronously, drives 528ms Canvas 2D exit, and flips isDone at t=1",
     () => {
       const h = createHarness({ nowMs: 40 });
+      const notifications: boolean[] = [];
+      const unsubscribe = h.controller.subscribe(() => {
+        notifications.push(h.controller.isDone());
+      });
+
+      NodeAssert.equal(h.controller.isDone(), false);
       h.controller.arm();
       NodeAssert.equal(h.controller.phase(), "armed");
+      NodeAssert.equal(h.controller.isDone(), false);
       NodeAssert.equal(h.doc.documentElement.dataset.splash, "armed");
       NodeAssert.deepEqual(
         h.activeTimers().map((t) => t.delay),
@@ -134,28 +182,42 @@ NodeTest.describe("optimus-desk Twitter/X splash controller", () => {
 
       h.controller.ready();
       h.controller.ready(); // idempotent
-      h.flushFrames();
+      h.flushNextFrame();
+      h.flushNextFrame();
       NodeAssert.equal(h.controller.phase(), "armed");
       NodeAssert.equal(h.splash.dataset.state, undefined);
 
       // Remaining hold time: 220 - 40 = 180ms.
+      h.setNow(SPLASH_MIN_HOLD_MS);
       h.runTimerByDelay(SPLASH_MIN_HOLD_MS - 40);
       NodeAssert.equal(h.controller.phase(), "exiting");
+      NodeAssert.equal(h.controller.isDone(), false);
+      NodeAssert.equal(h.splash.dataset.canvas, "on");
       NodeAssert.equal(h.splash.dataset.state, "exiting");
       NodeAssert.equal(h.doc.documentElement.dataset.splash, "exiting");
+      NodeAssert.equal(h.rendererCreated(), 1);
+      NodeAssert.deepEqual(h.drawnProgress, [0]);
       NodeAssert.equal(h.isRemoved(), false);
 
-      // Ignore unrelated animation names (e.g., fade or bubbled animations).
-      h.emitAnimationEnd("optimus-splash-logo-fade");
+      // Mid-exit frame at +264ms (t = 0.5).
+      h.setNow(SPLASH_MIN_HOLD_MS + SPLASH_EXIT_MS / 2);
+      NodeAssert.equal(h.flushNextFrame(), true);
       NodeAssert.equal(h.controller.phase(), "exiting");
+      NodeAssert.equal(h.drawnProgress.at(-1), 0.5);
       NodeAssert.equal(h.isRemoved(), false);
 
-      h.emitAnimationEnd("optimus-splash-logo-scale");
+      // Completion frame at +528ms (t = 1).
+      h.setNow(SPLASH_MIN_HOLD_MS + SPLASH_EXIT_MS);
+      NodeAssert.equal(h.flushNextFrame(), true);
+      NodeAssert.equal(h.drawnProgress.at(-1), 1);
       NodeAssert.equal(h.controller.phase(), "done");
+      NodeAssert.equal(h.controller.isDone(), true);
       NodeAssert.equal(h.isRemoved(), true);
+      NodeAssert.equal(h.rendererDestroyed(), 1);
       NodeAssert.equal(h.doc.documentElement.dataset.splash, "done");
-      NodeAssert.equal(h.listeners.size, 0);
       NodeAssert.equal(h.activeTimers().length, 0);
+      NodeAssert.deepEqual(notifications, [false, false, true]);
+      unsubscribe();
     },
   );
 
@@ -165,30 +227,36 @@ NodeTest.describe("optimus-desk Twitter/X splash controller", () => {
       const h = createHarness({ nowMs: 360 });
       h.controller.arm();
       h.controller.ready();
-      h.flushFrames();
+      h.flushNextFrame();
+      h.flushNextFrame();
 
       NodeAssert.equal(h.controller.phase(), "exiting");
+      NodeAssert.equal(h.splash.dataset.canvas, "on");
       NodeAssert.equal(h.splash.dataset.state, "exiting");
+      NodeAssert.deepEqual(h.drawnProgress, [0]);
     },
   );
 
-  NodeTest.it("triggers exit on failsafe timeout even if ready() never arrives", () => {
+  NodeTest.it("triggers exit on failsafe timeout and cleans up even if rAF suspends", () => {
     const h = createHarness({ nowMs: 10 });
     h.controller.arm();
     h.runTimerByDelay(SPLASH_FAILSAFE_MS);
 
     NodeAssert.equal(h.controller.phase(), "exiting");
+    NodeAssert.equal(h.splash.dataset.canvas, "on");
     NodeAssert.equal(h.splash.dataset.state, "exiting");
 
-    // If animationend never fires (e.g., background tab), cleanup fallback still removes overlay.
+    // If rAF never fires (e.g., background tab), cleanup fallback still removes overlay.
     h.runTimerByDelay(SPLASH_EXIT_MS + SPLASH_CLEANUP_BUFFER_MS);
     NodeAssert.equal(h.controller.phase(), "done");
+    NodeAssert.equal(h.controller.isDone(), true);
     NodeAssert.equal(h.isRemoved(), true);
+    NodeAssert.equal(h.rendererDestroyed(), 1);
     NodeAssert.equal(h.doc.documentElement.dataset.splash, "done");
   });
 
   NodeTest.it(
-    "skips minHoldMs and uses short reduced-motion exit when prefers-reduced-motion is active",
+    "skips minHoldMs and canvas portal in prefers-reduced-motion mode, finishing on fade animationend",
     () => {
       const h = createHarness({ nowMs: 10, reducedMotion: true });
       h.controller.arm();
@@ -196,28 +264,58 @@ NodeTest.describe("optimus-desk Twitter/X splash controller", () => {
       h.flushFrames();
 
       NodeAssert.equal(h.controller.phase(), "exiting");
+      NodeAssert.equal(h.rendererCreated(), 0);
+      NodeAssert.equal(h.splash.dataset.canvas, undefined);
+      NodeAssert.equal(h.splash.dataset.motion, "reduced");
       NodeAssert.deepEqual(
         h.activeTimers().map((t) => t.delay),
         [SPLASH_REDUCED_EXIT_MS + SPLASH_CLEANUP_BUFFER_MS],
       );
 
+      h.emitAnimationEnd("unrelated-animation");
+      NodeAssert.equal(h.controller.phase(), "exiting");
+
       h.emitAnimationEnd("optimus-splash-fade-exit");
       NodeAssert.equal(h.controller.phase(), "done");
+      NodeAssert.equal(h.controller.isDone(), true);
       NodeAssert.equal(h.isRemoved(), true);
+      NodeAssert.equal(h.listeners.size, 0);
     },
   );
 
+  NodeTest.it("falls back to fade exit cleanly when Canvas 2D renderer is unavailable", () => {
+    const h = createHarness({ nowMs: 300, canvasUnavailable: true });
+    h.controller.arm();
+    h.controller.ready();
+    h.flushFrames();
+
+    NodeAssert.equal(h.controller.phase(), "exiting");
+    NodeAssert.equal(h.splash.dataset.canvas, undefined);
+    NodeAssert.equal(h.splash.dataset.motion, "reduced");
+    h.emitAnimationEnd("optimus-splash-fade-exit");
+    NodeAssert.equal(h.controller.phase(), "done");
+    NodeAssert.equal(h.isRemoved(), true);
+  });
+
   NodeTest.it(
-    "dismissNow removes the overlay immediately and cleans up safely when missing",
+    "dismissNow removes the overlay immediately and isDone is true when splash element is missing",
     () => {
-      const h = createHarness({ nowMs: 15 });
+      const h = createHarness({ nowMs: 300 });
       h.controller.arm();
+      h.controller.ready();
+      h.flushNextFrame();
+      h.flushNextFrame();
+      NodeAssert.equal(h.controller.phase(), "exiting");
+
       h.controller.dismissNow();
       NodeAssert.equal(h.controller.phase(), "done");
+      NodeAssert.equal(h.controller.isDone(), true);
       NodeAssert.equal(h.isRemoved(), true);
+      NodeAssert.equal(h.rendererDestroyed(), 1);
       NodeAssert.equal(h.activeTimers().length, 0);
 
       const empty = createHarness({ missingSplash: true });
+      NodeAssert.equal(empty.controller.isDone(), true);
       empty.controller.arm();
       NodeAssert.equal(empty.controller.phase(), "done");
       NodeAssert.equal(empty.doc.documentElement.dataset.splash, "done");
@@ -225,19 +323,39 @@ NodeTest.describe("optimus-desk Twitter/X splash controller", () => {
   );
 
   NodeTest.it(
-    "index.html keeps splash markup, 510ms X-matched timings, reduced-motion, and PAGE_CSP compliance in sync",
+    "index.html matches v2 curve geometry (0px handoff, zero fade-out, 528ms, PAGE_CSP compliance)",
     () => {
       const html = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "index.html"), "utf8");
-      NodeAssert.equal(SPLASH_EXIT_MS, 510);
+      NodeAssert.equal(SPLASH_EXIT_MS, SPLASH_BASE_DURATION_MS);
+      NodeAssert.equal(SPLASH_EXIT_MS, 528);
+      NodeAssert.equal(sampleMarkOpacity(0.5), 1);
+      NodeAssert.equal(sampleMarkOpacity(1), 1);
+
       NodeAssert.match(html, new RegExp(`id="${SPLASH_ELEMENT_ID}"`));
       NodeAssert.match(html, new RegExp(`id="${SPLASH_LOGO_ID}"`));
-      NodeAssert.match(html, /class="optimus-splash-scrim"/);
-      NodeAssert.match(html, /class="optimus-splash-mask"/);
       NodeAssert.match(html, /class="optimus-splash-mark"/);
-      NodeAssert.match(html, new RegExp(`optimus-splash-logo-scale\\s+${SPLASH_EXIT_MS}ms`));
-      NodeAssert.match(html, new RegExp(`optimus-splash-scrim-fade\\s+${SPLASH_EXIT_MS}ms`));
-      NodeAssert.match(html, new RegExp(`optimus-splash-logo-fade\\s+${SPLASH_EXIT_MS}ms`));
+      // Exact 21.875vw crest calibration matching computeSplashBaseSize(vw).
+      NodeAssert.match(
+        html,
+        /--splash-size:\s*clamp\(88px,\s*calc\(100vw \* 126 \/ 576 \/ 0\.88\),\s*108px\)/,
+      );
+      const cssBoxAt390 = Math.max(
+        88,
+        Math.min(108, (390 * X_SPLASH_CREST_VW_RATIO) / OPTIMUS_CREST_SPAN_RATIO),
+      );
+      NodeAssert.ok(Math.abs(cssBoxAt390 - computeSplashBaseSize(390)) < 0.01);
+
+      // Every mark path in index.html must match OPTIMUS_MARK_PATHS 1:1 for zero handoff jump.
+      for (const item of OPTIMUS_MARK_PATHS) {
+        NodeAssert.ok(html.includes(`d="${item.d}"`), `missing mark path ${item.d}`);
+      }
+
+      // Old 04364e08 piecewise/fade-out CSS animations must be gone.
+      NodeAssert.doesNotMatch(html, /optimus-splash-logo-scale/);
+      NodeAssert.doesNotMatch(html, /optimus-splash-logo-fade/);
+      NodeAssert.doesNotMatch(html, /optimus-splash-scrim-fade/);
       NodeAssert.match(html, new RegExp(`optimus-splash-fade-exit\\s+${SPLASH_REDUCED_EXIT_MS}ms`));
+
       // PAGE_CSP forbids inline scripts: every <script> tag must load via src.
       const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
       NodeAssert.ok(scripts.length >= 2);
