@@ -707,7 +707,7 @@ function CardPageBox(props: {
       setShowPending(false);
       return;
     }
-    const timer = window.setTimeout(() => setShowPending(true), 350);
+    const timer = window.setTimeout(() => setShowPending(true), 2_500);
     return () => window.clearTimeout(timer);
   }, [pageReady, isShown]);
 
@@ -730,7 +730,7 @@ function CardPageBox(props: {
               "desk-card-deck transition-opacity duration-150",
               pageReady || showPending ? "opacity-100" : "opacity-0",
             )
-          : "invisible absolute inset-x-2 top-0 h-0 overflow-hidden md:inset-x-6",
+          : "invisible absolute inset-x-3.5 top-0 h-0 overflow-hidden md:inset-x-6",
       )}
     >
       {isShown && !closed ? <SwipeHint dx={dx} aside={props.shownIsAside} exit={exit} /> : null}
@@ -830,7 +830,7 @@ function CardPageBox(props: {
             }}
           />
         ) : isShown ? (
-          <div className="flex min-h-12 items-center justify-end border-(--desk-line-subtle) border-t px-3.5 py-2 md:hidden">
+          <div className="flex min-h-11 items-center justify-end border-(--desk-line-subtle) border-t px-3.5 py-1.5 pointer-coarse:min-h-[57px] md:hidden">
             <CardFooterMeta card={card} now={props.now} />
           </div>
         ) : null}

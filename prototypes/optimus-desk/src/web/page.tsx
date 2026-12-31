@@ -223,8 +223,10 @@ export function PageFrame(props: {
         if (!frame.isConnected) return;
         setHeight(next);
         setState("ready");
-        props.onReady?.(true);
         rememberHeight(heightKey(scope, frame.clientWidth), next);
+        requestAnimationFrame(() => {
+          if (frame.isConnected) props.onReady?.(true);
+        });
       });
       return;
     }
