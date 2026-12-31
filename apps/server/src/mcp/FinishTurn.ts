@@ -115,7 +115,9 @@ const route = Effect.fn("FinishTurn.route")(function* (
     threadId: targetThreadId,
     message: input.report,
     reportInMinutes: 0,
-    clientRequestId: previous.answered ? `finish-${runId}-${previous.answered}` : `finish-${runId}`,
+    clientRequestId: previous.answered
+      ? `finish-${runId}-after-${previous.answered}`
+      : `finish-${runId}`,
   };
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
   const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -213,14 +215,31 @@ const record = Effect.fn("FinishTurn.finish")(function* (
   const finish = currentTurnFinish(run, messages);
   const inputs = finishInputs(run, messages);
   const explicit = finish?.source === "finish_turn" && finish.attemptId === run.activeAttemptId;
-  if (finish && (caller.activeRunId === null || explicit) && !(explicit && inputs.open.length))
+  if (finish && (caller.activeRunId === null || (explicit && !inputs.open.length)))
     return yield* invalid("This attempt already finished.");
   const settle = input.settle === true || (input.to === "none" && input.reason === "settled");
-  // The reader has this turn's card, and only other agents wrote since.
-  const shown =
-    explicit && finish.recipient === "user" && !inputs.open.some(isReadersMessage)
+  // A call repeated because its answer got lost.
+  if (
+    explicit &&
+    input.to === "orchestrator" &&
+    finish.recipient === "orchestrator" &&
+    finish.reportSummary === input.report &&
+    finish.reportStatus === (input.status ?? "done") &&
+    (input.targetThreadId ?? finish.targetThreadId) === finish.targetThreadId
+  )
+    return {
+      runId,
+      recipient: input.to,
+      cardIds: finish.cardIds,
+      delivered: false,
+      reason: "already_sent",
+    };
+  // What the last finish told someone still holds: only other agents wrote since.
+  const told =
+    explicit && finish.recipient !== "none" && !inputs.open.some(isReadersMessage)
       ? finish
       : undefined;
+  const shown = told?.recipient === "user" ? told : undefined;
   if (settle && (input.to === "user" || shown))
     return yield* invalid("Settling would hide your card.");
   const readOnly =
@@ -256,6 +275,8 @@ const record = Effect.fn("FinishTurn.finish")(function* (
         );
     }
   }
+  // The turn went on after it asked to settle.
+  if (run.turnFinish?.settleAfterSequence !== undefined) yield* unschedule(threadId);
   const pages =
     input.to === "user"
       ? yield* publishCards(
@@ -283,8 +304,14 @@ const record = Effect.fn("FinishTurn.finish")(function* (
   const answeredMessageIds = inputs.answeredAt(now);
   const attemptId = run.activeAttemptId;
   const id = `finish:${threadId}:${runId}:${attemptId}:${SecureRandom.uuidV4Unsafe()}`;
-  // A quiet record would hide the card from the reader. A child's report is that record.
-  const kept = input.to !== "user" && !isDelegatedAppThread(thread) ? shown : undefined;
+  // A quiet record would hide the card from the reader, or a child's report from its parent. That
+  // parent reads a report from the record alone, so a child's report replaces its card.
+  const kept =
+    input.to === "none"
+      ? told
+      : input.to === "orchestrator" && !isDelegatedAppThread(thread)
+        ? shown
+        : undefined;
   const handoff: OrchestrationV2CardUpserted | undefined =
     input.to === "orchestrator" && !kept
       ? {
@@ -300,8 +327,11 @@ const record = Effect.fn("FinishTurn.finish")(function* (
         }
       : undefined;
   const cardIds = handoff ? [id] : pages.map((page) => pageCardId(threadId, page.attachmentId));
+  const settleAfterSequence = settle
+    ? yield* threads.getThreadEventSequence(threadId).pipe(Effect.mapError(unavailable))
+    : undefined;
   const turnFinish: OrchestrationV2TurnFinish = kept
-    ? { ...kept, answeredMessageIds, repeatedAt: recordedAt }
+    ? { ...kept, answeredMessageIds, repeatedAt: recordedAt, settleAfterSequence }
     : {
         source: "finish_turn",
         answeredMessageIds,
@@ -321,16 +351,8 @@ const record = Effect.fn("FinishTurn.finish")(function* (
               data: input.data,
             }
           : {}),
-        ...(settle
-          ? {
-              settleAfterSequence: yield* threads
-                .getThreadEventSequence(threadId)
-                .pipe(Effect.mapError(unavailable)),
-            }
-          : {}),
+        settleAfterSequence,
       };
-  // The turn went on after it asked to settle.
-  if (run.turnFinish?.settleAfterSequence !== undefined) yield* unschedule(threadId);
   yield* threads
     .dispatch({
       type: "thread.turn-finish.record",

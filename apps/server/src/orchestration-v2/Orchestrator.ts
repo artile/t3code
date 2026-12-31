@@ -15895,9 +15895,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const explicit =
         finish?.source === "finish_turn" && finish.attemptId === run?.activeAttemptId;
       const again = !!run && explicit && finishInputs(run, inputs).open.length > 0;
-      // A quiet finish after a card keeps that card's record.
-      const kept =
-        again && !pages.length && finish.recipient === "user" && turnFinish.recipient === "user";
+      // A quiet finish after a card or a report keeps that record.
+      const kept = again && !pages.length && !handoff && turnFinish.recipient === finish.recipient;
       if (
         !run ||
         !run.activeAttemptId ||
@@ -15954,8 +15953,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return yield* fail("This run no longer owes a finish.");
       }
       if (
-        (!kept && (turnFinish.recipient === "user") !== Boolean(pages.length)) ||
-        (turnFinish.recipient === "orchestrator") !== !!handoff
+        !kept &&
+        ((turnFinish.recipient === "user") !== Boolean(pages.length) ||
+          (turnFinish.recipient === "orchestrator") !== !!handoff)
       )
         return yield* fail("Invalid finish recipient.");
       let ordinal = pages.length ? yield* nextTurnItemOrdinal({ thread }) : 0;
