@@ -8,6 +8,7 @@ import {
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { openWorkKey } from "@t3tools/shared/openWork";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 import {
   backgroundWorkHoldsCompletion,
   hasPendingBackgroundSubagent,
@@ -15,6 +16,7 @@ import {
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -49,14 +51,14 @@ type Routing = {
   targetThreadId?: ThreadId | undefined;
   delivered: boolean;
   reason?: string | undefined;
+  reportKey?: string;
 };
 const route = Effect.fn("FinishTurn.route")(function* (
   input: Report,
   runId: RunId,
   readOnly: boolean,
   originRunId: RunId = runId,
-  /** The finish this one follows, and how many messages it answered. */
-  previous: { readonly at: string | undefined; readonly answered: number },
+  previous: { readonly at: string | undefined; readonly reportKeys: ReadonlyArray<string> },
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -110,14 +112,29 @@ const route = Effect.fn("FinishTurn.route")(function* (
     );
   if (!debt && (!input.targetThreadId || repliesToReport))
     return { delivered: false, reason: "no_owed_recipient" };
+  const digest = yield* Digest.Digest;
+  const reportKey = yield* digest
+    .digestHex(
+      Digest.sha256,
+      new TextEncoder().encode(
+        stableStringify([
+          environmentId ?? null,
+          targetThreadId,
+          input.status ?? "done",
+          input.report,
+        ]),
+      ),
+    )
+    .pipe(Effect.mapError(unavailable));
+  const repeats = previous.reportKeys.includes(reportKey);
+  // A call repeated because its answer got lost. With a new debt, the same words answer it.
+  if (repeats && !debt) return { targetThreadId, delivered: false, reason: "already_sent" };
   if (readOnly) return yield* denied("Read-only turns cannot send to another thread.");
   const request = {
     threadId: targetThreadId,
     message: input.report,
     reportInMinutes: 0,
-    clientRequestId: previous.answered
-      ? `finish-${runId}-after-${previous.answered}`
-      : `finish-${runId}`,
+    clientRequestId: `finish-${runId}-${reportKey}${repeats ? `-${debt?.lastAskId}` : ""}`,
   };
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
   const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -144,7 +161,7 @@ const route = Effect.fn("FinishTurn.route")(function* (
         },
       })
       .pipe(Effect.mapError(dispatchFailure));
-  return { targetThreadId, delivered: true };
+  return { targetThreadId, delivered: true, reportKey };
 });
 
 interface Settlement {
@@ -218,27 +235,8 @@ const record = Effect.fn("FinishTurn.finish")(function* (
   if (finish && (caller.activeRunId === null || (explicit && !inputs.open.length)))
     return yield* invalid("This attempt already finished.");
   const settle = input.settle === true || (input.to === "none" && input.reason === "settled");
-  // A call repeated because its answer got lost.
-  if (
-    explicit &&
-    input.to === "orchestrator" &&
-    finish.recipient === "orchestrator" &&
-    finish.reportSummary === input.report &&
-    finish.reportStatus === (input.status ?? "done") &&
-    (input.targetThreadId ?? finish.targetThreadId) === finish.targetThreadId
-  )
-    return {
-      runId,
-      recipient: input.to,
-      cardIds: finish.cardIds,
-      delivered: false,
-      reason: "already_sent",
-    };
   // What the last finish told someone still holds: only other agents wrote since.
-  const told =
-    explicit && finish.recipient !== "none" && !inputs.open.some(isReadersMessage)
-      ? finish
-      : undefined;
+  const told = explicit && finish.recipient !== "none" ? finish : undefined;
   const shown = told?.recipient === "user" ? told : undefined;
   if (settle && (input.to === "user" || shown))
     return yield* invalid("Settling would hide your card.");
@@ -252,7 +250,7 @@ const record = Effect.fn("FinishTurn.finish")(function* (
   const children = subagents.length > 0 || (caller.runningSubagentCount ?? 0) > 0;
   const reader = messages.some(isReadersMessage);
   if (input.to === "none") {
-    if (input.reason === "no_change" && reader && !shown)
+    if (input.reason === "no_change" && reader && (!shown || inputs.open.some(isReadersMessage)))
       return yield* invalid("A reader message needs an answer.");
     if (
       input.reason === "waiting_external" &&
@@ -296,12 +294,18 @@ const record = Effect.fn("FinishTurn.finish")(function* (
           }
         : yield* route(input, runId, readOnly, run.guardOriginRunId, {
             at: explicit ? (finish.repeatedAt ?? finish.recordedAt) : undefined,
-            answered: inputs.answered,
+            reportKeys: run.turnFinish?.reportKeys ?? [],
           })
       : undefined;
   const now = yield* DateTime.now;
   const recordedAt = DateTime.formatIso(now);
   const answeredMessageIds = inputs.answeredAt(now);
+  const reportKeys = [
+    ...new Set([
+      ...(run.turnFinish?.reportKeys ?? []),
+      ...(routing?.reportKey ? [routing.reportKey] : []),
+    ]),
+  ];
   const attemptId = run.activeAttemptId;
   const id = `finish:${threadId}:${runId}:${attemptId}:${SecureRandom.uuidV4Unsafe()}`;
   // A quiet record would hide the card from the reader, or a child's report from its parent. That
@@ -331,10 +335,11 @@ const record = Effect.fn("FinishTurn.finish")(function* (
     ? yield* threads.getThreadEventSequence(threadId).pipe(Effect.mapError(unavailable))
     : undefined;
   const turnFinish: OrchestrationV2TurnFinish = kept
-    ? { ...kept, answeredMessageIds, repeatedAt: recordedAt, settleAfterSequence }
+    ? { ...kept, answeredMessageIds, reportKeys, repeatedAt: recordedAt, settleAfterSequence }
     : {
         source: "finish_turn",
         answeredMessageIds,
+        reportKeys,
         recipient: input.to,
         recordedAt,
         attemptId,

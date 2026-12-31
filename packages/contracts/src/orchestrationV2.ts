@@ -1024,6 +1024,8 @@ export const OrchestrationV2TurnFinish = Schema.Struct({
   answeredMessageIds: Schema.optional(Schema.Array(MessageId)),
   /** When the agent last finished, if later than `recordedAt`: a quiet finish keeps a shown card. */
   repeatedAt: Schema.optional(IsoDateTime),
+  /** The reports that this turn sent, each a hash of its target and text. */
+  reportKeys: Schema.optional(Schema.Array(Schema.String)),
   source: Schema.Literals(["finish_turn", "html_render", "submit_output", "settle", "fallback"]),
 });
 export type OrchestrationV2TurnFinish = typeof OrchestrationV2TurnFinish.Type;

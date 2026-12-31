@@ -318,7 +318,7 @@ it.layer(makeLayer(unavailable))("t3_finish_turn", (it) => {
         expect(yield* invoke(threadId, quiet)).toMatchObject(refused);
       }),
   );
-  it.effect("a child's report outlives a repeated call and a quiet finish", () =>
+  it.effect("a child's report outlives a quiet finish", () =>
     Effect.gen(function* () {
       const parent = yield* seed("steer-parent");
       const { threadId, runId } = yield* seed("steer-child", {
@@ -329,8 +329,7 @@ it.layer(makeLayer(unavailable))("t3_finish_turn", (it) => {
       const store = yield* ProjectionStore.ProjectionStoreV2;
       yield* TestClock.adjust("2 minutes");
       const report = { to: "orchestrator", report: "The answer" };
-      const first = yield* invoke(threadId, report);
-      expect(first).toMatchObject({ delivered: true });
+      expect(yield* invoke(threadId, report)).toMatchObject({ delivered: true });
       yield* TestClock.adjust(1);
       yield* sink.write({
         events: [
@@ -345,10 +344,6 @@ it.layer(makeLayer(unavailable))("t3_finish_turn", (it) => {
           ),
         ],
       });
-      expect(yield* invoke(threadId, report)).toMatchObject({
-        reason: "already_sent",
-        cardIds: first.cardIds,
-      });
       expect(yield* invoke(threadId, { to: "none", reason: "no_change" })).toMatchObject({
         recipient: "none",
       });
@@ -359,6 +354,104 @@ it.layer(makeLayer(unavailable))("t3_finish_turn", (it) => {
       });
       expect(yield* invoke(threadId, report)).toMatchObject({ code: "invalid_request" });
     }),
+  );
+  it.effect("a repeated report goes out once, and another asker still gets the same words", () =>
+    Effect.gen(function* () {
+      const [first, second] = [ThreadId.make("asker-one"), ThreadId.make("asker-two")];
+      yield* seed(first, { idle: true });
+      yield* seed(second, { idle: true });
+      const { threadId, runId } = yield* seed("steer-report", { sender: first });
+      const sink = yield* EventSink.EventSinkV2;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const ask = Effect.fn("test.ask")(function* (askId: string, sender: ThreadId) {
+        yield* TestClock.adjust(1);
+        const now = yield* DateTime.now;
+        yield* threads.dispatch({
+          type: "thread.open-work.record",
+          commandId: CommandId.make(askId),
+          threadId: sender,
+          change: {
+            type: "asked",
+            target: { threadId, title: "worker" },
+            at: DateTime.formatIso(now),
+            askId,
+            ownTurn: true,
+          },
+        });
+        yield* sink.write({
+          events: [
+            messageUpdatedEvent(
+              askId,
+              makeMessage(threadId, MessageId.make(askId), now, {
+                runId,
+                role: "user",
+                createdBy: "agent",
+                creationSource: "mcp",
+                senderThreadId: sender,
+              }),
+            ),
+          ],
+        });
+        yield* TestClock.adjust(1);
+      });
+      const reports = (id: ThreadId) =>
+        Effect.map(threads.getThreadRecords(id, ["messages"]), ({ messages }) => messages.length);
+      const done = { to: "orchestrator", report: "Done" };
+      yield* invoke(threadId, { to: "user", card: { kind: "result", title: "Card" } });
+      yield* ask("ask-1", first);
+      yield* ask("ask-2", first);
+      expect(yield* invoke(threadId, done)).toMatchObject({ delivered: true });
+      const repeated = yield* invoke(threadId, { ...done, targetThreadId: first });
+      expect(repeated).toMatchObject({ delivered: false, reason: "already_sent" });
+      expect(yield* reports(first)).toBe(1);
+      yield* ask("ask-3", second);
+      expect(yield* invoke(threadId, done)).toMatchObject({ delivered: true });
+      expect(yield* reports(second)).toBe(1);
+      yield* ask("ask-4", second);
+      expect(yield* invoke(threadId, done)).toMatchObject({ delivered: true });
+      expect(yield* reports(second)).toBe(2);
+      const { runs } = yield* threads.getThreadRecords(threadId, ["runs"]);
+      expect(runs[0]?.turnFinish?.recipient).toBe("user");
+    }),
+  );
+  it.effect(
+    "a reader's message the agent just read does not let a quiet finish hide the card",
+    () =>
+      Effect.gen(function* () {
+        const { threadId, runId } = yield* seed("steer-reader");
+        const sink = yield* EventSink.EventSinkV2;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const write = Effect.fn("test.write")(function* (id: string, createdBy: "user" | "agent") {
+          yield* sink.write({
+            events: [
+              messageUpdatedEvent(
+                id,
+                makeMessage(threadId, MessageId.make(id), yield* DateTime.now, {
+                  runId,
+                  role: "user",
+                  createdBy,
+                  creationSource: createdBy === "user" ? "web" : "mcp",
+                }),
+              ),
+            ],
+          });
+        });
+        yield* TestClock.adjust("2 minutes");
+        yield* write("reader-more", "user");
+        yield* TestClock.adjust("30 seconds");
+        yield* invoke(threadId, { to: "user", card: { kind: "result", title: "Card" } });
+        yield* TestClock.adjust(1);
+        yield* write("agent-more", "agent");
+        expect(yield* invoke(threadId, { to: "none", reason: "settled" })).toMatchObject({
+          message: "Settling would hide your card.",
+        });
+        expect(yield* invoke(threadId, { to: "none", reason: "no_change" })).toMatchObject({
+          message: "A reader message needs an answer.",
+        });
+        yield* invoke(threadId, { to: "none", reason: "waiting_children" });
+        const { runs } = yield* store.getThreadRecords(threadId, ["runs"]);
+        expect(runs[0]?.turnFinish?.recipient).toBe("user");
+      }),
   );
   it.effect("a finish after an agent's message withdraws the settle before it", () =>
     Effect.gen(function* () {
