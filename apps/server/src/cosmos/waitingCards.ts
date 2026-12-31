@@ -7,6 +7,7 @@ import * as DateTime from "effect/DateTime";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ConversationMessage,
+  OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   answeredPageNames,
@@ -17,6 +18,7 @@ import {
 import { isQuestion } from "@t3tools/shared/cardAlerts";
 import { extractTicketId } from "@t3tools/shared/cardPriority";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 
 import type { OuiCard, ParsedOuiInbox } from "./OuiInboxParser.ts";
 import { isGateCard } from "./questionCard.ts";
@@ -109,6 +111,50 @@ export function currentTurnFinish(
     )
     ? finish
     : undefined;
+}
+
+/** The items that `steeredAfterFinish` reads. */
+export const STEER_ITEM_TYPES = ["dynamic_tool", "user_message", "notification"] as const;
+
+/**
+ * Whether the run got more input after its finish, from anyone. The agent then owes another finish,
+ * while the first one stands for the reader. A message can be stored before the finish and reach the
+ * agent after it, so the order of the items decides, not only the time.
+ */
+export function steeredAfterFinish(
+  run: OrchestrationV2Run,
+  messages: readonly OrchestrationV2ConversationMessage[],
+  turnItems: readonly OrchestrationV2TurnItem[],
+) {
+  const finish = run.turnFinish;
+  if (!finish) return false;
+  if (
+    messages.some(
+      (message) =>
+        message.runId === run.id &&
+        message.role === "user" &&
+        DateTime.formatIso(message.createdAt) > finish.recordedAt,
+    )
+  )
+    return true;
+  const items = turnItems.filter((item) => item.runId === run.id);
+  const finishedAt = Math.max(
+    ...items.flatMap((item) =>
+      item.type === "dynamic_tool" &&
+      resolveT3McpToolId(item.toolName) === "t3_finish_turn" &&
+      item.startedAt !== null &&
+      DateTime.formatIso(item.startedAt) <= finish.recordedAt
+        ? [item.ordinal]
+        : [],
+    ),
+  );
+  return (
+    Number.isFinite(finishedAt) &&
+    items.some(
+      (item) =>
+        (item.type === "user_message" || item.type === "notification") && item.ordinal > finishedAt,
+    )
+  );
 }
 
 export interface ReaderMessage {

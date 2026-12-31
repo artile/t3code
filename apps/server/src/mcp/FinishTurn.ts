@@ -25,7 +25,12 @@ import { forkParked } from "../serverActivation.ts";
 import * as Predicate from "effect/Predicate";
 import * as OpenWork from "../cosmos/OpenWork.ts";
 import { waitingQuestionCards } from "../cosmos/highlightQuestions.ts";
-import { currentTurnFinish, isReadersMessage } from "../cosmos/waitingCards.ts";
+import {
+  currentTurnFinish,
+  isReadersMessage,
+  STEER_ITEM_TYPES,
+  steeredAfterFinish,
+} from "../cosmos/waitingCards.ts";
 import { pageCardId } from "../orchestration-v2/CardProjection.ts";
 import { pullRequestWatchWillWake } from "../orchestration-v2/pullRequestWatch.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -198,17 +203,21 @@ const record = Effect.fn("FinishTurn.finish")(function* (
   )
     return yield* invalid("No current attempt owes a finish.");
   const runId = run.id;
-  const { messages } = yield* threads
-    .getThreadRecords(threadId, ["messages"], {
+  const { messages, turnItems } = yield* threads
+    .getThreadRecords(threadId, ["messages", "turnItems"], {
       messageRunIds: run.guardOriginRunId ? [run.guardOriginRunId, runId] : [runId],
       messageRoles: ["user"],
+      turnItemRunId: runId,
+      turnItemTypes: run.turnFinish ? STEER_ITEM_TYPES : [],
     })
     .pipe(Effect.mapError(unavailable));
   const finish = currentTurnFinish(run, messages);
   if (
     finish &&
     (caller.activeRunId === null ||
-      (finish.source === "finish_turn" && finish.attemptId === run.activeAttemptId))
+      (finish.source === "finish_turn" &&
+        finish.attemptId === run.activeAttemptId &&
+        !steeredAfterFinish(run, messages, turnItems)))
   )
     return yield* invalid("This attempt already finished.");
   const settle = input.settle === true || (input.to === "none" && input.reason === "settled");
@@ -222,8 +231,10 @@ const record = Effect.fn("FinishTurn.finish")(function* (
     return yield* invalid("A question still waits for the reader.");
   const children = subagents.length > 0 || (caller.runningSubagentCount ?? 0) > 0;
   const reader = messages.some(isReadersMessage);
+  // The reader has this turn's card, and only other agents wrote since.
+  const shown = finish?.source === "finish_turn" && finish.recipient === "user";
   if (input.to === "none") {
-    if (input.reason === "no_change" && reader)
+    if (input.reason === "no_change" && reader && !shown)
       return yield* invalid("A reader message needs an answer.");
     if (
       input.reason === "waiting_external" &&
@@ -265,6 +276,14 @@ const record = Effect.fn("FinishTurn.finish")(function* (
           }
         : yield* route(input, runId, readOnly, run.guardOriginRunId)
       : undefined;
+  // A quiet record would hide the card from the reader. A child's report is that record.
+  if (shown && input.to !== "user" && !settle && !(routing && isDelegatedAppThread(thread)))
+    return {
+      runId,
+      recipient: input.to,
+      cardIds: [],
+      ...(routing ? { delivered: routing.delivered, reason: routing.reason } : {}),
+    };
   const recordedAt = DateTime.formatIso(yield* DateTime.now);
   const attemptId = run.activeAttemptId;
   const id = `finish:${threadId}:${runId}:${attemptId}:${SecureRandom.uuidV4Unsafe()}`;

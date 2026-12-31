@@ -31,6 +31,7 @@ import {
   makeMessage,
   messageUpdatedEvent,
   makeDynamicToolItem,
+  makeTurnItem,
   makeProviderThread,
   runEvent,
   threadCreatedEvent,
@@ -265,6 +266,74 @@ it.layer(makeLayer(unavailable))("t3_finish_turn", (it) => {
       const { runs } = yield* store.getThreadRecords(threadId, ["runs"]);
       expect(runs.some((row) => row.guardOriginRunId === runId)).toBe(!again);
     }),
+  );
+  // The second message was stored before the finish and reached the agent after it.
+  it.effect.each(["after", "before"] as const)(
+    "an agent's message stored %s the finish allows one more, and a quiet one keeps the card",
+    (stored) =>
+      Effect.gen(function* () {
+        const { threadId, runId, now } = yield* seed("agent-steer-" + stored);
+        const sink = yield* EventSink.EventSinkV2;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const recorded = Effect.map(
+          store.getThreadRecords(threadId, ["runs"]),
+          ({ runs }) => runs.find((row) => row.id === runId)?.turnFinish,
+        );
+        const steer = Effect.fn("test.agentSteer")(function* (id: string, ordinal: number) {
+          const messageId = MessageId.make(id + threadId);
+          const at = stored === "after" ? yield* DateTime.now : now;
+          yield* sink.write({
+            events: [
+              messageUpdatedEvent(
+                id + threadId,
+                makeMessage(threadId, messageId, at, {
+                  runId,
+                  role: "user",
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                }),
+              ),
+              ...[
+                makeDynamicToolItem(threadId, TurnItemId.make(id + "finish" + threadId), at, {
+                  runId,
+                  ordinal: ordinal - 1,
+                  toolName: "mcp__t3-code__t3_finish_turn",
+                }),
+                makeTurnItem(threadId, TurnItemId.make(id + "item" + threadId), at, {
+                  type: "user_message",
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  runId,
+                  ordinal,
+                  messageId,
+                  inputIntent: "steer",
+                  text: "From another agent",
+                  attachments: [],
+                }),
+              ].map((payload) => ({
+                type: "turn-item.updated" as const,
+                id: EventId.make("event-" + payload.id),
+                threadId,
+                runId,
+                occurredAt: at,
+                payload,
+              })),
+            ],
+          });
+        });
+        const card = (title: string) => ({ to: "user", card: { kind: "result", title } });
+        const quiet = { to: "none", reason: "no_change" };
+        yield* TestClock.adjust(1);
+        const first = yield* invoke(threadId, card("First"));
+        expect(yield* invoke(threadId, card("Again"))).toMatchObject({ code: "invalid_request" });
+        yield* TestClock.adjust(1);
+        yield* steer("one-", 10);
+        expect(yield* invoke(threadId, quiet)).toMatchObject({ recipient: "none" });
+        expect(yield* recorded).toMatchObject({ recipient: "user", cardIds: first.cardIds });
+        const second = yield* invoke(threadId, card("Second"));
+        expect(second).toMatchObject({ recipient: "user" });
+        expect(yield* recorded).toMatchObject({ cardIds: second.cardIds });
+      }),
   );
   it.effect.each([1, 6])("publishes %i run-bound cards once, even without oui", (count) =>
     Effect.gen(function* () {

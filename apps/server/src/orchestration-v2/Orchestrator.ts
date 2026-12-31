@@ -143,7 +143,12 @@ import {
 import { outputRequestProblem, wasCutOwingOutput } from "./runOutput.ts";
 import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { waitingQuestionCards } from "../cosmos/highlightQuestions.ts";
-import { currentTurnFinish, signedPageNames } from "../cosmos/waitingCards.ts";
+import {
+  currentTurnFinish,
+  signedPageNames,
+  STEER_ITEM_TYPES,
+  steeredAfterFinish,
+} from "../cosmos/waitingCards.ts";
 import { readLocalFrontThreadId } from "../cosmos/FrontThreadPin.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -15883,17 +15888,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.turn-finish.record") {
       const { turnFinish, pages, handoff } = command;
       const fallback = command.fallback;
-      const finish =
-        run?.turnFinish &&
-        currentTurnFinish(
-          run,
-          (yield* projectionStore
-            .getThreadRecords(threadId, ["messages"], {
+      const steer = run?.turnFinish
+        ? yield* projectionStore
+            .getThreadRecords(threadId, ["messages", "turnItems"], {
               messageRunIds: [run.id],
               messageRoles: ["user"],
+              turnItemRunId: run.id,
+              turnItemTypes: STEER_ITEM_TYPES,
             })
-            .pipe(mapDispatchError(command))).messages,
-        );
+            .pipe(mapDispatchError(command))
+        : undefined;
+      const finish = run && steer && currentTurnFinish(run, steer.messages);
       if (
         !run ||
         !run.activeAttemptId ||
@@ -15902,7 +15907,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (fallback
           ? run.completedAt === null || finish !== undefined
           : run.status !== "running" && run.status !== "completed" && run.status !== "waiting") ||
-        (finish?.source === "finish_turn" && finish.attemptId === run.activeAttemptId)
+        (finish?.source === "finish_turn" &&
+          finish.attemptId === run.activeAttemptId &&
+          !(steer && steeredAfterFinish(run, steer.messages, steer.turnItems)))
       )
         return yield* fail("The attempt has ended or already finished.");
       if (fallback) {
