@@ -143,7 +143,7 @@ import {
 import { outputRequestProblem, wasCutOwingOutput } from "./runOutput.ts";
 import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { waitingQuestionCards } from "../cosmos/highlightQuestions.ts";
-import { signedPageNames } from "../cosmos/waitingCards.ts";
+import { currentTurnFinish, signedPageNames } from "../cosmos/waitingCards.ts";
 import { readLocalFrontThreadId } from "../cosmos/FrontThreadPin.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -15882,22 +15882,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.turn-finish.record") {
       const { turnFinish, pages, handoff } = command;
       const fallback = command.fallback;
+      const finish =
+        run?.turnFinish &&
+        currentTurnFinish(
+          run,
+          (yield* projectionStore
+            .getThreadRecords(threadId, ["messages"], {
+              messageRunIds: [run.id],
+              messageRoles: ["user"],
+            })
+            .pipe(mapDispatchError(command))).messages,
+        );
       if (
         !run ||
         !run.activeAttemptId ||
         run.activeAttemptId !== turnFinish.attemptId ||
         (turnFinish.source === "fallback") !== !!fallback ||
         (fallback
-          ? run.completedAt === null || run.turnFinish !== undefined
+          ? run.completedAt === null || finish !== undefined
           : run.status !== "running" && run.status !== "completed" && run.status !== "waiting") ||
-        (run.turnFinish?.source === "finish_turn" &&
-          run.turnFinish.attemptId === run.activeAttemptId)
+        (finish?.source === "finish_turn" && finish.attemptId === run.activeAttemptId)
       )
         return yield* fail("The attempt has ended or already finished.");
       if (fallback) {
         // Publishing the attachment can outlast a Stop, a late finish or a new message.
-        const { runs: current, turnItems } = yield* projectionStore
-          .getThreadRecords(threadId, ["runs", "turnItems"], {
+        const {
+          runs: current,
+          turnItems,
+          messages,
+        } = yield* projectionStore
+          .getThreadRecords(threadId, ["runs", "turnItems", "messages"], {
+            messageRunIds: [fallback.correctionRunId],
+            messageRoles: ["user"],
             latestRunLimit: 1,
             runStatuses: ["queued"],
             turnItemTypes: ["run_interrupt_request"],
@@ -15910,7 +15926,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           correction?.id !== fallback.correctionRunId ||
           !correction.guardOriginRunId ||
           !correction.guardRetryCount ||
-          correction.turnFinish ||
+          currentTurnFinish(correction, messages) ||
           (correction.status === "rolled_back" ? correction.guardOriginRunId : correction.id) !==
             run.id ||
           thread.openWork?.items.length ||
@@ -15929,7 +15945,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const recent = yield* projectionStore
           .getThreadRecords(threadId, ["runs"], { latestStartedRunOnly: true })
           .pipe(mapDispatchError(command));
-        if (recent.runs[0]?.id !== run.id || run.turnFinish)
+        if (recent.runs[0]?.id !== run.id || finish)
           return yield* fail("This run no longer owes a finish.");
       }
       if (
@@ -21076,10 +21092,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "thread.turn-finish.correct": {
         const { threadId, originRunId, commandId, text } = command;
-        const { runs, thread } = yield* projectionStore
-          .getThreadRecords(threadId, ["runs"], {
+        const { runs, thread, messages } = yield* projectionStore
+          .getThreadRecords(threadId, ["runs", "messages"], {
             latestRunLimit: 1,
             runStatuses: ["queued"],
+            messageRunIds: [originRunId],
+            messageRoles: ["user"],
           })
           .pipe(mapDispatchError(command));
         const origin = runs[0];
@@ -21087,7 +21105,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           runs.length !== 1 ||
           origin?.id !== originRunId ||
           origin.status !== "completed" ||
-          origin.turnFinish ||
+          currentTurnFinish(origin, messages) ||
           !origin.finishToolExposed ||
           origin.guardRetryCount ||
           thread.archivedAt ||

@@ -10,6 +10,7 @@ import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -22,7 +23,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import { renderQuestionCard } from "./questionCard.ts";
-import { isReadersMessage } from "./waitingCards.ts";
+import { currentTurnFinish, isReadersMessage } from "./waitingCards.ts";
 
 const correction = (reader: boolean) =>
   "Do not redo any work. Call t3_finish_turn now for the previous turn. " +
@@ -38,6 +39,9 @@ const make = Effect.gen(function* () {
   const grace = yield* Config.Int("T3_TURN_FINISH_GUARD_GRACE_MS").pipe(
     Effect.orElseSucceed(() => 1500),
   );
+  const recoveryAge = yield* Config.Int("T3_TURN_FINISH_GUARD_RECOVERY_MS").pipe(
+    Effect.orElseSucceed(() => 60 * 60 * 1000),
+  );
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sink = yield* EventSink.EventSinkV2;
@@ -51,8 +55,8 @@ const make = Effect.gen(function* () {
   ) {
     const run = yield* store.getRun(threadId, runId);
     if (
-      !run?.finishToolExposed ||
-      run.turnFinish ||
+      !run ||
+      (!run.guardOriginRunId && !run.finishToolExposed) ||
       !run.completedAt ||
       run.outputSchema ||
       !["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(run.status)
@@ -88,7 +92,6 @@ const make = Effect.gen(function* () {
     if (
       !origin ||
       origin.status !== "completed" ||
-      origin.turnFinish ||
       origin.outputSchema ||
       !origin.finishToolExposed
     )
@@ -114,7 +117,7 @@ const make = Effect.gen(function* () {
         "providerThreads",
       ],
       {
-        messageRunIds: [origin.id],
+        messageRunIds: retry ? [origin.id, runId] : [origin.id],
         runStatuses: ["queued"],
         latestRunLimit: 1,
         turnItemRunId: runId,
@@ -126,6 +129,8 @@ const make = Effect.gen(function* () {
       },
     );
     if (
+      currentTurnFinish(origin, messages) ||
+      (retry && currentTurnFinish(run, messages)) ||
       thread.openWork?.items.length ||
       runs.length !== 1 ||
       runs[0]?.id !== runId ||
@@ -168,7 +173,15 @@ const make = Effect.gen(function* () {
     )
       return;
     const scheduled = yield* sql`SELECT 1 FROM scheduled_tasks
-      WHERE thread_id = ${threadId} AND enabled = 1 AND next_run_at IS NOT NULL LIMIT 1`;
+      WHERE thread_id = ${threadId} AND enabled = 1 AND next_run_at IS NOT NULL
+        ${
+          reader
+            ? sql`AND json_extract(schedule_json, '$.type') = 'once'
+          AND created_at BETWEEN ${DateTime.formatIso(run.startedAt ?? run.requestedAt)}
+            AND ${DateTime.formatIso(run.completedAt)}`
+            : sql``
+        }
+      LIMIT 1`;
     if (scheduled.length) return;
     if (mode === "shadow" || (!reader && mode === "tao_only")) {
       yield* Effect.logInfo("turn_finish_guard.shadow", { threadId, runId, mode, reader, retry });
@@ -189,7 +202,11 @@ const make = Effect.gen(function* () {
     if (!reader || !owner.activeAttemptId || !run.guardOriginRunId) return;
     const body =
       messages.findLast(
-        (message) => message.role === "assistant" && !message.streaming && message.text.trim(),
+        (message) =>
+          message.runId === origin.id &&
+          message.role === "assistant" &&
+          !message.streaming &&
+          message.text.trim(),
       )?.text ?? "Агент завершив роботу без текстової відповіді.";
     const title = "Відповідь агента";
     const { html } = renderQuestionCard({
@@ -226,8 +243,8 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const observe = (threadId: ThreadId, runId: RunId) =>
-    Effect.sleep(Math.max(0, grace)).pipe(
+  const observe = (threadId: ThreadId, runId: RunId, delay = grace) =>
+    (delay > 0 ? Effect.sleep(delay) : Effect.void).pipe(
       Effect.andThen(enforce(threadId, runId)),
       Effect.catch((error) =>
         Effect.logWarning("turn_finish_guard.failed", { threadId, runId, error: error._tag }),
@@ -238,16 +255,34 @@ const make = Effect.gen(function* () {
   const listen = Effect.fn("TurnFinishGuard.listen")(function* () {
     // Replay from before the scan so a commit during recovery cannot fall between the two.
     const sequence = yield* sink.latestSequence();
+    const since = DateTime.formatIso(
+      DateTime.subtract(yield* DateTime.now, { milliseconds: Math.max(0, recoveryAge) }),
+    );
     const missed = yield* sql<{ thread_id: ThreadId; run_id: RunId }>`
       SELECT t.thread_id, r.run_id FROM orchestration_v2_projection_threads t
       JOIN orchestration_v2_projection_runs r ON r.run_id = (
         SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id ORDER BY ordinal DESC LIMIT 1
       )
-      WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND r.completed_at IS NOT NULL
-        AND json_extract(r.payload_json, '$.finishToolExposed')=1
-        AND json_extract(r.payload_json, '$.turnFinish') IS NULL
+      WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND r.completed_at >= ${since}
+        AND (json_extract(r.payload_json, '$.guardOriginRunId') IS NOT NULL
+          OR json_extract(r.payload_json, '$.finishToolExposed')=1)
+        AND (json_extract(r.payload_json, '$.turnFinish') IS NULL OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_messages m
+          WHERE m.run_id=r.run_id AND m.role='user'
+            AND m.created_at > json_extract(r.payload_json, '$.turnFinish.recordedAt')
+        ))
     `;
-    for (const row of missed) yield* observe(row.thread_id, row.run_id);
+    yield* Effect.forkChild(
+      Effect.sleep(Math.max(0, grace)).pipe(
+        Effect.andThen(
+          Effect.forEach(
+            missed,
+            (row) => observe(row.thread_id, row.run_id, 0).pipe(Effect.flatMap(Fiber.await)),
+            { concurrency: 3, discard: true },
+          ),
+        ),
+      ),
+    );
     yield* Stream.runForEach(orchestrator.streamReactorEvents("lifecycle", sequence), (event) =>
       (event.type === "run.updated" || event.type === "run.created") &&
       event.payload.completedAt !== null

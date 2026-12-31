@@ -10,6 +10,7 @@ import {
   type OrchestrationV2RunTurnFinished,
 } from "@t3tools/contracts/orchestrationV2";
 import { isLinkApprovalCard, isReservedCardName } from "@t3tools/shared/cardSignature";
+import { isQuestion } from "@t3tools/shared/cardAlerts";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
@@ -19,13 +20,37 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { ParsedOuiInbox } from "../cosmos/OuiInboxParser.ts";
 import {
-  CARDS_STAY_SINCE,
   isReadersMessage,
+  lastAnswers,
+  type ShownPage,
+  waitingCards,
   cardOfToolCall,
   shownCardOf,
   signedPageNames,
   waitingCardOf,
 } from "../cosmos/waitingCards.ts";
+
+export const WAITING_CARD_PAGE_WINDOW = 60;
+export const visibleCardThread = (sql: SqlClient.SqlClient) => sql`
+  t.archived_at IS NULL AND t.deleted_at IS NULL
+  AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+  AND (
+    json_extract(t.payload_json, '$.settledOverride') IS 'active'
+    OR json_extract(t.payload_json, '$.settledAt') IS NULL
+    OR json_extract(t.payload_json, '$.unsettledAt') > json_extract(t.payload_json, '$.settledAt')
+  )`;
+
+export const hubCardVisible = (sql: SqlClient.SqlClient) => sql`
+  ${visibleCardThread(sql)}
+  AND (c.run_id IS NULL OR json_extract(t.payload_json, '$.quietRunId') IS NOT c.run_id)
+  AND (json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+    OR EXISTS (SELECT 1 FROM orchestration_v2_projection_messages m
+      WHERE m.thread_id = t.thread_id AND m.role = 'user'
+        AND json_extract(m.payload_json, '$.createdBy') = 'user'
+        AND json_extract(m.payload_json, '$.scheduledTaskId') IS NULL
+        AND json_extract(m.payload_json, '$.idleCompaction') IS NULL))
+  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+    WHERE r.run_id = c.run_id AND r.status = 'rolled_back')`;
 
 type Card = OrchestrationV2CardUpserted;
 type Change = OrchestrationV2CardStateChanged;
@@ -89,19 +114,20 @@ export function makeCardProjection(
     createdAt: string;
   }) => Effect.Effect<ParsedOuiInbox | null>,
 ) {
-  const readPage = Effect.fn("ProjectionStore.readPage")(function* (
+  const parsePage = Effect.fn("ProjectionStore.parsePage")(function* (
     threadId: ThreadId,
     runId: RunId | null,
     page: HtmlRenderReference,
     createdAt: string,
-  ): Effect.fn.Return<Card | undefined> {
+  ) {
     const { attachmentId, title } = page;
     const parsed = yield* readInbox({ attachmentId, title, createdAt });
     const inbox = parsed ? shownCardOf(parsed) : cardOfToolCall(page, runId !== null);
     if (!inbox || (runId !== null && isReservedCardName(inbox.card?.name ?? ""))) return;
-    const shown = waitingCardOf({ attachmentId, title, shownAt: createdAt, inbox });
+    const shownPage = { attachmentId, title, shownAt: createdAt, inbox };
+    const shown = waitingCardOf(shownPage);
     const sourceKey = pageCardId(threadId, attachmentId);
-    return {
+    const card: Card = {
       cardId: sourceKey,
       sourceKey,
       runId: runId ?? undefined,
@@ -122,7 +148,10 @@ export function makeCardProjection(
       pendingNote: parsed?.pendingNote,
       createdAt,
     };
+    return { card, shownPage };
   });
+  const readPage = (...args: Parameters<typeof parsePage>) =>
+    parsePage(...args).pipe(Effect.map((parsed) => parsed?.card));
 
   const withCardEvents = Effect.fn("ProjectionStore.withCardEvents")(function* (
     events: ReadonlyArray<OrchestrationV2DomainEvent>,
@@ -196,18 +225,17 @@ export function makeCardProjection(
     `;
   };
 
-  const upsert = (threadId: ThreadId, card: Card, at: string) => {
-    const closes = card.closes?.filter((name) => !isReservedCardName(name)) ?? [];
-    return [
-      sql`
+  const insert = (threadId: ThreadId, card: Card, at: string, closed = false) => sql`
       INSERT INTO orchestration_v2_projection_cards (
         card_id, source_key, thread_id, run_id, attempt_id, recipient, page_name, attachment_id,
-        kind, tone, urgent, blocker, ticket_id, title, summary, asks, payload_json, status, created_at, updated_at
+        kind, tone, urgent, blocker, ticket_id, title, summary, asks, payload_json, status, created_at, updated_at,
+        closed_at, hub_synced_revision
       )
       SELECT ${card.cardId}, ${card.sourceKey}, ${threadId}, ${card.runId ?? null}, ${card.attemptId ?? null},
         ${card.recipient}, ${card.pageName}, ${card.attachmentId ?? null}, ${card.kind}, ${card.tone ?? null},
         ${card.urgent ? 1 : 0}, ${card.blocker ? 1 : 0}, ${card.ticketId ?? null},
-        ${card.title}, ${card.summary ?? null}, ${card.asks ?? null}, ${encodeCard(card)}, 'open', ${card.createdAt}, ${at}
+        ${card.title}, ${card.summary ?? null}, ${card.asks ?? null}, ${encodeCard(card)},
+        ${closed ? "closed" : "open"}, ${card.createdAt}, ${at}, ${closed ? at : null}, ${closed ? 1 : 0}
       FROM orchestration_v2_projection_threads t
       WHERE t.thread_id = ${threadId} AND t.deleted_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
@@ -220,7 +248,12 @@ export function makeCardProjection(
         payload_json = excluded.payload_json, updated_at = excluded.updated_at, revision = revision + 1
       WHERE thread_id = excluded.thread_id AND source_key = excluded.source_key
         AND payload_json <> excluded.payload_json AND status = 'open'
-    `,
+    `;
+
+  const upsert = (threadId: ThreadId, card: Card, at: string) => {
+    const closes = card.closes?.filter((name) => !isReservedCardName(name)) ?? [];
+    return [
+      insert(threadId, card, at),
       // changes() ties these transitions to a successful upsert. An identical tool replay
       // must not close a page that the reader has since reopened.
       sql`
@@ -248,6 +281,7 @@ export function makeCardProjection(
       }
       closed_at = ${card.status === "open" ? null : at}, revision = revision + 1
     WHERE thread_id = ${threadId} AND card_id = ${card.cardId}
+      AND hub_status IS NOT 'removing'
       ${card.hubRevision === undefined ? sql`` : sql`AND revision = ${card.hubRevision} AND hub_synced_revision = revision`}
       ${card.status === "answered" && card.answeredMessageId !== undefined ? sql`AND status = 'open' AND created_at <= ${at}` : sql``}
   `;
@@ -265,6 +299,7 @@ export function makeCardProjection(
       UPDATE orchestration_v2_projection_cards SET status = ${status}, updated_at = ${at},
         closed_at = ${status === "open" ? null : at}, revision = revision + 1
       WHERE thread_id = ${threadId} AND recipient = 'user' AND status = ${status === "open" ? "closed" : "open"}
+        AND hub_status IS NOT 'removing'
         AND coalesce(attachment_id, card_id) IN (SELECT value FROM json_each(${encodeNames(ids)}))
         ${
           status === "closed"
@@ -294,23 +329,61 @@ export function makeCardProjection(
         ];
   };
 
+  const remove = (threadId: ThreadId, at: string, runId?: RunId) => {
+    const target = sql`thread_id = ${threadId} ${runId ? sql`AND run_id = ${runId}` : sql``}`;
+    return [
+      sql`DELETE FROM orchestration_v2_projection_cards WHERE ${target}
+        AND (recipient <> 'user' OR (hub_card_id IS NULL AND hub_status IS NULL
+          AND (hub_synced_revision = 0 OR status = 'closed')))`,
+      // The purge can run before the hub replies. Retain only the routing data for dismissal.
+      sql`UPDATE orchestration_v2_projection_cards
+        SET status='closed', revision=revision+1, updated_at=${at}, closed_at=${at}, hub_status='removing',
+          page_name=card_id, title='Deleted card', summary=NULL, asks=NULL, ticket_id=NULL,
+          answer_text=NULL, answered_message_id=NULL, superseded_by=NULL,
+          payload_json=json_object('cardId',card_id,'sourceKey',source_key,'pageName',card_id,
+            'attachmentId',coalesce(attachment_id,card_id),'recipient','user','kind',kind,
+            'title','Deleted card','createdAt',created_at)
+        WHERE ${target} AND hub_status IS NOT 'removing'`,
+    ];
+  };
+
   const backfillCardsIfNeeded = Effect.fn("ProjectionStore.backfillCardsIfNeeded")(function* () {
     const done =
       yield* sql`SELECT 1 FROM orchestration_v2_projection_metadata WHERE projection_name = 'cards'`;
     if (done.length) return;
     const threads = yield* sql<{ thread_id: ThreadId; closed: string | null }>`
       SELECT DISTINCT t.thread_id, CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.closedCards') END AS closed
-      FROM orchestration_v2_projection_turn_items i
+      FROM orchestration_v2_projection_turn_items i INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
       JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
-      WHERE i.type = 'dynamic_tool' AND i.status = 'completed' AND t.deleted_at IS NULL
+      WHERE i.type = 'dynamic_tool' AND i.status = 'completed' AND i.inline_work_output >= 0
+        AND i.inline_work_output = 1 AND t.deleted_at IS NULL
         AND i.payload_json LIKE '%htmlRender%'
     `;
-    const now = DateTime.formatIso(yield* DateTime.now);
+    const clock = yield* DateTime.now;
+    const now = DateTime.formatIso(clock);
+    const questionsSince = DateTime.formatIso(DateTime.subtract(clock, { days: 30 }));
     for (const { thread_id: threadId, closed } of threads) {
-      const pages = yield* sql<{ run_id: RunId | null; payload_json: string; updated_at: string }>`
-        SELECT run_id, payload_json, updated_at FROM orchestration_v2_projection_turn_items
-        WHERE thread_id = ${threadId} AND type = 'dynamic_tool' AND status = 'completed'
-          AND payload_json LIKE '%htmlRender%' ORDER BY updated_at, ordinal
+      const pages = yield* sql<{
+        run_id: RunId | null;
+        payload_json: string;
+        updated_at: string;
+        ordinal: number;
+        position: number;
+        visible: number;
+      }>`
+        WITH ranked AS (
+          SELECT rowid AS id, row_number() OVER (ORDER BY ordinal DESC) AS position
+          FROM orchestration_v2_projection_turn_items
+            INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
+          WHERE thread_id = ${threadId} AND inline_work_output >= 0 AND inline_work_output = 1
+            AND type = 'dynamic_tool' AND status = 'completed'
+        )
+        SELECT c.run_id, c.payload_json, c.updated_at, c.ordinal, ranked.position,
+          (${hubCardVisible(sql)}) AS visible
+        FROM ranked CROSS JOIN orchestration_v2_projection_turn_items c ON c.rowid = ranked.id
+        CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = c.thread_id
+        WHERE c.payload_json LIKE '%htmlRender%'
+        ORDER BY c.updated_at, c.ordinal
       `;
       const messages = yield* sql<{ payload_json: string }>`
         SELECT payload_json FROM orchestration_v2_projection_messages
@@ -319,29 +392,79 @@ export function makeCardProjection(
       `;
       const readers = messages.flatMap((row) => {
         const message = Option.getOrUndefined(decodeMessage(row.payload_json));
-        return message && isReadersMessage(message) ? [message] : [];
+        return message && !message.idleCompaction && isReadersMessage(message)
+          ? [
+              {
+                text: signedPageNames(message).length ? message.text : "",
+                sentAt: DateTime.formatIso(message.createdAt),
+              },
+            ]
+          : [];
       });
-      const lastReader = readers.at(-1);
-      const lastReaderAt = lastReader ? DateTime.formatIso(lastReader.createdAt) : "";
-      const writes = [];
-      let index = 0;
-      for (const row of pages) {
+      const closedIds = new Set(Option.getOrElse(decodeNames(closed), () => []));
+      const answers = lastAnswers(readers);
+      const oldQuestions = new Set(
+        pages
+          .filter(
+            (row) =>
+              row.position > WAITING_CARD_PAGE_WINDOW &&
+              row.updated_at > questionsSince &&
+              row.payload_json.includes('"asks'),
+          )
+          .sort((a, b) => a.position - b.position)
+          .slice(0, 200),
+      );
+      const inWindow = new Set<string>();
+      const seen = new Set<string>();
+      const shown: Array<ShownPage & { ordinal: number }> = [];
+      const historical: Card[] = [];
+      let oldest = Infinity;
+      let earliest = now;
+      // An unanswered question outside the window also needs every later page that could close it.
+      for (const row of pages.toReversed()) {
         const tool = Option.getOrUndefined(decodeTool(row.payload_json));
         const page = tool && htmlRenderFromToolItem(tool);
         if (!page) continue;
-        const card = yield* readPage(threadId, row.run_id, page, row.updated_at);
-        if (!card) continue;
-        // Apply each answer to the version that existed then. Equal timestamps include the page.
-        while (
-          index < readers.length &&
-          DateTime.formatIso(readers[index]!.createdAt) < card.createdAt
+        const parsed = yield* parsePage(threadId, row.run_id, page, row.updated_at);
+        if (parsed) historical.push(parsed.card);
+        if (!row.visible) continue;
+        if (row.position <= WAITING_CARD_PAGE_WINDOW) {
+          inWindow.add(page.attachmentId);
+          if (page.card) seen.add(page.card.name);
+        } else if (
+          oldQuestions.has(row) &&
+          page.card &&
+          !closedIds.has(page.attachmentId) &&
+          !seen.has(page.card.name)
+        ) {
+          seen.add(page.card.name);
+          if ((answers.get(page.card.name) ?? "") <= row.updated_at) {
+            oldest = Math.min(oldest, row.ordinal);
+            earliest = row.updated_at;
+          }
+        }
+        if (parsed) shown.push({ ...parsed.shownPage, ordinal: row.ordinal });
+      }
+      const open = new Set(
+        waitingCards(
+          shown.filter(
+            (page) =>
+              inWindow.has(page.attachmentId) ||
+              (page.ordinal >= oldest && page.shownAt >= earliest),
+          ),
+          readers,
+          closedIds,
         )
-          writes.push(...answer(readers[index++]!));
-        writes.push(...upsert(threadId, card, row.updated_at));
-        if (row.run_id !== null) {
+          .filter((card) => isQuestion(card) || inWindow.has(card.id))
+          .map((card) => card.id),
+      );
+      const writes = [];
+      for (const card of historical.reverse()) {
+        writes.push(insert(threadId, card, card.createdAt, !open.has(card.attachmentId!)));
+        if (card.runId !== undefined) {
           writes.push(
             finish(threadId, {
-              runId: row.run_id,
+              runId: card.runId,
               turnFinish: {
                 source: "html_render",
                 recipient: "user",
@@ -351,25 +474,8 @@ export function makeCardProjection(
             }),
           );
         }
-        if (
-          card.createdAt < CARDS_STAY_SINCE &&
-          !isLinkApprovalCard(card.pageName) &&
-          !card.asks &&
-          lastReaderAt > card.createdAt
-        ) {
-          writes.push(...visit(threadId, [page.attachmentId], "closed", now));
-        }
       }
       if (!writes.length) continue;
-      for (; index < readers.length; index++) writes.push(...answer(readers[index]!));
-      writes.push(
-        ...visit(
-          threadId,
-          Option.getOrElse(decodeNames(closed), () => []),
-          "closed",
-          now,
-        ),
-      );
       yield* sql.withTransaction(sql.batch(writes));
     }
     yield* sql`INSERT OR IGNORE INTO orchestration_v2_projection_metadata
@@ -386,10 +492,20 @@ export function makeCardProjection(
   );
   const listUnsyncedCardsForHub = Effect.fn("ProjectionStore.listUnsyncedCardsForHub")(function* (
     limit = 100,
+    excluded: readonly string[] = [],
   ) {
-    return (yield* sql<CardRow>`SELECT * FROM orchestration_v2_projection_cards
-      WHERE recipient = 'user' AND kind <> 'handoff' AND hub_synced_revision < revision
-      ORDER BY created_at ASC, rowid LIMIT ${limit}`).map(fromRow);
+    return (yield* sql<CardRow & { visible: number }>`
+      WITH pending AS MATERIALIZED (
+        SELECT c.rowid AS seq, (${hubCardVisible(sql)}) AS visible
+        FROM orchestration_v2_projection_cards c
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=c.thread_id
+        WHERE c.recipient = 'user' AND c.kind <> 'handoff' AND c.hub_synced_revision < c.revision
+          ${excluded.length ? sql`AND c.card_id NOT IN (SELECT value FROM json_each(${encodeNames(excluded)}))` : sql``}
+      )
+      SELECT c.*, pending.visible FROM pending JOIN orchestration_v2_projection_cards c ON c.rowid=pending.seq
+      WHERE (visible AND status='open') OR hub_synced_revision > 0 OR hub_status IS NOT NULL
+      ORDER BY (visible AND status='open') DESC, (kind='urgent' OR urgent) DESC, created_at, seq LIMIT ${limit}
+    `).map((row) => fromRow(row.visible ? row : { ...row, status: "closed" }));
   });
   const markCardHubSynced = Effect.fn("ProjectionStore.markCardHubSynced")(function* (
     cardId: string,
@@ -401,7 +517,8 @@ export function makeCardProjection(
       hub_status = coalesce(${remote?.status ?? null}, hub_status),
       hub_updated_at = coalesce(${remote?.updatedAt ?? null}, hub_updated_at),
       hub_synced_revision = ${revision}
-      WHERE card_id = ${cardId} AND hub_synced_revision < ${revision} AND revision >= ${revision}`;
+      WHERE card_id = ${cardId} AND hub_synced_revision < ${revision} AND revision >= ${revision}
+        AND hub_status IS NOT 'removing'`;
   });
   const getCardById = Effect.fn("ProjectionStore.getCardById")(function* (id: string) {
     const [row] =
@@ -465,6 +582,7 @@ export function makeCardProjection(
     change,
     visit,
     answer,
+    remove,
     finish,
     backfillCardsIfNeeded,
     listOpenUserCardsForThread,

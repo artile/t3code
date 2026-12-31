@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts/cosmosConsole";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -22,7 +23,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import type { ProjectedCard } from "../orchestration-v2/CardProjection.ts";
+import { hubCardVisible, type ProjectedCard } from "../orchestration-v2/CardProjection.ts";
 import * as Sse from "effect/encoding/Sse";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Request from "effect/http/HttpClientRequest";
@@ -213,14 +214,14 @@ const make = Effect.gen(function* () {
   });
 
   const send = Effect.fn("CosmohubCardSync.send")(
-    function* (request: Request.HttpClientRequest, transition = false) {
+    function* (request: Request.HttpClientRequest) {
       if (!config) return;
       const response = yield* HttpClient.withScope(client).execute(
         Request.bearerToken(request, config.bearer),
       );
-      if (transition && response.status === 409) return "conflict" as const;
-      if (response.status < 200 || response.status >= 300) return;
-      return unpack(yield* response.json);
+      if (response.status === 401 || response.status >= 500) return;
+      if (response.status < 200 || response.status >= 300) return "rejected" as const;
+      return unpack(yield* response.json) ?? ("rejected" as const);
     },
     Effect.scoped,
     Effect.provideService(HttpClient.TracerPropagationEnabled, false),
@@ -242,7 +243,7 @@ const make = Effect.gen(function* () {
             Request.bodyJsonUnsafe({ ...body, surface: "t3" }),
           ),
         );
-        if (!result || result === "conflict" || result.card_id !== id) return false;
+        if (!result || result === "rejected" || result.card_id !== id) return false;
         if (entries.get(attachmentId) === prev) {
           entries.set(attachmentId, result);
           yield* PubSub.publish(changes, threadId);
@@ -265,8 +266,10 @@ const make = Effect.gen(function* () {
       const ref =
         expected ??
         (yield* sql<{ card_id: string; revision: number }>`
-        SELECT card_id, revision FROM orchestration_v2_projection_cards WHERE hub_card_id=${row.card_id}
-          AND recipient='user' AND kind <> 'handoff' AND revision=hub_synced_revision`)[0];
+        SELECT c.card_id, c.revision FROM orchestration_v2_projection_cards c
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=c.thread_id
+        WHERE c.hub_card_id=${row.card_id} AND ${hubCardVisible(sql)}
+          AND c.recipient='user' AND c.kind <> 'handoff' AND c.revision=c.hub_synced_revision`)[0];
       if (!ref) return;
       const card = yield* store.getCardById(ref.card_id);
       if (
@@ -305,7 +308,7 @@ const make = Effect.gen(function* () {
       resolve: Effect.Success<typeof readTiers>,
     ) {
       if (card.recipient !== "user" || card.kind === "handoff" || card.status === "delivered")
-        return false;
+        return "rejected" as const;
       const [source] = yield* sql<{
         title: string;
         projectId: string;
@@ -317,7 +320,7 @@ const make = Effect.gen(function* () {
           json_extract(t.payload_json,'$.cosmos.project') AS projectSlug, json_extract(t.payload_json,'$.cosmos.client') AS client
         FROM orchestration_v2_projection_threads t LEFT JOIN projection_projects p ON p.project_id=t.project_id
         WHERE t.thread_id=${card.threadId}`;
-      if (!source) return false;
+      if (!source) return "rejected" as const;
       const thread = bind({
         ...source,
         id: card.threadId,
@@ -337,38 +340,50 @@ const make = Effect.gen(function* () {
         },
         resolve(thread),
       );
-      const remote = yield* send(
-        Request.put(config.base + "/upsert").pipe(Request.bodyJsonUnsafe(payload)),
-      );
+      // A delete can race the first PUT, even if its response never reaches this process.
+      if (!card.hubSyncedRevision && !card.hubStatus) {
+        const claimed = yield* sql`UPDATE orchestration_v2_projection_cards SET hub_status='pending'
+          WHERE card_id=${card.cardId} AND revision=${card.revision} RETURNING card_id`;
+        if (!claimed.length) return true;
+      }
+      const remote =
+        card.hubStatus === "removing" && card.hubCardId
+          ? yield* send(Request.get(`${config.base}/${card.hubCardId}`))
+          : yield* send(Request.put(config.base + "/upsert").pipe(Request.bodyJsonUnsafe(payload)));
+      if (!remote) return false;
       if (
-        !remote ||
-        remote === "conflict" ||
+        remote === "rejected" ||
+        (card.hubStatus === "removing" && card.hubCardId && remote.card_id !== card.hubCardId) ||
         (remote.source_key && remote.source_key !== payload.source_key)
       )
-        return false;
+        return "rejected" as const;
       const status = card.status === "closed" ? "dismissed" : card.status;
       const action =
         status !== "open"
           ? status
-          : card.hubStatus && card.hubStatus !== "open" && card.hubStatus !== "aside"
+          : card.hubStatus && !["pending", "open", "aside"].includes(card.hubStatus)
             ? "reopened"
             : undefined;
       let row = remote;
-      if (action) {
+      if (action && remote.status !== status) {
         const result = yield* send(
           Request.post(`${config.base}/${remote.card_id}/state`).pipe(
             Request.bodyJsonUnsafe({ action, surface: "t3" }),
           ),
-          true,
         );
-        if (!result || (result !== "conflict" && result.card_id !== remote.card_id)) return false;
-        row = result === "conflict" ? { ...remote, status } : result;
+        if (!result) return false;
+        if (result === "rejected" || result.card_id !== remote.card_id) return "rejected" as const;
+        row = result;
       }
-      yield* store.markCardHubSynced(card.cardId, card.revision, {
-        id: remote.card_id,
-        status,
-        updatedAt: row.updated_at,
-      });
+      if (card.hubStatus === "removing") {
+        yield* sql`DELETE FROM orchestration_v2_projection_cards WHERE card_id=${card.cardId}
+          AND revision=${card.revision} AND hub_status='removing'`;
+      } else
+        yield* store.markCardHubSynced(card.cardId, card.revision, {
+          id: remote.card_id,
+          status,
+          updatedAt: row.updated_at,
+        });
       // A backfilled page can already have been answered on the hub before the first sync.
       if (!action && row.status !== "open" && row.status !== "aside")
         yield* incoming(row, { card_id: card.cardId, revision: card.revision });
@@ -376,11 +391,19 @@ const make = Effect.gen(function* () {
       return true;
     });
 
+    const retryAfter = new Map<string, number>();
     const flush = Effect.fn("CosmohubCardSync.flush")(function* () {
-      const batch = yield* store.listUnsyncedCardsForHub(64);
+      const now = yield* Clock.currentTimeMillis;
+      for (const [id, until] of retryAfter) if (until <= now) retryAfter.delete(id);
+      const batch = yield* store.listUnsyncedCardsForHub(64, [...retryAfter.keys()]);
       if (!batch.length) return "idle";
       const resolve = yield* readTiers;
-      for (const card of batch) if (!(yield* sync(card, resolve))) return "failed";
+      for (const card of batch) {
+        const result = yield* sync(card, resolve);
+        if (!result) return "failed";
+        if (result === "rejected")
+          retryAfter.set(card.cardId, (yield* Clock.currentTimeMillis) + 60_000);
+      }
       return "more";
     });
     yield* forkParked(
@@ -397,15 +420,17 @@ const make = Effect.gen(function* () {
     // The stream has no replay cursor. Pin each GET to the revision read before the request.
     const reconcile = Effect.fn("CosmohubCardSync.reconcile")(function* () {
       const cards = yield* sql<{ card_id: string; hub_card_id: string; revision: number }>`
-        SELECT card_id,hub_card_id,revision FROM orchestration_v2_projection_cards
-        WHERE recipient='user' AND kind <> 'handoff' AND status='open'
-          AND hub_synced_revision=revision AND hub_card_id IS NOT NULL`;
+        SELECT c.card_id,c.hub_card_id,c.revision FROM orchestration_v2_projection_cards c
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=c.thread_id
+        WHERE c.recipient='user' AND c.kind <> 'handoff'
+          AND (c.status='open' OR c.hub_updated_at >= ${(yield* Clock.currentTimeMillis) - 86_400_000})
+          AND c.hub_synced_revision=c.revision AND c.hub_card_id IS NOT NULL AND ${hubCardVisible(sql)}`;
       yield* Effect.forEach(
         cards,
         (card) =>
           Effect.gen(function* () {
             const row = yield* send(Request.get(`${config.base}/${card.hub_card_id}`));
-            if (row && row !== "conflict") yield* incoming(row, card);
+            if (row && row !== "rejected") yield* incoming(row, card);
           }),
         { concurrency: 4, discard: true },
       );

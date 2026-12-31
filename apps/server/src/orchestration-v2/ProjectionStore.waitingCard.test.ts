@@ -73,6 +73,7 @@ const seed = Effect.fn(function* (
   name: string,
   secondAuthor: "agent" | "user",
   settled: boolean = false,
+  html = PAGE,
 ) {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const config = yield* ServerConfig.ServerConfig;
@@ -81,7 +82,7 @@ const seed = Effect.fn(function* (
   const threadId = ThreadId.make(name);
   const attachmentId = `${name}-00000000-0000-4000-8000-000000000001-html`;
   yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
-  yield* fs.writeFileString(path.join(config.attachmentsDir, `${attachmentId}.html`), PAGE);
+  yield* fs.writeFileString(path.join(config.attachmentsDir, `${attachmentId}.html`), html);
   yield* store.apply(
     threadCreatedEvent(
       `${name}:created`,
@@ -144,6 +145,30 @@ it.layer(layerTest)("a thread's waiting card", (it) => {
     Effect.gen(function* () {
       const { waiting } = yield* seed("reader-wrote", "user");
       assert.isUndefined(waiting);
+    }),
+  );
+
+  it.effect("backfills a pre-multicard question followed by plain chat as closed", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("legacy");
+      const { attachmentId } = yield* seed(
+        threadId,
+        "user",
+        false,
+        '<script>const CFG = {"reply":"legacy","parts":[{"type":"questions","questions":[{"title":"Ship?","opts":[{"label":"Yes"}]}]}]}</script>',
+      );
+      const id = `html_render:${threadId}:${attachmentId}`;
+      assert.strictEqual((yield* store.getCardById(id))?.kind, "decision");
+      yield* sql`DELETE FROM orchestration_v2_projection_cards WHERE thread_id=${threadId}`;
+      yield* store.backfillCardsIfNeeded();
+      assert.deepInclude(yield* store.getCardById(id), {
+        status: "closed",
+        hubSyncedRevision: 1,
+        revision: 1,
+      });
+      assert.isFalse((yield* store.listUnsyncedCardsForHub()).some((card) => card.cardId === id));
     }),
   );
 
@@ -507,6 +532,21 @@ it.layer(layerTest)("a question with many newer pages", (it) => {
       // The question does not bring old results back with it.
       const shell = yield* store.getThreadShell(ThreadId.make("many"));
       assert.strictEqual(shell?.waitingCards?.length, 61);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM orchestration_v2_projection_cards WHERE thread_id='many'`;
+      yield* store.backfillCardsIfNeeded();
+      const pending = (yield* store.listUnsyncedCardsForHub()).filter(
+        (card) => card.threadId === "many",
+      );
+      assert.deepStrictEqual(
+        pending.map((card) => card.attachmentId),
+        shell?.waitingCards?.map((card) => card.id),
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT status,revision,hub_synced_revision
+        FROM orchestration_v2_projection_cards WHERE thread_id='many' AND page_name='report-4'`,
+        [{ status: "closed", revision: 1, hub_synced_revision: 1 }],
+      );
       yield* answer("open");
       assert.deepStrictEqual(yield* questions, []);
     }),
@@ -758,7 +798,33 @@ it.layer(layerTest)("a thread that promised to come back", (it) => {
       // A promise is no result to announce.
       assert.isTrue((yield* shellNow)?.latestRunQuiet);
 
-      yield* message("promise:chat", 5, "user", "Never mind");
+      const base = threadCreatedEvent("promise:result", makeThread(threadId, at(0)));
+      yield* store.apply({
+        ...base,
+        type: "card.upserted",
+        occurredAt: at(4),
+        payload: {
+          cardId: "done",
+          sourceKey: "done",
+          recipient: "user",
+          pageName: "done",
+          kind: "result",
+          title: "Ready",
+          createdAt: DateTime.formatIso(at(4)),
+        },
+      });
+      assert.isNull(yield* promise);
+      yield* store.apply({
+        ...base,
+        type: "card.state-changed",
+        occurredAt: at(5),
+        payload: { cardId: "done", status: "closed" },
+      });
+      assert.isNull(yield* promise);
+
+      yield* message("promise:more", 6, "assistant", "⏳ More research");
+      assert.isNotNull(yield* promise);
+      yield* message("promise:chat", 7, "user", "Never mind");
       assert.isNull(yield* promise);
     }),
   );

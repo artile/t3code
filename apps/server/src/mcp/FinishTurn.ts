@@ -15,6 +15,7 @@ import {
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -24,7 +25,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as Predicate from "effect/Predicate";
 import * as OpenWork from "../cosmos/OpenWork.ts";
 import { waitingQuestionCards } from "../cosmos/highlightQuestions.ts";
-import { isReadersMessage } from "../cosmos/waitingCards.ts";
+import { currentTurnFinish, isReadersMessage } from "../cosmos/waitingCards.ts";
 import { pageCardId } from "../orchestration-v2/CardProjection.ts";
 import { pullRequestWatchWillWake } from "../orchestration-v2/pullRequestWatch.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -192,12 +193,23 @@ const record = Effect.fn("FinishTurn.finish")(function* (
     run.providerInstanceId !== credential.providerInstanceId ||
     bound?.runId !== run.id ||
     bound.attemptId !== run.activeAttemptId ||
-    (caller.activeRunId === null && (run.status !== "completed" || run.turnFinish !== undefined)) ||
+    (caller.activeRunId === null && run.status !== "completed") ||
     !["running", "waiting", "completed"].includes(run.status)
   )
     return yield* invalid("No current attempt owes a finish.");
   const runId = run.id;
-  if (run.turnFinish?.source === "finish_turn" && run.turnFinish.attemptId === run.activeAttemptId)
+  const { messages } = yield* threads
+    .getThreadRecords(threadId, ["messages"], {
+      messageRunIds: run.guardOriginRunId ? [run.guardOriginRunId, runId] : [runId],
+      messageRoles: ["user"],
+    })
+    .pipe(Effect.mapError(unavailable));
+  const finish = currentTurnFinish(run, messages);
+  if (
+    finish &&
+    (caller.activeRunId === null ||
+      (finish.source === "finish_turn" && finish.attemptId === run.activeAttemptId))
+  )
     return yield* invalid("This attempt already finished.");
   const settle = input.settle === true || (input.to === "none" && input.reason === "settled");
   if (settle && input.to === "user") return yield* invalid("Settling would hide your card.");
@@ -209,15 +221,9 @@ const record = Effect.fn("FinishTurn.finish")(function* (
   if (settle && waitingQuestionCards(caller).length)
     return yield* invalid("A question still waits for the reader.");
   const children = subagents.length > 0 || (caller.runningSubagentCount ?? 0) > 0;
-  const reader = Effect.map(
-    threads.getThreadRecords(threadId, ["messages"], {
-      messageRunIds: run.guardOriginRunId ? [run.guardOriginRunId, runId] : [runId],
-      messageRoles: ["user"],
-    }),
-    ({ messages }) => messages.some(isReadersMessage),
-  ).pipe(Effect.mapError(unavailable));
+  const reader = messages.some(isReadersMessage);
   if (input.to === "none") {
-    if (input.reason === "no_change" && (yield* reader))
+    if (input.reason === "no_change" && reader)
       return yield* invalid("A reader message needs an answer.");
     if (
       input.reason === "waiting_external" &&
@@ -247,7 +253,7 @@ const record = Effect.fn("FinishTurn.finish")(function* (
           threadId,
           runId,
           !readOnly && limits.runtimeMode === "full-access" && bound.localFiles,
-          children && !(yield* reader),
+          children && !reader,
         )
       : [];
   const routing: Routing | undefined =
@@ -261,7 +267,7 @@ const record = Effect.fn("FinishTurn.finish")(function* (
       : undefined;
   const recordedAt = DateTime.formatIso(yield* DateTime.now);
   const attemptId = run.activeAttemptId;
-  const id = `finish:${threadId}:${runId}:${attemptId}`;
+  const id = `finish:${threadId}:${runId}:${attemptId}:${SecureRandom.uuidV4Unsafe()}`;
   const handoff: OrchestrationV2CardUpserted | undefined =
     input.to === "orchestrator"
       ? {

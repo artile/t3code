@@ -588,11 +588,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 )`,
                 ...DELETED_THREAD_CONTENT_TABLES.map(
                   (table) =>
-                    sql`EXISTS (SELECT 1 FROM ${sql(table)} WHERE thread_id = thread.thread_id)`,
+                    sql`EXISTS (SELECT 1 FROM ${sql(table)} WHERE thread_id = thread.thread_id ${purgeFilter(table)})`,
                 ),
               ])
         }
     `.pipe(NodeSqliteClient.readOnly);
+
+    const purgeFilter = (table: string) =>
+      table === "orchestration_v2_projection_cards" ? sql`AND hub_status IS NOT 'removing'` : sql``;
 
     const purgeThreads = Effect.fnUntraced(function* (
       deletedThreadId: ThreadId | undefined,
@@ -658,7 +661,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           yield* drain(sql`
             DELETE FROM ${sql(table)}
             WHERE rowid IN (
-              SELECT rowid FROM ${sql(table)} WHERE thread_id = ${threadId} LIMIT ${PURGE_BATCH_SIZE}
+              SELECT rowid FROM ${sql(table)} WHERE thread_id = ${threadId} ${purgeFilter(table)} LIMIT ${PURGE_BATCH_SIZE}
             )
               AND ${stillDeleted}
             RETURNING 1 AS purged
@@ -771,7 +774,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 )
             `;
             for (const table of DELETED_THREAD_CONTENT_TABLES) {
-              yield* sql`DELETE FROM ${sql(table)} WHERE thread_id = ${threadId}`;
+              yield* sql`DELETE FROM ${sql(table)} WHERE thread_id = ${threadId} ${purgeFilter(table)}`;
               purged += yield* readChanges();
             }
             yield* sql`

@@ -3,7 +3,11 @@ import type {
   CosmosHighSignalNote,
   CosmosWaitingCard,
 } from "@t3tools/contracts/cosmosConsole";
-import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ConversationMessage,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   answeredPageNames,
   isLinkApprovalCard,
@@ -89,6 +93,23 @@ export const signedPageNames = (message: OrchestrationV2ConversationMessage) =>
 export const isReadersMessage = (message: OrchestrationV2ConversationMessage) =>
   (message.scheduledTaskId === undefined && message.createdBy === "user") ||
   signedPageNames(message).length > 0;
+
+export function currentTurnFinish(
+  run: OrchestrationV2Run,
+  messages: readonly OrchestrationV2ConversationMessage[],
+) {
+  const finish = run.turnFinish;
+  return finish &&
+    !messages.some(
+      (message) =>
+        message.runId === run.id &&
+        message.role === "user" &&
+        DateTime.formatIso(message.createdAt) > finish.recordedAt &&
+        isReadersMessage(message),
+    )
+    ? finish
+    : undefined;
+}
 
 export interface ReaderMessage {
   /** Empty for a message that cannot sign for a page. */

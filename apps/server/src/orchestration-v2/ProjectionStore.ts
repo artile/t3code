@@ -146,7 +146,12 @@ import * as CardEnrichment from "../cosmos/CardEnrichment.ts";
 import { type ClosingMessage, openPromise, readPromise } from "../cosmos/openPromise.ts";
 import { ANSWER_SIGNATURE, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
 import type { ReaderMessage } from "../cosmos/waitingCards.ts";
-import { makeCardProjection, type ProjectedCard } from "./CardProjection.ts";
+import {
+  makeCardProjection,
+  type ProjectedCard,
+  visibleCardThread,
+  WAITING_CARD_PAGE_WINDOW,
+} from "./CardProjection.ts";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -943,6 +948,7 @@ export interface ProjectionStoreV2Shape {
   ) => Effect.Effect<readonly ProjectedCard[], ProjectionStoreV2Error>;
   readonly listUnsyncedCardsForHub: (
     limit?: number,
+    excluded?: readonly string[],
   ) => Effect.Effect<readonly ProjectedCard[], ProjectionStoreV2Error>;
   readonly markCardHubSynced: (
     cardId: string,
@@ -2063,7 +2069,6 @@ const shellIndexLineage = (row: {
 });
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-const WAITING_CARD_PAGE_WINDOW = 60;
 // Recent messages of a thread that a shell read checks for a promise to come back.
 const PROMISE_MESSAGE_WINDOW = 60;
 const encodeThreadsAfter = Schema.encodeSync(
@@ -3823,9 +3828,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "thread.provider-switched":
             case "thread.guest-share-updated": {
               if (event.type === "thread.deleted") {
-                writes.push(
-                  sql`DELETE FROM orchestration_v2_projection_cards WHERE thread_id = ${event.threadId}`,
-                );
+                writes.push(...cards.remove(event.threadId, DateTime.formatIso(event.occurredAt)));
+              } else if (
+                event.type === "thread.settled" ||
+                event.type === "thread.unsettled" ||
+                event.type === "thread.archived" ||
+                event.type === "thread.unarchived"
+              ) {
+                writes.push(sql`UPDATE orchestration_v2_projection_cards
+                  SET revision=revision+1, updated_at=${DateTime.formatIso(event.occurredAt)}
+                  WHERE thread_id=${event.threadId} AND status='open' AND recipient='user'`);
               }
               const payloadJson = yield* encodeThreadPayload(event.payload);
               const payload = parseEncodedPayload(payloadJson);
@@ -3931,8 +3943,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "run.created":
             case "run.updated": {
               if (event.payload.status === "rolled_back") {
-                writes.push(sql`DELETE FROM orchestration_v2_projection_cards
-                  WHERE thread_id = ${event.threadId} AND run_id = ${event.payload.id}`);
+                writes.push(
+                  ...cards.remove(
+                    event.threadId,
+                    DateTime.formatIso(event.occurredAt),
+                    event.payload.id,
+                  ),
+                );
               }
               const payloadJson = yield* encodeRunPayload(event.payload);
               const payload = parseEncodedPayload(payloadJson);
@@ -14811,17 +14828,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         userAuthoredSubagentIds.length === 0
           ? sql`json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'`
           : sql`(json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent' OR t.thread_id IN (SELECT value FROM json_each(${encodeIdList(userAuthoredSubagentIds)})))`;
-      const isOnReadersDesk = sql`
-        t.archived_at IS NULL AND t.deleted_at IS NULL
-        AND ${visibleLineage}
-        AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
-        AND (
-          json_extract(t.payload_json, '$.settledOverride') IS 'active'
-          OR json_extract(t.payload_json, '$.settledAt') IS NULL
-          OR json_extract(t.payload_json, '$.unsettledAt')
-            > json_extract(t.payload_json, '$.settledAt')
-        )
-      `;
+      const isOnReadersDesk = sql`${visibleCardThread(sql)} AND ${visibleLineage}`;
       const cardRows = yield* sql<{ thread_id: string; payload_json: string; created_at: string }>`
         WITH ranked AS (
         SELECT c.rowid AS id, c.kind,
@@ -14877,6 +14884,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         if (!row.text?.trimStart().startsWith("⏳")) continue;
         extendReadSince(row.thread_id, row.created_at);
       }
+      const lastPages =
+        readSince.size === 0
+          ? []
+          : yield* sql<{ thread_id: string; at: string }>`
+        SELECT thread_id, MAX(created_at) AS at FROM orchestration_v2_projection_cards
+        WHERE recipient = 'user' AND thread_id IN (SELECT value FROM json_each(${encodeIdList([...readSince.keys()])}))
+        GROUP BY thread_id`;
       const readerMessageRows =
         readSince.size === 0
           ? []
@@ -14959,6 +14973,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
         cardRows,
+        lastPages,
         hasPageFiles,
         readerMessageRows,
         recentAgentMessageRows,
@@ -14976,6 +14991,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         rows.shellItemCountRows.map((row) => [row.thread_id, row.item_count]),
       );
       const cardsByThread = Map.groupBy(rows.cardRows, (row) => row.thread_id);
+      const lastPages = new Map(rows.lastPages.map((row) => [row.thread_id, row.at]));
       const closingMessagesByThread = new Map<string, Array<ClosingMessage>>();
       const threadsAwaitingLaunches = new Set<string>();
       for (const row of rows.recentAgentMessageRows) {
@@ -15225,7 +15241,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   promise: openPromise({
                     openWork: state.thread.openWork,
                     closingMessages: closingMessagesByThread.get(row.thread_id) ?? [],
-                    lastPageAt: threadCards[0]?.created_at ?? null,
+                    lastPageAt: lastPages.get(row.thread_id) ?? null,
                     readerMessages,
                     zone: DateTime.zoneMakeLocal(),
                     followed:
@@ -16149,8 +16165,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           .listOpenUserCardsForThread(threadId)
           .pipe(Effect.mapError(controlReadError(threadId))),
       ),
-      listUnsyncedCardsForHub: readOnReader((limit?: number) =>
-        cards.listUnsyncedCardsForHub(limit).pipe(Effect.mapError(shellSnapshotReadError)),
+      listUnsyncedCardsForHub: readOnReader((limit?: number, excluded?: readonly string[]) =>
+        cards
+          .listUnsyncedCardsForHub(limit, excluded)
+          .pipe(Effect.mapError(shellSnapshotReadError)),
       ),
       markCardHubSynced: (id, revision, remote) =>
         cards

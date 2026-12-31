@@ -21,6 +21,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -173,6 +174,84 @@ it.effect(
       expect((yield* read).runs).toHaveLength(3);
     }).pipe(Effect.provide(layer)),
 );
+it.effect("recovers a correction that failed before the provider exposed the tool", () =>
+  Effect.gen(function* () {
+    yield* seed();
+    yield* advance();
+    const retry = (yield* read).runs[1]!;
+    const sink = yield* EventSink.EventSinkV2;
+    yield* sink.write({
+      events: [
+        runEvent("failed", "run.updated", {
+          ...retry,
+          status: "failed",
+          completedAt: yield* DateTime.now,
+        }),
+      ],
+    });
+    yield* Effect.gen(function* () {
+      yield* TestClock.adjust(1501);
+      yield* sink
+        .stream({ threadId, afterSequence: 0, eventType: "run.turn-finished" })
+        .pipe(Stream.runHead);
+    }).pipe(Effect.provide(Guard.layer));
+    yield* advance();
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    expect(yield* store.listOpenUserCardsForThread(threadId)).toMatchObject([
+      { runId: retry.id, summary: reply },
+    ]);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("recovery skips old runs and handles at most three corrections concurrently", () =>
+  Effect.gen(function* () {
+    yield* seed();
+    yield* TestClock.adjust("61 minutes");
+    const now = yield* DateTime.now;
+    const sink = yield* EventSink.EventSinkV2;
+    for (const id of ["one", "two", "three", "four"]) {
+      const thread = ThreadId.make(id);
+      const run = makeRun(thread, RunId.make(id), now, {
+        finishToolExposed: true,
+        activeAttemptId: RunAttemptId.make(id),
+      });
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("thread-" + id, makeThread(thread, now)),
+          runEvent("run-" + id, "run.created", run),
+          messageUpdatedEvent(
+            "message-" + id,
+            makeMessage(thread, run.userMessageId, now, { role: "user", runId: run.id }),
+          ),
+        ],
+      });
+    }
+    const service = yield* Orchestrator.OrchestratorV2;
+    const release = yield* Deferred.make<void>();
+    const corrections: ThreadId[] = [];
+    const fourth = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      yield* TestClock.adjust(1501);
+      expect(corrections).toHaveLength(3);
+      yield* Deferred.succeed(release, undefined);
+      yield* Deferred.await(fourth);
+      expect(corrections.toSorted()).toEqual(["four", "one", "three", "two"]);
+    }).pipe(
+      Effect.provide(Guard.layer),
+      Effect.provideService(Orchestrator.OrchestratorV2, {
+        ...service,
+        dispatch: (command) => {
+          if (command.type !== "thread.turn-finish.correct") return service.dispatch(command);
+          corrections.push(command.threadId);
+          return (
+            corrections.length === 4 ? Deferred.succeed(fourth, undefined) : Deferred.await(release)
+          ).pipe(Effect.andThen(service.dispatch(command)));
+        },
+      }),
+    );
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect.each(["stop", "failed", "completed", "interrupted", "cancelled", "rolled_back"] as const)(
   "correction ends with %s",
   (end) =>
@@ -346,6 +425,7 @@ it.effect("excludes ineligible runs, pending work and an explicit report even in
       "plan",
       "background",
       "bound",
+      "once",
       "eligible",
     ] as const;
     for (const name of cases) {
@@ -551,14 +631,17 @@ it.effect("excludes ineligible runs, pending work and an explicit report even in
             promptDropped: true,
           },
         });
-      if (name === "bound") {
+      if (name === "bound" || name === "once") {
         const tasks = yield* ScheduledTasks.ScheduledTaskService;
         yield* tasks.upsert({
           id: ScheduledTaskId.make(name),
           title: "Check",
           prompt: "Check progress",
           enabled: true,
-          schedule: { type: "interval", everyMs: 60_000 },
+          schedule:
+            name === "once"
+              ? { type: "once", runAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })) }
+              : { type: "interval", everyMs: 60_000 },
           projectId: thread.projectId,
           threadId: id,
           workspaceStrategy: { type: "root" },
@@ -574,6 +657,6 @@ it.effect("excludes ineligible runs, pending work and an explicit report even in
       const { runs } = yield* store.getThreadRecords(ThreadId.make(name), ["runs"]);
       if (runs.some((run) => run.guardRetryCount)) corrected.push(name);
     }
-    expect(corrected).toEqual(["eligible"]);
+    expect(corrected).toEqual(["bound", "eligible"]);
   }).pipe(Effect.provide(layer)),
 );

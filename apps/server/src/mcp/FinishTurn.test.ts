@@ -3,6 +3,7 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  MessageId,
   NodeId,
   RunId,
   RunAttemptId,
@@ -12,6 +13,9 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+import * as FileSystem from "effect/FileSystem";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ServerConfig from "../config.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as DateTime from "effect/DateTime";
@@ -25,6 +29,7 @@ import {
   makeThread,
   makeRun,
   makeMessage,
+  messageUpdatedEvent,
   makeDynamicToolItem,
   makeProviderThread,
   runEvent,
@@ -126,18 +131,19 @@ const base = McpToolkitSupport.makeMcpTestBaseLayer({
   ),
   shareOrchestratorConfig: true,
 });
-const layer = McpHttpServer.toolkitRegistration(FinishToolkit, FinishHandlers.layer).pipe(
-  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-  Layer.provide(FinishTurn.layer),
-  Layer.provideMerge(HtmlRender.layer),
-  Layer.provide(unavailable),
-  Layer.provideMerge(OrchestratorMcpService.layer),
-  Layer.provide(McpProviderSessions.layer),
-  Layer.provide(ThreadViewers.layer),
-  Layer.provide(PreviewBrowser.layer),
-  Layer.provide(FetchHttpClient.layer),
-  Layer.provideMerge(base),
-);
+const makeLayer = (runner: typeof unavailable | typeof ProcessRunner.layer) =>
+  McpHttpServer.toolkitRegistration(FinishToolkit, FinishHandlers.layer).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(FinishTurn.layer),
+    Layer.provideMerge(HtmlRender.layer),
+    Layer.provide(runner),
+    Layer.provideMerge(OrchestratorMcpService.layer),
+    Layer.provide(McpProviderSessions.layer),
+    Layer.provide(ThreadViewers.layer),
+    Layer.provide(PreviewBrowser.layer),
+    Layer.provide(FetchHttpClient.layer),
+    Layer.provideMerge(base),
+  );
 
 const seed = Effect.fn("test.seed")(function* (
   id: string,
@@ -185,9 +191,84 @@ const seed = Effect.fn("test.seed")(function* (
   return { threadId, runId, attemptId, now, run };
 });
 
-it.layer(layer)("t3_finish_turn", (it) => {
+const ouiBinary = process.env.OUI_BIN ?? "/root/TAO/Tools/claude-skills/tools/oui/blood/oui";
+it.live("publishes six cards through the installed oui compiler when available", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* ServerConfig.ServerConfig;
+    if (!(yield* fs.exists(ouiBinary))) return;
+    const { threadId } = yield* seed("oui");
+    const cards = Array.from({ length: 6 }, (_, i) => ({
+      title: "Question " + i,
+      kind: "ask",
+      ask: "Choose " + i,
+      options: [{ label: "Continue" }],
+    }));
+    expect(yield* invoke(threadId, { to: "user", cards })).toMatchObject({ recipient: "user" });
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const rows = yield* store.listOpenUserCardsForThread(threadId);
+    expect(rows).toHaveLength(6);
+    for (const row of rows) {
+      expect(row.kind).toBe("decision");
+      expect(
+        yield* fs.readFileString(`${config.attachmentsDir}/${row.attachmentId}.html`),
+      ).toContain('data-oui-static="1"');
+    }
+  }).pipe(
+    Effect.provide(makeLayer(ProcessRunner.layer)),
+    Effect.provideService(HostProcess.Environment, { ...process.env, OUI_BIN: ouiBinary }),
+  ),
+);
+
+it.layer(makeLayer(unavailable))("t3_finish_turn", (it) => {
+  it.effect.each([true, false])("reader steering supersedes a finish, second finish %s", (again) =>
+    Effect.gen(function* () {
+      const { threadId, runId, run } = yield* seed("steer-" + again);
+      const sink = yield* EventSink.EventSinkV2;
+      const input = { to: "user", card: { kind: "result", title: "First" } };
+      const first = yield* invoke(threadId, input);
+      expect(first.recipient).toBe("user");
+      yield* TestClock.adjust(1);
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          messageUpdatedEvent(
+            "steer-" + threadId,
+            makeMessage(threadId, MessageId.make("steer-" + threadId), now, {
+              runId,
+              role: "user",
+            }),
+          ),
+        ],
+      });
+      if (again) {
+        const second = yield* invoke(threadId, {
+          to: "user",
+          card: { kind: "result", title: "Second" },
+        });
+        expect(second.recipient).toBe("user");
+        expect(second.cardIds).not.toEqual(first.cardIds);
+        expect(yield* invoke(threadId, input)).toMatchObject({ code: "invalid_request" });
+      }
+      yield* sink.write({
+        events: [
+          runEvent("end-" + threadId, "run.updated", {
+            ...run,
+            status: "completed",
+            completedAt: now,
+            finishToolExposed: true,
+          }),
+        ],
+      });
+      yield* TestClock.adjust(1501).pipe(Effect.provide(Guard.layer));
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const { runs } = yield* store.getThreadRecords(threadId, ["runs"]);
+      expect(runs.some((row) => row.guardOriginRunId === runId)).toBe(!again);
+    }),
+  );
   it.effect.each([1, 6])("publishes %i run-bound cards once, even without oui", (count) =>
     Effect.gen(function* () {
+      calls.length = 0;
       const { threadId, runId, attemptId } = yield* seed("batch-" + count, { readOnly: true });
       const threads = yield* ThreadManagement.ThreadManagementService;
       const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -221,7 +302,7 @@ it.layer(layer)("t3_finish_turn", (it) => {
       expect((yield* threads.getThreadRecords(threadId, [])).thread.snoozedUntil).toBeNull();
       const sink = yield* EventSink.EventSinkV2;
       const events = yield* sink
-        .readByCommandId({ commandId: CommandId.make(`finish:${threadId}:${runId}:${attemptId}`) })
+        .stream({ threadId, afterSequence: 0, throughSequence: yield* sink.latestSequence() })
         .pipe(
           Stream.map(({ event }) => event.type),
           Stream.runCollect,
