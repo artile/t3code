@@ -39,7 +39,8 @@ export interface DeskApprovalBatches {
 /** PolicyGate lets a message go only on a bare yes, and takes any other word as an edit. */
 const isGate = (card: DeskCard) => card.name?.startsWith("gate--") === true;
 
-const OUTBOUND = /^outbound~([^~]+)~./;
+const OUTBOUND_FAILURE = /^(?:gate--)?outbound-failure~/;
+const OUTBOUND = /^(?:gate--)?outbound~([^~]+)~./;
 const GATE = /^gate--([^~]+)~./;
 
 /** Null: the card is answered on its own. */
@@ -48,18 +49,22 @@ export function batchApprovalKeyOf(card: DeskCard): string | null {
   const name = card.name ?? "";
   // Its page sends a key that proves the click, so no other place can answer it.
   if (isLinkApprovalCard(name)) return null;
+  // Failure notifications must never be batched with approvals or with each other.
+  if (OUTBOUND_FAILURE.test(name)) return null;
+  const env = card.environmentId;
   const group = card.batchGroup?.trim();
-  if (group) return `explicit:${group}`;
+  if (group) return `explicit:${env}:${group}`;
   const coop = OUTBOUND.exec(name)?.[1];
-  if (coop !== undefined) return `outbound:${coop}`;
+  if (coop !== undefined) return `outbound:${env}:${coop}`;
   const gate = GATE.exec(name)?.[1];
-  return gate === undefined ? null : `gate:${gate}`;
+  return gate === undefined ? null : `gate:${env}:${gate}`;
 }
 
 function labelOf(batchKey: string): string {
-  const at = batchKey.indexOf(":");
-  const group = batchKey.slice(at + 1);
-  switch (batchKey.slice(0, at)) {
+  const first = batchKey.indexOf(":");
+  const second = batchKey.indexOf(":", first + 1);
+  const group = second === -1 ? batchKey.slice(first + 1) : batchKey.slice(second + 1);
+  switch (batchKey.slice(0, first)) {
     case "outbound":
       return `Вихідні повідомлення: ${group}`;
     case "gate":
@@ -69,10 +74,10 @@ function labelOf(batchKey: string): string {
   }
 }
 
-/** A plain yes counts once, so `once` is always there, also when a card names no known scope. */
+/** A plain yes counts once; PolicyGate cards stay single-use regardless of metadata. */
 const offers = (card: DeskCard, scope: DeskApprovalScope) =>
   scope === "once" ||
-  (card.allowScopes === undefined ? !isGate(card) : card.allowScopes.includes(scope));
+  (!isGate(card) && (card.allowScopes === undefined || card.allowScopes.includes(scope)));
 
 export function buildApprovalBatches(
   cards: readonly DeskCard[],

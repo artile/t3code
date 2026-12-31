@@ -417,11 +417,6 @@ async function serveFleet(res: NodeHttp.ServerResponse, path?: string) {
   }
 }
 
-const features = () => ({
-  outboundDecisions: process.env.OPTIMUS_DESK_OUTBOUND_DECISIONS === "1",
-  batchApprovals: process.env.OPTIMUS_DESK_BATCH_APPROVALS === "1",
-});
-
 /** Loopback-only headless bridge behind the Cloudflare Tunnel (`/desk-bridge/*`). */
 export function openHeadlessBridge(
   bridge: Bridge,
@@ -448,7 +443,6 @@ export function openHeadlessBridge(
     if (req.method !== "GET") return refuse(res, 405);
     if (path === "/health") return json(res, 200, { ok: true });
     if (path === "/api/fleet") return await serveFleet(res, options.fleetStatusPath);
-    if (path === "/api/features") return json(res, 200, features());
     if (path === "/api/events") {
       startEventsStream(res, events);
       return;
@@ -713,7 +707,6 @@ export function openDesk(
     if (path.startsWith("/api/")) {
       // A card's frame is same-site, so its requests may carry the cookie. Its origin is opaque.
       if (site !== undefined && site !== "same-origin") return refuse(res, 403);
-      if (path === "/api/features") return json(res, 200, features());
       if (path === "/api/events") {
         res.writeHead(200, {
           ...API_HEADERS,
@@ -761,6 +754,21 @@ export function openDesk(
     // The page load is what keeps the cookie of a used session young.
     if (token !== undefined && !OPEN && cfSessionId === null)
       res.setHeader("Set-Cookie", cookieOf(token, SESSION_LIFE / 1000));
+    if (process.env.OPTIMUS_DESK_BATCH_APPROVALS === "1") {
+      const indexPath = web.get("/index.html");
+      if (indexPath === undefined) return refuse(res, 404);
+      const html = NodeFS.readFileSync(indexPath, "utf8").replace(
+        "</head>",
+        '<meta name="desk-batch-approvals" content="1"></head>',
+      );
+      const bytes = Buffer.from(html, "utf8");
+      res.writeHead(200, {
+        ...PAGE_HEADERS,
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Length": bytes.length,
+      });
+      return res.end(bytes);
+    }
     return file(res, web.get("/index.html"), PAGE_HEADERS);
   };
 

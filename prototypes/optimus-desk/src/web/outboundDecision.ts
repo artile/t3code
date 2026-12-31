@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/crypto-random-uuid, effecttsgo/global-fetch -- standalone Desk browser client
+// oxlint-disable effecttsgo/crypto-random-uuid -- standalone Desk browser client
 import type { AnswerInput, DeskCard } from "../shared/protocol.ts";
 
 declare global {
@@ -10,9 +10,8 @@ declare global {
   }
 }
 
-export function isOutboundDecisionsEnabled(serverEnabled: unknown = false): boolean {
-  if (serverEnabled === true || globalThis.window?.__DESK_FLAGS__?.outboundDecisions === true)
-    return true;
+export function isOutboundDecisionsEnabled(): boolean {
+  if (globalThis.window?.__DESK_FLAGS__?.outboundDecisions === true) return true;
   if (
     globalThis.document
       ?.querySelector('meta[name="desk-outbound-decisions"]')
@@ -24,20 +23,6 @@ export function isOutboundDecisionsEnabled(serverEnabled: unknown = false): bool
   } catch {
     return false;
   }
-}
-
-export async function loadOutboundDecisionsEnabled(): Promise<boolean> {
-  if (isOutboundDecisionsEnabled()) return true;
-  try {
-    const response = await fetch("/api/features", {
-      cache: "no-store",
-      signal: AbortSignal.timeout(5000),
-    });
-    if (response.ok) return isOutboundDecisionsEnabled((await response.json())?.outboundDecisions);
-  } catch {
-    // Older Workers may return the app shell for an unknown route.
-  }
-  return isOutboundDecisionsEnabled();
 }
 
 type CardIdentity = Pick<DeskCard, "name" | "cardId">;

@@ -4489,16 +4489,21 @@ export const make = Effect.gen(function* () {
         .execute({
           operation: "GitVcsDriver.createWorktree.cowPrefix",
           cwd: input.cwd,
-          args: ["rev-parse", "--show-prefix"],
+          args: ["rev-parse", "--show-toplevel", "--show-prefix"],
         })
         .pipe(
-          Effect.flatMap(({ stdout }) =>
-            cloneWorktreePaths({
+          Effect.flatMap(({ stdout }) => {
+            const [toplevel = input.cwd, prefix = ""] = stdout
+              .replace(/\r?\n$/u, "")
+              .split(/\r?\n/u);
+            return cloneWorktreePaths({
               sourceRoot: input.cwd,
-              worktreeRoot: path.join(created.worktree.path, stdout.replace(/\r?\n$/u, "")),
+              sourceBoundaryRoot: toplevel || input.cwd,
+              worktreeRoot: path.join(created.worktree.path, prefix),
+              worktreeBoundaryRoot: created.worktree.path,
               paths,
-            }),
-          ),
+            });
+          }),
           Effect.provideContext(cloneContext),
           Effect.catch((cause) =>
             Effect.logWarning("Could not copy paths into a new worktree", {

@@ -54,11 +54,29 @@ describe("approval batches", () => {
       on,
     );
     expect(batches.map((batch) => [batch.batchKey, keysOf(batch.cards)])).toEqual([
-      ["outbound:mr", ["mr-1", "mr-2"]],
-      ["explicit:deploys", ["d-1", "d-2"]],
-      ["gate:mail", ["g-1", "g-2"]],
+      ["outbound:mac:mr", ["mr-1", "mr-2"]],
+      ["explicit:mac:deploys", ["d-1", "d-2"]],
+      ["gate:mac:mail", ["g-1", "g-2"]],
     ]);
     expect(keysOf(ungrouped)).toEqual(["ask-1", "ask-2", "vhr-1"]);
+  });
+
+  it("separates PolicyGate outbound coops, environments, and rejects outbound-failure cards", () => {
+    const { batches, ungrouped } = buildApprovalBatches(
+      [
+        card("mr-1", { name: "gate--outbound~mr~1" }),
+        card("vhr-1", { name: "gate--outbound~vhr~2" }),
+        card("mr-2", { name: "gate--outbound~mr~3" }),
+        card("mr-other-env", { name: "gate--outbound~mr~4", environmentId: "cosmobox" }),
+        card("fail-1", { name: "gate--outbound-failure~mr~5" }),
+        card("fail-2", { name: "gate--outbound-failure~mr~6" }),
+      ],
+      on,
+    );
+    expect(batches.map((batch) => [batch.batchKey, keysOf(batch.cards)])).toEqual([
+      ["outbound:mac:mr", ["mr-1", "mr-2"]],
+    ]);
+    expect(keysOf(ungrouped)).toEqual(["vhr-1", "mr-other-env", "fail-1", "fail-2"]);
   });
 
   it.each<[string, Partial<DeskCard>]>([
@@ -66,6 +84,7 @@ describe("approval batches", () => {
     ["a card without a name", {}],
     ["a gate that names no kind", { name: "gate--a1b2c3" }],
     ["a report of a failed send", { name: "outbound-failure~mr~1" }],
+    ["a PolicyGate failed send", { name: "gate--outbound-failure~mr~1" }],
     ["a result", { name: "outbound~mr~1", kind: "result" }],
     ["a fire", { batchGroup: "deploys", kind: "urgent" }],
     ["an empty group", { batchGroup: "  " }],
@@ -98,9 +117,12 @@ describe("approval batches", () => {
     expect(scopesOf(["forever"], undefined)).toEqual(["once"]);
   });
 
-  it("gives PolicyGate the bare yes it needs", () => {
+  it("gives PolicyGate the bare yes it needs even if metadata lists wider scopes", () => {
     const [batch] = buildApprovalBatches(
-      [card("1", { name: "gate--mail~1" }), card("2", { name: "gate--mail~2" })],
+      [
+        card("1", { name: "gate--mail~1", allowScopes: ["always", "project"] }),
+        card("2", { name: "gate--mail~2", allowScopes: ["always"] }),
+      ],
       on,
     ).batches;
     expect(batch).toMatchObject({ availableScopes: ["once"], approveTakesNote: false });

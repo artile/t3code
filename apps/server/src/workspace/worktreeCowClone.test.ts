@@ -147,6 +147,12 @@ it.layer(NodeServices.layer)("worktreeCowClone", (it) => {
       yield* fileSystem.symlink(path.join(tmp, "gone"), path.join(worktreeRoot, "dangling"));
       // Links above a path: one leads the read outside, the other the write.
       yield* fileSystem.symlink(path.join(tmp, "outside"), path.join(sourceRoot, "linked-source"));
+      yield* fileSystem.symlink(path.join(sourceRoot, ".git"), path.join(sourceRoot, "git-link"));
+      yield* fileSystem.symlink(
+        path.join(sourceRoot, ".git/hooks"),
+        path.join(sourceRoot, "git-hooks-link"),
+      );
+      yield* fileSystem.symlink(path.join(tmp, "outside"), path.join(sourceRoot, "outside-link"));
       yield* write(sourceRoot, "linked-target/nested/file");
       yield* fileSystem.symlink(
         path.join(tmp, "outside"),
@@ -172,8 +178,25 @@ it.layer(NodeServices.layer)("worktreeCowClone", (it) => {
           "tracked/file",
           "dangling",
           "linked-source/file",
+          "git-link",
+          "git-hooks-link",
+          "outside-link",
           "linked-target/nested/file",
         ],
+      }).pipe(
+        Effect.provideService(VcsProcess.VcsProcess, service),
+        Effect.provideService(HostProcess.Platform, "linux"),
+      );
+
+      // Subproject directory symlinked outside the worktree checkout root must be refused too.
+      yield* write(sourceRoot, "sub/node_modules/pkg.js");
+      yield* fileSystem.symlink(path.join(tmp, "outside"), path.join(worktreeRoot, "sub"));
+      yield* cloneWorktreePaths({
+        sourceRoot: path.join(sourceRoot, "sub"),
+        sourceBoundaryRoot: sourceRoot,
+        worktreeRoot: path.join(worktreeRoot, "sub"),
+        worktreeBoundaryRoot: worktreeRoot,
+        paths: ["node_modules"],
       }).pipe(
         Effect.provideService(VcsProcess.VcsProcess, service),
         Effect.provideService(HostProcess.Platform, "linux"),

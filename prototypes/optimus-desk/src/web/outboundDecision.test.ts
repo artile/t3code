@@ -3,7 +3,6 @@ import {
   hasDecisionOptions,
   isOutboundDecisionCard,
   isOutboundDecisionsEnabled,
-  loadOutboundDecisionsEnabled,
   mapAnswerToDecisionOutcome,
   resolveDecisionCardId,
 } from "./outboundDecision.ts";
@@ -11,7 +10,9 @@ import {
 describe("outbound decision flags", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("stays off without an explicit opt-in, including missing or broken Worker routes", async () => {
+  it("stays off synchronously without an explicit opt-in and performs zero network requests", () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
     expect(isOutboundDecisionsEnabled()).toBe(false);
     vi.stubGlobal("localStorage", {
       getItem: () => {
@@ -19,17 +20,10 @@ describe("outbound decision flags", () => {
       },
     });
     expect(isOutboundDecisionsEnabled()).toBe(false);
-    for (const response of [
-      new Response("", { status: 404 }),
-      new Response("<html>"),
-      Response.json({ outboundDecisions: "1" }),
-    ]) {
-      vi.stubGlobal("fetch", async () => response);
-      expect(await loadOutboundDecisionsEnabled()).toBe(false);
-    }
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("supports separate window, meta, storage and server opt-ins", async () => {
+  it("supports separate window, meta and storage opt-ins", () => {
     vi.stubGlobal("window", { __DESK_FLAGS__: { outboundDecisions: true } });
     expect(isOutboundDecisionsEnabled()).toBe(true);
     vi.stubGlobal("window", {});
@@ -45,11 +39,6 @@ describe("outbound decision flags", () => {
       getItem: (key: string) => (key === "desk:flag:outboundDecisions" ? "1" : null),
     });
     expect(isOutboundDecisionsEnabled()).toBe(true);
-    vi.stubGlobal("localStorage", undefined);
-    vi.stubGlobal("fetch", async (path: string) =>
-      Response.json({ outboundDecisions: path === "/api/features" }),
-    );
-    expect(await loadOutboundDecisionsEnabled()).toBe(true);
   });
 });
 

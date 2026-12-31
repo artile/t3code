@@ -39,16 +39,25 @@ const safeRelativePath = (path: Path.Path, configured: string): string | null =>
   return relative === "" || relative === "." ? null : relative;
 };
 
+const hasGitSegment = (path: Path.Path, from: string, to: string): boolean => {
+  const relative = path.relative(from, to);
+  if (relative === "" || relative === ".") return false;
+  return relative.split(/[\\/]/u).some((segment) => segment.toLowerCase() === ".git");
+};
+
 const cloneOne = Effect.fn("worktreeCowClone.clonePath")(function* (input: {
   readonly sourceRoot: string;
+  readonly sourceBoundaryRoot: string;
   readonly worktreeRoot: string;
+  readonly worktreeBoundaryRoot: string;
   readonly relative: string;
   readonly platform: "linux" | "darwin";
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const processes = yield* VcsProcess.VcsProcess;
-  const { sourceRoot, worktreeRoot, relative, platform } = input;
+  const { sourceRoot, sourceBoundaryRoot, worktreeRoot, worktreeBoundaryRoot, relative, platform } =
+    input;
   const source = path.join(sourceRoot, relative);
   const destination = path.join(worktreeRoot, relative);
   const present = (target: string) =>
@@ -61,16 +70,41 @@ const cloneOne = Effect.fn("worktreeCowClone.clonePath")(function* (input: {
     );
   if (!(yield* present(source)) || (yield* present(destination))) return;
 
-  // A tracked link above the path could lead either side out of its checkout.
+  const nearestExisting = Effect.fnUntraced(function* (target: string) {
+    let cursor = target;
+    while (!(yield* present(cursor))) {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+    return cursor;
+  });
+
+  // A tracked link at or above either side could escape the checkout or point into `.git`.
+  const realSourceBoundary = yield* fileSystem.realPath(sourceBoundaryRoot);
+  const realSourceRoot = yield* fileSystem.realPath(sourceRoot);
+  const realWorktreeBoundary = yield* fileSystem.realPath(worktreeBoundaryRoot);
+  const realWorktreeRoot = yield* fileSystem.realPath(yield* nearestExisting(worktreeRoot));
   const sourceParent = yield* fileSystem.realPath(path.dirname(source));
-  let destinationParent = path.dirname(destination);
-  while (!(yield* present(destinationParent))) destinationParent = path.dirname(destinationParent);
-  const realWorktreeRoot = yield* fileSystem.realPath(worktreeRoot);
+  const sourceReal = yield* fileSystem.realPath(source).pipe(Effect.orElseSucceed(() => null));
+  const destinationParent = yield* fileSystem.realPath(
+    yield* nearestExisting(path.dirname(destination)),
+  );
   if (
-    !isSameOrInsideProjectPath(yield* fileSystem.realPath(sourceRoot), sourceParent) ||
-    !isSameOrInsideProjectPath(realWorktreeRoot, yield* fileSystem.realPath(destinationParent)) ||
+    sourceReal === null ||
+    !isSameOrInsideProjectPath(realSourceBoundary, realSourceRoot) ||
+    !isSameOrInsideProjectPath(realSourceBoundary, sourceParent) ||
+    !isSameOrInsideProjectPath(realSourceRoot, sourceParent) ||
+    !isSameOrInsideProjectPath(realSourceBoundary, sourceReal) ||
+    !isSameOrInsideProjectPath(realSourceRoot, sourceReal) ||
+    hasGitSegment(path, realSourceBoundary, sourceReal) ||
+    hasGitSegment(path, realSourceRoot, sourceReal) ||
+    !isSameOrInsideProjectPath(realWorktreeBoundary, realWorktreeRoot) ||
+    !isSameOrInsideProjectPath(realWorktreeBoundary, destinationParent) ||
+    !isSameOrInsideProjectPath(realWorktreeRoot, destinationParent) ||
     // A folder that holds the worktree would be copied into itself.
-    isSameOrInsideProjectPath(path.join(sourceParent, path.basename(source)), realWorktreeRoot)
+    isSameOrInsideProjectPath(sourceReal, realWorktreeBoundary) ||
+    isSameOrInsideProjectPath(sourceReal, realWorktreeRoot)
   ) {
     yield* Effect.logWarning("Skipped a worktree copy path that leaves its checkout", {
       worktreeRoot,
@@ -107,13 +141,20 @@ const cloneOne = Effect.fn("worktreeCowClone.clonePath")(function* (input: {
  */
 export const cloneWorktreePaths = Effect.fn("worktreeCowClone.clonePaths")(function* (input: {
   readonly sourceRoot: string;
+  readonly sourceBoundaryRoot?: string;
   readonly worktreeRoot: string;
+  readonly worktreeBoundaryRoot?: string;
   readonly paths: ReadonlyArray<string>;
 }) {
   if (input.paths.length === 0) return;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const { sourceRoot, worktreeRoot } = input;
+  const {
+    sourceRoot,
+    sourceBoundaryRoot = sourceRoot,
+    worktreeRoot,
+    worktreeBoundaryRoot = worktreeRoot,
+  } = input;
   if (platform !== "linux" && platform !== "darwin") {
     yield* Effect.logDebug("Worktree copy paths are not supported on this platform", { platform });
     return;
@@ -127,7 +168,14 @@ export const cloneWorktreePaths = Effect.fn("worktreeCowClone.clonePaths")(funct
       });
       continue;
     }
-    yield* cloneOne({ sourceRoot, worktreeRoot, relative, platform }).pipe(
+    yield* cloneOne({
+      sourceRoot,
+      sourceBoundaryRoot,
+      worktreeRoot,
+      worktreeBoundaryRoot,
+      relative,
+      platform,
+    }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Could not copy a path into a new worktree", {
           worktreeRoot,

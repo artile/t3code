@@ -35,7 +35,7 @@ import { type Drafts, pageScope, putDrafts, takeDrafts } from "./drafts.ts";
 import { call, HttpError } from "./net.ts";
 import {
   isOutboundDecisionCard,
-  loadOutboundDecisionsEnabled,
+  isOutboundDecisionsEnabled,
   mapAnswerToDecisionOutcome,
   type OutboundDecision,
 } from "./outboundDecision.ts";
@@ -44,8 +44,8 @@ export { plainScope };
 
 export type Picks = NonNullable<AnswerInput["picks"]>;
 
-export const outboundDecisionsStore = createStore(false);
-void loadOutboundDecisionsEnabled().then(outboundDecisionsStore.set);
+// Read synchronously at module load so outbound~ routing never races batch approvals or makes boot requests.
+export const outboundDecisionsStore = createStore(isOutboundDecisionsEnabled());
 
 /**
  * An answer, a "done" or a message. He goes on at once, so it stays on the device until the server

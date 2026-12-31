@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { Bridge } from "../shared/protocol.ts";
 import { headlessConfig } from "./config.ts";
@@ -79,23 +79,6 @@ describe("GET /desk-bridge/api/fleet", () => {
   });
 });
 
-it("exposes outbound decisions and batch approvals only when their environment flags are 1", async () => {
-  try {
-    for (const value of [undefined, "true", "1"]) {
-      vi.stubEnv("OPTIMUS_DESK_OUTBOUND_DECISIONS", value);
-      vi.stubEnv("OPTIMUS_DESK_BATCH_APPROVALS", undefined);
-      expect(await request({ path: "features" })).toEqual({
-        status: 200,
-        body: { outboundDecisions: value === "1", batchApprovals: false },
-      });
-    }
-    vi.stubEnv("OPTIMUS_DESK_OUTBOUND_DECISIONS", undefined);
-    vi.stubEnv("OPTIMUS_DESK_BATCH_APPROVALS", "1");
-    expect(await request({ path: "features" })).toEqual({
-      status: 200,
-      body: { outboundDecisions: false, batchApprovals: true },
-    });
-  } finally {
-    vi.unstubAllEnvs();
-  }
+it("does not advertise an unimplemented /api/features or /api/decisions route on the headless bridge", async () => {
+  expect((await request({ path: "features" })).status).toBe(404);
 });
