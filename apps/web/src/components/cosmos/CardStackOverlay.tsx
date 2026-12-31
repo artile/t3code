@@ -1480,7 +1480,10 @@ export function CardStackOverlay() {
             <DeskProjectIcon label={shown.label} className="size-5 shrink-0" />
             <DeskModelIcon model={shown.thread.modelSelection?.model} className="size-4 shrink-0" />
             {shownEnvLabel ? (
-              <DeskEnvIcon label={shownEnvLabel} className="size-3.5 shrink-0 text-(--desk-ink-3)" />
+              <DeskEnvIcon
+                label={shownEnvLabel}
+                className="size-3.5 shrink-0 text-(--desk-ink-3)"
+              />
             ) : null}
             <span className="min-w-0 truncate">
               {shown.thread.title || shown.label}

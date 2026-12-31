@@ -115,7 +115,8 @@ function InlinePage(props: {
     if (can) setCanComment(true);
     flushPendingComments();
   };
-  const envForPage = state?.cards.find((it) => it.key === page.cardKey)?.environmentId ?? props.environmentId;
+  const envForPage =
+    state?.cards.find((it) => it.key === page.cardKey)?.environmentId ?? props.environmentId;
   const [height, setHeight] = useState<number | undefined>(
     () => knownPageHeight(pageScope(envForPage, page.pageId)) ?? undefined,
   );

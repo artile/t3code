@@ -250,10 +250,7 @@ function ClosedCardView(props: {
     if (!canSendFollowUp) return;
     const attachments = readScopePhotos(photoScope);
     const body =
-      text.trim() ||
-      (attachments.length > 0
-        ? `Додано вкладень: ${attachments.length}`
-        : "");
+      text.trim() || (attachments.length > 0 ? `Додано вкладень: ${attachments.length}` : "");
     const err = await sendAgain(body, attachments);
     if (err === undefined) {
       setText("");
@@ -474,7 +471,11 @@ function ClosedCardView(props: {
           ) : null}
           {canSendFollowUp || sending ? (
             <div className="flex justify-end">
-              <DeskButton size="xs" disabled={!canSendFollowUp} onClick={() => void submitFollowUp()}>
+              <DeskButton
+                size="xs"
+                disabled={!canSendFollowUp}
+                onClick={() => void submitFollowUp()}
+              >
                 {sending ? "Надсилаю…" : "Доповнити"}
               </DeskButton>
             </div>
@@ -546,7 +547,10 @@ function CardHeaderBar(props: {
     >
       <DeskProjectIcon label={card.label} className="size-5 shrink-0" />
       <DeskModelIcon model={card.model} className="size-4 shrink-0" />
-      <DeskEnvIcon label={card.environmentLabel} className="size-3.5 shrink-0 text-(--desk-ink-3)" />
+      <DeskEnvIcon
+        label={card.environmentLabel}
+        className="size-3.5 shrink-0 text-(--desk-ink-3)"
+      />
       {href ? (
         <a
           href={href}
@@ -1517,7 +1521,11 @@ export function Cards(props: { readonly visible: boolean }) {
                     )}
                     style={swipeCardStyle(swipeDx, swipeExit)}
                   >
-                    <CardHeaderBar card={shown} failed={failed !== undefined} className="md:hidden" />
+                    <CardHeaderBar
+                      card={shown}
+                      failed={failed !== undefined}
+                      className="md:hidden"
+                    />
                     <div className="p-4">
                       <PlainCard
                         card={toUiCard(shown)}

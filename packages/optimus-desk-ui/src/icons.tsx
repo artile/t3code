@@ -273,7 +273,13 @@ type DeskModelVendor = "anthropic" | "openai" | "google" | "deepseek";
 function resolveDeskModelVendor(model: string | undefined): DeskModelVendor | null {
   if (!model) return null;
   const s = model.toLowerCase();
-  if (s.includes("claude") || s.includes("anthropic") || s.includes("sonnet") || s.includes("opus") || s.includes("haiku")) {
+  if (
+    s.includes("claude") ||
+    s.includes("anthropic") ||
+    s.includes("sonnet") ||
+    s.includes("opus") ||
+    s.includes("haiku")
+  ) {
     return "anthropic";
   }
   if (s.includes("gemini") || s.includes("google") || s.includes("antigravity")) {
@@ -309,7 +315,10 @@ export function DeskModelIcon({
     <span
       role="img"
       aria-label={label}
-      className={cn("inline-flex size-3.5 shrink-0 items-center justify-center opacity-85", className)}
+      className={cn(
+        "inline-flex size-3.5 shrink-0 items-center justify-center opacity-85",
+        className,
+      )}
     >
       {vendor === "anthropic" ? (
         <svg viewBox="0 0 256 257" className="size-full fill-[#d97757]" aria-hidden="true">
@@ -330,7 +339,11 @@ export function DeskModelIcon({
           />
         </svg>
       ) : (
-        <svg viewBox="100 100 411 411" className="size-full fill-current text-(--desk-ink-2)" aria-hidden="true">
+        <svg
+          viewBox="100 100 411 411"
+          className="size-full fill-current text-(--desk-ink-2)"
+          aria-hidden="true"
+        >
           <path fillRule="evenodd" clipRule="evenodd" d={OPENAI_LOGO_PATH} />
         </svg>
       )}

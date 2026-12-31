@@ -377,10 +377,7 @@ export function PageFrame(props: {
           post(htmlRenderThemeMessage(theme));
           post(htmlRenderShortcutsMessage(props.keys ? PAGE_SHORTCUTS : [], []));
         }}
-        className={cn(
-          "block size-full rounded-xl border-0",
-          shown ? "opacity-100" : "opacity-0",
-        )}
+        className={cn("block size-full rounded-xl border-0", shown ? "opacity-100" : "opacity-0")}
         style={{ colorScheme: theme.appearance }}
       />
       {shown ? null : (
