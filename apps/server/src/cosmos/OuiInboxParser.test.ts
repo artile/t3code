@@ -377,4 +377,47 @@ describe("extractOuiInboxFromHtml", () => {
     expect(page.context).toContain("1. Питання 1");
     expect(page.context).toContain("2. Питання 2");
   });
+
+  it("reads the batch fields of a card, and adds none to a card without them", () => {
+    const cardOf = (batch: Record<string, unknown>) =>
+      extractOuiInboxFromHtml({
+        html: wrapCfg({
+          parts: [
+            { type: "questions", questions: [{ title: "Надіслати?", opts: [{ label: "Так" }] }] },
+          ],
+          reply: "outbound~mr~1.oui",
+          ...batch,
+        }),
+        attachmentId: "att-batch",
+        fallbackTitle: "Fallback",
+        createdAt: "2026-12-31T00:00:00Z",
+      })!.card!;
+    const single = {
+      asks: true,
+      name: "outbound~mr~1",
+      keepsQuestions: false,
+      urgent: false,
+      blocker: false,
+      ticketId: undefined,
+      closes: [],
+    };
+    expect(cardOf({})).toStrictEqual(single);
+    expect(cardOf({ batchGroup: " ", batch_group: 7 })).toStrictEqual(single);
+    expect(cardOf({ batchGroup: "x".repeat(101), allowScopes: null })).toStrictEqual(single);
+
+    expect(
+      cardOf({ batchGroup: " листи\nMR ", allowScopes: ["once", " task ", "task", 1] }),
+    ).toEqual({
+      ...single,
+      batchGroup: "листи MR",
+      allowScopes: ["once", "task"],
+    });
+    expect(cardOf({ batch_group: "deploys", allow_scopes: "once" })).toEqual({
+      ...single,
+      batchGroup: "deploys",
+      allowScopes: ["once"],
+    });
+    // A limit without a usable word is still a limit.
+    expect(cardOf({ allowScopes: [] })).toEqual({ ...single, allowScopes: [] });
+  });
 });

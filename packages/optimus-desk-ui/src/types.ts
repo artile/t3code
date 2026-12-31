@@ -51,6 +51,8 @@ export interface DeskCard {
   readonly bucket?: number | string | undefined;
   readonly snoozedUntil?: string | null | undefined;
   readonly canSnooze?: boolean | undefined;
+  readonly batchGroup?: string | undefined;
+  readonly allowScopes?: readonly string[] | undefined;
 }
 
 export type DeskClosedAction = "answered" | "done" | "seen" | "closed" | "dismissed";

@@ -75,6 +75,7 @@ import {
 import { CardMetadata } from "~/components/cosmos/CardMetadata";
 import { splitCardQueue } from "../../../../packages/client-runtime/src/cardEdits.ts";
 import type { DeskAttachment, DeskCard, DeskState } from "../shared/protocol.ts";
+import { DeskBatchApproval } from "./batchApproval.tsx";
 import { cn } from "./cn.ts";
 import { DECISION_HINT, DecisionButtons } from "./decisionButtons.tsx";
 import {
@@ -1313,6 +1314,9 @@ export function Cards(props: { readonly visible: boolean }) {
                   )}
                 </div>
               </header>
+              {closed || shownIsAside ? null : (
+                <DeskBatchApproval waiting={visibleWaiting} shown={shown} now={now} onMove={move} />
+              )}
               <div className="mx-auto w-full max-w-240 px-1.5">
                 {shownIsAside && !closed ? (
                   <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card/60 px-3 py-1.5 text-xs md:hidden">

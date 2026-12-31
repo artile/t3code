@@ -1,3 +1,5 @@
+export * from "./BatchApprovalCard.tsx";
+export * from "./batchApprovals.ts";
 export * from "./cn.ts";
 export * from "./deeplink.ts";
 export * from "./DeskCardsSidebar.tsx";

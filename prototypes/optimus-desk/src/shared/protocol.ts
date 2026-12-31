@@ -80,6 +80,8 @@ export interface DeskCard {
   readonly pageId: string | null;
   readonly plain: { readonly body: string; readonly questions: readonly PlainQuestion[] } | null;
   readonly name?: string | undefined;
+  readonly batchGroup?: string | undefined;
+  readonly allowScopes?: readonly string[] | undefined;
 }
 export interface DeskWork {
   readonly key: string;

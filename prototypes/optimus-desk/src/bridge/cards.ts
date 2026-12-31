@@ -324,6 +324,8 @@ export function deskCard(
     ? isoOf(item.thread.source?.snoozedUntil)
     : null;
   const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+  const { batchGroup, allowScopes } =
+    item.thread.source?.waitingCards?.find((card) => card.id === item.cardId) ?? {};
   return {
     key: item.key,
     environmentId: item.environmentId,
@@ -345,6 +347,8 @@ export function deskCard(
     createdAt: item.createdAt,
     pageId: item.cardId,
     ...(item.name === undefined ? {} : { name: item.name }),
+    ...(batchGroup === undefined ? {} : { batchGroup }),
+    ...(allowScopes === undefined ? {} : { allowScopes }),
     plain: readPlain(item, request),
   };
 }

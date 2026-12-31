@@ -214,6 +214,10 @@ export const CosmosWaitingCard = Schema.Struct({
   seenAt: Schema.optional(Schema.Number),
   /** Its question, or what a page without one says first. */
   title: Schema.String,
+  /** Cards with the same group may be answered together, where the client offers that. */
+  batchGroup: Schema.optional(TrimmedNonEmptyString),
+  /** How far a yes may reach, as the card offers it. A client ignores words it does not know. */
+  allowScopes: Schema.optional(Schema.Array(Schema.String)),
   createdAt: Schema.String,
 });
 export type CosmosWaitingCard = typeof CosmosWaitingCard.Type;

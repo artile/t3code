@@ -164,12 +164,15 @@ export function waitingCards(
       extractTicketId(title) ??
       page.inbox.inferredTicketId ??
       extractTicketId(page.title);
+    const { batchGroup, allowScopes } = page.inbox.card ?? {};
     waiting.push({
       id: page.attachmentId,
       ...(page.inbox.card?.name == null ? {} : { name: page.inbox.card.name }),
       kind,
       title,
       ...(ticketId ? { ticketId } : {}),
+      ...(batchGroup === undefined ? {} : { batchGroup }),
+      ...(allowScopes === undefined ? {} : { allowScopes }),
       createdAt: page.shownAt,
     });
   }

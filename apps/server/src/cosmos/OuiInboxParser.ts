@@ -24,6 +24,10 @@ export interface OuiCard {
   readonly ticketId?: string | undefined;
   /** Names of earlier cards that need no answer any more. */
   readonly closes: ReadonlyArray<string>;
+  /** Cards with the same group may be answered together. Absent on a single card. */
+  readonly batchGroup?: string | undefined;
+  /** How far a yes may reach, as the card offers it. */
+  readonly allowScopes?: ReadonlyArray<string> | undefined;
 }
 
 interface OuiCfgQuestionOption {
@@ -116,6 +120,10 @@ interface OuiCfg {
   readonly blocker?: boolean;
   readonly ticket?: string;
   readonly closes?: ReadonlyArray<string>;
+  readonly batchGroup?: unknown;
+  readonly batch_group?: unknown;
+  readonly allowScopes?: unknown;
+  readonly allow_scopes?: unknown;
 }
 
 /** `shell.html` declares it since the reader can hold several cards of one thread. */
@@ -200,6 +208,29 @@ export const readOuiName = (html: string) => {
 
 const ticketOf = (cfg: OuiCfg | null) =>
   typeof cfg?.ticket === "string" ? cfg.ticket.trim() || undefined : undefined;
+
+const MAX_BATCH_WORD = 100;
+const batchWord = (value: unknown) => {
+  const word = typeof value === "string" ? oneLine(value) : "";
+  // A cut name could join two groups, so a name that is too long counts as none.
+  return word.length <= MAX_BATCH_WORD ? word : "";
+};
+
+function batchOf(cfg: OuiCfg | null): Pick<OuiCard, "batchGroup" | "allowScopes"> {
+  const batchGroup = batchWord(cfg?.batchGroup ?? cfg?.batch_group);
+  const scopes = cfg?.allowScopes ?? cfg?.allow_scopes;
+  return {
+    ...(batchGroup === "" ? {} : { batchGroup }),
+    // An empty list stays: a limit that names no known scope must not read as no limit.
+    ...(scopes == null
+      ? {}
+      : {
+          allowScopes: [
+            ...new Set((Array.isArray(scopes) ? scopes : [scopes]).map(batchWord)),
+          ].filter((scope) => scope !== ""),
+        }),
+  };
+}
 
 export const readOuiQuestion = (html: string) => {
   const cfg = extractConstCfg(html);
@@ -478,6 +509,7 @@ export function extractOuiInboxFromHtml(input: {
         closes: Array.isArray(cfg?.closes)
           ? cfg.closes.filter((name): name is string => typeof name === "string")
           : [],
+        ...batchOf(cfg),
       },
     };
   } catch {

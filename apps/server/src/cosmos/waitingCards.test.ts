@@ -102,6 +102,18 @@ describe("waitingCards", () => {
 
     expect(titles([gate, page("done", 7, { closes: ["gate--a1"] })])).toEqual(["gate--a1", "done"]);
   });
+
+  it("passes the batch fields on, and names them on no other card", () => {
+    const plainCard = page("a", 1, { ask: true });
+    const batched = page("b", 2, { ask: true });
+    const inbox = {
+      ...batched.inbox,
+      card: { ...batched.inbox.card!, batchGroup: "deploys", allowScopes: ["once"] },
+    };
+    const [first, second] = waitingCards([{ ...batched, inbox }, plainCard], [], new Set());
+    expect(Object.keys(first!)).toEqual(["id", "name", "kind", "title", "createdAt"]);
+    expect(second).toMatchObject({ batchGroup: "deploys", allowScopes: ["once"] });
+  });
 });
 
 describe("signedPageNames", () => {
