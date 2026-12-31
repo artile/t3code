@@ -168,7 +168,7 @@ function InlinePage(props: {
     watch.observe(box);
     return () => watch.disconnect();
   }, []);
-  const readyToShow = stopped || !live || pageReady || showPending;
+  const readyToShow = stopped || pageReady || showPending;
   return (
     <section
       className={cn(
