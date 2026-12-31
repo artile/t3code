@@ -191,20 +191,12 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
       ).toBe("true"),
     );
 
+    await userEvent.click(page.getByRole("button", { name: /Деталі картки · Внутр\. · CRD-41/ }));
     await expect.element(page.getByText("CRD-41")).toBeVisible();
     await expect
       .element(page.getByRole("link", { name: "COSM-907" }))
       .toHaveAttribute("href", "https://cosmos.warmdevs.com/task/COSM-907");
-    await userEvent.click(page.getByRole("combobox", { name: /Пріоритет картки · Внутр/ }));
-    await userEvent.click(page.getByRole("option", { name: "Клієнт" }));
-    await userEvent.click(page.getByRole("combobox", { name: /Пріоритет картки · Клієнт/ }));
-    await userEvent.click(page.getByRole("option", { name: /Авто/ }));
-    await vi.waitFor(() =>
-      expect(writes).toEqual([
-        { cardId: "CRD-41", tierOverride: "client" },
-        { cardId: "CRD-41", tierOverride: null },
-      ]),
-    );
+    await userEvent.keyboard("{Escape}");
     markStackKeySeen(cardKey(ENVIRONMENT_ID, reportA.id, "report-a-html"));
 
     await userEvent.keyboard("{Meta>}3{/Meta}");

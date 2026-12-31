@@ -60,7 +60,7 @@ import {
   ClockIcon,
   ListIcon,
   RotateCcwIcon,
-} from "lucide-react";
+} from "@t3tools/optimus-desk-ui/hugeicons";
 import {
   Fragment,
   lazy,
@@ -80,7 +80,6 @@ import { cn } from "./cn.ts";
 import { DECISION_HINT, DecisionButtons } from "./decisionButtons.tsx";
 import {
   asideStore,
-  changeCard,
   type ClosedCard,
   closedCardsStore,
   closedOverflowStore,
@@ -248,6 +247,13 @@ function ClosedCardView(props: {
         <span className="text-(--desk-ink-3) text-xs tabular-nums">
           {ageOf(card.closedAt, props.now)}
         </span>
+        <CardMetadata
+          cardId={card.cardId}
+          ticketId={card.ticketId}
+          tier={card.tier}
+          tierOverride={card.tierOverride}
+          placement="bottom-start"
+        />
         <span className="flex-1" />
         {canReopen ? (
           <DeskButton
@@ -274,12 +280,6 @@ function ClosedCardView(props: {
           До черги
         </DeskButton>
       </div>
-      <CardMetadata
-        cardId={card.cardId}
-        ticketId={card.ticketId}
-        tier={card.tier}
-        tierOverride={card.tierOverride}
-      />
       {problem ? (
         <p
           role="alert"
@@ -555,6 +555,13 @@ function CardMeta(props: {
         <span className="min-w-0 flex-1 truncate">{card.threadTitle}</span>
       )}
       <span className="flex shrink-0 items-center gap-1">
+        <CardMetadata
+          cardId={card.cardId}
+          ticketId={card.ticketId}
+          tier={card.tier}
+          tierOverride={card.tierOverride}
+          placement="top-end"
+        />
         <DeskEnvIcon label={card.environmentLabel} className="size-3" />
         <span className="tabular-nums">{ageOf(card.createdAt, props.now)}</span>
       </span>
@@ -1333,6 +1340,13 @@ export function Cards(props: { readonly visible: boolean }) {
                   )}
                   <span className="flex shrink-0 items-center gap-1 text-(--desk-ink-3) text-xs tabular-nums">
                     <span>·</span>
+                    <CardMetadata
+                      cardId={shown.cardId}
+                      ticketId={shown.ticketId}
+                      tier={shown.tier}
+                      tierOverride={shown.tierOverride}
+                      placement="bottom-start"
+                    />
                     <DeskEnvIcon label={shown.environmentLabel} className="size-3" />
                     <span>{ageOf(shown.createdAt, now)}</span>
                   </span>
@@ -1363,8 +1377,8 @@ export function Cards(props: { readonly visible: boolean }) {
               {closed || shownIsAside ? null : (
                 <DeskBatchApproval waiting={visibleWaiting} shown={shown} now={now} onMove={move} />
               )}
-              <div className="mx-auto w-full max-w-240 px-1.5">
-                {shownIsAside && !closed ? (
+              {shownIsAside && !closed ? (
+                <div className="mx-auto w-full max-w-240 px-1.5">
                   <div className="mb-2.5 flex flex-wrap items-center gap-2 rounded-[16px] border border-(--desk-line) bg-(--desk-surface) py-1 pr-1 pl-4 text-(length:--desk-text-ui) md:hidden">
                     <span className="inline-flex items-center gap-1.5 font-medium text-(--desk-ink-2)">
                       <ClockIcon className="size-3.5" />
@@ -1377,19 +1391,8 @@ export function Cards(props: { readonly visible: boolean }) {
                       Змінити час
                     </DeskButton>
                   </div>
-                ) : null}
-                <CardMetadata
-                  cardId={shown.cardId}
-                  ticketId={shown.ticketId}
-                  tier={shown.tier}
-                  tierOverride={shown.tierOverride}
-                  onChange={
-                    !closed && (shown.cardId || shown.tier)
-                      ? (tierOverride) => changeCard(shown, { tierOverride })
-                      : undefined
-                  }
-                />
-              </div>
+                </div>
+              ) : null}
               {closed ? (
                 <div
                   role="alert"

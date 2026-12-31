@@ -9,6 +9,7 @@
     "./groups": "./src/groups.ts",
     "./slashSkills": "./src/slashSkills.ts",
     "./SlashCommandMenu": "./src/SlashCommandMenu.tsx",
+    "./hugeicons": "./src/hugeicons.tsx",
     "./icons": "./src/icons.tsx",
     "./deeplink": "./src/deeplink.ts",
     "./dictation": "./src/dictation.ts",
@@ -32,6 +33,8 @@
     "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "dependencies": {
+    "@hugeicons/core-free-icons": "^4.5.2",
+    "@hugeicons/react": "^1.1.11",
     "@t3tools/shared": "workspace:*",
     "hast-util-sanitize": "^5.0.2",
     "hast-util-to-jsx-runtime": "^2.3.6",

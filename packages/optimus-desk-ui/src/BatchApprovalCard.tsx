@@ -1,4 +1,4 @@
-import { CheckIcon, XIcon } from "lucide-react";
+import { CheckIcon, XIcon } from "./hugeicons.tsx";
 import { useId, useState } from "react";
 
 import {

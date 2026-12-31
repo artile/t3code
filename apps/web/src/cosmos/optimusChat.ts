@@ -433,6 +433,7 @@ export function workingThreadToDeskWork(
     threadId: thread.threadId,
     environmentLabel,
     label: thread.label,
+    ...(thread.threadTitle === undefined ? {} : { threadTitle: thread.threadTitle }),
     text: thread.text,
     since,
     state,

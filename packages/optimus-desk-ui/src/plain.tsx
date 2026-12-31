@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/global-date -- localStorage draft timestamps without Effect runtime
-import { CheckIcon, SendIcon } from "lucide-react";
+import { CheckIcon, SendIcon } from "./hugeicons.tsx";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { cn } from "./cn.ts";

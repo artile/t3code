@@ -4,7 +4,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CosmosOpenWorkItem } from "@t3tools/contracts/cosmosConsole";
 import { isStalledWork, openWorkKey } from "@t3tools/shared/openWork";
-import { SendIcon } from "lucide-react";
+import { SendIcon } from "@t3tools/optimus-desk-ui/hugeicons";
 
 import { isThreadActivelyRunning } from "../../cosmos/cosmosDecisions";
 import { asksReader, openWorkTiming, timingText } from "../../cosmos/workWaits";

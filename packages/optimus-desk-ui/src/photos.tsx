@@ -11,7 +11,7 @@ import {
   PaperclipIcon,
   RotateCwIcon,
   XIcon,
-} from "lucide-react";
+} from "./hugeicons.tsx";
 import { useRef } from "react";
 
 import { cn } from "./cn.ts";

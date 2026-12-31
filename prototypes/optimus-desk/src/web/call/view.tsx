@@ -1,4 +1,4 @@
-import { MicIcon, MicOffIcon, PhoneIcon, PhoneOffIcon } from "lucide-react";
+import { MicIcon, MicOffIcon, PhoneIcon, PhoneOffIcon } from "@t3tools/optimus-desk-ui/hugeicons";
 import { useEffect } from "react";
 
 import { cn } from "../cn.ts";

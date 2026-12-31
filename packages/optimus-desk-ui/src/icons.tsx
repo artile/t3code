@@ -1,20 +1,24 @@
 import {
+  BoxIcon,
+  BriefcaseIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDotIcon,
+  type DeskIconComponent,
   LaptopIcon,
-  type LucideIcon,
   MonitorIcon,
   ScaleIcon,
   ServerIcon,
   ShieldAlertIcon,
   SirenIcon,
   TriangleAlertIcon,
-} from "lucide-react";
+  UserIcon,
+  WrenchIcon,
+} from "./hugeicons.tsx";
 
 import { cn } from "./cn.ts";
 import { DeskPill, type DeskTone } from "./primitives.tsx";
-import type { DeskCardKind } from "./types.ts";
+import type { DeskCardKind, DeskTier } from "./types.ts";
 
 export function OptimusHeadIcon({ className }: { readonly className?: string }) {
   return (
@@ -44,7 +48,7 @@ export interface DeskKindSpec {
   readonly label: string;
   readonly className: string;
   readonly tone: DeskTone;
-  readonly Icon: LucideIcon;
+  readonly Icon: DeskIconComponent;
 }
 
 export const DESK_KIND: Readonly<Record<DeskCardKind, DeskKindSpec>> = {
@@ -100,7 +104,7 @@ export function DeskBadge({
 }: {
   readonly label: string;
   readonly className: string;
-  readonly Icon: LucideIcon;
+  readonly Icon: DeskIconComponent;
 }) {
   return (
     <span
@@ -149,6 +153,111 @@ export function DeskEnvIcon({
       className={cn("inline-flex shrink-0 items-center", className)}
     >
       {glyph}
+    </span>
+  );
+}
+
+const DESK_TIER_SPEC: Readonly<
+  Record<DeskTier, { readonly label: string; readonly Icon: DeskIconComponent }>
+> = {
+  client: { label: "Клієнт", Icon: BriefcaseIcon },
+  product: { label: "Продукт", Icon: BoxIcon },
+  internal: { label: "Внутр.", Icon: WrenchIcon },
+  personal: { label: "Особ.", Icon: UserIcon },
+};
+
+export function deskTierLabel(tier: DeskTier): string {
+  return DESK_TIER_SPEC[tier].label;
+}
+
+export function DeskTierIcon({
+  tier,
+  className,
+  decorative = false,
+}: {
+  readonly tier: DeskTier;
+  readonly className?: string;
+  readonly decorative?: boolean;
+}) {
+  const { label, Icon } = DESK_TIER_SPEC[tier];
+  return (
+    <span
+      role={decorative ? undefined : "img"}
+      aria-label={decorative ? undefined : label}
+      aria-hidden={decorative || undefined}
+      className={cn("inline-flex shrink-0 items-center justify-center", className)}
+    >
+      <Icon className="size-full" strokeWidth={2} aria-hidden="true" />
+    </span>
+  );
+}
+
+const PROJECT_ACCENTS = [
+  "text-(--desk-info)",
+  "text-(--desk-ok)",
+  "text-(--desk-ask)",
+  "text-(--desk-warn)",
+  "text-(--desk-danger)",
+  "text-(--desk-ink-2)",
+] as const;
+
+function projectMonogramOf(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) return "?";
+  const words = trimmed.split(/[\s/_-]+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${Array.from(words[0]!)[0] ?? ""}${Array.from(words[1]!)[0] ?? ""}`.toUpperCase();
+  }
+  const caps = Array.from(trimmed).filter((ch) => ch >= "A" && ch <= "Z");
+  if (caps.length >= 2) return `${caps[0]}${caps[1]}`;
+  return Array.from(trimmed).slice(0, 2).join("").toUpperCase();
+}
+
+function projectAccentOf(label: string): string {
+  let hash = 0;
+  for (let i = 0; i < label.length; i += 1) {
+    hash = (hash * 31 + label.charCodeAt(i)) >>> 0;
+  }
+  return PROJECT_ACCENTS[hash % PROJECT_ACCENTS.length]!;
+}
+
+export function DeskProjectIcon({
+  label,
+  className,
+}: {
+  readonly label: string;
+  readonly className?: string;
+}) {
+  const text = projectMonogramOf(label);
+  const single = Array.from(text).length === 1;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("inline-flex size-4 shrink-0 items-center justify-center", className)}
+    >
+      <svg
+        viewBox="0 0 16 16"
+        className={cn(
+          "size-full overflow-hidden rounded-[25%] font-mono select-none",
+          projectAccentOf(label),
+        )}
+        style={{ backgroundColor: "color-mix(in oklab, currentColor 14%, transparent)" }}
+      >
+        <text
+          x="8"
+          y="10.8"
+          textAnchor="middle"
+          fill="currentColor"
+          className="font-mono"
+          fontSize="8.25"
+          fontWeight="700"
+          textLength={single ? 6 : 12}
+          lengthAdjust="spacingAndGlyphs"
+          textRendering="geometricPrecision"
+        >
+          {text}
+        </text>
+      </svg>
     </span>
   );
 }

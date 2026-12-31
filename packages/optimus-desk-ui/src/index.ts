@@ -8,6 +8,7 @@ export * from "./DeskShell.tsx";
 export * from "./DeskSnoozeMenu.tsx";
 export * from "./dictation.ts";
 export * from "./groups.ts";
+export * from "./hugeicons.tsx";
 export * from "./icons.tsx";
 export * from "./lightbox.tsx";
 export * from "./markdown.tsx";

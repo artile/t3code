@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/global-timers -- browser UI toast timers without Effect runtime
-import { CheckIcon, XIcon } from "lucide-react";
+import { CheckIcon, XIcon } from "./hugeicons.tsx";
 import { useEffect } from "react";
 
 import { cn } from "./cn.ts";

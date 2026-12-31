@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon, ClockIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, ClockIcon } from "./hugeicons.tsx";
 import { Fragment, type ReactNode, useState } from "react";
 
 import { cn } from "./cn.ts";
@@ -13,7 +13,14 @@ import {
   isDeskGroupCollapsed,
   visibleDeskGroupItems,
 } from "./groups.ts";
-import { DESK_KIND, DeskBadge, DeskEnvIcon, DeskKindPill, NOT_SENT } from "./icons.tsx";
+import {
+  DESK_KIND,
+  DeskBadge,
+  DeskEnvIcon,
+  DeskKindPill,
+  DeskProjectIcon,
+  NOT_SENT,
+} from "./icons.tsx";
 import { DeskButton } from "./primitives.tsx";
 import { formatDeskSnoozeShort } from "./snooze.ts";
 import { ageOf, formatClockTime, minuteStore, useStore } from "./store.ts";
@@ -74,35 +81,42 @@ export function DeskWorkRow(props: {
   const running = work.state === "running";
   const href = onOpen ? null : workThreadHref(work);
   const timing = work.timingText ?? ageOf(work.since, now);
+  const title = work.threadTitle?.trim() || work.label;
   const body = (
     <>
-      <span className="flex w-full items-center gap-1.5">
-        <span
-          className={cn(
-            "size-1.5 shrink-0 rounded-full",
-            running ? "bg-(--desk-info)" : "border border-(--desk-ink-3)",
-          )}
-        />
-        <span className={cn("min-w-0 flex-1 truncate font-medium", running && "text-(--desk-ink)")}>
-          {work.label}
-        </span>
-        <span
-          className={cn(
-            "shrink-0 text-(--desk-ink-3) text-2xs tabular-nums",
-            work.stalled && "text-(--desk-warn)",
-          )}
-        >
-          {timing}
-        </span>
-      </span>
-      {work.text === null ? null : <span className="line-clamp-2 pl-3">{work.text}</span>}
+      <span
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          running ? "bg-(--desk-info)" : "border border-(--desk-ink-3)",
+        )}
+      />
+      <DeskProjectIcon label={work.label} className="size-4 shrink-0" />
       {work.environmentLabel ? (
-        <DeskEnvIcon label={work.environmentLabel} className="ml-3 size-3.5 opacity-80" />
+        <DeskEnvIcon
+          label={work.environmentLabel}
+          className="size-3.5 shrink-0 text-(--desk-ink-3)"
+        />
       ) : null}
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate",
+          running ? "font-medium text-(--desk-ink)" : "text-(--desk-ink-2)",
+        )}
+      >
+        {title}
+      </span>
+      <span
+        className={cn(
+          "shrink-0 text-(--desk-ink-3) text-2xs tabular-nums",
+          work.stalled && "text-(--desk-warn)",
+        )}
+      >
+        {timing}
+      </span>
     </>
   );
   const cls =
-    "flex w-full cursor-pointer flex-col gap-0.5 rounded-[12px] px-2.5 py-2 text-left text-(--desk-ink-2) text-xs transition-colors hover:bg-(--desk-subtle)";
+    "flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-(--desk-ink-2) text-xs transition-colors hover:bg-(--desk-subtle) pointer-coarse:min-h-11";
   if (onOpen) {
     return (
       <button type="button" onClick={() => onOpen(work)} className={cls}>
@@ -112,7 +126,13 @@ export function DeskWorkRow(props: {
   }
   if (href) {
     return (
-      <a href={href} target="_top" rel="noreferrer" aria-label={work.label} className={cls}>
+      <a
+        href={href}
+        target="_top"
+        rel="noreferrer"
+        aria-label={`${work.label} · ${title}`}
+        className={cls}
+      >
         {body}
       </a>
     );

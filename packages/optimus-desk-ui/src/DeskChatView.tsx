@@ -5,7 +5,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-} from "lucide-react";
+} from "./hugeicons.tsx";
 import { memo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { cn } from "./cn.ts";

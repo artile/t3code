@@ -2139,6 +2139,12 @@ importers:
 
   packages/optimus-desk-ui:
     dependencies:
+      '@hugeicons/core-free-icons':
+        specifier: ^4.5.2
+        version: 4.5.2
+      '@hugeicons/react':
+        specifier: ^1.1.11
+        version: 1.1.11(react@19.3.0)
       '@t3tools/shared':
         specifier: workspace:*
         version: link:../shared
@@ -5610,6 +5616,14 @@ packages:
     engines: {node: '>=20'}
     peerDependencies:
       hono: ^4 || ^5.0.0-0
+
+  '@hugeicons/core-free-icons@4.5.2':
+    resolution: {integrity: sha512-0c7HkO43UsyVca3NNXELOdH0NA0RMe8Wflvp/RZYImwXOHbtk3+CQK0jkOAsjnicxI91fzaYDf1I7CxJxrKfLg==}
+
+  '@hugeicons/react@1.1.11':
+    resolution: {integrity: sha512-Y5Ric97LUUqLG90nGruzqRtmZqid1V2QvvCaTZ7bHRs8ahmHLBCVBPc01mhwNaGSiyuAwv33DMd9kkuKmHut3Q==}
+    peerDependencies:
+      react: '>=16.0.0'
 
   '@iarna/toml@2.2.5':
     resolution: {integrity: sha512-trnsAYxU3xnS1gPHPyU961coFyLkh4gAD/0zQ5mymY4yOZ+CYvsPqUbOFSw0aDM4y0tV7tiFxL/1XfXPNC6IPg==}
@@ -19075,6 +19089,12 @@ snapshots:
   '@hono/node-server@2.1.6(hono@4.13.17)':
     dependencies:
       hono: 4.13.17
+
+  '@hugeicons/core-free-icons@4.5.2': {}
+
+  '@hugeicons/react@1.1.11(react@19.3.0)':
+    dependencies:
+      react: 19.3.0
 
   '@iarna/toml@2.2.5': {}
 

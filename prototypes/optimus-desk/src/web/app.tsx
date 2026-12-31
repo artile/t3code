@@ -1,5 +1,5 @@
 import { DeskButton, OptimusDeskShell, say, useLate, useStore } from "@t3tools/optimus-desk-ui";
-import { BellIcon, BellOffIcon, BellRingIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, BellRingIcon } from "@t3tools/optimus-desk-ui/hugeicons";
 import {
   Component,
   lazy,
@@ -123,7 +123,7 @@ function PushButton() {
         : "Увімкнути сповіщення";
 
   return (
-    <div ref={wrapRef} className="relative shrink-0">
+    <div ref={wrapRef} className="relative flex flex-1 md:flex-none md:shrink-0">
       <button
         type="button"
         aria-label={label}
@@ -132,14 +132,16 @@ function PushButton() {
         disabled={pushState === "busy"}
         onClick={() => void onClick()}
         className={cn(
-          "desk-pressable relative flex size-11 cursor-pointer items-center justify-center rounded-(--desk-r-control) hover:bg-(--desk-fill-hover) hover:text-(--desk-ink) disabled:opacity-40 md:size-8 md:rounded-[11px]",
+          "desk-pressable relative flex h-11 w-full cursor-pointer items-center justify-center rounded-[12px] transition-colors hover:text-(--desk-ink) disabled:opacity-40 pointer-fine:h-8 md:size-8 md:rounded-[11px] md:hover:bg-(--desk-fill-hover)",
           pushState === "on" ? "text-(--desk-ink)" : "text-(--desk-ink-2)",
         )}
       >
-        <Icon className="size-4.5 md:size-4" />
-        {pushState === "on" ? (
-          <span className="absolute top-2.5 right-2.5 size-1.5 rounded-full bg-(--desk-ok) md:top-1.5 md:right-1.5" />
-        ) : null}
+        <span className="relative inline-flex items-center justify-center">
+          <Icon className="size-5 md:size-4" />
+          {pushState === "on" ? (
+            <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-(--desk-ok)" />
+          ) : null}
+        </span>
       </button>
       {menuOpen && pushState === "on" ? (
         <div

@@ -1,4 +1,4 @@
-import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "./hugeicons.tsx";
 import { useEffect, useRef } from "react";
 
 import { createStore, useStore } from "./store.ts";

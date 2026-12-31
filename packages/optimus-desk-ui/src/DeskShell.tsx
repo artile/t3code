@@ -1,4 +1,4 @@
-import { LayersIcon, PhoneIcon } from "lucide-react";
+import { LayersIcon, PhoneIcon } from "./hugeicons.tsx";
 import { type ReactNode, useState } from "react";
 
 import { cn } from "./cn.ts";
@@ -67,7 +67,6 @@ export function OptimusDeskShell(props: OptimusDeskShellProps) {
     view,
     onViewChange,
     cardCount,
-    optimusRunning = false,
     showCallTab = false,
     news,
     includeOverlays = true,
@@ -85,7 +84,7 @@ export function OptimusDeskShell(props: OptimusDeskShellProps) {
     >
       <header
         className={cn(
-          "flex h-14 shrink-0 items-center gap-2 border-(--desk-line-subtle) border-b bg-(--desk-canvas) px-1.5 md:h-12 md:px-3",
+          "flex h-14 shrink-0 items-center gap-0 border-(--desk-line-subtle) border-b bg-(--desk-canvas) px-1 md:h-12 md:gap-2 md:px-3",
           props.headerClassName,
         )}
       >
@@ -93,7 +92,10 @@ export function OptimusDeskShell(props: OptimusDeskShellProps) {
         <nav
           role="tablist"
           aria-label="Вигляди"
-          className="flex min-w-0 flex-1 items-center gap-0.5 rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-0.5 md:flex-none"
+          className={cn(
+            "flex min-w-0 items-center gap-0 md:flex-none md:gap-0.5 md:rounded-(--desk-r-control) md:border md:border-(--desk-line) md:bg-(--desk-subtle) md:p-0.5",
+            showCallTab ? "flex-4" : "flex-1",
+          )}
         >
           {tabs.map(([name, label, Icon]) => {
             const isOptimus = name === "chat";
@@ -106,10 +108,10 @@ export function OptimusDeskShell(props: OptimusDeskShellProps) {
                 aria-label={label}
                 onClick={() => onViewChange(name)}
                 className={cn(
-                  "flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border px-3 transition-colors pointer-fine:h-8 md:h-8 md:w-14 md:flex-none md:px-2.5",
+                  "flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border border-transparent bg-transparent px-2 transition-colors pointer-fine:h-8 md:h-8 md:w-14 md:flex-none md:px-2.5",
                   view === name
-                    ? "border-(--desk-line) bg-(--desk-surface) text-(--desk-info)"
-                    : "border-transparent text-(--desk-ink-2) hover:text-(--desk-ink)",
+                    ? "text-(--desk-info) md:border-(--desk-line) md:bg-(--desk-surface)"
+                    : "text-(--desk-ink-2) hover:text-(--desk-ink)",
                 )}
               >
                 <Icon className={cn("shrink-0", isOptimus ? "size-5.5" : "size-5")} />
@@ -117,13 +119,6 @@ export function OptimusDeskShell(props: OptimusDeskShellProps) {
                   <span className="shrink-0 rounded-full bg-(--desk-accent) px-1.5 font-medium text-(--desk-on-accent) text-2xs leading-4.5 tabular-nums">
                     {cardCount}
                   </span>
-                ) : null}
-                {name === "chat" && optimusRunning ? (
-                  <span
-                    role="img"
-                    aria-label="Працює"
-                    className="size-1.5 shrink-0 rounded-full bg-(--desk-info)"
-                  />
                 ) : null}
               </button>
             );

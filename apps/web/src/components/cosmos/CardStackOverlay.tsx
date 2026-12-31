@@ -30,7 +30,7 @@ import {
   showSent,
 } from "@t3tools/optimus-desk-ui";
 import { useNavigate, useParams } from "@tanstack/react-router";
-import { CheckIcon, ExternalLinkIcon } from "lucide-react";
+import { CheckIcon, ExternalLinkIcon } from "@t3tools/optimus-desk-ui/hugeicons";
 import {
   type ReactNode,
   type SyntheticEvent,
@@ -167,7 +167,6 @@ import {
   useThreadVisibleTurnItems,
 } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
-import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
@@ -610,9 +609,6 @@ export function CardStackOverlay() {
   const shownIsAside = shown !== null && aside.some((item) => item.key === shown.key);
   const shownClosed = shown !== null ? (closedByKey.get(shown.key) ?? null) : null;
   const shownIsClosed = shownClosed !== null;
-  const canChangeTier = useAtomValue(
-    serverEnvironment.setCardTierOverride.permissionAtom(shown?.environmentId ?? null),
-  );
   const showEnvBadge = environmentLabelById.size > 1;
   const envLabelFor = (environmentId: StackItem["environmentId"]) =>
     showEnvBadge ? (environmentLabelById.get(environmentId) ?? null) : null;
@@ -1263,8 +1259,9 @@ export function CardStackOverlay() {
   });
   const onRequest = useEffectEvent((event: Event) => {
     const request = (event as CustomEvent<CardStackRequest>).detail;
-    if (request.type === "close") closeCardStack();
-    else if (request.type === "step") step(request.step);
+    if (request.type === "close") {
+      if (document.querySelector("[data-card-metadata-open]") === null) closeCardStack();
+    } else if (request.type === "step") step(request.step);
     else if (request.type === "jump") jump(request.index);
     else if (shown !== null) {
       if (request.type === "aside") {
@@ -1465,19 +1462,28 @@ export function CardStackOverlay() {
         </DeskButton>
       )}
       {shown !== null ? (
-        <span className="hidden min-w-0 max-w-xs truncate text-(--desk-ink-2) text-(length:--desk-text-ui) lg:inline xl:max-w-md">
-          {shown.label}
-          {shownEnvLabel ? (
-            <span className="ml-1.5 text-(--desk-ink-3) text-xs">{shownEnvLabel}</span>
-          ) : null}
-          {shownSiblings.length > 1 ? (
-            <span className="tabular-nums">
-              {" "}
-              · {shownSiblings.findIndex((item) => item.key === shown.key) + 1} з{" "}
-              {shownSiblings.length}
-            </span>
-          ) : null}
-        </span>
+        <>
+          <CardMetadata
+            cardId={shown.hubCardId}
+            ticketId={shown.ticketId}
+            tier={shown.tier}
+            tierOverride={shown.tierOverride}
+            placement="bottom-end"
+          />
+          <span className="hidden min-w-0 max-w-xs truncate text-(--desk-ink-2) text-(length:--desk-text-ui) lg:inline xl:max-w-md">
+            {shown.label}
+            {shownEnvLabel ? (
+              <span className="ml-1.5 text-(--desk-ink-3) text-xs">{shownEnvLabel}</span>
+            ) : null}
+            {shownSiblings.length > 1 ? (
+              <span className="tabular-nums">
+                {" "}
+                · {shownSiblings.findIndex((item) => item.key === shown.key) + 1} з{" "}
+                {shownSiblings.length}
+              </span>
+            ) : null}
+          </span>
+        </>
       ) : null}
       {waitingAnswers.length > 0 ? (
         <span role="status" className="min-w-0 shrink truncate text-(--desk-ink-2) text-xs">
@@ -1598,24 +1604,6 @@ export function CardStackOverlay() {
                         onOpenOptimus={() => appAtomRegistry.set(composingAtom, true)}
                       />
                     )
-                  ) : null}
-                  {shown ? (
-                    <div className="mx-auto w-full max-w-240">
-                      <CardMetadata
-                        cardId={shown.hubCardId}
-                        ticketId={shown.ticketId}
-                        tier={shown.tier}
-                        tierOverride={shown.tierOverride}
-                        onChange={
-                          (shown.hubCardId || shown.tier) &&
-                          canChangeTier &&
-                          !shownIsClosed &&
-                          shown.key !== heldKey
-                            ? (tierOverride) => changeCard(shown, { tierOverride })
-                            : undefined
-                        }
-                      />
-                    </div>
                   ) : null}
                   {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
                   {shown?.cardId ? (

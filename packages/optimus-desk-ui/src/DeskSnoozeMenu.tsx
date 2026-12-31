@@ -11,7 +11,7 @@ import {
   PlusIcon,
   SlidersHorizontalIcon,
   SunriseIcon,
-} from "lucide-react";
+} from "./hugeicons.tsx";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "./cn.ts";

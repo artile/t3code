@@ -1,4 +1,4 @@
-import { XIcon } from "lucide-react";
+import { XIcon } from "./hugeicons.tsx";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { cn } from "./cn.ts";

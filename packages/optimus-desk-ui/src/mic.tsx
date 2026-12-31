@@ -1,4 +1,4 @@
-import { LoaderCircleIcon, MicIcon, SquareIcon, XIcon } from "lucide-react";
+import { LoaderCircleIcon, MicIcon, SquareIcon, XIcon } from "./hugeicons.tsx";
 import { type ReactNode, useEffect } from "react";
 
 import { cn } from "./cn.ts";

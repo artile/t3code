@@ -11,7 +11,7 @@ import {
   ClockIcon,
   OctagonAlertIcon,
   SendIcon,
-} from "lucide-react";
+} from "@t3tools/optimus-desk-ui/hugeicons";
 import {
   appendDictatedText,
   cancelDictation,

@@ -23,7 +23,7 @@ import {
   useScopePhotos,
   useStore,
 } from "@t3tools/optimus-desk-ui";
-import { CheckIcon } from "lucide-react";
+import { CheckIcon } from "@t3tools/optimus-desk-ui/hugeicons";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { DECISION_HINT, DecisionButtons } from "./decisionButtons.tsx";

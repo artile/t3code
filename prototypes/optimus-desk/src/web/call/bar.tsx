@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- a plain page, with no Effect runtime
-import { MicIcon, MicOffIcon, PhoneOffIcon } from "lucide-react";
+import { MicIcon, MicOffIcon, PhoneOffIcon } from "@t3tools/optimus-desk-ui/hugeicons";
 import { useEffect, useState } from "react";
 
 import { cn } from "../cn.ts";

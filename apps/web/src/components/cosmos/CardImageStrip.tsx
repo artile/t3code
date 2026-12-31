@@ -2,7 +2,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { AttachmentKindIcon, DeskIconButton, formatFileSize } from "@t3tools/optimus-desk-ui";
-import { LoaderCircleIcon, PaperclipIcon, RotateCwIcon, XIcon } from "lucide-react";
+import {
+  LoaderCircleIcon,
+  PaperclipIcon,
+  RotateCwIcon,
+  XIcon,
+} from "@t3tools/optimus-desk-ui/hugeicons";
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import {

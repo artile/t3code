@@ -13,7 +13,7 @@ import {
   useSlashCommandMenu,
   useStore,
 } from "@t3tools/optimus-desk-ui";
-import { ArrowUpIcon } from "lucide-react";
+import { ArrowUpIcon } from "@t3tools/optimus-desk-ui/hugeicons";
 import { useEffect, useRef, useState } from "react";
 
 import type { CardAnswer } from "../../cosmos/cardAnswers";

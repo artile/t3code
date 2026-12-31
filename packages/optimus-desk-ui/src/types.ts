@@ -88,6 +88,7 @@ export interface DeskWork {
   readonly threadId: string;
   readonly environmentLabel: string;
   readonly label: string;
+  readonly threadTitle?: string | undefined;
   readonly text: string | null;
   readonly since: string;
   readonly state: DeskWorkState;
