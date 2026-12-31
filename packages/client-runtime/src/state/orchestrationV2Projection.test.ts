@@ -118,6 +118,38 @@ const emptyProjection = {
 } as OrchestrationV2ThreadProjection;
 
 describe("applyOrchestrationV2ProjectionEvent", () => {
+  it("keeps the latest turn finish across stale lifecycle updates", () => {
+    const guard = {
+      finishToolExposed: false,
+      guardOriginRunId: RunId.make("first"),
+      guardRetryCount: 0,
+    };
+    const turnFinish = {
+      recipient: "orchestrator",
+      source: "finish_turn",
+      cardIds: ["handoff"],
+      reportSummary: "Ready",
+      recordedAt: DateTime.formatIso(now),
+    } as const;
+    const base = { threadId, runId, occurredAt: now };
+    const finished = applyOrchestrationV2ProjectionEvent(
+      { ...emptyProjection, runs: [{ ...run, ...guard }] },
+      {
+        ...base,
+        id: EventId.make("finish"),
+        type: "run.turn-finished",
+        payload: { runId, turnFinish },
+      },
+    );
+    const updated = applyOrchestrationV2ProjectionEvent(finished, {
+      ...base,
+      id: EventId.make("stale"),
+      type: "run.updated",
+      payload: { ...run, turnFinish: { ...turnFinish, source: "fallback" } },
+    });
+    expect(updated?.runs[0]).toMatchObject({ ...guard, turnFinish });
+  });
+
   it("applies a compact PR sync without replacing other links or thread metadata", () => {
     const link = (number: number): ThreadPullRequestLink => ({
       host: "github.com",

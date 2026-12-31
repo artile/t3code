@@ -124,7 +124,7 @@ export const cardTitle = ({ pendingDecision, pendingNote }: ShownCard, pageTitle
  * Earlier pages keep the rule they were shown under: any message of the reader took a result away.
  * Without this line, every result that ever left so would come back at once.
  */
-const CARDS_STAY_SINCE = "2026-12-28T19:53:57.000Z";
+export const CARDS_STAY_SINCE = "2026-12-28T19:53:57.000Z";
 
 /**
  * A thread's cards that still wait for the reader, oldest first. An answer closes its own card, a
@@ -158,23 +158,28 @@ export function waitingCards(
       !isLinkApprovalCard(name) &&
       (stays ? (answers.get(name) ?? "") : lastMessageAt) > page.shownAt;
     if (answered) continue;
-    const title = cardTitle(page.inbox, page.title);
-    const ticketId =
-      page.inbox.card?.ticketId ??
-      extractTicketId(title) ??
-      page.inbox.inferredTicketId ??
-      extractTicketId(page.title);
-    const { batchGroup, allowScopes } = page.inbox.card ?? {};
-    waiting.push({
-      id: page.attachmentId,
-      ...(page.inbox.card?.name == null ? {} : { name: page.inbox.card.name }),
-      kind,
-      title,
-      ...(ticketId ? { ticketId } : {}),
-      ...(batchGroup === undefined ? {} : { batchGroup }),
-      ...(allowScopes === undefined ? {} : { allowScopes }),
-      createdAt: page.shownAt,
-    });
+    waiting.push(waitingCardOf(page));
   }
   return waiting.toReversed();
+}
+
+export function waitingCardOf(page: ShownPage): CosmosWaitingCard {
+  const kind = cardKind(page.inbox);
+  const title = cardTitle(page.inbox, page.title);
+  const ticketId =
+    page.inbox.card?.ticketId ??
+    extractTicketId(title) ??
+    page.inbox.inferredTicketId ??
+    extractTicketId(page.title);
+  const { batchGroup, allowScopes } = page.inbox.card ?? {};
+  return {
+    id: page.attachmentId,
+    ...(page.inbox.card?.name == null ? {} : { name: page.inbox.card.name }),
+    kind,
+    title,
+    ...(ticketId ? { ticketId } : {}),
+    ...(batchGroup === undefined ? {} : { batchGroup }),
+    ...(allowScopes === undefined ? {} : { allowScopes }),
+    createdAt: page.shownAt,
+  };
 }

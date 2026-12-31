@@ -734,6 +734,7 @@ export const OrchestrationV2ThreadVisit = Schema.Struct({
   lastVisitedAt: OrchestrationV2AppThread.fields.lastVisitedAt,
   opens: OrchestrationV2AppThread.fields.opens,
   closedCards: OrchestrationV2AppThread.fields.closedCards,
+  reopenedCards: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   openWork: OrchestrationV2AppThread.fields.openWork,
   frontErrorFallbackRunId: OrchestrationV2AppThread.fields.frontErrorFallbackRunId,
 });
@@ -1006,6 +1007,68 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+export const OrchestrationV2TurnFinish = Schema.Struct({
+  recipient: Schema.Literals(["user", "orchestrator", "none"]),
+  reason: Schema.optional(Schema.String),
+  cardIds: Schema.Array(Schema.String),
+  targetThreadId: Schema.optional(ThreadId),
+  reportSummary: Schema.optional(Schema.String),
+  recordedAt: IsoDateTime,
+  attemptId: Schema.optional(Schema.String),
+  source: Schema.Literals(["finish_turn", "html_render", "submit_output", "settle", "fallback"]),
+});
+export type OrchestrationV2TurnFinish = typeof OrchestrationV2TurnFinish.Type;
+
+// Each legacy tool reports one page. A turn can show several before its explicit finish.
+export function mergeTurnFinish(
+  current: OrchestrationV2TurnFinish | undefined,
+  next: OrchestrationV2TurnFinish,
+) {
+  if (!current || next.source !== "html_render") return next;
+  if (current.source !== "html_render") return current;
+  return { ...next, cardIds: [...new Set([...current.cardIds, ...next.cardIds])] };
+}
+
+export const OrchestrationV2RunTurnFinished = Schema.Struct({
+  runId: RunId,
+  turnFinish: OrchestrationV2TurnFinish,
+});
+export type OrchestrationV2RunTurnFinished = typeof OrchestrationV2RunTurnFinished.Type;
+
+export const OrchestrationV2CardUpserted = Schema.Struct({
+  cardId: TrimmedNonEmptyString,
+  sourceKey: TrimmedNonEmptyString,
+  runId: Schema.optional(RunId),
+  attemptId: Schema.optional(Schema.String),
+  recipient: Schema.Literals(["user", "orchestrator"]),
+  pageName: TrimmedNonEmptyString,
+  attachmentId: Schema.optional(TrimmedNonEmptyString),
+  kind: Schema.Literals(["urgent", "blocker", "decision", "alert", "result", "handoff"]),
+  tone: Schema.optional(Schema.String),
+  urgent: Schema.optional(Schema.Boolean),
+  blocker: Schema.optional(Schema.Boolean),
+  ticketId: Schema.optional(TrimmedNonEmptyString),
+  title: Schema.String,
+  summary: Schema.optional(Schema.String),
+  asks: Schema.optional(Schema.String),
+  closes: Schema.optional(Schema.Array(Schema.String)),
+  batchGroup: Schema.optional(TrimmedNonEmptyString),
+  allowScopes: Schema.optional(Schema.Array(Schema.String)),
+  pendingDecision: Schema.optional(CosmosDecisionPrompt),
+  pendingNote: Schema.optional(CosmosHighSignalNote),
+  createdAt: IsoDateTime,
+});
+export type OrchestrationV2CardUpserted = typeof OrchestrationV2CardUpserted.Type;
+
+export const OrchestrationV2CardStateChanged = Schema.Struct({
+  cardId: TrimmedNonEmptyString,
+  status: Schema.Literals(["open", "answered", "closed", "superseded", "dismissed", "delivered"]),
+  supersededBy: Schema.optional(Schema.String),
+  answerText: Schema.optional(Schema.String),
+  answeredMessageId: Schema.optional(MessageId),
+});
+export type OrchestrationV2CardStateChanged = typeof OrchestrationV2CardStateChanged.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -1052,10 +1115,39 @@ export const OrchestrationV2Run = Schema.Struct({
    * the turn started, and their updates must not put an unanswered run back.
    */
   output: Schema.optional(OrchestrationV2RunOutput),
+  turnFinish: Schema.optional(OrchestrationV2TurnFinish),
+  finishToolExposed: Schema.optional(Schema.Boolean),
+  guardOriginRunId: Schema.optional(RunId),
+  guardRetryCount: Schema.optional(NonNegativeInt),
   /** The run ended on tool calls the provider blocked without asking the user. */
   permissionDenied: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
+
+// Lifecycle events can carry a snapshot from before an independent write.
+export const recordedRunFields = [
+  "output",
+  "turnFinish",
+  "finishToolExposed",
+  "guardOriginRunId",
+  "guardRetryCount",
+] as const;
+export function preserveRecordedRunFields(
+  current: OrchestrationV2Run | undefined,
+  next: OrchestrationV2Run,
+) {
+  if (!current) return next;
+  const result = { ...next };
+  for (const key of recordedRunFields) {
+    if (
+      current[key] !== undefined &&
+      (key === "output" || key === "turnFinish" || next[key] === undefined)
+    ) {
+      Object.assign(result, { [key]: current[key] });
+    }
+  }
+  return result;
+}
 
 export const OrchestrationV2RunOutputSubmitted = Schema.Struct({
   runId: RunId,
@@ -2701,6 +2793,21 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("run.turn-finished"),
+    payload: OrchestrationV2RunTurnFinished,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("card.upserted"),
+    payload: OrchestrationV2CardUpserted,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("card.state-changed"),
+    payload: OrchestrationV2CardStateChanged,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("run.output-submitted"),
     payload: OrchestrationV2RunOutputSubmitted,
   }),
@@ -3342,6 +3449,7 @@ export const OrchestrationV2ThreadVisitJson = Schema.Struct({
   lastVisitedAt: OrchestrationV2AppThreadJson.fields.lastVisitedAt,
   opens: OrchestrationV2AppThreadJson.fields.opens,
   closedCards: OrchestrationV2AppThreadJson.fields.closedCards,
+  reopenedCards: OrchestrationV2ThreadVisit.fields.reopenedCards,
   openWork: OrchestrationV2AppThreadJson.fields.openWork,
   frontErrorFallbackRunId: OrchestrationV2AppThreadJson.fields.frontErrorFallbackRunId,
 });
@@ -3644,6 +3752,21 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
     ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("run.background-work-cancelled"),
     payload: OrchestrationV2RunBackgroundWorkCancelled,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("run.turn-finished"),
+    payload: OrchestrationV2RunTurnFinished,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("card.upserted"),
+    payload: OrchestrationV2CardUpserted,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("card.state-changed"),
+    payload: OrchestrationV2CardStateChanged,
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
@@ -4412,6 +4535,25 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("run.turn.finish"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    ...OrchestrationV2RunTurnFinished.fields,
+    cards: Schema.optional(Schema.Array(OrchestrationV2CardUpserted)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("card.upsert"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    card: OrchestrationV2CardUpserted,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("card.state.change"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    ...OrchestrationV2CardStateChanged.fields,
   }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({

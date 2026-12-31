@@ -77,6 +77,8 @@ function touchesQuestions(event: OrchestrationV2DomainEvent, hasQuestions: boole
     case "thread.unsettled":
     case "thread.snoozed":
     case "thread.unsnoozed":
+    case "card.upserted":
+    case "card.state-changed":
     case "run.created":
     case "runtime-request.updated":
     case "plan.updated":

@@ -21,6 +21,9 @@ import {
   isIntermediateCheckpointBaseline,
   isOrchestrationV2WorkActive,
   findProviderHandoffAtRewindBoundary,
+  recordedRunFields,
+  mergeTurnFinish,
+  preserveRecordedRunFields,
   applyOrchestrationV2ThreadVisit,
   IDLE_COMPACTION_TEXT,
   idleCompactionOf,
@@ -141,17 +144,9 @@ import {
 } from "../cosmos/OuiInboxParser.ts";
 import * as CosmohubCardSync from "../cosmos/CosmohubCardSync.ts";
 import { type ClosingMessage, openPromise, readPromise } from "../cosmos/openPromise.ts";
-import { isQuestion } from "@t3tools/shared/cardAlerts";
 import { ANSWER_SIGNATURE, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
-import {
-  cardOfToolCall,
-  lastAnswers,
-  type ReaderMessage,
-  type ShownCard,
-  shownCardOf,
-  type ShownPage,
-  waitingCards,
-} from "../cosmos/waitingCards.ts";
+import type { ReaderMessage } from "../cosmos/waitingCards.ts";
+import { makeCardProjection, type ProjectedCard } from "./CardProjection.ts";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -941,6 +936,21 @@ export interface OlderSettledThreadsListing {
 }
 
 export interface ProjectionStoreV2Shape {
+  readonly withCardEvents: ReturnType<typeof makeCardProjection>["withCardEvents"];
+  readonly listOpenUserCardsForThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<readonly ProjectedCard[], ProjectionStoreV2Error>;
+  readonly listUnsyncedCardsForHub: (
+    limit?: number,
+  ) => Effect.Effect<readonly ProjectedCard[], ProjectionStoreV2Error>;
+  readonly markCardHubSynced: (
+    cardId: string,
+    revision: number,
+  ) => Effect.Effect<void, ProjectionStoreV2Error>;
+  readonly getCardById: (
+    id: string,
+  ) => Effect.Effect<ProjectedCard | undefined, ProjectionStoreV2Error>;
+  readonly backfillCardsIfNeeded: () => Effect.Effect<void, ProjectionStoreV2Error>;
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
@@ -1611,7 +1621,7 @@ function preserveRunRecordedFields(
 ): OrchestrationV2Run {
   if (current === undefined) return next;
   return {
-    ...next,
+    ...preserveRecordedRunFields(current, next),
     ...(next.delegatedCompletion === undefined && current.delegatedCompletion !== undefined
       ? { delegatedCompletion: current.delegatedCompletion }
       : {}),
@@ -1622,8 +1632,6 @@ function preserveRunRecordedFields(
     ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
       ? { explicitQueue: current.explicitQueue }
       : {}),
-    // Only a submission sets the output; a lifecycle write carries it as it was when read.
-    ...(current.output !== undefined ? { output: current.output } : {}),
   };
 }
 
@@ -1765,6 +1773,18 @@ export function applyToProjection(
                 ...run,
                 restartCancelledBackgroundWork: event.payload.restartCancelledBackgroundWork,
               }
+            : run,
+        ),
+      };
+    case "card.upserted":
+    case "card.state-changed":
+      return base;
+    case "run.turn-finished":
+      return {
+        ...base,
+        runs: base.runs.map((run) =>
+          run.id === event.payload.runId
+            ? { ...run, turnFinish: mergeTurnFinish(run.turnFinish, event.payload.turnFinish) }
             : run,
         ),
       };
@@ -2041,23 +2061,9 @@ const shellIndexLineage = (row: {
 });
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-// Tool rows with inline output that a shell read checks per thread for pages that still wait.
 const WAITING_CARD_PAGE_WINDOW = 60;
-// A page before that window still counts for this long while its question is open.
-const OPEN_QUESTION_AGE = { days: 30 } as const;
-// Of a thread's questions before the window, the newest that a shell read looks at.
-const OLD_QUESTION_LIMIT = 200;
 // Recent messages of a thread that a shell read checks for a promise to come back.
 const PROMISE_MESSAGE_WINDOW = 60;
-const decodeIdList = Schema.decodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-const encodeThreadsFrom = Schema.encodeSync(
-  Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, from: Schema.Number }))),
-);
-const encodeThreadsFromAfter = Schema.encodeSync(
-  Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ id: Schema.String, from: Schema.Number, after: Schema.String })),
-  ),
-);
 const encodeThreadsAfter = Schema.encodeSync(
   Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, after: Schema.String }))),
 );
@@ -2245,16 +2251,6 @@ const decodeMessagePayload = Schema.decodeUnknownEffect(
 const decodePlanJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2PlanArtifactSchema),
 );
-const decodePageItem = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({ toolName: Schema.NullOr(Schema.String), output: Schema.Unknown }),
-  ),
-);
-/** Reads only what names the page: a full decode of many pages is slow. */
-const shownPageOf = (payloadJson: string) => {
-  const item = Option.getOrUndefined(decodePageItem(payloadJson));
-  return item === undefined ? undefined : htmlRenderFromToolItem(item);
-};
 const decodeTurnItemPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2TurnItemJsonSchema),
 );
@@ -3427,34 +3423,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       );
     };
 
-    // What a list of waiting cards needs of a page: a few words, so that every page of a long
-    // thread fits, and its file is read once.
-    const shownCardCache = new Map<string, ShownCard | null>();
-    const MAX_SHOWN_CARDS = 50_000;
-    // A file that is gone would else be looked for at each read of its thread.
-    const unreadableUntil = new Map<string, number>();
-    const UNREADABLE_MS = 30_000;
-    const readShownCard = Effect.fnUntraced(function* (
-      input: Parameters<typeof readCachedOuiInbox>[0],
-    ) {
-      const known = shownCardCache.get(input.attachmentId);
-      if (known !== undefined) return known;
-      const now = yield* Clock.currentTimeMillis;
-      if ((unreadableUntil.get(input.attachmentId) ?? 0) > now) return null;
-      const inbox = yield* readCachedOuiInbox(input);
-      // Parts of the page's text would keep all of it in memory, so the cache gets copies.
-      const card = inbox === null ? null : structuredClone(shownCardOf(inbox));
-      if (parsedOuiInboxCache.has(input.attachmentId)) {
-        if (shownCardCache.size >= MAX_SHOWN_CARDS)
-          shownCardCache.delete(shownCardCache.keys().next().value!);
-        shownCardCache.set(input.attachmentId, card);
-        unreadableUntil.delete(input.attachmentId);
-      } else {
-        if (unreadableUntil.size >= MAX_SHOWN_CARDS) unreadableUntil.clear();
-        unreadableUntil.set(input.attachmentId, now + UNREADABLE_MS);
-      }
-      return card;
-    });
+    const cards = makeCardProjection(sql, readCachedOuiInbox);
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -3540,30 +3509,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
     `;
 
-    const keepRecordedRunField = (payload: Statement.Fragment, path: string) => sql`
-      CASE
-        WHEN json_type(excluded.payload_json, ${path}) IS NULL
-          AND json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NOT NULL
-        THEN json_set(
-          ${payload},
-          ${path},
-          orchestration_v2_projection_runs.payload_json -> ${path}
-        )
-        ELSE ${payload}
-      END
-    `;
-    // Only a submission sets the output; a lifecycle write carries it as it was when read.
-    const keepRecordedRunOutput = (payload: Statement.Fragment) => sql`
-      CASE
-        WHEN json_type(orchestration_v2_projection_runs.payload_json, '$.output') IS NOT NULL
-        THEN json_set(
-          ${payload},
-          '$.output',
-          json_extract(orchestration_v2_projection_runs.payload_json, '$.output')
-        )
-        ELSE ${payload}
-      END
-    `;
+    // A NULL path is a no-op in json_set. Keep one flat call so each field adds constant work.
+    const recordedRunPayload = sql`json_set(excluded.payload_json, ${sql.join(
+      ", ",
+      false,
+    )(
+      [
+        ...recordedRunFields,
+        "delegatedCompletion",
+        "restartCancelledBackgroundWork",
+        "explicitQueue",
+      ].map((key) => {
+        const path = "$." + key;
+        const stored = sql`orchestration_v2_projection_runs.payload_json`;
+        return sql`CASE WHEN json_type(${stored}, ${path}) IS NOT NULL
+          ${key === "output" || key === "turnFinish" ? sql`` : sql`AND json_type(excluded.payload_json, ${path}) IS NULL`}
+          THEN ${path} END, ${stored} -> ${path}`;
+      }),
+    )})`;
 
     // Shared SQL predicates for turn-fold metadata so bounded snapshots and paged history agree.
     const assistantHasAttachmentsSql = (itemAlias: Statement.Fragment) => sql`
@@ -3806,6 +3769,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "thread.visit-recorded": {
               if (writes.length > 0) yield* sql.batch(writes.splice(0));
               const thread = yield* getThread(event.threadId);
+              if (event.payload.closedCards !== undefined) {
+                const before = new Set(thread.closedCards);
+                const after = new Set(event.payload.closedCards);
+                const at = DateTime.formatIso(event.occurredAt);
+                writes.push(
+                  ...cards.visit(event.threadId, [...after.difference(before)], "closed", at),
+                );
+                writes.push(
+                  ...cards.visit(
+                    event.threadId,
+                    event.payload.reopenedCards ?? [...before.difference(after)],
+                    "open",
+                    at,
+                  ),
+                );
+              }
               yield* apply(
                 {
                   ...event,
@@ -3841,6 +3820,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "thread.model-selection-updated":
             case "thread.provider-switched":
             case "thread.guest-share-updated": {
+              if (event.type === "thread.deleted") {
+                writes.push(
+                  sql`DELETE FROM orchestration_v2_projection_cards WHERE thread_id = ${event.threadId}`,
+                );
+              }
               const payloadJson = yield* encodeThreadPayload(event.payload);
               const payload = parseEncodedPayload(payloadJson);
               const settledAt = nullableStringField(payload, "settledAt");
@@ -3944,6 +3928,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }
             case "run.created":
             case "run.updated": {
+              if (event.payload.status === "rolled_back") {
+                writes.push(sql`DELETE FROM orchestration_v2_projection_cards
+                  WHERE thread_id = ${event.threadId} AND run_id = ${event.payload.id}`);
+              }
               const payloadJson = yield* encodeRunPayload(event.payload);
               const payload = parseEncodedPayload(payloadJson);
               writes.push(sql`
@@ -3981,15 +3969,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status = excluded.status,
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
-                payload_json = ${keepRecordedRunOutput(
-                  keepRecordedRunField(
-                    keepRecordedRunField(
-                      keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                      "$.restartCancelledBackgroundWork",
-                    ),
-                    "$.explicitQueue",
-                  ),
-                )}
+                payload_json = ${recordedRunPayload}
             `);
               break;
             }
@@ -4009,6 +3989,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             `);
               break;
             }
+            case "card.upserted":
+              writes.push(
+                ...cards.upsert(
+                  event.threadId,
+                  event.payload,
+                  DateTime.formatIso(event.occurredAt),
+                ),
+              );
+              break;
+            case "card.state-changed":
+              writes.push(
+                cards.change(event.threadId, event.payload, DateTime.formatIso(event.occurredAt)),
+              );
+              break;
+            case "run.turn-finished":
+              writes.push(cards.finish(event.threadId, event.payload));
+              break;
             case "run.output-submitted": {
               // Only this field changes, so a concurrent lifecycle write is never regressed.
               const outputJson = yield* encodeRunOutput(event.payload.output);
@@ -4471,6 +4468,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               break;
             }
             case "message.updated": {
+              // Imports and old clients can carry the message alone. Both paths require an open
+              // card, so the dispatch event and its message can advance the revision only once.
+              writes.push(...cards.answer(event.payload));
               const payloadJson = encoded ?? (yield* encodeMessagePayload(event.payload));
               const createdAt = yield* encodePayloadTimestamp(event.payload.createdAt);
               const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
@@ -13726,7 +13726,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ${quietShellRunTools("presented")} AS latest_run_quiet_tools_json,
               -- The last words of a completed run that showed nothing; isPromiseRun reads them.
               CASE WHEN presented.status = 'completed'
-                AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+                AND ${indexedField("$.settledOverride")} IS NOT 'settled'
+                AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_cards
+                  WHERE run_id = presented.run_id AND recipient = 'user')
                 AND NOT EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_turn_items shown
                 WHERE shown.run_id = presented.run_id
@@ -14780,18 +14782,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }
       }
       const forkRows = forkIds.length === 0 ? [] : yield* selectShellForkRows(forkIds);
-      const htmlRenderEligibleRunIds: Array<string> = [];
+
       const proposedPlanThreadIds: Array<string> = [];
       const pendingRequestThreadIds: Array<string> = [];
       for (const row of threadRows) {
-        if (
-          Option.isSome(optionalServerConfig) &&
-          Option.isSome(optionalFileSystem) &&
-          row.latest_run_id !== null &&
-          row.active_run_id === null
-        ) {
-          htmlRenderEligibleRunIds.push(row.latest_run_id);
-        }
         if (row.has_actionable_proposed_plan === 1 && row.active_run_id === null) {
           proposedPlanThreadIds.push(row.thread_id);
         }
@@ -14799,33 +14793,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           pendingRequestThreadIds.push(row.thread_id);
         }
       }
-      const latestHtmlRenderRows =
-        htmlRenderEligibleRunIds.length === 0
-          ? []
-          : yield* sql<{
-              readonly thread_id: string;
-              readonly run_id: string;
-              readonly payload_json: string;
-              readonly updated_at: string;
-            }>`
-              SELECT i.thread_id, i.run_id, i.payload_json, i.updated_at
-              FROM orchestration_v2_projection_turn_items i
-              WHERE i.run_id IN (SELECT value FROM json_each(${encodeIdList(htmlRenderEligibleRunIds)}))
-                AND i.type = 'dynamic_tool'
-                AND i.payload_json LIKE '%htmlRender%'
-              ORDER BY i.ordinal DESC
-            `;
-      // A message from another agent or a schedule starts a run with no page of its own. The page
-      // the reader has not answered then still waits, so take the newest one after their last words.
-      const runsWithPage = new Set(latestHtmlRenderRows.map((row) => row.run_id));
-      const earlierPageThreads = threadRows.flatMap((row) =>
-        Option.isSome(optionalServerConfig) &&
-        row.latest_run_id !== null &&
-        row.active_run_id === null &&
-        !runsWithPage.has(row.latest_run_id)
-          ? [{ id: row.thread_id, after: row.latest_user_authored_message_at ?? "" }]
-          : [],
-      );
       const userAuthoredSubagentIds = threadRows
         .filter(
           (row) =>
@@ -14836,36 +14803,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         userAuthoredSubagentIds.length === 0
           ? sql`json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'`
           : sql`(json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent' OR t.thread_id IN (SELECT value FROM json_each(${encodeIdList(userAuthoredSubagentIds)})))`;
-      const earlierHtmlRenderRows =
-        earlierPageThreads.length === 0
-          ? []
-          : yield* sql<{
-              readonly thread_id: string;
-              readonly payload_json: string;
-              readonly updated_at: string;
-            }>`
-              SELECT i.thread_id, i.payload_json, i.updated_at
-              FROM json_each(${encodeThreadsAfter(earlierPageThreads)}) AS wanted
-              CROSS JOIN orchestration_v2_projection_threads t
-                ON t.thread_id = json_extract(wanted.value, '$.id')
-              CROSS JOIN orchestration_v2_projection_turn_items i
-                INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
-                ON i.thread_id = t.thread_id
-                AND i.type = 'dynamic_tool'
-                AND i.status = 'completed'
-              WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
-                AND ${visibleLineage}
-                AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
-                AND (
-                  json_extract(t.payload_json, '$.settledOverride') IS 'active'
-                  OR json_extract(t.payload_json, '$.settledAt') IS NULL
-                  OR json_extract(t.payload_json, '$.unsettledAt')
-                    > json_extract(t.payload_json, '$.settledAt')
-                )
-                AND i.updated_at > json_extract(wanted.value, '$.after')
-                AND i.payload_json LIKE '%htmlRender%'
-              ORDER BY i.ordinal DESC
-            `;
       const isOnReadersDesk = sql`
         t.archived_at IS NULL AND t.deleted_at IS NULL
         AND ${visibleLineage}
@@ -14877,85 +14814,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             > json_extract(t.payload_json, '$.settledAt')
         )
       `;
-      // The pages a thread showed last, also in a run that still works: each is a card of its own.
-      const hasPageFiles = Option.isSome(optionalServerConfig) && Option.isSome(optionalFileSystem);
-      interface ShownPageRow {
-        readonly thread_id: string;
-        readonly run_id: string | null;
-        readonly payload_json: string;
-        readonly updated_at: string;
-        readonly ordinal: number;
-      }
-      const pageItems = sql`
-        SELECT item.rowid AS item_row
-        FROM orchestration_v2_projection_turn_items item
-          INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
-        WHERE item.thread_id = t.thread_id AND item.inline_work_output >= 0
-          AND item.inline_work_output = 1
-          AND item.type = 'dynamic_tool' AND item.status = 'completed'
+      const cardRows = yield* sql<{ thread_id: string; payload_json: string; created_at: string }>`
+        WITH ranked AS (
+        SELECT c.rowid AS id, c.kind,
+          row_number() OVER (PARTITION BY c.thread_id ORDER BY c.created_at DESC, c.rowid DESC) AS position
+        FROM json_each(${encodeIdList(threadIds)}) AS wanted
+        CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = wanted.value
+        CROSS JOIN orchestration_v2_projection_cards c ON c.thread_id = t.thread_id
+        WHERE c.status = 'open' AND c.recipient = 'user' AND ${isOnReadersDesk}
+          AND (c.run_id IS NULL OR json_extract(t.payload_json, '$.quietRunId') IS NOT c.run_id)
+        )
+        SELECT c.thread_id, c.payload_json, c.created_at
+        FROM ranked JOIN orchestration_v2_projection_cards c ON c.rowid = ranked.id
+        WHERE ranked.position <= ${WAITING_CARD_PAGE_WINDOW} OR ranked.kind IN ('urgent', 'blocker', 'decision')
+        ORDER BY c.created_at DESC, c.rowid DESC
       `;
-      /** Newest first. `wanted.value` is an object with the `id` of a thread. */
-      const readShownPages = (threads: string, chosen: Statement.Fragment) =>
-        sql<ShownPageRow>`
-          SELECT i.thread_id, i.run_id, i.payload_json, i.updated_at, i.ordinal
-          FROM json_each(${threads}) AS wanted
-          CROSS JOIN orchestration_v2_projection_threads t
-            ON t.thread_id = json_extract(wanted.value, '$.id')
-          CROSS JOIN json_each((
-            SELECT json_group_array(chosen.item_row) FROM (${chosen}) chosen
-          )) AS shown
-          CROSS JOIN orchestration_v2_projection_turn_items i ON i.rowid = shown.value
-          WHERE ${isOnReadersDesk}
-            AND i.payload_json LIKE '%htmlRender%'
-            AND (i.run_id IS NULL OR json_extract(t.payload_json, '$.quietRunId') IS NOT i.run_id)
-          ORDER BY i.ordinal DESC
-        `;
-      const allThreads = encodeThreadsFrom(threadIds.map((id) => ({ id, from: 0 })));
-      const windowPageRows = !hasPageFiles
-        ? []
-        : yield* readShownPages(
-            allThreads,
-            sql`${pageItems} ORDER BY item.ordinal DESC LIMIT ${WAITING_CARD_PAGE_WINDOW}`,
-          );
-      const questionsSince = DateTime.formatIso(
-        DateTime.subtract(yield* DateTime.now, OPEN_QUESTION_AGE),
-      );
-      const oldQuestionRows = !hasPageFiles
-        ? []
-        : yield* readShownPages(
-            allThreads,
-            sql`
-              SELECT old.item_row
-              FROM (
-                ${pageItems} ORDER BY item.ordinal DESC LIMIT -1 OFFSET ${WAITING_CARD_PAGE_WINDOW}
-              ) old
-              CROSS JOIN orchestration_v2_projection_turn_items question
-                ON question.rowid = old.item_row
-              WHERE question.updated_at > ${questionsSince}
-                -- The key of a page's card, in a tool output of any depth. Work with "tasks" is none.
-                AND question.payload_json LIKE '%htmlRender%'
-                AND question.payload_json LIKE '%"asks%'
-              LIMIT ${OLD_QUESTION_LIMIT}
-            `,
-          );
-      const oldQuestions = new Map<string, Array<ShownPageRow & { readonly name: string }>>();
-      if (oldQuestionRows.length > 0) {
-        const closedRows = yield* sql<{ readonly thread_id: string; readonly closed: string }>`
-          SELECT thread_id, json_extract(payload_json, '$.closedCards') AS closed
-          FROM orchestration_v2_projection_threads
-          WHERE thread_id IN (
-            SELECT value FROM json_each(${encodeIdList([...new Set(oldQuestionRows.map((row) => row.thread_id))])})
-          ) AND closed IS NOT NULL
-        `;
-        const closed = new Set(closedRows.flatMap((row) => decodeIdList(row.closed)));
-        for (const row of oldQuestionRows) {
-          const page = shownPageOf(row.payload_json);
-          if (page?.card === undefined || closed.has(page.attachmentId)) continue;
-          const questions = oldQuestions.get(row.thread_id) ?? [];
-          questions.push({ ...row, name: page.card.name });
-          oldQuestions.set(row.thread_id, questions);
-        }
-      }
+      const hasPageFiles = Option.isSome(optionalServerConfig) && Option.isSome(optionalFileSystem);
       const recentAgentMessageRows = !hasPageFiles
         ? []
         : yield* sql<{
@@ -14991,10 +14865,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const current = readSince.get(threadId);
         if (current === undefined || at < current) readSince.set(threadId, at);
       };
-      for (const row of windowPageRows) extendReadSince(row.thread_id, row.updated_at);
-      for (const [id, questions] of oldQuestions) {
-        for (const question of questions) extendReadSince(id, question.updated_at);
-      }
       for (const row of recentAgentMessageRows) {
         if (!row.text?.trimStart().startsWith("⏳")) continue;
         extendReadSince(row.thread_id, row.created_at);
@@ -15039,67 +14909,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
                 AND NOT ${isIdleCompactionMessage("message")}
             `;
-      // An old question that is still open brings back every page after it: one may have closed it.
-      // Track both min ordinal and min updated_at so legacy out-of-order rows never pull in pages older than readSince.
-      const isNewerPage = (
-        left: { readonly updated_at: string; readonly ordinal: number },
-        right: { readonly updated_at: string; readonly ordinal: number },
-      ) =>
-        left.updated_at > right.updated_at ||
-        (left.updated_at === right.updated_at && left.ordinal > right.ordinal);
-      const openSince = new Map<string, { from: number; after: string }>();
-      if (oldQuestions.size > 0) {
-        const messages = Map.groupBy(readerMessageRows, (row) => row.thread_id);
-        const newerPages = Map.groupBy(windowPageRows, (row) => row.thread_id);
-        for (const [id, questions] of oldQuestions) {
-          const answers = lastAnswers(
-            (messages.get(id) ?? []).map(({ text, created_at }) => ({
-              text: text ?? "",
-              sentAt: created_at,
-            })),
-          );
-          const newestByName = new Map<string, { updated_at: string; ordinal: number }>();
-          for (const row of newerPages.get(id) ?? []) {
-            const name = shownPageOf(row.payload_json)?.card?.name;
-            if (name === undefined) continue;
-            const seen = newestByName.get(name);
-            if (seen === undefined || isNewerPage(row, seen)) {
-              newestByName.set(name, { updated_at: row.updated_at, ordinal: row.ordinal });
-            }
-          }
-          for (const question of questions) {
-            const { name, updated_at, ordinal } = question;
-            const seen = newestByName.get(name);
-            const replaced = seen !== undefined && isNewerPage(seen, question);
-            if (!replaced && (answers.get(name) ?? "") <= updated_at) {
-              const current = openSince.get(id);
-              openSince.set(id, {
-                from: current === undefined ? ordinal : Math.min(current.from, ordinal),
-                after:
-                  current === undefined || updated_at < current.after ? updated_at : current.after,
-              });
-            }
-            if (seen === undefined || isNewerPage(question, seen)) {
-              newestByName.set(name, { updated_at, ordinal });
-            }
-          }
-        }
-      }
-      const windowOrdinals = new Map(windowPageRows.map((row) => [row.thread_id, row.ordinal]));
-      const oldPageRows =
-        openSince.size === 0
-          ? []
-          : (yield* readShownPages(
-              encodeThreadsFromAfter(
-                [...openSince].map(([id, { from, after }]) => ({ id, from, after })),
-              ),
-              sql`
-                ${pageItems}
-                  AND item.ordinal >= json_extract(wanted.value, '$.from')
-                  AND item.updated_at >= json_extract(wanted.value, '$.after')
-                ORDER BY item.ordinal DESC
-              `,
-            )).filter((row) => row.ordinal < (windowOrdinals.get(row.thread_id) ?? Infinity));
       const activeProposedPlanRows =
         proposedPlanThreadIds.length === 0
           ? []
@@ -15141,13 +14950,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         shellItemCountRows: yield* selectShellItemCounts(threadIds),
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
-        latestHtmlRenderRows,
-        earlierHtmlRenderRows,
+        cardRows,
         hasPageFiles,
-        shownPageRows: [
-          ...windowPageRows.map((row) => ({ ...row, isOld: false })),
-          ...oldPageRows.map((row) => ({ ...row, isOld: true })),
-        ],
         readerMessageRows,
         recentAgentMessageRows,
         activeProposedPlanRows,
@@ -15163,32 +14967,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const itemCounts = new Map(
         rows.shellItemCountRows.map((row) => [row.thread_id, row.item_count]),
       );
-      const latestHtmlRenderByThreadRun = new Map<
-        string,
-        { readonly payloadJson: string; readonly updatedAt: string }
-      >();
-      for (const hr of rows.latestHtmlRenderRows) {
-        const key = `${hr.thread_id}:${hr.run_id}`;
-        if (!latestHtmlRenderByThreadRun.has(key)) {
-          latestHtmlRenderByThreadRun.set(key, {
-            payloadJson: hr.payload_json,
-            updatedAt: hr.updated_at,
-          });
-        }
-      }
-      const earlierHtmlRenderByThread = new Map<
-        string,
-        { readonly payloadJson: string; readonly updatedAt: string }
-      >();
-      for (const hr of rows.earlierHtmlRenderRows) {
-        if (!earlierHtmlRenderByThread.has(hr.thread_id)) {
-          earlierHtmlRenderByThread.set(hr.thread_id, {
-            payloadJson: hr.payload_json,
-            updatedAt: hr.updated_at,
-          });
-        }
-      }
-      const shownPagesByThread = Map.groupBy(rows.shownPageRows, (row) => row.thread_id);
+      const cardsByThread = Map.groupBy(rows.cardRows, (row) => row.thread_id);
       const closingMessagesByThread = new Map<string, Array<ClosingMessage>>();
       const threadsAwaitingLaunches = new Set<string>();
       for (const row of rows.recentAgentMessageRows) {
@@ -15312,6 +15091,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         );
         const repliedAfterMs = (refMs: number | null) => refMs !== null && latestUserMs > refMs;
 
+        const threadCards = cardsByThread.get(row.thread_id) ?? [];
+        const openCards =
+          threadCards.length === 0
+            ? []
+            : yield* Effect.forEach(threadCards, (card) => cards.shellCard(card.payload_json));
         let ouiInbox: ParsedOuiInbox | null = null;
         if (
           state.thread.archivedAt === null &&
@@ -15323,29 +15107,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ? DateTime.toEpochMillis(state.latestRunCompletedAt)
               : null;
 
-          // 1. Live OpenUI `html_render` attachment (`@questions`, `@turn ?`, or High-Signal Note)
-          const latestRunPage =
-            state.latestRunId !== null && !state.latestRunQuiet && !repliedAfterMs(runAtMs)
-              ? latestHtmlRenderByThreadRun.get(`${row.thread_id}:${state.latestRunId}`)
-              : undefined;
-          const hr =
-            state.activeRunId === null
-              ? (latestRunPage ?? earlierHtmlRenderByThread.get(row.thread_id))
-              : undefined;
-          if (hr !== undefined) {
-            const item = yield* decodeTurnItemPayload(hr.payloadJson);
-            const renderRef =
-              item.type === "dynamic_tool" ? htmlRenderFromToolItem(item) : undefined;
-            if (renderRef !== undefined) {
-              ouiInbox = yield* readCachedOuiInbox({
-                attachmentId: renderRef.attachmentId,
-                title: renderRef.title,
-                createdAt: hr.updatedAt,
-              });
-            }
-          }
+          const pendingDecision = openCards.find((card) => card.pendingDecision)?.pendingDecision;
+          const pendingNote = openCards.find(
+            (card) =>
+              card.pendingNote &&
+              card.waiting.createdAt >= (row.latest_user_authored_message_at ?? ""),
+          )?.pendingNote;
+          ouiInbox = { pendingDecision, pendingNote };
 
-          // 2. Real context from pending runtime request (`user_input_request` / `approval_request`)
           if (ouiInbox?.pendingDecision === undefined && state.pendingRuntimeRequest !== null) {
             const req = state.pendingRuntimeRequest;
             const reqCreatedMs = DateTime.toEpochMillis(req.createdAt);
@@ -15386,7 +15155,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }
           }
 
-          // 3. Real plan markdown from active `proposed_plan`
           if (
             ouiInbox?.pendingDecision === undefined &&
             state.hasActionableProposedPlan &&
@@ -15420,33 +15188,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }
           }
         }
-        const shownPages: Array<ShownPage> = [];
-        const inWindow = new Set<string>();
-        const threadPages = (shownPagesByThread.get(row.thread_id) ?? []).toSorted((a, b) =>
-          a.updated_at === b.updated_at
-            ? b.ordinal - a.ordinal
-            : a.updated_at < b.updated_at
-              ? 1
-              : -1,
-        );
-        for (const page of threadPages) {
-          const reference = shownPageOf(page.payload_json);
-          if (reference === undefined) continue;
-          if (!page.isOld) inWindow.add(reference.attachmentId);
-          const inbox =
-            (yield* readShownCard({
-              attachmentId: reference.attachmentId,
-              title: reference.title,
-              createdAt: page.updated_at,
-            })) ?? cardOfToolCall(reference, page.run_id !== null);
-          if (inbox !== null)
-            shownPages.push({
-              attachmentId: reference.attachmentId,
-              title: reference.title,
-              shownAt: page.updated_at,
-              inbox,
-            });
-        }
         const readerMessages = readerMessagesByThread.get(row.thread_id) ?? [];
         let errorRoutedToFront = false;
         if (
@@ -15470,17 +15211,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             visibleItemCount,
             ouiInbox,
             ...(errorRoutedToFront ? { errorRoutedToFront: true as const } : {}),
-            ...(rows.hasPageFiles
+            ...(rows.hasPageFiles || openCards.length > 0
               ? {
-                  waitingCards: waitingCards(
-                    shownPages,
-                    readerMessages,
-                    new Set(state.thread.closedCards),
-                  ).filter((card) => isQuestion(card) || inWindow.has(card.id)),
+                  waitingCards: openCards.map(({ waiting }) => waiting).reverse(),
                   promise: openPromise({
                     openWork: state.thread.openWork,
                     closingMessages: closingMessagesByThread.get(row.thread_id) ?? [],
-                    lastPageAt: shownPages[0]?.shownAt ?? null,
+                    lastPageAt: threadCards[0]?.created_at ?? null,
                     readerMessages,
                     zone: DateTime.zoneMakeLocal(),
                     followed:
@@ -15495,7 +15232,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }),
         );
       }
-      if (cardSync && rows.hasPageFiles) {
+      if (cardSync && (rows.hasPageFiles || rows.cardRows.length > 0)) {
         const active = shells.filter((shell) => {
           if (shell.waitingCards?.length && shell.handoff?.state !== "departed") return true;
           if (cardSync.enabled)
@@ -16395,7 +16132,49 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         method(...args).pipe(NodeSqliteClient.readOnly);
 
     return {
-      apply: (event) => apply(event),
+      withCardEvents: cards.withCardEvents,
+      getCardById: readOnReader((id: string) =>
+        cards.getCardById(id).pipe(Effect.mapError(shellSnapshotReadError)),
+      ),
+      listOpenUserCardsForThread: readOnReader((threadId: ThreadId) =>
+        cards
+          .listOpenUserCardsForThread(threadId)
+          .pipe(Effect.mapError(controlReadError(threadId))),
+      ),
+      listUnsyncedCardsForHub: readOnReader((limit?: number) =>
+        cards.listUnsyncedCardsForHub(limit).pipe(Effect.mapError(shellSnapshotReadError)),
+      ),
+      markCardHubSynced: (id, revision) =>
+        cards
+          .markCardHubSynced(id, revision)
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectionStoreApplyEventError({ eventType: "hub sync", cause }),
+            ),
+          ),
+      backfillCardsIfNeeded: () =>
+        cards
+          .backfillCardsIfNeeded()
+          .pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause }))),
+      apply: (event) =>
+        event.type !== "turn-item.updated" || event.payload.type !== "dynamic_tool"
+          ? apply(event)
+          : cards
+              .withCardEvents([event])
+              .pipe(
+                Effect.flatMap((events) =>
+                  sql
+                    .withTransaction(
+                      Effect.forEach(events, (next) => apply(next), { discard: true }),
+                    )
+                    .pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new ProjectionStoreApplyEventError({ eventType: event.type, cause }),
+                      ),
+                    ),
+                ),
+              ),
       prepareProgress: Effect.fnUntraced(function* (event, payloadJson, ordinal) {
         const writes: Array<Statement.Statement<unknown>> = [];
         yield* apply(event, writes, ordinal, payloadJson);

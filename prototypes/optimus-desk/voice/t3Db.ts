@@ -373,6 +373,29 @@ export function makeT3DbLive(options: T3DbLiveOptions): Layer.Layer<T3Db> {
         break;
       }
     }
+    if (hasTable(db, "cards")) {
+      const cards = db
+        .query<{ title: string; summary: string | null; attachment_id: string | null }, [string]>(
+          `SELECT title, summary, attachment_id FROM ${P}cards WHERE run_id = ? AND recipient = 'user' ORDER BY created_at`,
+        )
+        .all(runId);
+      return cut(
+        [
+          said,
+          ...cards.map((card) => {
+            const body =
+              card.summary ??
+              (card.attachment_id
+                ? extractCardTextFromHtml(readAttachmentHtml(options.t3Home, card.attachment_id))
+                : "");
+            return `Картка «${card.title}»: ${body}`;
+          }),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        1800,
+      );
+    }
     const pages = queryHtmlRenderPages(db, "run_id = ?", [runId]);
     const shown = pages.map(({ page, html }) => {
       const body = html ? extractCardTextFromHtml(html, 700) : "";
@@ -432,12 +455,12 @@ export function makeT3DbLive(options: T3DbLiveOptions): Layer.Layer<T3Db> {
     return "без тексту";
   };
 
-  const hasRuntimeRequestsTable = (db: Database): boolean => {
+  const hasTable = (db: Database, table: string): boolean => {
     const row = db
       .query<{ name: string }, [string]>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
       )
-      .get(`${P}runtime_requests`);
+      .get(`${P}${table}`);
     return row !== null;
   };
 
@@ -506,7 +529,8 @@ export function makeT3DbLive(options: T3DbLiveOptions): Layer.Layer<T3Db> {
       return yield* withDb("macCards", (db) => {
         const nowStr = nowIso(now);
         const monthAgo = nowIso(now - 30 * 86_400_000);
-        const asksSql = hasRuntimeRequestsTable(db)
+        const hasCards = hasTable(db, "cards");
+        const asksSql = hasTable(db, "runtime_requests")
           ? `EXISTS (SELECT 1 FROM ${P}runtime_requests q WHERE q.thread_id = t.thread_id AND q.status = 'pending')`
           : "0";
         const rows = db
@@ -529,20 +553,32 @@ export function makeT3DbLive(options: T3DbLiveOptions): Layer.Layer<T3Db> {
           if (threadPlace(p, nowStr) !== "active") continue;
           if (hasMoved(p) || speaksToParent(db, r.id, p)) continue;
 
-          const shown = queryHtmlRenderPages(db, "thread_id = ?", [r.id]);
-          const answers = queryReaderAnswers(db, r.id);
-          if (
-            !("closedCards" in p) &&
-            (p.lastVisitedAt === undefined || p.lastVisitedAt === null)
-          ) {
-            answers.push(...queryClosings(db, r.id));
-          }
-          const closedIds = Array.isArray(p.closedCards)
-            ? p.closedCards.filter((id): id is string => typeof id === "string")
-            : [];
-          const open = computeOpenQuestions(shown, answers, closedIds);
-          for (const [, [title, at]] of open) {
-            out.push(`- «${title}», тред «${r.title}», чекає ${age(at, now)}`);
+          if (hasCards) {
+            const cards = db
+              .query<{ title: string; created_at: string }, [string]>(
+                `SELECT title, created_at FROM ${P}cards
+               WHERE thread_id = ? AND status = 'open' AND recipient = 'user'
+                 AND kind IN ('urgent', 'blocker', 'decision') ORDER BY created_at`,
+              )
+              .all(r.id);
+            for (const card of cards)
+              out.push(`- «${card.title}», тред «${r.title}», чекає ${age(card.created_at, now)}`);
+          } else {
+            const shown = queryHtmlRenderPages(db, "thread_id = ?", [r.id]);
+            const answers = queryReaderAnswers(db, r.id);
+            if (
+              !("closedCards" in p) &&
+              (p.lastVisitedAt === undefined || p.lastVisitedAt === null)
+            ) {
+              answers.push(...queryClosings(db, r.id));
+            }
+            const closedIds = Array.isArray(p.closedCards)
+              ? p.closedCards.filter((id): id is string => typeof id === "string")
+              : [];
+            const open = computeOpenQuestions(shown, answers, closedIds);
+            for (const [, [title, at]] of open) {
+              out.push(`- «${title}», тред «${r.title}», чекає ${age(at, now)}`);
+            }
           }
           if (r.asks) {
             out.push(`- питання агента або дозвіл у треді «${r.title}»`);

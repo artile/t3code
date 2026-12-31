@@ -36,6 +36,11 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import * as Queue from "effect/Queue";
+import {
+  makeScriptedProviderAdapter,
+  type ScriptedStartedTurn,
+} from "../../testkit/McpToolkitSupport.ts";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
@@ -726,11 +731,183 @@ it.effect("mark unread leaves a future snooze untouched", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("writeFinalRunEvents preserves the recorded finish and guard fields", () =>
+  Effect.gen(function* () {
+    const turns: ScriptedStartedTurn[] = [];
+    const layer = makeTestLayer(
+      undefined,
+      makeScriptedProviderAdapter({
+        instanceId,
+        driver: adapter.driver,
+        model: modelSelection.model,
+        cwd: process.cwd(),
+        capabilities: CodexProviderCapabilities,
+        turns,
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("thread:turn-finish");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        threadId,
+        commandId: CommandId.make("create-finish"),
+        projectId: ProjectId.make("project:turn-finish"),
+        title: "Turn finish",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const after = yield* sink.latestSequence();
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start-finish"),
+        threadId,
+        messageId: MessageId.make("finish-start"),
+        text: "Start",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* orchestrator.streamDomainEventsFrom(after).pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      const { turn, events } = turns[0]!;
+      const {
+        runs: [run],
+        providerTurns: [providerTurn],
+      } = yield* projections.getThreadProjection(threadId);
+      assert.ok(run);
+      assert.ok(providerTurn);
+      const now = yield* DateTime.now;
+      const guard = {
+        finishToolExposed: false,
+        guardOriginRunId: RunId.make("origin"),
+        guardRetryCount: 1,
+      };
+      yield* sink.write({
+        events: [
+          {
+            type: "run.updated",
+            id: EventId.make("set-guard"),
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, ...guard },
+          },
+        ],
+      });
+      const turnFinish = {
+        recipient: "user",
+        source: "finish_turn",
+        cardIds: ["done"],
+        recordedAt: DateTime.formatIso(now),
+        attemptId: turn.attemptId,
+      } as const;
+      const command = {
+        type: "run.turn.finish",
+        commandId: CommandId.make("finish"),
+        threadId,
+        runId: run.id,
+        turnFinish,
+        cards: [
+          {
+            cardId: "done",
+            sourceKey: "finish:done",
+            pageName: "done",
+            recipient: "user",
+            kind: "result",
+            title: "Done",
+            createdAt: turnFinish.recordedAt,
+          },
+        ],
+      } as const;
+      yield* orchestrator.dispatch(command);
+      yield* orchestrator.dispatch(command);
+      const beforeEnd = yield* sink.latestSequence();
+      yield* Queue.offer(events, {
+        type: "provider_turn.updated",
+        driver: adapter.driver,
+        providerTurn: { ...providerTurn, status: "completed", completedAt: now },
+      });
+      yield* Queue.offer(events, {
+        type: "turn.terminal",
+        driver: adapter.driver,
+        providerThreadId: providerTurn.providerThreadId,
+        providerTurnId: providerTurn.id,
+        runOrdinal: turn.runOrdinal,
+        failure: null,
+        status: "completed",
+        threadDisposition: "reusable",
+      });
+      yield* orchestrator.streamDomainEventsFrom(beforeEnd).pipe(
+        Stream.filter(
+          (event) => event.type === "run.updated" && event.payload.status === "completed",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      yield* worker.drain();
+      assert.deepInclude(yield* projections.getRun(threadId, run.id), {
+        ...guard,
+        turnFinish,
+        status: "completed",
+      });
+      assert.strictEqual((yield* projections.getCardById("done"))?.revision, 1);
+      const reply = yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("answer"),
+        threadId,
+        messageId: MessageId.make("answer"),
+        text: "Yes\n— зі сторінки done",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      assert.isTrue(reply.storedEvents.some(({ event }) => event.type === "card.state-changed"));
+      assert.deepInclude(yield* projections.getCardById("done"), {
+        status: "answered",
+        revision: 2,
+        answeredMessageId: "answer",
+      });
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect("closing cards keeps the read mark and what was closed before", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const { threadId } = yield* completeAndSnoozeThread("close-cards", 60);
+    yield* orchestrator.dispatch({
+      type: "card.upsert",
+      threadId,
+      commandId: CommandId.make("card-a"),
+      card: {
+        cardId: "a",
+        sourceKey: "source-a",
+        pageName: "page-a",
+        attachmentId: "a-html",
+        recipient: "user",
+        kind: "decision",
+        title: "Choose",
+        createdAt: DateTime.formatIso(yield* DateTime.now),
+      },
+    });
     const before = yield* projections.getThread(threadId);
     for (const closeCards of [["a-html"], ["a-html", "b-html"]])
       yield* orchestrator.dispatch({
@@ -742,6 +919,7 @@ it.effect("closing cards keeps the read mark and what was closed before", () =>
       });
     const { closedCards, ...after } = yield* projections.getThread(threadId);
     assert.deepEqual(closedCards, ["a-html", "b-html"]);
+    assert.deepInclude(yield* projections.getCardById("a"), { status: "closed", revision: 2 });
     assert.deepEqual(after.updatedAt, before.updatedAt);
     assert.deepEqual(after.snoozedUntil, before.snoozedUntil);
 
@@ -754,6 +932,19 @@ it.effect("closing cards keeps the read mark and what was closed before", () =>
     });
     const reopened = yield* projections.getThread(threadId);
     assert.deepEqual(reopened.closedCards, ["b-html"]);
+    assert.deepInclude(yield* projections.getCardById("a"), {
+      status: "open",
+      revision: 3,
+      closedAt: null,
+    });
+    yield* orchestrator.dispatch({
+      type: "card.state.change",
+      threadId,
+      commandId: CommandId.make("dismiss-a"),
+      cardId: "a",
+      status: "dismissed",
+    });
+    assert.deepInclude(yield* projections.getCardById("a"), { status: "dismissed", revision: 4 });
   }).pipe(Effect.provide(layerTest)),
 );
 

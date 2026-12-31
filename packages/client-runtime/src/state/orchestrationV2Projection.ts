@@ -1,6 +1,8 @@
 import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import type { MessageId, PlanId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
+  mergeTurnFinish,
+  preserveRecordedRunFields,
   applyOrchestrationV2ThreadVisit,
   isQueuedProviderThreadPlaceholder,
   type OrchestrationV2DomainEvent,
@@ -480,10 +482,7 @@ export function applyOrchestrationV2ProjectionEvent(
       // Lifecycle updates carry the run as it was when the turn started. What the run returned
       // is written by its own event, and an update without it must not take it away.
       const known = findEntity(base.runs, event.payload.id);
-      const run =
-        event.payload.output === undefined && known?.output !== undefined
-          ? { ...event.payload, output: known.output }
-          : event.payload;
+      const run = preserveRecordedRunFields(known, event.payload);
       const next = { ...base, runs: upsertEntity(base.runs, run) };
       const leftQueue = known?.status === "queued" && run.status !== "queued";
       return {
@@ -500,6 +499,18 @@ export function applyOrchestrationV2ProjectionEvent(
                 ...run,
                 restartCancelledBackgroundWork: event.payload.restartCancelledBackgroundWork,
               }
+            : run,
+        ),
+      };
+    case "card.upserted":
+    case "card.state-changed":
+      return base;
+    case "run.turn-finished":
+      return {
+        ...base,
+        runs: base.runs.map((run) =>
+          run.id === event.payload.runId
+            ? { ...run, turnFinish: mergeTurnFinish(run.turnFinish, event.payload.turnFinish) }
             : run,
         ),
       };

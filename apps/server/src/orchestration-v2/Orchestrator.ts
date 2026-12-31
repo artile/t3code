@@ -151,7 +151,7 @@ import {
   isFrontThreadPinOrderKey,
   topOfPinnedRunOrderKey,
 } from "@t3tools/shared/pinOrderKey";
-import { signed, withoutSignature } from "@t3tools/shared/cardSignature";
+import { isLinkApprovalCard, signed, withoutSignature } from "@t3tools/shared/cardSignature";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -979,6 +979,9 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "prepared-run.retry":
     case "subagent.stop":
     case "run.interrupt":
+    case "run.turn.finish":
+    case "card.upsert":
+    case "card.state.change":
     case "run.output.submit":
     case "queued-message.promote-to-steer":
     case "queued-run.start":
@@ -2387,6 +2390,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* Ref.update(events, (existing) => [...existing, withId]);
         return withId;
       });
+
+  const emitCardAnswers = Effect.fn("Orchestrator.emitCardAnswers")(function* (
+    command: OrchestrationV2ServerCommand,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    message: OrchestrationV2ConversationMessage,
+  ) {
+    const names = new Set(signedPageNames(message).filter((name) => !isLinkApprovalCard(name)));
+    if (names.size === 0) return;
+    const { threadId, createdAt } = message;
+    const sentAt = DateTime.formatIso(createdAt);
+    const cards = yield* projectionStore
+      .listOpenUserCardsForThread(threadId)
+      .pipe(mapDispatchError(command));
+    const emitEvent = emit(events, command);
+    for (const card of cards) {
+      if (!names.has(card.pageName) || card.createdAt > sentAt) continue;
+      yield* emitEvent({
+        type: "card.state-changed",
+        threadId,
+        runId: card.runId,
+        occurredAt: createdAt,
+        payload: {
+          cardId: card.cardId,
+          status: "answered",
+          answerText: message.text,
+          answeredMessageId: message.id,
+        },
+      });
+    }
+  });
 
   // Detaching kills background work running inside the provider process.
   // Probe even with an empty roster: Claude's native subagents never reach
@@ -5540,7 +5573,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         lastVisitedAt: movesForward ? visitedAt.value : thread.lastVisitedAt,
         ...(opens ? { opens } : {}),
         ...(closedChanged
-          ? { closedCards: [...remainingClosed, ...closing].slice(-CLOSED_CARDS_LIMIT) }
+          ? {
+              closedCards: [...remainingClosed, ...closing].slice(-CLOSED_CARDS_LIMIT),
+              reopenedCards: [...reopening],
+            }
           : {}),
       },
     });
@@ -8694,6 +8730,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: message,
         });
+        yield* emitCardAnswers(input.command, input.events, message);
         yield* emitEvent({
           type: "turn-item.updated",
           threadId: input.command.threadId,
@@ -10783,6 +10820,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: message,
       });
+      yield* emitCardAnswers(command, events, message);
       if (existingItem?.type === "user_message") {
         yield* emitEvent({
           type: "turn-item.updated",
@@ -11309,6 +11347,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: message,
       });
+      yield* emitCardAnswers(command, events, message);
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
@@ -12414,6 +12453,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: message,
     });
+    yield* emitCardAnswers(command, events, message);
     yield* emitEvent({
       type: "turn-item.updated",
       threadId: command.threadId,
@@ -15724,6 +15764,72 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     return queuedMessage?.delegatedCompletion?.parentRunId;
+  });
+
+  const dispatchCardCommand = Effect.fn("Orchestrator.dispatchCardCommand")(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { type: "run.turn.finish" | "card.upsert" | "card.state.change" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { threadId, commandId } = command;
+    const runId =
+      command.type === "run.turn.finish"
+        ? command.runId
+        : command.type === "card.upsert"
+          ? command.card.runId
+          : undefined;
+    const { thread, runs } = yield* projectionStore
+      .getThreadRecords(threadId, ["runs"], { runIds: runId === undefined ? [] : [runId] })
+      .pipe(mapDispatchError(command));
+    const run = runs[0];
+    const fail = (cause: string) =>
+      new OrchestratorDispatchError({ commandId, commandType: command.type, cause });
+    if (thread.deletedAt !== null || thread.archivedAt !== null)
+      return yield* fail("The thread is deleted or archived.");
+    if (runId !== undefined && (!run || run.status === "rolled_back"))
+      return yield* fail("The run is missing or rolled back.");
+    const occurredAt = yield* DateTime.now;
+    const emitEvent = emit(events, command);
+    const base = {
+      threadId,
+      occurredAt,
+      runId,
+      providerInstanceId: run?.providerInstanceId ?? thread.providerInstanceId,
+    };
+    if (command.type === "card.state.change") {
+      const card = yield* projectionStore
+        .getCardById(command.cardId)
+        .pipe(mapDispatchError(command));
+      if (card?.threadId !== threadId)
+        return yield* fail("The card does not belong to this thread.");
+      const { cardId, status, answerText, answeredMessageId, supersededBy } = command;
+      yield* emitEvent({
+        ...base,
+        type: "card.state-changed",
+        payload: { cardId, status, answerText, answeredMessageId, supersededBy },
+      });
+      return;
+    }
+    const cards = command.type === "card.upsert" ? [command.card] : (command.cards ?? []);
+    for (const card of cards) {
+      if (card.runId !== undefined && card.runId !== runId)
+        return yield* fail("The card belongs to another run.");
+      yield* emitEvent({ ...base, type: "card.upserted", payload: { ...card, runId } });
+    }
+    if (command.type === "run.turn.finish") {
+      if (
+        command.turnFinish.attemptId !== undefined &&
+        command.turnFinish.attemptId !== run?.activeAttemptId
+      )
+        return yield* fail("The turn belongs to a different attempt.");
+      yield* emitEvent({
+        ...base,
+        type: "run.turn-finished",
+        payload: { runId: command.runId, turnFinish: command.turnFinish },
+      });
+    }
   });
 
   const dispatchRunOutputSubmit = Effect.fn("Orchestrator.dispatchRunOutputSubmit")(function* (
@@ -20764,6 +20870,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "queued-run.edit":
         yield* dispatchQueuedRunEdit(command, events, effects);
+        break;
+      case "run.turn.finish":
+      case "card.upsert":
+      case "card.state.change":
+        yield* dispatchCardCommand(command, events);
         break;
       case "run.output.submit":
         yield* dispatchRunOutputSubmit(command, events);

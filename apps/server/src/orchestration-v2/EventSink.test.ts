@@ -94,6 +94,93 @@ const {
   layerAll: layerTest,
 } = makePersistenceLayers();
 
+it.effect("commits an html_render card and turn finish with the completed tool", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:render");
+    const runId = RunId.make("run:render");
+    const run = makeRun(threadId, runId, now);
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("render:thread", makeThread(threadId, now)),
+        runEvent("render:run", "run.created", run),
+      ],
+    });
+    const item = makeDynamicToolItem(threadId, TurnItemId.make("render:item"), now, {
+      runId,
+      toolName: "mcp__t3-code__html_render",
+      output: {
+        htmlRender: {
+          attachmentId: "page-html",
+          height: 200,
+          title: "Ship?",
+          card: { name: "ship", asks: "decision" },
+        },
+      },
+    });
+    const written = yield* sink.write({ events: [turnItemUpdatedEvent("render:page", item)] });
+    assert.deepStrictEqual(
+      written.map(({ event }) => event.type),
+      ["turn-item.updated", "card.upserted", "run.turn-finished"],
+    );
+    const [card] = yield* projections.listOpenUserCardsForThread(threadId);
+    assert.ok(card);
+    assert.deepInclude((yield* projections.getRun(threadId, runId))?.turnFinish, {
+      source: "html_render",
+      cardIds: [card.cardId],
+    });
+    const second = makeDynamicToolItem(threadId, TurnItemId.make("render:second"), now, {
+      runId,
+      toolName: "t3-code.html_render",
+      output: {
+        htmlRender: {
+          attachmentId: "second-html",
+          height: 200,
+          title: "Merge?",
+          card: { name: "merge", asks: "decision" },
+        },
+      },
+    });
+    yield* sink.write({ events: [turnItemUpdatedEvent("render:second", second)] });
+    const open = yield* projections.listOpenUserCardsForThread(threadId);
+    assert.lengthOf(open, 2);
+    assert.deepStrictEqual(
+      (yield* projections.getRun(threadId, runId))?.turnFinish?.cardIds,
+      open.map((row) => row.cardId),
+    );
+    const forkId = ThreadId.make("render:fork");
+    yield* sink.write({
+      events: [
+        threadCreatedEvent(
+          "render:fork",
+          makeThread(forkId, now, { forkedFrom: { type: "run", threadId, runId } }),
+        ),
+      ],
+    });
+    assert.deepStrictEqual(yield* projections.listOpenUserCardsForThread(forkId), []);
+    yield* sink.write({
+      events: [
+        turnItemUpdatedEvent("render:fork-item", {
+          ...item,
+          id: TurnItemId.make("render:fork-item"),
+          threadId: forkId,
+          runId: null,
+        }),
+      ],
+    });
+    const [forkCard] = yield* projections.listOpenUserCardsForThread(forkId);
+    assert.ok(forkCard);
+    assert.notEqual(forkCard.cardId, card.cardId);
+    yield* sink.write({
+      events: [runEvent("render:rollback", "run.updated", { ...run, status: "rolled_back" })],
+    });
+    assert.isUndefined(yield* projections.getCardById(card.cardId));
+    assert.strictEqual((yield* projections.getCardById(forkCard.cardId))?.status, "open");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("rejects a planned fork whose source was deleted before it committed", () =>
   Effect.gen(function* () {
     const sink = yield* EventSink.EventSinkV2;

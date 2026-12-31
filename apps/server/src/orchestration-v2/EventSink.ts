@@ -1866,11 +1866,32 @@ const layerBase: Layer.Layer<
       threadViewers.isViewed,
     );
 
+    // Read the OUI attachment before entering the transaction. The added events also bypass the
+    // single-snapshot fast path, which cannot append a card and a finish alongside the tool.
+    const withCards = <
+      Input extends { readonly events: readonly OrchestrationV2DomainEvent[] },
+      A,
+      E,
+    >(
+      input: Input,
+      write: (input: Input) => Effect.Effect<A, E>,
+    ) =>
+      input.events.some(
+        (event) =>
+          event.type === "turn-item.updated" &&
+          event.payload.type === "dynamic_tool" &&
+          event.payload.status === "completed",
+      )
+        ? projectionStore
+            .withCardEvents(input.events)
+            .pipe(Effect.flatMap((events) => write({ ...input, events })))
+        : write(input);
+
     return EventSinkV2.of({
       consumeProviderEvents: coordinator.consume,
       withProviderBatch,
       write: (input) =>
-        writeEffect({ ...input, effects: [] }).pipe(
+        withCards({ ...input, effects: [] }, writeEffect).pipe(
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({
@@ -1881,7 +1902,7 @@ const layerBase: Layer.Layer<
           ),
         ),
       writeWithEffects: (input) =>
-        writeEffect(input).pipe(
+        withCards(input, writeEffect).pipe(
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({
@@ -1892,7 +1913,7 @@ const layerBase: Layer.Layer<
           ),
         ),
       writeIfRunCurrent: (input) =>
-        writeIfRunCurrentEffect(input).pipe(
+        withCards(input, writeIfRunCurrentEffect).pipe(
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({
@@ -1903,7 +1924,7 @@ const layerBase: Layer.Layer<
           ),
         ),
       writeIfProviderThreadOwner: (input) =>
-        writeIfProviderThreadOwnerEffect(input).pipe(
+        withCards(input, writeIfProviderThreadOwnerEffect).pipe(
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({
@@ -1914,25 +1935,25 @@ const layerBase: Layer.Layer<
           ),
         ),
       writeIfProviderThreadUnchanged: (input) =>
-        writeIfProviderThreadUnchangedEffect(input).pipe(
+        withCards(input, writeIfProviderThreadUnchangedEffect).pipe(
           Effect.mapError(
             (cause) => new EventSinkWriteError({ eventCount: input.events.length, cause }),
           ),
         ),
       writeIfTurnItemUnchanged: (input) =>
-        writeIfTurnItemUnchangedEffect(input).pipe(
+        withCards(input, writeIfTurnItemUnchangedEffect).pipe(
           Effect.mapError(
             (cause) => new EventSinkWriteError({ eventCount: input.events.length, cause }),
           ),
         ),
       writeIfSubagentUnchanged: (input) =>
-        writeIfSubagentUnchangedEffect(input).pipe(
+        withCards(input, writeIfSubagentUnchangedEffect).pipe(
           Effect.mapError(
             (cause) => new EventSinkWriteError({ eventCount: input.events.length, cause }),
           ),
         ),
       commitCommand: (input) =>
-        commitCommandEffect(input).pipe(
+        withCards(input, commitCommandEffect).pipe(
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({

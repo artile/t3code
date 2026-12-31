@@ -184,6 +184,8 @@ const make = Effect.gen(function* () {
     const watchedEvents = [
       "run.created",
       "run.updated",
+      "card.upserted",
+      "card.state-changed",
       "thread.visit-recorded",
       "thread.archived",
       "thread.deleted",
@@ -322,7 +324,7 @@ const make = Effect.gen(function* () {
           maxCharsPerItem: 1,
           runLimit: 1,
         });
-      const detail = yield* readRemote().pipe(Effect.catch(() => Effect.succeed(undefined)));
+      const detail = yield* readRemote().pipe(Effect.orElseSucceed(() => undefined));
       if (detail === undefined) return "completed";
       const activeRun = detail.thread.activeRunId;
       if (activeRun !== null && activeRun !== finishedRunId) {
@@ -342,7 +344,7 @@ const make = Effect.gen(function* () {
           schedule: retryBackoff,
           while: (error) => error.code === "orchestration_error",
         }),
-        Effect.catch(() => Effect.succeed(undefined)),
+        Effect.orElseSucceed(() => undefined),
         Effect.map((current) => {
           if (current === undefined) return { type: "resolved" as const };
           const nextRun =

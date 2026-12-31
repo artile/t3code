@@ -170,6 +170,36 @@ describe("T3Db read-only SQLite service", () => {
     expect(cards).not.toContain("Закритий");
   });
 
+  test("macCards reads only open user questions from the projection without tool history", async () => {
+    const { root, db } = createTempT3Home();
+    const now = isoAgo(60_000);
+    db.query(`INSERT INTO ${P}threads VALUES ('t','p','Thread',?,NULL,NULL,'{}')`).run(now);
+    db.exec(`DROP TABLE ${P}turn_items;
+      CREATE TABLE ${P}cards (thread_id, status, recipient, kind, title, created_at)`);
+    for (const [status, recipient, kind, title] of [
+      ["open", "user", "decision", "Ship?"],
+      ["open", "orchestrator", "decision", "Handoff"],
+      ["answered", "user", "decision", "Done"],
+      ["open", "user", "result", "Report"],
+    ] as const)
+      db.query(`INSERT INTO ${P}cards VALUES ('t',?,?,?,?,?)`).run(
+        status,
+        recipient,
+        kind,
+        title,
+        now,
+      );
+    db.close();
+    const cards = await Effect.runPromise(
+      Effect.service(T3Db).pipe(
+        Effect.flatMap((service) => service.macCards()),
+        Effect.provide(makeT3DbLive({ t3Home: root })),
+      ),
+    );
+    expect(cards).toContain("Усього 1.");
+    expect(cards).toContain("Ship?");
+  });
+
   test("lastMessages falls back to rendered card summary when assistant replied with ↑", async () => {
     const { root, db } = createTempT3Home();
     const when = isoAgo(30_000);

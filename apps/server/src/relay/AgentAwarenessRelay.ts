@@ -101,6 +101,8 @@ function shouldPublishAgentAwarenessEvent(
     case "thread.settled":
     case "thread.model-selection-updated":
     case "thread.provider-switched":
+    case "card.upserted":
+    case "card.state-changed":
     case "run.created":
     case "run.updated":
     case "runtime-request.updated":
@@ -124,6 +126,7 @@ function shouldPublishAgentAwarenessEvent(
     case "thread.runtime-mode-updated":
     case "thread.interaction-mode-updated":
     case "run.background-work-cancelled":
+    case "run.turn-finished":
     case "run.output-submitted":
     case "run-attempt.created":
     case "run-attempt.updated":

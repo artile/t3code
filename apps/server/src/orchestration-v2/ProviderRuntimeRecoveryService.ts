@@ -1526,6 +1526,13 @@ export const make = Effect.gen(function* () {
   );
 
   const recover = Effect.gen(function* () {
+    yield* projections
+      .backfillCardsIfNeeded()
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProviderRuntimeRecoveryError({ operation: "reconcile", cause }),
+        ),
+      );
     return (yield* reconcile("startup")) satisfies ProviderRuntimeRecoverySummary;
   });
 

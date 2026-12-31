@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as CosmohubCardSync from "../cosmos/CosmohubCardSync.ts";
@@ -155,6 +156,86 @@ it.layer(layerTest)("a thread's waiting card", (it) => {
 });
 
 it.layer(layerTest)("a thread with several cards", (it) => {
+  it.effect("replaces an open card, protects approvals and ignores stale or relayed answers", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("versions");
+      const base = threadCreatedEvent("versions:created", makeThread(threadId, at(0)));
+      yield* store.apply(base);
+      const show = (cardId: string, pageName: string, minute: number, closes: string[] = []) =>
+        store.apply({
+          ...base,
+          type: "card.upserted",
+          occurredAt: at(minute),
+          payload: {
+            cardId,
+            sourceKey: cardId,
+            recipient: "user",
+            pageName,
+            kind: "decision",
+            title: pageName,
+            createdAt: DateTime.formatIso(at(minute)),
+            closes,
+          },
+        });
+      const gate = "gate--prod";
+      const link = "link-approval--prod";
+      yield* show("old", "deploy", 1);
+      yield* show("gate", gate, 2);
+      yield* show("link", link, 2);
+      yield* show("review", "review", 2);
+      yield* show("new", "deploy", 4, ["review", gate, link]);
+      assert.deepInclude(yield* store.getCardById("old"), {
+        status: "superseded",
+        supersededBy: "new",
+        revision: 2,
+      });
+      assert.deepInclude(yield* store.getCardById("review"), { status: "closed", revision: 2 });
+      const sign = (id: string, minute: number, relay = false) =>
+        store.apply(
+          messageUpdatedEvent(
+            id,
+            makeMessage(threadId, MessageId.make(id), at(minute), {
+              role: "user",
+              text: "✓ Yes\n— зі сторінки deploy\n— зі сторінки link-approval--prod",
+              ...(relay
+                ? {
+                    createdBy: "agent",
+                    creationSource: "mcp",
+                    senderThreadId: ThreadId.make("sender"),
+                  }
+                : {}),
+            }),
+          ),
+        );
+      yield* sign("stale", 3);
+      yield* sign("spoof", 5, true);
+      assert.strictEqual((yield* store.listOpenUserCardsForThread(threadId)).length, 3);
+      yield* sign("reader", 4);
+      assert.deepInclude(yield* store.getCardById("new"), {
+        status: "answered",
+        answeredMessageId: "reader",
+        revision: 2,
+      });
+      assert.deepStrictEqual(
+        (yield* store.listOpenUserCardsForThread(threadId)).map((row) => row.cardId),
+        ["gate", "link"],
+      );
+      yield* store.markCardHubSynced("new", 1);
+      assert.isTrue((yield* store.listUnsyncedCardsForHub()).some((card) => card.cardId === "new"));
+      yield* store.markCardHubSynced("new", 2);
+      yield* store.markCardHubSynced("new", 1);
+      assert.isFalse(
+        (yield* store.listUnsyncedCardsForHub()).some((card) => card.cardId === "new"),
+      );
+      yield* store.apply({
+        ...base,
+        type: "thread.deleted",
+        payload: { ...base.payload, deletedAt: at(7) },
+      });
+      assert.isUndefined(yield* store.getCardById("gate"));
+    }),
+  );
   it.effect("lists each one, and an answer takes away only its own", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -292,6 +373,23 @@ it.layer(layerTest)("a thread with several cards", (it) => {
           closedCards: ["several-00000000-0000-4000-8000-000000000000-html"],
         },
       });
+      assert.deepStrictEqual(yield* waiting, [["bot", "blocker"]]);
+
+      // An upgraded database retains the original pages and messages, without any card rows.
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM orchestration_v2_projection_cards WHERE thread_id = ${threadId}`;
+      yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = json_remove(payload_json, '$.turnFinish') WHERE run_id = ${runId}`;
+      yield* store.backfillCardsIfNeeded();
+      const rebuiltFinish = (yield* store.getRun(threadId, runId))?.turnFinish;
+      assert.strictEqual(rebuiltFinish?.source, "html_render");
+      assert.lengthOf(rebuiltFinish?.cardIds ?? [], 3);
+      const restored = yield* store.listOpenUserCardsForThread(threadId);
+      assert.deepStrictEqual(
+        restored.map((card) => card.pageName),
+        ["bot"],
+      );
+      yield* store.backfillCardsIfNeeded();
+      assert.deepStrictEqual(yield* store.listOpenUserCardsForThread(threadId), restored);
       assert.deepStrictEqual(yield* waiting, [["bot", "blocker"]]);
     }),
   );
