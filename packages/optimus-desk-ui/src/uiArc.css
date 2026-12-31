@@ -1,5 +1,6 @@
-/* Token values derive from the MIT foundation of github.com/kuratlielia/uiarc,
-   Copyright (c) 2026 Elia Kuratli, MIT. Keep this notice. The recipes are our own. */
+/*! Token values derive from the MIT foundation of github.com/kuratlielia/uiarc.
+ *  Copyright (c) 2026 Elia Kuratli — MIT License: Permission is hereby granted, free of charge,
+ *  to use, copy, modify, merge, publish, and distribute, subject to including this notice. */
 
 /* A bundler may put this sheet before the app's own, so it repeats the app's layer order. */
 @layer theme, base, clerk, components, utilities;
@@ -109,7 +110,8 @@
   --desk-line-subtle: oklch(23% 0.002 286);
   --desk-line: oklch(26.5% 0.002 286);
   --desk-line-strong: oklch(33% 0.002 286);
-  --desk-accent: oklch(60% 0.19 258);
+  /* Keep >= 4.5:1 contrast with white ink on primary CTA buttons & count badges in dark mode. */
+  --desk-accent: oklch(54% 0.2 259);
   --desk-info: oklch(72% 0.17 257);
   --desk-ok: oklch(78% 0.175 150);
   --desk-warn: oklch(84% 0.16 78);

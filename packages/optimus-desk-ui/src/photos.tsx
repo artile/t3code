@@ -779,7 +779,7 @@ export function PhotoPickButton(props: {
         className={props.className}
       >
         {preparing ? (
-          <LoaderCircleIcon className="size-4 animate-spin" />
+          <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" />
         ) : icon === "attach" ? (
           <PaperclipIcon className="size-4" />
         ) : (
@@ -819,7 +819,7 @@ export function PhotoStrip(props: {
           >
             <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-(--desk-surface) text-(--desk-ink-2)">
               {item.uploading ? (
-                <LoaderCircleIcon className="size-4.5 animate-spin text-(--desk-info)" />
+                <LoaderCircleIcon className="size-4.5 animate-spin text-(--desk-info) motion-reduce:animate-none" />
               ) : (
                 <AttachmentKindIcon
                   mimeType={item.mimeType}

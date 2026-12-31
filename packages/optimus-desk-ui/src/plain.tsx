@@ -302,12 +302,34 @@ export function PlainCard(props: PlainCardProps) {
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
     if (document.querySelector("dialog[open]")) return;
+    if (document.documentElement.hasAttribute("data-fleet")) return;
     const target = event.target instanceof HTMLElement ? event.target : null;
+    if (
+      target?.closest(
+        '[role="menu"], [role="listbox"], [role="dialog"], nav[role="tablist"], .fleet-panel',
+      )
+    ) {
+      return;
+    }
+    const box = boxRef.current;
+    if (
+      box &&
+      target &&
+      target !== document.body &&
+      target !== document.documentElement &&
+      !box.contains(target)
+    ) {
+      return;
+    }
     const typing = target?.matches("textarea, input") === true;
+    const interactiveControl =
+      target?.closest(
+        'button:not([role="checkbox"]):not([role="radio"]), a, select, summary, [role="tab"], [role="menuitem"], [role="option"], [role="combobox"], [role="switch"]',
+      ) !== null;
     const { key, code } = event;
     const digit = /^(?:Digit|Numpad)([1-9])$/.exec(code)?.[1];
     if (key === "Enter") {
-      if (event.repeat || target?.closest("button:not([role])")) return;
+      if (event.repeat || interactiveControl) return;
       send();
     } else if (typing && key === "Escape") {
       boxRef.current?.focus();
@@ -324,6 +346,7 @@ export function PlainCard(props: PlainCardProps) {
       if (at < 0) return;
       setCursor(at);
     } else if (key === " " && slots[cursor]) {
+      if (interactiveControl) return;
       toggle(slots[cursor].question, slots[cursor].option.id);
     } else if (digit && slots.length > 0) {
       const question = slots[Math.max(0, cursor)]!.question;

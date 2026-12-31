@@ -800,10 +800,32 @@ function CardPageBox(props: {
   );
 }
 
+function isFleetPanelActive(): boolean {
+  return (
+    location.hash.split("?", 1)[0] === "#fleet" ||
+    document.documentElement.hasAttribute("data-fleet")
+  );
+}
+
 /** One card at a time in the server's order, as in T3's Highlight mode. */
 export function Cards(props: { readonly visible: boolean }) {
   const decisionsEnabled = useStore(outboundDecisionsStore);
-  const { visible } = props;
+  const [fleetOpen, setFleetOpen] = useState(isFleetPanelActive);
+  useEffect(() => {
+    const sync = () => setFleetOpen(isFleetPanelActive());
+    window.addEventListener("hashchange", sync);
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-fleet"],
+    });
+    sync();
+    return () => {
+      window.removeEventListener("hashchange", sync);
+      observer.disconnect();
+    };
+  }, []);
+  const visible = props.visible && !fleetOpen;
   const state = useStore(deskStateStore);
   const skills = useStore(skillsStore);
   const parcels = useStore(parcelsStore);

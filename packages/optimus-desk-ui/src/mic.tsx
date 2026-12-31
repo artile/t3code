@@ -61,7 +61,7 @@ export function DictationBar(props: {
         className={cn("flex min-w-0 flex-1 items-center gap-2", props.className)}
       >
         <span className="flex min-w-0 flex-1 items-center gap-2 pl-1.5 text-(--desk-ink-2) text-(length:--desk-text-ui)">
-          <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-(--desk-info)" />
+          <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-(--desk-info) motion-reduce:animate-none" />
           <span className="truncate">Розпізнаю…</span>
         </span>
         <button

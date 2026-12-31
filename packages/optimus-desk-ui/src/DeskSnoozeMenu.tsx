@@ -344,6 +344,7 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
   const nowMs = useStore(minuteStore);
   const [customOpen, setCustomOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const showingCustom = open && customOpen;
   const presets = open ? resolveDeskSnoozePresets(new Date(nowMs)) : [];
@@ -368,6 +369,7 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
         event.stopPropagation();
         setCustomOpen(false);
         onOpenChange(false);
+        requestAnimationFrame(() => triggerRef.current?.focus());
         return;
       }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -512,6 +514,7 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
             Повернути <DeskKbd>⌫</DeskKbd>
           </DeskButton>
           <DeskButton
+            ref={triggerRef}
             variant="ghost"
             size="xs"
             disabled={disabled}
@@ -530,6 +533,7 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
         </div>
       ) : (
         <DeskButton
+          ref={triggerRef}
           variant="ghost"
           size="xs"
           disabled={disabled}
@@ -572,7 +576,7 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
                   disabled={itemDisabled}
                   onClick={() => pickPreset(preset)}
                   className={cn(
-                    "flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-[16px] px-2.5 py-1 text-left text-(length:--desk-text-ui) transition-colors focus:outline-none pointer-coarse:min-h-11",
+                    "flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-[16px] px-2.5 py-1 text-left text-(length:--desk-text-ui) transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--desk-focus) focus-visible:ring-inset pointer-coarse:min-h-11",
                     itemDisabled
                       ? "cursor-not-allowed text-(--desk-ink-3) opacity-60"
                       : "text-(--desk-ink) hover:bg-(--desk-subtle) focus:bg-(--desk-subtle)",
@@ -593,7 +597,7 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
               disabled={!canTimedSnooze}
               onClick={() => setCustomOpen(true)}
               className={cn(
-                "flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-[16px] px-2.5 py-1 text-left text-(length:--desk-text-ui) transition-colors focus:outline-none pointer-coarse:min-h-11",
+                "flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-[16px] px-2.5 py-1 text-left text-(length:--desk-text-ui) transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--desk-focus) focus-visible:ring-inset pointer-coarse:min-h-11",
                 !canTimedSnooze
                   ? "cursor-not-allowed text-(--desk-ink-3) opacity-60"
                   : "text-(--desk-ink) hover:bg-(--desk-subtle) focus:bg-(--desk-subtle)",
