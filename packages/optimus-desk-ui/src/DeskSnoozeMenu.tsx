@@ -372,6 +372,11 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
         requestAnimationFrame(() => triggerRef.current?.focus());
         return;
       }
+      if (event.key === "Tab") {
+        setCustomOpen(false);
+        onOpenChange(false);
+        return;
+      }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       const items = [
         ...(menuRef.current?.querySelectorAll<HTMLButtonElement>(
@@ -388,9 +393,19 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
           : items[(index - 1 + items.length) % items.length]!;
       next.focus();
     };
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget as Node | null;
+      if (next !== null && !menuRef.current?.contains(next)) {
+        setCustomOpen(false);
+        onOpenChange(false);
+      }
+    };
+    const menuEl = menuRef.current;
+    menuEl?.addEventListener("focusout", onFocusOut);
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
       cancelAnimationFrame(frame);
+      menuEl?.removeEventListener("focusout", onFocusOut);
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open, variant, showingCustom, onOpenChange]);

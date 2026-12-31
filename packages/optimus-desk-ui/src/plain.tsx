@@ -301,8 +301,8 @@ export function PlainCard(props: PlainCardProps) {
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
-    if (document.querySelector("dialog[open]")) return;
-    if (document.documentElement.hasAttribute("data-fleet")) return;
+    if (document.querySelector("dialog[open], [data-snooze-menu-open]")) return;
+    if (location.hash === "#fleet" || document.documentElement.hasAttribute("data-fleet")) return;
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (
       target?.closest(

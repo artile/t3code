@@ -192,7 +192,7 @@ export function CardImageStrip(props: {
               alt={item.name}
               className="h-20 max-w-40 rounded-xl border border-border object-cover"
             />
-            <span className="absolute bottom-1 left-1 rounded-md border border-border bg-popover/90 px-1 font-mono text-foreground text-2xs">
+            <span className="absolute bottom-1 left-1 rounded-md border border-border bg-popover px-1 font-mono text-foreground text-2xs">
               IMG{index + 1}
             </span>
             <button

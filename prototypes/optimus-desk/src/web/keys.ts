@@ -173,6 +173,8 @@ function onKeyDown(event: KeyboardEvent) {
   if (
     deck === null ||
     event.isComposing ||
+    location.hash === "#fleet" ||
+    document.documentElement.hasAttribute("data-fleet") ||
     document.querySelector("dialog[open], [data-snooze-menu-open]")
   )
     return;

@@ -801,10 +801,7 @@ function CardPageBox(props: {
 }
 
 function isFleetPanelActive(): boolean {
-  return (
-    location.hash.split("?", 1)[0] === "#fleet" ||
-    document.documentElement.hasAttribute("data-fleet")
-  );
+  return location.hash === "#fleet" || document.documentElement.hasAttribute("data-fleet");
 }
 
 /** One card at a time in the server's order, as in T3's Highlight mode. */
@@ -825,7 +822,7 @@ export function Cards(props: { readonly visible: boolean }) {
       observer.disconnect();
     };
   }, []);
-  const visible = props.visible && !fleetOpen;
+  const visible = props.visible && !fleetOpen && !isFleetPanelActive();
   const state = useStore(deskStateStore);
   const skills = useStore(skillsStore);
   const parcels = useStore(parcelsStore);
@@ -959,7 +956,9 @@ export function Cards(props: { readonly visible: boolean }) {
     setFront(inFront ? (cardRef.current?.querySelector("iframe") ?? null) : null);
   }, [frontKey, visible]);
   useEffect(() => {
-    if (inSight && shown && !closed && viewingClosed === null) markSeen(shown);
+    if (inSight && !isFleetPanelActive() && shown && !closed && viewingClosed === null) {
+      markSeen(shown);
+    }
   }, [inSight, shown, closed, viewingClosed]);
 
   const move = (card: DeskCard | null) => {
