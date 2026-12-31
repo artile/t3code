@@ -53,8 +53,20 @@ const THEMES = {
 
 const heightsStore = createKeptStore<Readonly<Record<string, number>>>("desk:heights", {});
 const KEPT_HEIGHTS = 120;
-const FIRST_HEIGHT = 420;
+const FIRST_HEIGHT = 290;
 const heightKey = (scope: string, width: number) => `${scope}:${Math.round(width / 8)}`;
+export function knownPageHeight(scope: string, width?: number): number | null {
+  const all = heightsStore.get();
+  if (width !== undefined && width > 0) {
+    const exact = all[heightKey(scope, width)];
+    if (exact !== undefined) return exact;
+  }
+  const prefix = `${scope}:`;
+  for (const [k, v] of Object.entries(all)) {
+    if (k.startsWith(prefix)) return v;
+  }
+  return null;
+}
 function rememberHeight(key: string, height: number) {
   heightsStore.set((all) =>
     all[key] === height
@@ -112,7 +124,7 @@ export function PageFrame(props: {
       HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   );
   const [height, setHeight] = useState<number | null>(null);
-  const [known, setKnown] = useState<number | null>(null);
+  const [known, setKnown] = useState<number | null>(() => knownPageHeight(scope));
   const [state, setState] = useState<"loading" | "ready" | "stuck">("loading");
   // A page that starts before its frame has a place reads a width of 0 and takes itself for a desktop.
   const [placed, setPlaced] = useState(false);
@@ -180,7 +192,8 @@ export function PageFrame(props: {
 
   useLayoutEffect(() => {
     const width = boxRef.current?.clientWidth ?? 0;
-    setKnown(heightsStore.get()[heightKey(scope, width)] ?? null);
+    const found = knownPageHeight(scope, width);
+    if (found !== null) setKnown(found);
   }, [scope]);
   useLayoutEffect(() => {
     frontSince.current = front ? performance.now() : 0;

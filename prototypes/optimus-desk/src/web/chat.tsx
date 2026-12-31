@@ -10,7 +10,10 @@ import {
   type DeskChatPage,
   DeskChatView,
   deskChatTextStore,
+  DeskEnvIcon,
+  DeskModelIcon,
   type DeskOutgoingMessage,
+  DeskProjectIcon,
   hasFailedScopePhotos,
   isScopePreparingPhotos,
   PhotoPickButton,
@@ -26,6 +29,7 @@ import {
 import { CheckIcon } from "@t3tools/optimus-desk-ui/hugeicons";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { cn } from "./cn.ts";
 import { DECISION_HINT, DecisionButtons } from "./decisionButtons.tsx";
 import {
   chatStore,
@@ -51,7 +55,8 @@ import {
   takeParcelAttachments,
   unshownMessages,
 } from "./outbox.ts";
-import { PageFrame } from "./page.tsx";
+import { PageFrame, knownPageHeight } from "./page.tsx";
+import { pageScope } from "./drafts.ts";
 import {
   clearShareFromUrl,
   consumeSharedPayload,
@@ -84,6 +89,8 @@ function InlinePage(props: {
   const commentRef = useRef<((text: string) => void) | null>(null);
   const pendingCommentsRef = useRef<string[]>([]);
   const [canComment, setCanComment] = useState(false);
+  const [pageReady, setPageReady] = useState(false);
+  const [showPending, setShowPending] = useState(false);
   const photoScope = page.cardKey ?? `inline:${page.pageId}`;
   const { photos } = useScopePhotos(photoScope);
   const frameReadyRef = useRef(false);
@@ -108,7 +115,10 @@ function InlinePage(props: {
     if (can) setCanComment(true);
     flushPendingComments();
   };
-  const [height, setHeight] = useState<number>();
+  const envForPage = state?.cards.find((it) => it.key === page.cardKey)?.environmentId ?? props.environmentId;
+  const [height, setHeight] = useState<number | undefined>(
+    () => knownPageHeight(pageScope(envForPage, page.pageId)) ?? undefined,
+  );
   const [answeredKey, setAnsweredKey] = useState<string | null>(null);
   const effectiveCardKey = page.cardKey ?? answeredKey;
   const card = state?.cards.find((it) => it.key === effectiveCardKey);
@@ -119,8 +129,25 @@ function InlinePage(props: {
   // The same card is live in the other view: only one of the two may hold his picks.
   const live = near && (visible || card === undefined);
   useEffect(() => {
-    if (!live) frameReadyRef.current = false;
+    if (!live) {
+      frameReadyRef.current = false;
+      setPageReady(false);
+      setShowPending(false);
+    }
   }, [live]);
+  useEffect(() => {
+    if (!live || pageReady) {
+      setShowPending(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowPending(true), 2_000);
+    return () => window.clearTimeout(timer);
+  }, [live, pageReady]);
+  useEffect(() => {
+    if (pageReady && boxRef.current && boxRef.current.clientHeight > 0) {
+      setHeight(boxRef.current.clientHeight);
+    }
+  }, [pageReady]);
   useEffect(() => {
     if (!open || !live || !frameReadyRef.current || pendingCommentsRef.current.length === 0) return;
     if (reachStore.get() !== page.pageId) return;
@@ -141,10 +168,25 @@ function InlinePage(props: {
     watch.observe(box);
     return () => watch.disconnect();
   }, []);
+  const readyToShow = stopped || !live || pageReady || showPending;
   return (
-    <section className="mt-3 overflow-hidden rounded-(--desk-r-panel) border border-(--desk-line) bg-(--desk-surface)">
-      <header className="flex min-h-10 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-1.5 text-xs">
-        {card && !sent ? <DeskBadge {...DESK_KIND[card.kind]} /> : null}
+    <section
+      className={cn(
+        "mt-3 overflow-hidden rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface) transition-opacity duration-150",
+        readyToShow ? "opacity-100" : "opacity-0",
+      )}
+    >
+      <header className="flex min-h-10 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-2 text-sm">
+        {card && !sent ? (
+          <>
+            <DeskProjectIcon label={card.label} className="size-5 shrink-0" />
+            <DeskModelIcon model={card.model} className="size-4 shrink-0" />
+            <DeskEnvIcon
+              label={card.environmentLabel}
+              className="size-3.5 shrink-0 text-(--desk-ink-3)"
+            />
+          </>
+        ) : null}
         {(() => {
           const title = card && !sent ? card.threadTitle : page.title;
           const href = card ? t3ThreadHref(card.environmentId, card.threadId) : null;
@@ -154,7 +196,7 @@ function InlinePage(props: {
               target="_top"
               rel="noreferrer"
               aria-label={`Відкрити в T3: ${title}`}
-              className="min-w-0 flex-1 cursor-pointer truncate font-medium text-(--desk-ink-2) underline-offset-2 hover:text-(--desk-ink) hover:underline pointer-coarse:py-3.5"
+              className="min-w-0 flex-1 cursor-pointer truncate font-medium text-(--desk-ink) underline-offset-2 hover:underline"
             >
               {title}
             </a>
@@ -167,13 +209,15 @@ function InlinePage(props: {
             <CheckIcon className="size-3.5" strokeWidth={2.5} /> Надіслано
           </span>
         ) : sending ? (
-          <span className="shrink-0 text-(--desk-ink-2)">Надсилаю…</span>
+          <span className="shrink-0 text-(--desk-ink-2) text-xs">Надсилаю…</span>
+        ) : card && !sent ? (
+          <DeskBadge {...DESK_KIND[card.kind]} />
         ) : null}
       </header>
       <div
         ref={boxRef}
-        className="relative md:p-1"
-        style={live ? undefined : { minHeight: height ?? 420 }}
+        className="relative"
+        style={live ? undefined : { minHeight: height ?? 290 }}
       >
         {stopped ? (
           <p role="alert" className="p-4 text-(--desk-warn) text-sm">
@@ -208,6 +252,7 @@ function InlinePage(props: {
                   : undefined
               }
               onCanComment={handleCanComment}
+              onReady={setPageReady}
               commentRef={commentRef}
             />
           </div>
@@ -270,6 +315,8 @@ function InlinePage(props: {
             }
           }}
         />
+      ) : live && !stopped && card && !sent && !outbound ? (
+        <div className="min-h-11 border-(--desk-line-subtle) border-t pointer-coarse:min-h-[57px]" />
       ) : null}
     </section>
   );
