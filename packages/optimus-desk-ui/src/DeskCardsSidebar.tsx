@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronRightIcon, ClockIcon } from "./hugeicons.tsx";
-import { Fragment, type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, type TouchEvent, useRef, useState } from "react";
 
 import { cn } from "./cn.ts";
 import { workThreadHref } from "./deeplink.ts";
@@ -523,7 +523,46 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
   const showPlaces = props.showPlaces ?? true;
 
   const [asideOpen, setAsideOpen] = useState(false);
+  const [swipeDx, setSwipeDx] = useState(0);
+  const touchRef = useRef<{ x: number; y: number; axis: "h" | "v" | null } | null>(null);
   const shownIsAside = props.shownKey != null && aside.some((card) => card.key === props.shownKey);
+
+  const onTouchStart = (event: TouchEvent<HTMLElement>) => {
+    if (event.touches.length !== 1) return;
+    const touch = event.touches[0]!;
+    touchRef.current = { x: touch.clientX, y: touch.clientY, axis: null };
+    setSwipeDx(0);
+  };
+  const onTouchMove = (event: TouchEvent<HTMLElement>) => {
+    const start = touchRef.current;
+    if (!start || event.touches.length !== 1) return;
+    const touch = event.touches[0]!;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (start.axis === null) {
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      start.axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? "h" : "v";
+    }
+    if (start.axis !== "h") return;
+    const canMove =
+      (dx < 0 && props.activeTab === "waiting") || (dx > 0 && props.activeTab === "closed");
+    setSwipeDx(Math.max(-64, Math.min(64, canMove ? dx * 0.45 : dx * 0.14)));
+  };
+  const onTouchEnd = (event: TouchEvent<HTMLElement>) => {
+    const start = touchRef.current;
+    touchRef.current = null;
+    setSwipeDx(0);
+    if (!start || start.axis !== "h") return;
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    if (dx <= -48 && props.activeTab === "waiting") props.onTabChange("closed");
+    else if (dx >= 48 && props.activeTab === "closed") props.onTabChange("waiting");
+  };
+  const onTouchCancel = () => {
+    touchRef.current = null;
+    setSwipeDx(0);
+  };
 
   const waitingGroups = groupDeskItems(props.waiting, deskBucketGroupKey);
   const asideGroups = groupDeskItems(aside, deskBucketGroupKey);
@@ -568,6 +607,14 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
         </button>
       </div>
 
+      <div
+        className="flex flex-col gap-1 will-change-transform"
+        style={
+          swipeDx !== 0
+            ? { transform: `translate3d(${swipeDx}px, 0, 0)`, transition: "none" }
+            : { transform: "translate3d(0, 0, 0)", transition: "transform 160ms cubic-bezier(.22,1,.36,1)" }
+        }
+      >
       {props.activeTab === "closed" ? (
         props.closed.length > 0 ? (
           <ClosedGroups
@@ -641,11 +688,22 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
           </DeskFold>
         </>
       )}
+      </div>
     </>
   );
 
   if (props.asList) {
-    return <div className={cn("flex flex-col gap-1", props.className)}>{content}</div>;
+    return (
+      <div
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+        onTouchCancel={onTouchCancel}
+        className={cn("flex flex-col gap-1 touch-pan-y", props.className)}
+      >
+        {content}
+      </div>
+    );
   }
 
   return (
