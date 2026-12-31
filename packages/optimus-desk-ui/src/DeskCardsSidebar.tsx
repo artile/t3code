@@ -18,6 +18,7 @@ import {
   DeskBadge,
   DeskEnvIcon,
   DeskKindPill,
+  DeskModelIcon,
   DeskProjectIcon,
   NOT_SENT,
 } from "./icons.tsx";
@@ -186,46 +187,62 @@ export function DeskStackRow(props: {
         props.onDone(card);
       }}
       className={cn(
-        "flex w-full cursor-pointer flex-col gap-1 rounded-(--desk-r-control) border p-2.5 text-left transition-colors",
+        "flex w-full cursor-pointer flex-col gap-1 rounded-(--desk-r-control) border px-2.5 py-2 text-left transition-colors",
         props.shown
           ? "border-(--desk-selected-line) bg-(--desk-selected)"
           : "border-transparent hover:bg-(--desk-subtle)",
       )}
     >
-      <span className="flex w-full items-center gap-1.5 text-(length:--desk-text-ui)">
-        {props.unseen ? <span className="size-1.5 shrink-0 rounded-full bg-(--desk-info)" /> : null}
+      <span className="flex w-full items-center gap-1.5 text-xs">
         {props.grouped ? (
           <DeskKindPill spec={spec} />
         ) : (
-          <span className={cn("min-w-0 truncate font-medium", props.shown && "text-(--desk-info)")}>
-            {displayLabel}
-          </span>
+          <>
+            <DeskProjectIcon label={card.label} className="size-3.5 shrink-0" />
+            <DeskModelIcon model={card.model} className="size-3 shrink-0" />
+            <DeskEnvIcon
+              label={card.environmentLabel}
+              className="size-3 shrink-0 text-(--desk-ink-3)"
+            />
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate font-medium",
+                props.shown
+                  ? "text-(--desk-info)"
+                  : props.unseen
+                    ? "text-(--desk-ink)"
+                    : "text-(--desk-ink-2)",
+              )}
+            >
+              {displayLabel}
+            </span>
+          </>
         )}
-        <span className="flex-1" />
+        {props.grouped ? <span className="flex-1" /> : null}
         <span className="shrink-0 text-(--desk-ink-3) text-2xs tabular-nums">
           {ageOf(card.createdAt, props.now)}
         </span>
+        {props.unseen ? (
+          <span
+            role="img"
+            aria-label="Непрочитано"
+            className="size-2 shrink-0 rounded-full bg-(--desk-info)"
+          />
+        ) : null}
       </span>
-      <span className="flex w-full items-end gap-1.5">
+      <span className="flex w-full items-center gap-1.5">
+        {props.grouped ? null : <DeskBadge {...spec} />}
         <span
           className={cn(
-            "line-clamp-2 min-w-0 flex-1 text-(length:--desk-text-ui) leading-[18px]",
+            "min-w-0 flex-1 truncate text-(length:--desk-text-ui) leading-[18px]",
             props.shown || props.unseen ? "text-(--desk-ink)" : "text-(--desk-ink-2)",
           )}
         >
           {displayTitle}
         </span>
-        {props.grouped ? (snoozeBadge ?? placeBadge) : null}
+        {snoozeBadge}
+        {placeBadge}
       </span>
-      {props.grouped ? null : (
-        <span className="flex w-full items-center gap-1.5 text-(--desk-ink-3) text-2xs">
-          <DeskBadge {...spec} />
-          <DeskEnvIcon label={card.environmentLabel} className="size-3.5" />
-          <span className="flex-1" />
-          {snoozeBadge}
-          {placeBadge}
-        </span>
-      )}
     </button>
   );
 }
