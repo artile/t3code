@@ -11,7 +11,11 @@ export class HttpError extends Error {
   }
 }
 
-export async function call<T>(path: string, body?: object): Promise<T> {
+export async function call<T>(
+  path: string,
+  body?: object,
+  acceptError?: (data: unknown) => data is T,
+): Promise<T> {
   const answer = await fetch(path, {
     ...(body === undefined
       ? {}
@@ -27,7 +31,8 @@ export async function call<T>(path: string, body?: object): Promise<T> {
     throw new HttpError(401, "Потрібен вхід.");
   }
   const data = (await answer.json().catch(() => null)) as (T & { error?: string }) | null;
-  if (!answer.ok) throw new HttpError(answer.status, data?.error ?? `HTTP ${answer.status}`);
+  if (!answer.ok && !acceptError?.(data))
+    throw new HttpError(answer.status, data?.error ?? `HTTP ${answer.status}`);
   return data as T;
 }
 

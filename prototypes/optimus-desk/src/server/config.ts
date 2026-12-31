@@ -21,17 +21,17 @@ export interface CloudflareAccessConfig {
   readonly issuer?: string;
 }
 
-export interface DeskConfig extends BridgeConfig {
-  readonly origins: readonly string[];
+export interface HeadlessBridgeConfig extends BridgeConfig {
   readonly listen: readonly (readonly [host: string, port: number])[];
+  readonly fleetStatusPath?: string;
+}
+
+export interface DeskConfig extends HeadlessBridgeConfig {
+  readonly origins: readonly string[];
   /** Tailnet addresses of his own devices. Anybody else is refused before the sign-in page. */
   readonly peers: readonly string[];
   /** Optional Cloudflare Access JWT verification for public hosts behind cloudflared. */
   readonly cloudflareAccess?: CloudflareAccessConfig;
-}
-
-export interface HeadlessBridgeConfig extends BridgeConfig {
-  readonly listen: readonly (readonly [host: string, port: number])[];
 }
 
 export const FAKE = process.env.OPTIMUS_DESK_FAKE === "1";
@@ -123,6 +123,11 @@ function mayListen(host: string): boolean {
   return a === 127 || (a === 100 && b >= 64 && b < 128);
 }
 
+function validateFleetStatusPath(path: string | undefined) {
+  if (path !== undefined && (!NodePath.isAbsolute(path) || path.split(/[\\/]/).includes("..")))
+    throw new Error("fleetStatusPath must be an absolute path without '..' segments");
+}
+
 export function readConfig(state = STATE): DeskConfig {
   NodeFS.mkdirSync(state, { recursive: true, mode: 0o700 });
   const port = Number(process.env.OPTIMUS_DESK_PORT) || undefined;
@@ -139,6 +144,7 @@ export function readConfig(state = STATE): DeskConfig {
     };
   }
   const config = JSON.parse(NodeFS.readFileSync(file, "utf8")) as DeskConfig;
+  validateFleetStatusPath(config.fleetStatusPath);
   const listen = config.listen.map(([host, own]) => [host, port ?? own] as const);
   const wrong = listen.find(([host]) => !mayListen(host));
   if (wrong) throw new Error(`config.json: the desk may not listen on ${wrong[0]}`);
@@ -240,7 +246,10 @@ export function headlessConfig(env: NodeJS.ProcessEnv = process.env): HeadlessBr
   const id = required("OPTIMUS_ENVIRONMENT_ID");
   const port = Number(env.OPTIMUS_DESK_BRIDGE_PORT) || 4470;
   const optional = parseOptionalEnvironments(env.DESK_OPTIONAL_ENVIRONMENTS, id);
+  const fleetStatusPath = env.OPTIMUS_DESK_FLEET_STATUS_PATH?.trim() || undefined;
+  validateFleetStatusPath(fleetStatusPath);
   return {
+    ...(fleetStatusPath === undefined ? {} : { fleetStatusPath }),
     listen: [["127.0.0.1", port]],
     environments: [
       {

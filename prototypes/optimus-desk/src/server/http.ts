@@ -20,7 +20,7 @@ import {
   isLoopbackAddress,
   type CfAccessVerifier,
 } from "./cfAccess.ts";
-import { FAKE, OPEN, type DeskConfig } from "./config.ts";
+import { FAKE, OPEN, type DeskConfig, type HeadlessBridgeConfig } from "./config.ts";
 import type { Events } from "./events.ts";
 import {
   acquireAttachBodySlot,
@@ -388,8 +388,43 @@ function withErrorHandling(
   };
 }
 
+const MAX_SNAPSHOT_CHARS = 256 * 1024;
+
+async function serveFleet(res: NodeHttp.ServerResponse, path?: string) {
+  const disabled = () => json(res, 404, { ok: false, reason: "bridge-fleet-not-enabled" });
+  const invalid = () => json(res, 502, { ok: false, reason: "snapshot-invalid" });
+  if (!path) return disabled();
+  try {
+    // The inclusive end reads one extra byte to detect overflow even if the file grows.
+    const chunks: Buffer[] = [];
+    for await (const chunk of NodeFS.createReadStream(path, { end: MAX_SNAPSHOT_CHARS })) {
+      chunks.push(chunk);
+    }
+    const bytes = Buffer.concat(chunks);
+    if (bytes.length > MAX_SNAPSHOT_CHARS) return invalid();
+    const snapshot: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (
+      snapshot === null ||
+      typeof snapshot !== "object" ||
+      Array.isArray(snapshot) ||
+      !("machines" in snapshot) ||
+      !Array.isArray(snapshot.machines)
+    )
+      return invalid();
+    return json(res, 200, snapshot);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? disabled() : invalid();
+  }
+}
+
+const features = () => ({ outboundDecisions: process.env.OPTIMUS_DESK_OUTBOUND_DECISIONS === "1" });
+
 /** Loopback-only headless bridge behind the Cloudflare Tunnel (`/desk-bridge/*`). */
-export function openHeadlessBridge(bridge: Bridge, events: Events) {
+export function openHeadlessBridge(
+  bridge: Bridge,
+  events: Events,
+  options: Pick<HeadlessBridgeConfig, "fleetStatusPath"> = {},
+) {
   const handle = withErrorHandling(async (req, res) => {
     if (!isLoopbackAddress(req.socket.remoteAddress) || !isLoopbackAddress(req.socket.localAddress))
       return refuse(res, 403);
@@ -409,6 +444,8 @@ export function openHeadlessBridge(bridge: Bridge, events: Events) {
     }
     if (req.method !== "GET") return refuse(res, 405);
     if (path === "/health") return json(res, 200, { ok: true });
+    if (path === "/api/fleet") return await serveFleet(res, options.fleetStatusPath);
+    if (path === "/api/features") return json(res, 200, features());
     if (path === "/api/events") {
       startEventsStream(res, events);
       return;
@@ -673,6 +710,7 @@ export function openDesk(
     if (path.startsWith("/api/")) {
       // A card's frame is same-site, so its requests may carry the cookie. Its origin is opaque.
       if (site !== undefined && site !== "same-origin") return refuse(res, 403);
+      if (path === "/api/features") return json(res, 200, features());
       if (path === "/api/events") {
         res.writeHead(200, {
           ...API_HEADERS,

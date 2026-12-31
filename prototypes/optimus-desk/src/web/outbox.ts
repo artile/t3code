@@ -33,10 +33,19 @@ import {
 } from "./desk.ts";
 import { type Drafts, pageScope, putDrafts, takeDrafts } from "./drafts.ts";
 import { call, HttpError } from "./net.ts";
+import {
+  isOutboundDecisionCard,
+  loadOutboundDecisionsEnabled,
+  mapAnswerToDecisionOutcome,
+  type OutboundDecision,
+} from "./outboundDecision.ts";
 
 export { plainScope };
 
 export type Picks = NonNullable<AnswerInput["picks"]>;
+
+export const outboundDecisionsStore = createStore(false);
+void loadOutboundDecisionsEnabled().then(outboundDecisionsStore.set);
 
 /**
  * An answer, a "done" or a message. He goes on at once, so it stays on the device until the server
@@ -50,6 +59,8 @@ export interface Parcel {
   readonly label: string;
   readonly text: string;
   readonly picks?: Picks;
+  /** Persist the endpoint's original payload so a reload never reinterprets the choice. */
+  readonly decision?: OutboundDecision;
   readonly attachmentCount?: number;
   readonly hasFileAttachment?: boolean;
   readonly drafts: Drafts;
@@ -132,6 +143,15 @@ function deliver(parcel: Parcel) {
   lines.set(parcel.key, mine);
 }
 
+function isDecisionFailure(value: unknown): value is Extract<ActionResult, { ok: false }> {
+  const data = value as Partial<Extract<ActionResult, { ok: false }>> | null;
+  return (
+    data?.ok === false &&
+    typeof data.message === "string" &&
+    (data.reason === "gone" || data.reason === "refused" || data.reason === "offline")
+  );
+}
+
 async function post(parcel: Parcel): Promise<ActionResult> {
   const { requestId, kind, key, text, picks } = parcel;
   const attachments = parcelAttachments.get(requestId);
@@ -144,8 +164,9 @@ async function post(parcel: Parcel): Promise<ActionResult> {
   }
   for (let tries = 0; ; tries += 1) {
     try {
-      const result =
-        kind === "chat"
+      const result = parcel.decision
+        ? await call<ActionResult>("/api/decisions", parcel.decision, isDecisionFailure)
+        : kind === "chat"
           ? await call<ActionResult>("/api/chat/send", {
               requestId,
               text,
@@ -244,6 +265,7 @@ function sendAway(
   card: DeskCard,
   rest: Pick<Parcel, "kind" | "text" | "drafts"> & {
     picks?: Picks;
+    decision?: OutboundDecision;
     attachments?: readonly DeskAttachment[];
   },
 ) {
@@ -251,7 +273,7 @@ function sendAway(
   if (before) forget(before.requestId);
   setAside(card.key, false);
   const { attachments, ...restFields } = rest;
-  const requestId = newId();
+  const requestId = rest.decision?.requestId ?? newId();
   if (attachments && attachments.length > 0) parcelAttachments.set(requestId, attachments);
   const hasFileAttachment = attachments?.some((item) => item.type === "file") ?? false;
   const parcel: Parcel = {
@@ -274,11 +296,18 @@ export function answerCard(
   attachments?: readonly DeskAttachment[],
 ) {
   if (isLeft(card.key)) return false;
+  const outbound = outboundDecisionsStore.get() && isOutboundDecisionCard(card);
+  const decision = outbound ? mapAnswerToDecisionOutcome(card, text, picks) : undefined;
+  if (outbound && (!decision || attachments?.length)) {
+    say("Обери «Схвалити» або «Відхилити» без коментаря та вкладень.", { tone: "error" });
+    return false;
+  }
   const scope =
     card.pageId === null ? plainScope(card.key) : pageScope(card.environmentId, card.pageId);
   const drafts = takeDrafts(scope);
   sendAway(card, {
     kind: "answer",
+    ...(decision ? { decision } : {}),
     text,
     drafts,
     ...(picks ? { picks } : {}),

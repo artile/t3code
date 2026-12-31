@@ -79,7 +79,9 @@ function openFullDesk(full: DeskConfig) {
   };
 }
 
-const desk = headless ? openHeadlessBridge(bridge, events) : openFullDesk(config as DeskConfig);
+const desk = headless
+  ? openHeadlessBridge(bridge, events, config)
+  : openFullDesk(config as DeskConfig);
 answer = desk.handle;
 console.log(
   `the desk is ready${headless ? " (headless bridge)" : FAKE ? ` with fake data${OPEN ? ", no sign-in" : ""}` : ""}`,

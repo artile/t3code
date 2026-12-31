@@ -26,6 +26,7 @@ import {
 import { CheckIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { DECISION_HINT, DecisionButtons } from "./decisionButtons.tsx";
 import {
   chatStore,
   deskStateStore,
@@ -35,6 +36,7 @@ import {
   skillsStore,
 } from "./desk.ts";
 import { canForbidFocus, reachPage, reachStore, setTalking } from "./guard.ts";
+import { isOutboundDecisionCard } from "./outboundDecision.ts";
 import {
   answerCard,
   attachmentsOf,
@@ -42,6 +44,7 @@ import {
   forget,
   hasMissingAttachments,
   leftKeys,
+  outboundDecisionsStore,
   parcelsStore,
   resendMessage,
   sendMessage,
@@ -109,6 +112,7 @@ function InlinePage(props: {
   const [answeredKey, setAnsweredKey] = useState<string | null>(null);
   const effectiveCardKey = page.cardKey ?? answeredKey;
   const card = state?.cards.find((it) => it.key === effectiveCardKey);
+  const outbound = useStore(outboundDecisionsStore) && card && isOutboundDecisionCard(card);
   const sent = effectiveCardKey !== null && leftKeys(parcels).has(effectiveCardKey);
   const confirmed = effectiveCardKey !== null && confirmedKeys.includes(effectiveCardKey);
   const sending = sent && !confirmed;
@@ -184,11 +188,12 @@ function InlinePage(props: {
               front={visible}
               keys
               imageIds={photos.map((photo) => photo.id)}
-              onAddImages={card && !sent ? addFiles : undefined}
+              onAddImages={card && !sent && !outbound ? addFiles : undefined}
               onRemoveImage={card && !sent ? removePhoto : undefined}
               onAnswer={
                 card && !sent
                   ? (text) => {
+                      if (outbound) return DECISION_HINT;
                       if (isScopePreparingPhotos(photoScope))
                         return "Зачекай, вкладення ще завантажуються.";
                       if (hasFailedScopePhotos(photoScope))
@@ -234,7 +239,15 @@ function InlinePage(props: {
           className="border-border/60 border-t px-2.5 pt-2.5 pb-1 md:px-3"
         />
       ) : null}
-      {live && !stopped && card && !sent && canComment ? (
+      {live && !stopped && card && !sent && outbound ? (
+        <DecisionButtons
+          onAnswer={(label) => {
+            if (!answerCard(card, label)) return "Відповідь уже пішла.";
+            setAnsweredKey(card.key);
+            return undefined;
+          }}
+        />
+      ) : live && !stopped && card && !sent && canComment ? (
         <CardVoiceBar
           owner={`inline:${page.pageId}`}
           active={visible && live && !stopped && !sent}

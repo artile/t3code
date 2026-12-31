@@ -76,6 +76,7 @@ import { CardMetadata } from "~/components/cosmos/CardMetadata";
 import { splitCardQueue } from "../../../../packages/client-runtime/src/cardEdits.ts";
 import type { DeskAttachment, DeskCard, DeskState } from "../shared/protocol.ts";
 import { cn } from "./cn.ts";
+import { DECISION_HINT, DecisionButtons } from "./decisionButtons.tsx";
 import {
   asideStore,
   changeCard,
@@ -102,11 +103,13 @@ import {
 import { getDraft, putDrafts, setDraft } from "./drafts.ts";
 import { helpStore } from "./help.tsx";
 import { driveCards, isResting, noteAdvance, noteSwap, setFront } from "./keys.ts";
+import { hasDecisionOptions, isOutboundDecisionCard } from "./outboundDecision.ts";
 import {
   answerCard,
   failedOf,
   leftKeys,
   markDone,
+  outboundDecisionsStore,
   parcelsStore,
   reopenCard,
   replyClosedCard,
@@ -655,6 +658,7 @@ function CardPageBox(props: {
   readonly onSwipeEnd: () => void;
 }) {
   const { card, isShown, visible, closed } = props;
+  const outbound = useStore(outboundDecisionsStore) && isOutboundDecisionCard(card);
   const commentRef = useRef<((text: string) => void) | null>(null);
   const [canComment, setCanComment] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -681,7 +685,7 @@ function CardPageBox(props: {
       {isShown && !closed ? <SwipeHint dx={dx} aside={props.shownIsAside} exit={exit} /> : null}
       <div
         onDragOver={
-          !closed
+          !closed && !outbound
             ? (event) => {
                 if (!event.dataTransfer.types.includes("Files")) return;
                 event.preventDefault();
@@ -691,7 +695,7 @@ function CardPageBox(props: {
             : undefined
         }
         onDragLeave={
-          !closed
+          !closed && !outbound
             ? (event) => {
                 if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
                   setDraggingFiles(false);
@@ -700,7 +704,7 @@ function CardPageBox(props: {
             : undefined
         }
         onDrop={
-          !closed
+          !closed && !outbound
             ? (event) => {
                 setDraggingFiles(false);
                 const files = extractDroppedFiles(event.dataTransfer);
@@ -723,12 +727,13 @@ function CardPageBox(props: {
           front={isShown && visible}
           keys
           imageIds={photos.map((photo) => photo.id)}
-          onAddImages={closed ? undefined : addFiles}
+          onAddImages={closed || outbound ? undefined : addFiles}
           onRemoveImage={closed ? undefined : removePhoto}
           onSwipe={closed ? undefined : props.onSwipe}
           onSwipeMove={closed ? undefined : props.onSwipeMove}
           onSwipeEnd={props.onSwipeEnd}
           onAnswer={(text) => {
+            if (outbound) return DECISION_HINT;
             if (isScopePreparingPhotos(card.key)) return "Зачекай, вкладення ще завантажуються.";
             if (hasFailedScopePhotos(card.key)) return "Прибери або перезавантаж файл із помилкою.";
             const attached = readScopePhotos(card.key);
@@ -749,7 +754,7 @@ function CardPageBox(props: {
             className="border-border/60 border-t px-2.5 pt-2.5 pb-1 md:px-3"
           />
         ) : null}
-        {isShown && !closed && canComment ? (
+        {isShown && !closed && canComment && !outbound ? (
           <CardVoiceBar
             owner={`card:${card.key}`}
             active={isShown && visible && !closed}
@@ -787,6 +792,7 @@ function CardPageBox(props: {
 
 /** One card at a time in the server's order, as in T3's Highlight mode. */
 export function Cards(props: { readonly visible: boolean }) {
+  const decisionsEnabled = useStore(outboundDecisionsStore);
   const { visible } = props;
   const state = useStore(deskStateStore);
   const skills = useStore(skillsStore);
@@ -887,6 +893,11 @@ export function Cards(props: { readonly visible: boolean }) {
         ? (selectNextCard(visibleWaiting, last) ?? null)
         : (visibleWaiting[0] ?? null));
   const shownIndex = visibleWaiting.findIndex((card) => card.key === shown?.key);
+  const showDecisionButtons =
+    decisionsEnabled &&
+    shown !== null &&
+    isOutboundDecisionCard(shown) &&
+    !hasDecisionOptions(shown);
   const shownIsAside = shown !== null && !closed && shownIndex === -1;
   if (foundVisible !== null && last !== foundVisible) setLast(foundVisible);
 
@@ -1366,7 +1377,7 @@ export function Cards(props: { readonly visible: boolean }) {
                 </div>
               ) : null}
               {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
-              {shown.pageId && onDesk ? (
+              {shown.pageId && onDesk && !showDecisionButtons ? (
                 <textarea
                   data-front-input
                   tabIndex={-1}
@@ -1413,7 +1424,7 @@ export function Cards(props: { readonly visible: boolean }) {
                     <PlainCard
                       card={toUiCard(shown)}
                       front={visible}
-                      closed={closed}
+                      closed={closed || showDecisionButtons}
                       slashCatalog={skills}
                       readDraft={getDraft}
                       writeDraft={setDraft}
@@ -1425,6 +1436,9 @@ export function Cards(props: { readonly visible: boolean }) {
                     </div>
                   </div>
                 </div>
+              ) : null}
+              {showDecisionButtons && !closed ? (
+                <DecisionButtons onAnswer={(label) => answer(shown, label)} />
               ) : null}
             </div>
           )}
