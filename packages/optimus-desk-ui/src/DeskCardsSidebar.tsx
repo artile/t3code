@@ -268,7 +268,7 @@ function StackGroups(props: {
       )
     : null;
 
-  return props.groups.map((group, index) => {
+  return props.groups.map((group) => {
     const grouped = group.items.length > 1;
     const collapsed = isDeskGroupCollapsed(props.scope, group, props.collapsedGroups);
     const first = group.items[0]!;
@@ -402,7 +402,8 @@ export function DeskClosedRow(props: {
       <span className="flex w-full items-center gap-2">
         <DeskBadge {...DESK_KIND[card.kind]} />
         <span className="min-w-0 flex-1 truncate text-(--desk-ink-2) text-[13px] leading-4.5 md:text-(length:--desk-text-ui)">
-          {answerPreview ?? card.summary ?? card.title}
+          <span className="text-(--desk-ink)">{card.summary ?? card.title}</span>
+          {answerPreview ? <span> · {answerPreview}</span> : null}
         </span>
         {props.grouped ? null : reasonPill}
       </span>
@@ -561,8 +562,7 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
       start.axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? "h" : "v";
     }
     if (start.axis !== "h") return;
-    const canMove =
-      (dx < 0 && tabIndex < SIDEBAR_TABS.length - 1) || (dx > 0 && tabIndex > 0);
+    const canMove = (dx < 0 && tabIndex < SIDEBAR_TABS.length - 1) || (dx > 0 && tabIndex > 0);
     setSwipeDx(Math.max(-64, Math.min(64, canMove ? dx * 0.45 : dx * 0.14)));
   };
   const onTouchEnd = (event: TouchEvent<HTMLElement>) => {
@@ -627,108 +627,111 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
         style={
           swipeDx !== 0
             ? { transform: `translate3d(${swipeDx}px, 0, 0)`, transition: "none" }
-            : { transform: "translate3d(0, 0, 0)", transition: "transform 160ms cubic-bezier(.22,1,.36,1)" }
+            : {
+                transform: "translate3d(0, 0, 0)",
+                transition: "transform 160ms cubic-bezier(.22,1,.36,1)",
+              }
         }
       >
-      {props.activeTab === "work" ? (
-        workCount > 0 ? (
-          <div className="flex flex-col gap-1">
-            {answers.length > 0 ? (
-              <>
-                <p className="px-3 pt-1 pb-0.5 font-medium text-(--desk-ink-3) text-xs">
-                  Відповіді без картки
-                </p>
-                {answers.map((work) => (
-                  <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
-                ))}
-              </>
-            ) : null}
-            {working.length > 0 ? (
-              <>
-                {answers.length > 0 || later.length > 0 ? (
+        {props.activeTab === "work" ? (
+          workCount > 0 ? (
+            <div className="flex flex-col gap-1">
+              {answers.length > 0 ? (
+                <>
                   <p className="px-3 pt-1 pb-0.5 font-medium text-(--desk-ink-3) text-xs">
-                    У роботі
+                    Відповіді без картки
                   </p>
-                ) : null}
-                {working.map((work) => (
-                  <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
-                ))}
-              </>
-            ) : null}
-            {later.length > 0 ? (
-              <>
-                <p className="px-3 pt-2 pb-0.5 font-medium text-(--desk-ink-3) text-xs">
-                  Повернуться пізніше
-                </p>
-                {later.map((work) => (
-                  <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
-                ))}
-              </>
-            ) : null}
-          </div>
-        ) : (
-          <p className="px-2.5 py-6 text-center text-(--desk-ink-3) text-(length:--desk-text-ui)">
-            Зараз немає тредів у роботі.
-          </p>
-        )
-      ) : props.activeTab === "closed" ? (
-        props.closed.length > 0 ? (
-          <ClosedGroups
-            groups={closedGroups}
-            collapsedGroups={props.collapsedGroups}
-            onToggleGroup={(groupKey) => props.onToggleGroup("closed", groupKey)}
-            onOpenClosedCard={props.onOpenClosedCard}
-            shownKey={props.shownKey}
-            now={now}
-          />
-        ) : (
-          <p className="px-2.5 py-6 text-center text-(--desk-ink-3) text-(length:--desk-text-ui)">
-            Поки немає закритих або вирішених карток.
-          </p>
-        )
-      ) : (
-        <>
-          {props.waiting.length > 0 ? (
-            <StackGroups
-              groups={waitingGroups}
-              scope="waiting"
+                  {answers.map((work) => (
+                    <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
+                  ))}
+                </>
+              ) : null}
+              {working.length > 0 ? (
+                <>
+                  {answers.length > 0 || later.length > 0 ? (
+                    <p className="px-3 pt-1 pb-0.5 font-medium text-(--desk-ink-3) text-xs">
+                      У роботі
+                    </p>
+                  ) : null}
+                  {working.map((work) => (
+                    <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
+                  ))}
+                </>
+              ) : null}
+              {later.length > 0 ? (
+                <>
+                  <p className="px-3 pt-2 pb-0.5 font-medium text-(--desk-ink-3) text-xs">
+                    Повернуться пізніше
+                  </p>
+                  {later.map((work) => (
+                    <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
+                  ))}
+                </>
+              ) : null}
+            </div>
+          ) : (
+            <p className="px-2.5 py-6 text-center text-(--desk-ink-3) text-(length:--desk-text-ui)">
+              Зараз немає тредів у роботі.
+            </p>
+          )
+        ) : props.activeTab === "closed" ? (
+          props.closed.length > 0 ? (
+            <ClosedGroups
+              groups={closedGroups}
               collapsedGroups={props.collapsedGroups}
-              onToggleGroup={(groupKey) => props.onToggleGroup("waiting", groupKey)}
-              onOpenCard={props.onOpenCard}
-              onDoneCard={props.onDoneCard}
+              onToggleGroup={(groupKey) => props.onToggleGroup("closed", groupKey)}
+              onOpenClosedCard={props.onOpenClosedCard}
               shownKey={props.shownKey}
-              seenKeys={seenKeys}
-              failedKeys={failedKeys}
               now={now}
-              showPlaces={showPlaces}
             />
           ) : (
             <p className="px-2.5 py-6 text-center text-(--desk-ink-3) text-(length:--desk-text-ui)">
-              Карток, що чекають, немає.
+              Поки немає закритих або вирішених карток.
             </p>
-          )}
-          <DeskFold
-            title="Відкладені"
-            count={aside.length}
-            controlledOpen={asideOpen || shownIsAside}
-            onToggle={() => setAsideOpen((was) => !was)}
-          >
-            <StackGroups
-              groups={asideGroups}
-              scope="aside"
-              collapsedGroups={props.collapsedGroups}
-              onToggleGroup={(groupKey) => props.onToggleGroup("aside", groupKey)}
-              onOpenCard={props.onOpenCard}
-              onDoneCard={props.onDoneCard}
-              shownKey={props.shownKey}
-              seenKeys={EMPTY_SET}
-              failedKeys={failedKeys}
-              now={now}
-              showPlaces={false}
-            />
-          </DeskFold>
-        </>
-      )}
+          )
+        ) : (
+          <>
+            {props.waiting.length > 0 ? (
+              <StackGroups
+                groups={waitingGroups}
+                scope="waiting"
+                collapsedGroups={props.collapsedGroups}
+                onToggleGroup={(groupKey) => props.onToggleGroup("waiting", groupKey)}
+                onOpenCard={props.onOpenCard}
+                onDoneCard={props.onDoneCard}
+                shownKey={props.shownKey}
+                seenKeys={seenKeys}
+                failedKeys={failedKeys}
+                now={now}
+                showPlaces={showPlaces}
+              />
+            ) : (
+              <p className="px-2.5 py-6 text-center text-(--desk-ink-3) text-(length:--desk-text-ui)">
+                Карток, що чекають, немає.
+              </p>
+            )}
+            <DeskFold
+              title="Відкладені"
+              count={aside.length}
+              controlledOpen={asideOpen || shownIsAside}
+              onToggle={() => setAsideOpen((was) => !was)}
+            >
+              <StackGroups
+                groups={asideGroups}
+                scope="aside"
+                collapsedGroups={props.collapsedGroups}
+                onToggleGroup={(groupKey) => props.onToggleGroup("aside", groupKey)}
+                onOpenCard={props.onOpenCard}
+                onDoneCard={props.onDoneCard}
+                shownKey={props.shownKey}
+                seenKeys={EMPTY_SET}
+                failedKeys={failedKeys}
+                now={now}
+                showPlaces={false}
+              />
+            </DeskFold>
+          </>
+        )}
       </div>
     </>
   );

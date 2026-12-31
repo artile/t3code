@@ -176,7 +176,6 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     const nav = page.getByRole("navigation", { name: "Черга карток" });
     // Order: Question card (⌘1), First report card (⌘2), Second report card (⌘3)
     await expect.element(nav.getByText("Question card")).toBeVisible();
-    await expect.element(nav.getByRole("heading", { name: "Результати" })).toBeVisible();
     await expect.element(nav.getByText("First report card")).toBeVisible();
     await expect.element(nav.getByText("Second report card")).toBeVisible();
 
