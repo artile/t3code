@@ -176,7 +176,7 @@ function InlinePage(props: {
         readyToShow ? "opacity-100" : "opacity-0",
       )}
     >
-      <header className="flex min-h-10 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-2 text-sm">
+      <header className="flex min-h-12 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-1 text-sm">
         {card && !sent ? (
           <>
             <DeskProjectIcon label={card.label} className="size-5 shrink-0" />
@@ -316,7 +316,7 @@ function InlinePage(props: {
           }}
         />
       ) : live && !stopped && card && !sent && !outbound ? (
-        <div className="min-h-11 border-(--desk-line-subtle) border-t pointer-coarse:min-h-[57px]" />
+        <div className="min-h-12 border-(--desk-line-subtle) border-t md:min-h-11" />
       ) : null}
     </section>
   );

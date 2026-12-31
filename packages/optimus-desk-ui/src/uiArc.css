@@ -218,26 +218,9 @@
     --desk-tone: var(--desk-info);
   }
 
-  /* The next cards look out from under the front one. They take no room in the layout. */
   .desk-card-deck {
     position: relative;
     isolation: isolate;
-  }
-  .desk-card-deck[data-stacked="true"]::before,
-  .desk-card-deck[data-stacked="true"]::after {
-    content: "";
-    position: absolute;
-    z-index: -1;
-    inset: 24px 14px -6px;
-    border: 1px solid var(--desk-line);
-    border-radius: var(--desk-r-surface);
-    background: color-mix(in oklab, var(--desk-surface) 60%, var(--desk-canvas));
-    pointer-events: none;
-  }
-  .desk-card-deck[data-stacked="true"]::after {
-    z-index: -2;
-    inset: 24px 28px -11px;
-    background: var(--desk-canvas);
   }
 
   .desk-pop {

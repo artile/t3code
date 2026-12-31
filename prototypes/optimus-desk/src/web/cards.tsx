@@ -362,7 +362,7 @@ function ClosedCardView(props: {
             </h3>
           </div>
         )}
-        <div className="flex items-center justify-end px-4 pt-0.5 pb-3">
+        <div className="flex min-h-12 items-center justify-end border-(--desk-line-subtle) border-t px-4 py-1">
           <CardFooterMeta card={deskCardShape} now={props.now} />
         </div>
       </div>
@@ -526,7 +526,7 @@ const PAGE_KEYS = [
 ] as const;
 
 const BAR_BUTTON =
-  "desk-pressable -outline-offset-2 flex min-h-12 min-w-11 flex-1 cursor-pointer items-center justify-center rounded-(--desk-r-control) text-(--desk-ink-2) active:bg-(--desk-subtle) hover:text-(--desk-ink) disabled:opacity-40 [&_svg]:size-5";
+  "desk-pressable -outline-offset-2 flex h-14 min-w-11 flex-1 cursor-pointer items-center justify-center rounded-(--desk-r-control) text-(--desk-ink-2) active:bg-(--desk-subtle) hover:text-(--desk-ink) disabled:opacity-40 [&_svg]:size-5";
 
 function CardHeaderBar(props: {
   readonly card: DeskCard;
@@ -539,7 +539,7 @@ function CardHeaderBar(props: {
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-2.5 text-(--desk-ink-2) text-sm",
+        "flex min-h-12 min-w-0 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-1 text-(--desk-ink-2) text-sm",
         props.className,
       )}
     >
@@ -830,7 +830,7 @@ function CardPageBox(props: {
             }}
           />
         ) : isShown ? (
-          <div className="flex min-h-11 items-center justify-end border-(--desk-line-subtle) border-t px-3.5 py-1.5 pointer-coarse:min-h-[57px] md:hidden">
+          <div className="flex min-h-12 items-center justify-end border-(--desk-line-subtle) border-t px-4 py-1 md:hidden">
             <CardFooterMeta card={card} now={props.now} />
           </div>
         ) : null}
@@ -1529,7 +1529,7 @@ export function Cards(props: { readonly visible: boolean }) {
                         onDone={finish}
                       />
                     </div>
-                    <div className="flex min-h-12 items-center justify-end border-(--desk-line-subtle) border-t px-3.5 py-2 md:hidden">
+                    <div className="flex min-h-12 items-center justify-end border-(--desk-line-subtle) border-t px-4 py-1 md:hidden">
                       <CardFooterMeta card={shown} now={now} />
                     </div>
                   </div>

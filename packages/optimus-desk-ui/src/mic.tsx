@@ -179,7 +179,7 @@ export function CardVoiceBar(props: {
     <div
       data-card-voice-bar={props.owner}
       className={cn(
-        "flex min-h-8 items-center gap-1.5 border-(--desk-line-subtle) border-t px-2.5 py-1.5 md:px-3",
+        "flex min-h-12 items-center gap-1.5 border-(--desk-line-subtle) border-t px-2.5 py-0.5 md:min-h-11 md:px-3 md:py-1.5",
         props.className,
       )}
     >
