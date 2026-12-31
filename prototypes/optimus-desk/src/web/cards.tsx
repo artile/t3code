@@ -526,7 +526,7 @@ const PAGE_KEYS = [
 ] as const;
 
 const BAR_BUTTON =
-  "desk-pressable -outline-offset-2 flex min-h-[52px] min-w-11 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-(--desk-r-control) font-medium text-(--desk-ink-2) text-2xs leading-none active:bg-(--desk-subtle) disabled:opacity-40 [&_svg]:size-5 [&_svg]:text-(--desk-ink)";
+  "desk-pressable -outline-offset-2 flex min-h-12 min-w-11 flex-1 cursor-pointer items-center justify-center rounded-(--desk-r-control) text-(--desk-ink-2) active:bg-(--desk-subtle) hover:text-(--desk-ink) disabled:opacity-40 [&_svg]:size-5";
 
 function CardHeaderBar(props: {
   readonly card: DeskCard;
@@ -1550,6 +1550,7 @@ export function Cards(props: { readonly visible: boolean }) {
             <button
               type="button"
               className={BAR_BUTTON}
+              aria-label="Попередня картка"
               disabled={
                 viewingClosed !== null ||
                 shown === null ||
@@ -1557,16 +1558,16 @@ export function Cards(props: { readonly visible: boolean }) {
               }
               onClick={() => step(-1)}
             >
-              <ChevronLeftIcon /> Попередня
+              <ChevronLeftIcon />
             </button>
             <button
               type="button"
               className={BAR_BUTTON}
+              aria-label={shownIsAside ? "Повернути картку" : "Відкласти картку"}
               disabled={viewingClosed !== null || shown === null || closed}
               onClick={() => (shownIsAside ? handleUnsnooze() : setSnoozeOpen(true))}
             >
               {shownIsAside ? <ArchiveRestoreIcon /> : <ClockIcon />}
-              {shownIsAside ? "Повернути" : "Відкласти"}
             </button>
             <button
               type="button"
@@ -1574,19 +1575,21 @@ export function Cards(props: { readonly visible: boolean }) {
               aria-label={shown !== null ? `${place}. Відкрити список` : "Відкрити список"}
               onClick={() => setListOpen(true)}
             >
-              <ListIcon /> Список
+              <ListIcon />
             </button>
             <button
               type="button"
               className={BAR_BUTTON}
+              aria-label="Виконано"
               disabled={viewingClosed !== null || shown === null || closed}
               onClick={finish}
             >
-              <CheckIcon /> Виконано
+              <CheckIcon />
             </button>
             <button
               type="button"
               className={BAR_BUTTON}
+              aria-label="Наступна картка"
               disabled={
                 viewingClosed !== null ||
                 shown === null ||
@@ -1594,7 +1597,7 @@ export function Cards(props: { readonly visible: boolean }) {
               }
               onClick={() => step(1)}
             >
-              <ChevronRightIcon /> Наступна
+              <ChevronRightIcon />
             </button>
           </footer>
         ) : null}
