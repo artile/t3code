@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 import {
   makeOptimusCliLive,
@@ -203,5 +204,32 @@ esac
       expect(exit.failure._tag).toBe("OptimusCliError");
       expect(exit.failure.message).toContain("Timed out");
     }
+
+    // Verify fiber interruption kills the spawned child process
+    const pidFile = NodePath.join(dir, "slow.pid");
+    const pidBin = NodePath.join(dir, "optimus-pid");
+    NodeFS.writeFileSync(pidBin, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`, {
+      mode: 0o755,
+    });
+    const slowLayer = makeOptimusCliLive({ binaryPath: pidBin, timeoutMs: 10_000 });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const cli = yield* OptimusCli;
+        const fiber = yield* Effect.forkChild(cli.run(["hold"]));
+        for (let i = 0; i < 40 && !NodeFS.existsSync(pidFile); i++) {
+          yield* Effect.promise(() => Bun.sleep(15));
+        }
+        yield* Fiber.interrupt(fiber);
+      }).pipe(Effect.provide(slowLayer)),
+    );
+    const childPid = Number.parseInt(NodeFS.readFileSync(pidFile, "utf8").trim(), 10);
+    expect(Number.isInteger(childPid)).toBe(true);
+    let alive = true;
+    try {
+      process.kill(childPid, 0);
+    } catch {
+      alive = false;
+    }
+    expect(alive).toBe(false);
   });
 });

@@ -326,7 +326,7 @@ fi
       Effect.gen(function* () {
         const store = yield* ActionStore;
         yield* store.replaceActions([action]);
-        store.upsertCall(`conv_${actionId}`, () => ({
+        yield* store.upsertCall(`conv_${actionId}`, () => ({
           call: actionId,
           ended: true,
           since: Date.now() / 1000,
@@ -412,7 +412,7 @@ fi
   await rt.runPromise(
     Effect.gen(function* () {
       const store = yield* ActionStore;
-      store.upsertCall("conv_x", () => ({
+      yield* store.upsertCall("conv_x", () => ({
         call: "x",
         ended: true,
         since: Date.now() / 1000,
@@ -443,7 +443,7 @@ fi
   await rt.runPromise(
     Effect.gen(function* () {
       const store = yield* ActionStore;
-      store.upsertCall("conv_y", () => ({
+      yield* store.upsertCall("conv_y", () => ({
         call: "y",
         ended: true,
         since: Date.now() / 1000,

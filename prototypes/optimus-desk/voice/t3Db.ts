@@ -61,15 +61,19 @@ const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   hellip: "…",
 };
 
+function safeCodePoint(code: number, fallback: string): string {
+  return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+    ? String.fromCodePoint(code)
+    : fallback;
+}
+
 export function decodeHtmlEntities(input: string): string {
   return input.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (full, entity: string) => {
     if (entity.startsWith("#x") || entity.startsWith("#X")) {
-      const code = Number.parseInt(entity.slice(2), 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : full;
+      return safeCodePoint(Number.parseInt(entity.slice(2), 16), full);
     }
     if (entity.startsWith("#")) {
-      const code = Number.parseInt(entity.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : full;
+      return safeCodePoint(Number.parseInt(entity.slice(1), 10), full);
     }
     return NAMED_ENTITIES[entity.toLowerCase()] ?? full;
   });

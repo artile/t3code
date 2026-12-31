@@ -17,7 +17,7 @@ import {
   type VoiceOption,
 } from "./config.ts";
 import { ElevenLabsClient } from "./elevenLabs.ts";
-import type { ElevenLabsError, OptimusCliError, T3DbError } from "./errors.ts";
+import type { ElevenLabsError, OptimusCliError, StoreError, T3DbError } from "./errors.ts";
 import { matchCoops, OptimusCli, type RemoteThreadRef } from "./optimusCli.ts";
 import {
   agrees,
@@ -82,17 +82,17 @@ export interface VoiceServiceShape {
   readonly findThreads: (query: string) => Effect.Effect<string>;
   readonly readThread: (query: string) => Effect.Effect<string>;
   readonly readState: (what: unknown, query: unknown) => Effect.Effect<string>;
-  readonly propose: (body: Readonly<Record<string, unknown>>) => Effect.Effect<string>;
-  readonly confirm: (body: Readonly<Record<string, unknown>>) => Effect.Effect<string>;
-  readonly cancel: (body: Readonly<Record<string, unknown>>) => Effect.Effect<string>;
+  readonly propose: (body: Readonly<Record<string, unknown>>) => Effect.Effect<string, StoreError>;
+  readonly confirm: (body: Readonly<Record<string, unknown>>) => Effect.Effect<string, StoreError>;
+  readonly cancel: (body: Readonly<Record<string, unknown>>) => Effect.Effect<string, StoreError>;
   readonly drafts: () => Effect.Effect<string>;
-  readonly follow: (actionId: string) => Effect.Effect<void, T3DbError>;
+  readonly follow: (actionId: string) => Effect.Effect<void, T3DbError | StoreError>;
   readonly pollNewsOnce: (sinceIso: string, seen: Set<string>) => Effect.Effect<readonly string[]>;
   readonly watchTick: (watchState: { since: string; seen: Set<string> }) => Effect.Effect<void>;
   readonly noteCall: (
     body: Readonly<Record<string, unknown>>,
     ended: boolean,
-  ) => Effect.Effect<{ readonly ok: boolean }>;
+  ) => Effect.Effect<{ readonly ok: boolean }, StoreError>;
   readonly summarize: (conversationId: string) => Effect.Effect<void>;
   readonly resumePendingCalls: () => Effect.Effect<void>;
   readonly callStart: () => Effect.Effect<
@@ -152,6 +152,7 @@ export function makeVoiceServiceLive(
   return Layer.effect(
     VoiceService,
     Effect.gen(function* () {
+      const scope = yield* Effect.scope;
       const optimus = yield* OptimusCli;
       const bridge = yield* DeskBridge;
       const t3Db = yield* T3Db;
@@ -179,6 +180,9 @@ export function makeVoiceServiceLive(
             Effect.logError(`optimus ${label}: ${error.message}`).pipe(Effect.as("")),
           ),
         );
+
+      const logStoreError = (context: string) => (error: StoreError) =>
+        Effect.logError(`${context}: ${error.message}`);
 
       const macCards = Effect.fn("VoiceService.macCards")(function* () {
         return yield* t3Db
@@ -449,12 +453,19 @@ export function makeVoiceServiceLive(
 
         yield* t3Sender.send(targets[target], payload).pipe(
           Effect.flatMap((out) =>
-            store.updateAction(actionId, {
-              status: "sent",
-              messageId: out.messageId,
-              runId: out.runId ?? null,
-              link: out.link ?? null,
-            }),
+            "messageId" in out
+              ? store.updateAction(actionId, {
+                  status: "sent",
+                  messageId: out.messageId,
+                  runId: out.runId ?? null,
+                  link: out.link ?? null,
+                })
+              : store.updateAction(actionId, {
+                  status: "sent",
+                  messageId: null,
+                  runId: null,
+                  link: null,
+                }),
           ),
           Effect.catchTags({
             T3SendError: (error) => {
@@ -474,6 +485,9 @@ export function makeVoiceServiceLive(
               );
             },
           }),
+          Effect.catchTags({
+            StoreError: logStoreError("sendAction store"),
+          }),
         );
       });
 
@@ -484,7 +498,7 @@ export function makeVoiceServiceLive(
         const action = yield* store.getAction(actionId);
         if (!action || action.status !== "draft") return false;
         yield* store.updateAction(actionId, { status: "sending", target });
-        yield* Effect.forkDetach(sendActionEffect(action.id, action.text, target));
+        yield* Effect.forkIn(scope)(sendActionEffect(action.id, action.text, target));
         return true;
       });
 
@@ -761,6 +775,19 @@ export function makeVoiceServiceLive(
           Effect.orElseSucceed(() => voiceConfig.agentId ?? undefined),
         );
 
+      const forgetCallSafe = (conversationId: string) =>
+        store
+          .forgetCall(conversationId)
+          .pipe(Effect.catchTags({ StoreError: logStoreError("forgetCall") }));
+
+      const patchCallSafe = (
+        conversationId: string,
+        patch: Partial<{ sending: boolean; ended: boolean }>,
+      ) =>
+        store
+          .patchCall(conversationId, patch)
+          .pipe(Effect.catchTags({ StoreError: logStoreError("patchCall") }));
+
       const summarize = Effect.fn("VoiceService.summarize")(function* (conversationId: string) {
         const entry = store.getCall(conversationId);
         if (!entry) return;
@@ -769,7 +796,7 @@ export function makeVoiceServiceLive(
           yield* Effect.logError(
             "summary: unknown whether it arrived before the stop, not repeated",
           );
-          store.forgetCall(conversationId);
+          yield* forgetCallSafe(conversationId);
           return;
         }
 
@@ -783,7 +810,7 @@ export function makeVoiceServiceLive(
               type: "note",
               text: "ElevenLabs не віддав розмову, підсумку немає.",
             });
-            store.forgetCall(conversationId);
+            yield* forgetCallSafe(conversationId);
             return;
           }
           const delayMs = latest.ended ? timing.pollEndedMs : timing.pollActiveMs;
@@ -806,7 +833,7 @@ export function makeVoiceServiceLive(
               fetched.status === 404 &&
               afterSec - latest.since > timing.missingConversationDropSeconds
             ) {
-              store.forgetCall(conversationId);
+              yield* forgetCallSafe(conversationId);
               return;
             }
           }
@@ -815,7 +842,7 @@ export function makeVoiceServiceLive(
         const expectedAgentId = yield* currentAgentId();
         const remoteAgentId = typeof info.agent_id === "string" ? info.agent_id : undefined;
         if (remoteAgentId !== undefined && remoteAgentId !== expectedAgentId) {
-          store.forgetCall(conversationId);
+          yield* forgetCallSafe(conversationId);
           return;
         }
 
@@ -852,7 +879,7 @@ export function makeVoiceServiceLive(
               gist,
               attempt === 0 ? timing.graceSeconds : 0,
             );
-            store.patchCall(conversationId, { sending: true });
+            yield* patchCallSafe(conversationId, { sending: true });
             const outcome = yield* t3Sender.send(targets[target], summaryText).pipe(
               Effect.as({ ok: true as const }),
               Effect.catchTags({
@@ -860,6 +887,7 @@ export function makeVoiceServiceLive(
                   Effect.succeed({
                     ok: false as const,
                     timedOut: error.timedOut,
+                    retryable: error.retryable,
                     message: error.message,
                   }),
               }),
@@ -868,11 +896,16 @@ export function makeVoiceServiceLive(
               delivered = true;
               break;
             }
-            if (outcome.timedOut) {
-              yield* Effect.logError(`summary send timed out: ${outcome.message}`);
+            // Retry only on confirmed CLI refusal; never retry after timeout or ambiguous exit-0 output.
+            if (!outcome.retryable) {
+              yield* Effect.logError(
+                outcome.timedOut
+                  ? `summary send timed out: ${outcome.message}`
+                  : `summary send ambiguous (not retried): ${outcome.message}`,
+              );
               break;
             }
-            store.patchCall(conversationId, { sending: false });
+            yield* patchCallSafe(conversationId, { sending: false });
             if (retryDelayMs === null) {
               yield* Effect.logError(`summary send: ${outcome.message}`);
               break;
@@ -890,13 +923,13 @@ export function makeVoiceServiceLive(
               type: "note",
               text: "Підсумок дзвінка не дійшов до треду.",
             });
-            store.forgetCall(conversationId);
+            yield* forgetCallSafe(conversationId);
             return;
           }
         }
 
         yield* elevenLabs.request("DELETE", `conversations/${conversationId}`).pipe(Effect.ignore);
-        store.forgetCall(conversationId);
+        yield* forgetCallSafe(conversationId);
       });
 
       const noteCall = Effect.fn("VoiceService.noteCall")(function* (
@@ -909,7 +942,7 @@ export function makeVoiceServiceLive(
         }
         const target: ActionTarget = body.target === "live" ? "live" : "test";
         const nowSec = (yield* Clock.currentTimeMillis) / 1000;
-        const { fresh } = store.upsertCall(conversation, (existing) => ({
+        const { fresh } = yield* store.upsertCall(conversation, (existing) => ({
           call: existing?.call ?? String(body.callId ?? ""),
           ended: ended || (existing?.ended ?? false),
           since: existing?.since ?? nowSec,
@@ -917,14 +950,14 @@ export function makeVoiceServiceLive(
           ...(existing?.sending === undefined ? {} : { sending: existing.sending }),
         }));
         if (fresh) {
-          yield* Effect.forkDetach(summarize(conversation));
+          yield* Effect.forkIn(scope)(summarize(conversation));
         }
         return { ok: true };
       });
 
       const resumePendingCalls = Effect.fn("VoiceService.resumePendingCalls")(function* () {
         for (const conversationId of store.listCallIds()) {
-          yield* Effect.forkDetach(summarize(conversationId));
+          yield* Effect.forkIn(scope)(summarize(conversationId));
         }
       });
 

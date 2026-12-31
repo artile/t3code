@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import { ActionListSchema, CallsMapSchema, type ActionRecord, type CallRecord } from "./config.ts";
+import { StoreError } from "./errors.ts";
 import { nowIso } from "./orders.ts";
 
 export type VoiceSseEvent =
@@ -30,14 +31,14 @@ function atomicWriteJson(filePath: string, value: unknown, pretty: boolean): voi
 }
 
 export interface ActionStoreShape {
-  readonly load: () => Effect.Effect<void>;
+  readonly load: () => Effect.Effect<void, StoreError>;
   readonly listActions: () => Effect.Effect<readonly ActionRecord[]>;
   readonly getAction: (id: string) => Effect.Effect<ActionRecord | undefined>;
-  readonly appendAction: (action: ActionRecord) => Effect.Effect<void>;
+  readonly appendAction: (action: ActionRecord) => Effect.Effect<void, StoreError>;
   readonly updateAction: (
     id: string,
     patch: Partial<Omit<ActionRecord, "id" | "createdAt">>,
-  ) => Effect.Effect<ActionRecord | undefined>;
+  ) => Effect.Effect<ActionRecord | undefined, StoreError>;
   readonly replaceActions: (actions: readonly ActionRecord[]) => Effect.Effect<void>;
   readonly emit: (event: VoiceSseEvent) => Effect.Effect<void>;
   readonly subscribe: (listener: VoiceSseListener) => () => void;
@@ -54,9 +55,12 @@ export interface ActionStoreShape {
   readonly upsertCall: (
     conversationId: string,
     updater: (existing: CallRecord | undefined) => CallRecord,
-  ) => { readonly fresh: boolean; readonly record: CallRecord };
-  readonly patchCall: (conversationId: string, patch: Partial<CallRecord>) => void;
-  readonly forgetCall: (conversationId: string) => void;
+  ) => Effect.Effect<{ readonly fresh: boolean; readonly record: CallRecord }, StoreError>;
+  readonly patchCall: (
+    conversationId: string,
+    patch: Partial<CallRecord>,
+  ) => Effect.Effect<void, StoreError>;
+  readonly forgetCall: (conversationId: string) => Effect.Effect<void, StoreError>;
   readonly followSemaphore: Semaphore.Semaphore;
 }
 
@@ -93,46 +97,82 @@ export function makeActionStoreLive(options: ActionStoreLiveOptions): Layer.Laye
         }
       };
 
-      const persistActions = (): void => {
-        const tail = actions.slice(-200);
-        actions = tail;
-        atomicWriteJson(actionsFile, tail, true);
-        emitSync({ type: "actions", actions: tail.slice(-40) });
-      };
+      const writeActionsSnapshot = (
+        operation: string,
+        nextActions: readonly ActionRecord[],
+      ): Effect.Effect<void, StoreError> =>
+        Effect.try({
+          try: () => {
+            const tail = nextActions.slice(-200);
+            atomicWriteJson(actionsFile, tail, true);
+            actions = tail;
+            emitSync({ type: "actions", actions: tail.slice(-40) });
+          },
+          catch: (cause) =>
+            new StoreError({
+              operation,
+              message: cause instanceof Error ? cause.message : String(cause),
+              cause,
+            }),
+        });
 
-      const persistCalls = (): void => {
-        const record: Record<string, CallRecord> = {};
-        for (const [id, entry] of calls) {
-          record[id] = entry;
-        }
-        atomicWriteJson(callsFile, record, false);
-      };
-
-      const load = Effect.fn("ActionStore.load")(function* () {
-        yield* Effect.sync(() => {
-          if (NodeFS.existsSync(actionsFile)) {
-            const loaded = decodeActionListJson(NodeFS.readFileSync(actionsFile, "utf8"));
-            actions = loaded.map((action) =>
-              action.status === "sending"
-                ? {
-                    ...action,
-                    status: "failed",
-                    reply:
-                      "Сервер зупинився під час надсилання. Перевір тред, перш ніж надсилати ще раз.",
-                  }
-                : action,
-            );
-          } else {
-            actions = [];
-          }
-
-          calls.clear();
-          if (NodeFS.existsSync(callsFile)) {
-            const decoded = decodeCallsMapJson(NodeFS.readFileSync(callsFile, "utf8"));
-            for (const [id, entry] of Object.entries(decoded)) {
+      const writeCallsSnapshot = (
+        operation: string,
+        nextCalls: ReadonlyMap<string, CallRecord>,
+      ): Effect.Effect<void, StoreError> =>
+        Effect.try({
+          try: () => {
+            const record: Record<string, CallRecord> = {};
+            for (const [id, entry] of nextCalls) {
+              record[id] = entry;
+            }
+            atomicWriteJson(callsFile, record, false);
+            calls.clear();
+            for (const [id, entry] of nextCalls) {
               calls.set(id, entry);
             }
-          }
+          },
+          catch: (cause) =>
+            new StoreError({
+              operation,
+              message: cause instanceof Error ? cause.message : String(cause),
+              cause,
+            }),
+        });
+
+      const load = Effect.fn("ActionStore.load")(function* () {
+        yield* Effect.try({
+          try: () => {
+            if (NodeFS.existsSync(actionsFile)) {
+              const loaded = decodeActionListJson(NodeFS.readFileSync(actionsFile, "utf8"));
+              actions = loaded.map((action) =>
+                action.status === "sending"
+                  ? {
+                      ...action,
+                      status: "failed",
+                      reply:
+                        "Сервер зупинився під час надсилання. Перевір тред, перш ніж надсилати ще раз.",
+                    }
+                  : action,
+              );
+            } else {
+              actions = [];
+            }
+
+            calls.clear();
+            if (NodeFS.existsSync(callsFile)) {
+              const decoded = decodeCallsMapJson(NodeFS.readFileSync(callsFile, "utf8"));
+              for (const [id, entry] of Object.entries(decoded)) {
+                calls.set(id, entry);
+              }
+            }
+          },
+          catch: (cause) =>
+            new StoreError({
+              operation: "load",
+              message: cause instanceof Error ? cause.message : String(cause),
+              cause,
+            }),
         });
       });
 
@@ -141,39 +181,37 @@ export function makeActionStoreLive(options: ActionStoreLiveOptions): Layer.Laye
       const getAction = (id: string) =>
         Effect.sync(() => actions.find((action) => action.id === id));
 
-      const appendAction = (action: ActionRecord) =>
-        Effect.sync(() => {
-          actions.push(action);
-          persistActions();
-        });
+      const appendAction = Effect.fn("ActionStore.appendAction")(function* (action: ActionRecord) {
+        const nextActions = [...actions, action];
+        yield* writeActionsSnapshot("appendAction", nextActions);
+      });
 
       const updateAction = Effect.fn("ActionStore.updateAction")(function* (
         id: string,
         patch: Partial<Omit<ActionRecord, "id" | "createdAt">>,
       ) {
         const nowMs = yield* Clock.currentTimeMillis;
-        return yield* Effect.sync(() => {
-          const idx = actions.findIndex((action) => action.id === id);
-          if (idx < 0) return undefined;
-          const current = actions[idx];
-          if (!current) return undefined;
-          let changed = false;
-          for (const [key, value] of Object.entries(patch)) {
-            if ((current as Record<string, unknown>)[key] !== value) {
-              changed = true;
-              break;
-            }
+        const idx = actions.findIndex((action) => action.id === id);
+        if (idx < 0) return undefined;
+        const current = actions[idx];
+        if (!current) return undefined;
+        let changed = false;
+        for (const [key, value] of Object.entries(patch)) {
+          if ((current as Record<string, unknown>)[key] !== value) {
+            changed = true;
+            break;
           }
-          if (!changed) return current;
-          const updated: ActionRecord = {
-            ...current,
-            ...patch,
-            updatedAt: nowIso(nowMs),
-          };
-          actions[idx] = updated;
-          persistActions();
-          return updated;
-        });
+        }
+        if (!changed) return current;
+        const updated: ActionRecord = {
+          ...current,
+          ...patch,
+          updatedAt: nowIso(nowMs),
+        };
+        const nextActions = actions.slice();
+        nextActions[idx] = updated;
+        yield* writeActionsSnapshot("updateAction", nextActions);
+        return updated;
       });
 
       const replaceActions = (next: readonly ActionRecord[]) =>
@@ -197,6 +235,36 @@ export function makeActionStoreLive(options: ActionStoreLiveOptions): Layer.Laye
 
       const phraseKey = (callId: unknown, phrase: unknown): string =>
         JSON.stringify([callId ?? null, phrase ?? null]);
+
+      const upsertCall = Effect.fn("ActionStore.upsertCall")(function* (
+        conversationId: string,
+        updater: (existing: CallRecord | undefined) => CallRecord,
+      ) {
+        const existing = calls.get(conversationId);
+        const fresh = existing === undefined;
+        const record = updater(existing);
+        const nextCalls = new Map(calls);
+        nextCalls.set(conversationId, record);
+        yield* writeCallsSnapshot("upsertCall", nextCalls);
+        return { fresh, record };
+      });
+
+      const patchCall = Effect.fn("ActionStore.patchCall")(function* (
+        conversationId: string,
+        patch: Partial<CallRecord>,
+      ) {
+        const existing = calls.get(conversationId);
+        if (!existing) return;
+        const nextCalls = new Map(calls);
+        nextCalls.set(conversationId, { ...existing, ...patch });
+        yield* writeCallsSnapshot("patchCall", nextCalls);
+      });
+
+      const forgetCall = Effect.fn("ActionStore.forgetCall")(function* (conversationId: string) {
+        const nextCalls = new Map(calls);
+        nextCalls.delete(conversationId);
+        yield* writeCallsSnapshot("forgetCall", nextCalls);
+      });
 
       return {
         load,
@@ -223,24 +291,9 @@ export function makeActionStoreLive(options: ActionStoreLiveOptions): Layer.Laye
         ownRunIds: () => oursRunIds,
         getCall: (conversationId) => calls.get(conversationId),
         listCallIds: () => Array.from(calls.keys()),
-        upsertCall: (conversationId, updater) => {
-          const existing = calls.get(conversationId);
-          const fresh = existing === undefined;
-          const record = updater(existing);
-          calls.set(conversationId, record);
-          persistCalls();
-          return { fresh, record };
-        },
-        patchCall: (conversationId, patch) => {
-          const existing = calls.get(conversationId);
-          if (!existing) return;
-          calls.set(conversationId, { ...existing, ...patch });
-          persistCalls();
-        },
-        forgetCall: (conversationId) => {
-          calls.delete(conversationId);
-          persistCalls();
-        },
+        upsertCall,
+        patchCall,
+        forgetCall,
         followSemaphore,
       };
     }),

@@ -15,7 +15,7 @@ import { BridgeError, T3SendError } from "./errors.ts";
 import { OptimusCli } from "./optimusCli.ts";
 import { ActionStore, makeActionStoreLive } from "./store.ts";
 import { makeT3DbLive } from "./t3Db.ts";
-import { T3Sender } from "./t3Send.ts";
+import { makeT3SenderLive, T3Sender, type T3SendResult } from "./t3Send.ts";
 import { makeVoiceServiceLive, VoiceService } from "./voiceService.ts";
 
 const P = "orchestration_v2_projection_";
@@ -30,7 +30,8 @@ afterEach(() => {
 
 function setupHarness(overrides?: {
   bridgeDown?: boolean;
-  sendImpl?: (threadId: string, text: string) => Effect.Effect<{ messageId: string }, T3SendError>;
+  sendImpl?: (threadId: string, text: string) => Effect.Effect<T3SendResult, T3SendError>;
+  elevenImpl?: (method: string, path: string) => Record<string, unknown>;
 }) {
   const root = NodeFS.mkdtempSync("/tmp/voice-svc-test-");
   tempDirs.push(root);
@@ -122,9 +123,13 @@ INSERT INTO projection_projects VALUES ('p', 'MyRemotely');`);
             }),
     }),
     Layer.succeed(ElevenLabsClient, {
-      request: (_method, path) =>
-        Effect.succeed(
-          path.startsWith("conversation/token") ? { token: "tok_123" } : { status: "done" },
+      request: (method, path) =>
+        Effect.sync(() =>
+          overrides?.elevenImpl
+            ? overrides.elevenImpl(method, path)
+            : path.startsWith("conversation/token")
+              ? { token: "tok_123" }
+              : { status: "done" },
         ),
     }),
     makeActionStoreLive({ stateDir: root }),
@@ -310,7 +315,8 @@ describe("VoiceService flows", () => {
 
   test("dispatch records timeout vs failure reply accurately", async () => {
     const h = setupHarness({
-      sendImpl: () => Effect.fail(new T3SendError({ timedOut: true, message: "timed out" })),
+      sendImpl: () =>
+        Effect.fail(new T3SendError({ timedOut: true, retryable: false, message: "timed out" })),
     });
     await h.runtime.runPromise(
       Effect.service(VoiceService).pipe(
@@ -351,5 +357,164 @@ describe("VoiceService flows", () => {
     expect(started.snapshot).toContain("## Картки, що чекають на Тао");
     expect(started.snapshot).toContain("## Проєкти і coop");
     await h.runtime.dispose();
+  });
+
+  test("t3Send accepts delivery=answered without retrying summary and forbids retry on ambiguous exit-0 output", async () => {
+    const root = NodeFS.mkdtempSync("/tmp/voice-t3send-");
+    tempDirs.push(root);
+    const fakeT3Answered = NodePath.join(root, "t3-answered");
+    const countFile = NodePath.join(root, "count");
+    NodeFS.writeFileSync(
+      fakeT3Answered,
+      `#!/bin/sh
+echo x >> "${countFile}"
+echo '{"threadId":"t-test","requestId":"req-1","delivery":"answered"}'
+`,
+      { mode: 0o755 },
+    );
+
+    const answeredOut = await Effect.runPromise(
+      Effect.service(T3Sender).pipe(
+        Effect.flatMap((s) => s.send("t-test", "summary text")),
+        Effect.provide(makeT3SenderLive({ stateDir: root, t3Bin: fakeT3Answered })),
+      ),
+    );
+    expect(answeredOut.delivery).toBe("answered");
+
+    // Verify summarize sends once when T3 CLI responds with delivery=answered
+    let sendCalls = 0;
+    const hAnswered = setupHarness({
+      elevenImpl: () => ({
+        status: "done",
+        agent_id: "agent_1",
+        transcript: [{ role: "user", message: "Привіт" }],
+        analysis: { transcript_summary: "Короткий підсумок." },
+      }),
+      sendImpl: () =>
+        Effect.sync(() => {
+          sendCalls += 1;
+          return { delivery: "answered" as const, threadId: "t-test", requestId: "req-1" };
+        }),
+    });
+    await hAnswered.runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ActionStore;
+        yield* store.upsertCall("conv_ans", () => ({
+          call: "ans",
+          ended: true,
+          since: Date.now() / 1000,
+          target: "test",
+        }));
+        const svc = yield* VoiceService;
+        yield* svc.summarize("conv_ans");
+      }),
+    );
+    expect(sendCalls).toBe(1);
+    await hAnswered.runtime.dispose();
+
+    // Verify exit-0 with unknown JSON sets retryable=false so summarize never double-sends
+    const fakeT3Unknown = NodePath.join(root, "t3-unknown");
+    NodeFS.writeFileSync(fakeT3Unknown, `#!/bin/sh\necho '{"weird":true}'\n`, { mode: 0o755 });
+    const unknownRes = await Effect.runPromise(
+      Effect.service(T3Sender).pipe(
+        Effect.flatMap((s) => s.send("t-test", "summary")),
+        Effect.result,
+        Effect.provide(makeT3SenderLive({ stateDir: root, t3Bin: fakeT3Unknown })),
+      ),
+    );
+    expect(unknownRes._tag).toBe("Failure");
+    if (unknownRes._tag === "Failure") {
+      expect(unknownRes.failure.retryable).toBe(false);
+    }
+
+    let ambiguousCalls = 0;
+    const hAmbiguous = setupHarness({
+      elevenImpl: () => ({
+        status: "done",
+        agent_id: "agent_1",
+        transcript: [{ role: "user", message: "Привіт" }],
+        analysis: { transcript_summary: "Короткий підсумок." },
+      }),
+      sendImpl: () => {
+        ambiguousCalls += 1;
+        return Effect.fail(
+          new T3SendError({ timedOut: false, retryable: false, message: "unknown exit-0 json" }),
+        );
+      },
+    });
+    await hAmbiguous.runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ActionStore;
+        yield* store.upsertCall("conv_amb", () => ({
+          call: "amb",
+          ended: true,
+          since: Date.now() / 1000,
+          target: "test",
+        }));
+        const svc = yield* VoiceService;
+        yield* svc.summarize("conv_amb");
+      }),
+    );
+    expect(ambiguousCalls).toBe(1);
+    await hAmbiguous.runtime.dispose();
+  });
+
+  test("runtime.dispose interrupts scoped background fibers and store write failures do not corrupt memory", async () => {
+    let interrupted = false;
+    const h = setupHarness({
+      sendImpl: () =>
+        Effect.never.pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              interrupted = true;
+            }),
+          ),
+        ),
+    });
+    await h.runtime.runPromise(
+      Effect.service(VoiceService).pipe(
+        Effect.flatMap((v) =>
+          v.propose({ text: "Довга дія", certainty: "command", mode: "confirm", callId: "c4" }),
+        ),
+      ),
+    );
+    const [a] = await h.runtime.runPromise(
+      Effect.service(ActionStore).pipe(Effect.flatMap((s) => s.listActions())),
+    );
+    await h.runtime.runPromise(
+      Effect.service(VoiceService).pipe(
+        Effect.flatMap((v) => v.confirm({ id: a!.id, via: "button", target: "test" })),
+      ),
+    );
+    await Bun.sleep(30);
+    await h.runtime.dispose();
+    expect(interrupted).toBe(true);
+
+    // Store write failure keeps in-memory state intact and surfaces StoreError
+    const readonlyDir = NodeFS.mkdtempSync("/tmp/voice-ro-");
+    tempDirs.push(readonlyDir);
+    // Create a directory at actions.json.new so atomic writeFileSync fails deterministically even as root
+    NodeFS.mkdirSync(NodePath.join(readonlyDir, "actions.json.new"));
+    const writeFail = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ActionStore;
+        const res = yield* store
+          .appendAction({
+            id: "fail1",
+            text: "Test",
+            status: "draft",
+            createdAt: "2026-12-31T10:00:00.000Z",
+            updatedAt: "2026-12-31T10:00:00.000Z",
+          })
+          .pipe(Effect.result);
+        const list = yield* store.listActions();
+        return { res, list };
+      }).pipe(Effect.provide(makeActionStoreLive({ stateDir: readonlyDir }))),
+    );
+    expect(writeFail.res._tag).toBe("Failure");
+    if (writeFail.res._tag === "Failure") {
+      expect(writeFail.res.failure._tag).toBe("StoreError");
+    }
+    expect(writeFail.list).toHaveLength(0);
   });
 });

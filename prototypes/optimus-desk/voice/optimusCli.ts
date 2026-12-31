@@ -187,29 +187,25 @@ export interface OptimusCliLiveOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
-async function spawnOptimusCommand(
-  binaryPath: string,
-  args: readonly string[],
-  childEnv: Record<string, string>,
+async function terminateAndWait(proc: ReturnType<typeof Bun.spawn>): Promise<void> {
+  if (proc.exitCode !== null) return;
+  try {
+    proc.kill("SIGKILL");
+  } catch {
+    // Process may have already exited.
+  }
+  await proc.exited.catch(() => undefined);
+}
+
+async function readOptimusOutput(
+  proc: Bun.Subprocess<"ignore", "pipe", "pipe">,
   timeoutMs: number,
 ): Promise<string> {
-  const proc = Bun.spawn([binaryPath, ...args], {
-    env: childEnv,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     // oxlint-disable-next-line effecttsgo/global-timers -- subprocess deadline guard for Bun.spawn
     timer = setTimeout(() => {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // Process may have already exited.
-      }
-      reject(new Error(`Timed out after ${timeoutMs}ms`));
+      void terminateAndWait(proc).then(() => reject(new Error(`Timed out after ${timeoutMs}ms`)));
     }, timeoutMs);
   });
 
@@ -235,15 +231,34 @@ export function makeOptimusCliLive(options: OptimusCliLiveOptions): Layer.Layer<
     const commandLabel = [options.binaryPath, ...args].join(" ");
     const childEnv = sanitizeChildEnv(options.env ?? process.env);
 
-    return yield* Effect.tryPromise({
-      try: () => spawnOptimusCommand(options.binaryPath, args, childEnv, timeoutMs),
-      catch: (cause) =>
-        new OptimusCliError({
-          command: commandLabel,
-          message: cause instanceof Error ? cause.message : String(cause),
-          cause,
+    return yield* Effect.acquireUseRelease(
+      Effect.try({
+        try: () =>
+          Bun.spawn([options.binaryPath, ...args], {
+            env: childEnv,
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+          }),
+        catch: (cause) =>
+          new OptimusCliError({
+            command: commandLabel,
+            message: cause instanceof Error ? cause.message : String(cause),
+            cause,
+          }),
+      }),
+      (proc) =>
+        Effect.tryPromise({
+          try: () => readOptimusOutput(proc, timeoutMs),
+          catch: (cause) =>
+            new OptimusCliError({
+              command: commandLabel,
+              message: cause instanceof Error ? cause.message : String(cause),
+              cause,
+            }),
         }),
-    });
+      (proc) => Effect.promise(() => terminateAndWait(proc)),
+    );
   });
 
   const projects = () => run(["projects"]);

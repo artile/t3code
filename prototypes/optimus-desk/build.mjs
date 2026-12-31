@@ -40,22 +40,29 @@ for (const [name, entry] of Object.entries({ server: "main.ts", cli: "cli.ts" })
   });
 }
 
-NodeFS.mkdirSync(NodePath.join(dist, "voice"));
+const voiceDir = NodePath.join(root, "voice");
 const bunBin = process.env.OPTIMUS_DESK_BUN ?? "bun";
+if (!NodeFS.existsSync(NodePath.join(voiceDir, "node_modules/effect"))) {
+  NodeChildProcess.execFileSync(bunBin, ["install", "--frozen-lockfile"], {
+    cwd: voiceDir,
+    stdio: "inherit",
+  });
+}
+NodeFS.mkdirSync(NodePath.join(dist, "voice"));
 for (const entry of ["server", "agent"]) {
   NodeChildProcess.execFileSync(
     bunBin,
     [
       "build",
       "--target=bun",
-      NodePath.join(root, "voice", `${entry}.ts`),
+      NodePath.join(voiceDir, `${entry}.ts`),
       "--outfile",
       NodePath.join(dist, "voice", `${entry}.js`),
     ],
-    { cwd: NodePath.join(root, "voice"), stdio: "inherit" },
+    { cwd: voiceDir, stdio: "inherit" },
   );
 }
-NodeFS.cpSync(NodePath.join(root, "voice/run.sh"), NodePath.join(dist, "voice/run.sh"));
+NodeFS.cpSync(NodePath.join(voiceDir, "run.sh"), NodePath.join(dist, "voice/run.sh"));
 NodeFS.chmodSync(NodePath.join(dist, "voice/run.sh"), 0o755);
 for (const name of ["run.sh", "bin/desk"]) {
   NodeFS.cpSync(NodePath.join(root, name), NodePath.join(dist, name));

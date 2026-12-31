@@ -1,63 +1,49 @@
-// oxlint-disable effecttsgo/node-builtin-import -- POSIX exclusive PID lockfile
+// oxlint-disable effecttsgo/node-builtin-import -- POSIX flock(2) via bun:ffi + node:fs fd
+import { dlopen, FFIType } from "bun:ffi";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
 import { LockError } from "./errors.ts";
 
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "EPERM";
-  }
+// LOCK_EX | LOCK_NB and LOCK_UN share identical numeric values on macOS (Darwin) and Linux.
+const LOCK_EX_NB = 2 | 4;
+const LOCK_UN = 8;
+
+interface FlockLib {
+  readonly symbols: {
+    readonly flock: (fd: number, operation: number) => number;
+  };
 }
 
-function readLockPid(lockPath: string): number | null {
+let cachedFlock: FlockLib | null = null;
+
+function getFlock(): FlockLib {
+  if (cachedFlock !== null) return cachedFlock;
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- standalone Bun voice package selects libc by OS for flock(2)
+  const libName = NodeOS.platform() === "darwin" ? "libSystem.B.dylib" : "libc.so.6";
+  cachedFlock = dlopen(libName, {
+    flock: {
+      args: [FFIType.i32, FFIType.i32],
+      returns: FFIType.i32,
+    },
+  });
+  return cachedFlock;
+}
+
+function closeFdQuietly(fd: number): void {
   try {
-    const raw = NodeFS.readFileSync(lockPath, "utf8").trim();
-    if (!raw) return null;
-    const pid = Number.parseInt(raw, 10);
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
+    NodeFS.closeSync(fd);
   } catch {
-    return null;
-  }
-}
-
-function tryCreateOrReclaimLock(lockPath: string, myPid: number): boolean {
-  try {
-    const fd = NodeFS.openSync(lockPath, "wx", 0o600);
-    try {
-      NodeFS.writeFileSync(fd, `${myPid}\n`, "utf8");
-    } finally {
-      NodeFS.closeSync(fd);
-    }
-    return true;
-  } catch (cause) {
-    const code = (cause as NodeJS.ErrnoException).code;
-    if (code !== "EEXIST") throw cause;
-    const holderPid = readLockPid(lockPath);
-    if (holderPid !== null && holderPid !== myPid && !isPidAlive(holderPid)) {
-      try {
-        // Re-verify PID immediately before unlinking to minimize races.
-        if (readLockPid(lockPath) === holderPid) {
-          NodeFS.unlinkSync(lockPath);
-        }
-      } catch {
-        // Another contender may have already unlinked it.
-      }
-    }
-    return false;
+    // Ignore close error on failed acquire.
   }
 }
 
 export interface AcquiredLock {
   readonly lockPath: string;
-  readonly pid: number;
+  readonly fd: number;
   readonly release: () => void;
 }
 
@@ -67,8 +53,9 @@ export interface AcquireLockOptions {
 }
 
 /**
- * Acquire an exclusive single-instance lock file using atomic `wx` creation and stale-PID recovery.
- * Two voice servers on one state folder could double-send actions.
+ * Acquire an exclusive non-blocking POSIX flock(2) on `voice.lock`.
+ * Matches the legacy Python server's `fcntl.flock` lifecycle: the file stays on disk
+ * (including empty files left by Python) and the kernel releases the lock when the fd closes.
  */
 export const acquireVoiceLock = Effect.fn("Lock.acquireVoiceLock")(function* (
   lockPath: string,
@@ -76,39 +63,54 @@ export const acquireVoiceLock = Effect.fn("Lock.acquireVoiceLock")(function* (
 ) {
   const maxAttempts = options?.maxAttempts ?? 50;
   const retryDelayMs = options?.retryDelayMs ?? 200;
-  const myPid = process.pid;
+
+  const { flockLib, fd } = yield* Effect.try({
+    try: () => {
+      const lib = getFlock();
+      const flags = NodeFS.constants.O_RDWR | NodeFS.constants.O_CREAT;
+      const openedFd = NodeFS.openSync(lockPath, flags, 0o600);
+      try {
+        NodeFS.fchmodSync(openedFd, 0o600);
+      } catch {
+        // Ignore if chmod on fd is unsupported.
+      }
+      return { flockLib: lib, fd: openedFd };
+    },
+    catch: (cause) =>
+      new LockError({
+        lockPath,
+        message: `Failed to open lock ${lockPath}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        cause,
+      }),
+  });
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const acquired = yield* Effect.try({
-      try: () => tryCreateOrReclaimLock(lockPath, myPid),
-      catch: (cause) =>
-        new LockError({
-          lockPath,
-          message: `Failed to acquire lock ${lockPath}: ${cause instanceof Error ? cause.message : String(cause)}`,
-          cause,
-        }),
-    });
-
-    if (acquired) {
+    const rc = flockLib.symbols.flock(fd, LOCK_EX_NB);
+    if (rc === 0) {
       let released = false;
       const release = () => {
         if (released) return;
         released = true;
         try {
-          if (readLockPid(lockPath) === myPid) {
-            NodeFS.unlinkSync(lockPath);
-          }
+          flockLib.symbols.flock(fd, LOCK_UN);
         } catch {
-          // Best-effort release on shutdown.
+          // Best-effort unlock.
+        }
+        try {
+          NodeFS.closeSync(fd);
+        } catch {
+          // Best-effort close.
         }
       };
-      return { lockPath, pid: myPid, release } satisfies AcquiredLock;
+      return { lockPath, fd, release } satisfies AcquiredLock;
     }
 
     if (attempt + 1 < maxAttempts) {
       yield* Effect.sleep(Duration.millis(retryDelayMs));
     }
   }
+
+  yield* Effect.sync(() => closeFdQuietly(fd));
 
   return yield* new LockError({
     lockPath,

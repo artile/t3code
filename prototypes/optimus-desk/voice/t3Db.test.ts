@@ -39,11 +39,13 @@ function isoAgo(ms: number): string {
 }
 
 describe("T3Db read-only SQLite service", () => {
-  test("extractCardTextFromHtml strips scripts/styles, decodes entities, stops at details", () => {
+  test("extractCardTextFromHtml strips scripts/styles, decodes entities, stops at details, and ignores out-of-range code points", () => {
     const html = `<html><head><style>.a{color:red}</style><script>alert(1)</script></head>
-<body><h1>Рішення &laquo;Оплата&raquo;</h1><p>Статус: OK &amp; готово</p>
+<body><h1>Рішення &laquo;Оплата&raquo;</h1><p>Статус: OK &amp; готово &#1114112; &#x110000; &#x1F600;</p>
 <details><summary>Деталі й аналіз</summary><p>Внутрішній лог</p></details></body></html>`;
-    expect(extractCardTextFromHtml(html, 700)).toBe("Рішення «Оплата» Статус: OK & готово");
+    expect(extractCardTextFromHtml(html, 700)).toBe(
+      "Рішення «Оплата» Статус: OK & готово &#1114112; &#x110000; 😀",
+    );
   });
 
   test("macCards respects closedCards, reader auth, HTML closes, protected cards, and pending asks", async () => {

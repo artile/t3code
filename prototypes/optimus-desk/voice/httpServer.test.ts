@@ -210,19 +210,19 @@ CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title);`);
     }
   });
 
-  test("acquireVoiceLock rejects live contention and reclaims stale dead-PID lock", async () => {
+  test("acquireVoiceLock upgrades from empty Python voice.lock and blocks concurrent processes via flock", async () => {
     const root = NodeFS.mkdtempSync("/tmp/voice-lock-");
     tempDirs.push(root);
     const lockPath = NodePath.join(root, "voice.lock");
 
-    // Stale lock with nonexistent PID gets reclaimed
-    NodeFS.writeFileSync(lockPath, "999999\n", { mode: 0o600 });
+    // Simulate legacy Python server leaving an empty unlocked voice.lock file behind
+    NodeFS.writeFileSync(lockPath, "", { mode: 0o600 });
     const lock = await Effect.runPromise(
       acquireVoiceLock(lockPath, { maxAttempts: 3, retryDelayMs: 10 }),
     );
-    expect(lock.pid).toBe(process.pid);
+    expect(lock.fd).toBeGreaterThanOrEqual(0);
 
-    // Second acquire while live PID holds lock fails with LockError
+    // Same-process second acquire on a new fd contends and fails with LockError
     const second = await Effect.runPromise(
       acquireVoiceLock(lockPath, { maxAttempts: 2, retryDelayMs: 10 }).pipe(Effect.result),
     );
@@ -232,7 +232,28 @@ CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title);`);
       expect(second.failure.message).toContain("another voice server");
     }
 
+    // Separate OS process trying to acquire the same lock also fails while held
+    const contenderScript = `
+      import * as Effect from "effect/Effect";
+      import { acquireVoiceLock } from "${NodePath.join(import.meta.dirname, "lock.ts")}";
+      const res = await Effect.runPromise(
+        acquireVoiceLock(${JSON.stringify(lockPath)}, { maxAttempts: 2, retryDelayMs: 10 }).pipe(Effect.result),
+      );
+      process.exit(res._tag === "Failure" ? 42 : 0);
+    `;
+    const proc = Bun.spawn(["bun", "-e", contenderScript], {
+      cwd: import.meta.dirname,
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    expect(await proc.exited).toBe(42);
+
+    // After release, lock file stays on disk (Python-compatible) and a new caller succeeds
     lock.release();
-    expect(NodeFS.existsSync(lockPath)).toBe(false);
+    expect(NodeFS.existsSync(lockPath)).toBe(true);
+    const third = await Effect.runPromise(
+      acquireVoiceLock(lockPath, { maxAttempts: 2, retryDelayMs: 10 }),
+    );
+    third.release();
   });
 });

@@ -20,6 +20,7 @@ export class T3DbError extends Schema.TaggedError<T3DbError>()("T3DbError", {
 
 export class T3SendError extends Schema.TaggedError<T3SendError>()("T3SendError", {
   timedOut: Schema.Boolean,
+  retryable: Schema.Boolean,
   message: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {}
@@ -41,6 +42,12 @@ export class ElevenLabsError extends Schema.TaggedError<ElevenLabsError>()("Elev
 
 export class LockError extends Schema.TaggedError<LockError>()("LockError", {
   lockPath: Schema.String,
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
+  operation: Schema.String,
   message: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {}
