@@ -276,20 +276,10 @@ function StackGroups(props: {
     const hasUrgent = collapsed && group.items.some((card) => card.kind === "urgent");
     const hasBlocker = collapsed && group.items.some((card) => card.kind === "blocker");
     const hasFailed = collapsed && group.items.some((card) => props.failedKeys.has(card.key));
-    const showResultsDivider =
-      props.scope === "waiting" &&
-      index > 0 &&
-      first.kind === "result" &&
-      props.groups[index - 1]?.items[0]?.kind !== "result";
     const Chevron = collapsed ? ChevronRightIcon : ChevronDownIcon;
 
     return (
       <Fragment key={group.groupKey}>
-        {showResultsDivider ? (
-          <h3 className="mx-3 mt-3 border-(--desk-line-subtle) border-t pt-3 font-medium text-(--desk-ink-3) text-xs">
-            Результати
-          </h3>
-        ) : null}
         {grouped ? (
           <button
             type="button"
