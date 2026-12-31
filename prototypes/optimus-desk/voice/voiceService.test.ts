@@ -457,6 +457,96 @@ echo '{"threadId":"t-test","requestId":"req-1","delivery":"answered"}'
     );
     expect(ambiguousCalls).toBe(1);
     await hAmbiguous.runtime.dispose();
+
+    // Verify exec sleep timeout in live T3Sender always reports timedOut=true, retryable=false (no Promise.race loss)
+    const fakeT3Slow = NodePath.join(root, "t3-slow");
+    const slowCountFile = NodePath.join(root, "slow-count");
+    NodeFS.writeFileSync(fakeT3Slow, `#!/bin/sh\necho x >> "${slowCountFile}"\nexec sleep 5\n`, {
+      mode: 0o755,
+    });
+    const slowLayer = makeT3SenderLive({ stateDir: root, t3Bin: fakeT3Slow, timeoutMs: 80 });
+    for (let i = 0; i < 4; i++) {
+      const slowRes = await Effect.runPromise(
+        Effect.service(T3Sender).pipe(
+          Effect.flatMap((s) => s.send("t-test", "summary")),
+          Effect.result,
+          Effect.provide(slowLayer),
+        ),
+      );
+      expect(slowRes._tag).toBe("Failure");
+      if (slowRes._tag === "Failure") {
+        expect(slowRes.failure.timedOut).toBe(true);
+        expect(slowRes.failure.retryable).toBe(false);
+      }
+    }
+
+    // Verify delivery=answered on action dispatch marks action terminal "done" (not stuck in "sent")
+    const hActionAnswered = setupHarness({
+      sendImpl: () =>
+        Effect.succeed({ delivery: "answered" as const, threadId: "t-test", requestId: "req-2" }),
+    });
+    await hActionAnswered.runtime.runPromise(
+      Effect.service(VoiceService).pipe(
+        Effect.flatMap((v) =>
+          v.propose({
+            text: "Підтвердити питання",
+            certainty: "command",
+            mode: "confirm",
+            callId: "c-ans",
+          }),
+        ),
+      ),
+    );
+    const [ansAction] = await hActionAnswered.runtime.runPromise(
+      Effect.service(ActionStore).pipe(Effect.flatMap((s) => s.listActions())),
+    );
+    await hActionAnswered.runtime.runPromise(
+      Effect.service(VoiceService).pipe(
+        Effect.flatMap((v) => v.confirm({ id: ansAction!.id, via: "button", target: "test" })),
+      ),
+    );
+    await Bun.sleep(50);
+    const ansAfter = await hActionAnswered.runtime.runPromise(
+      Effect.service(ActionStore).pipe(Effect.flatMap((s) => s.getAction(ansAction!.id))),
+    );
+    expect(ansAfter?.status).toBe("done");
+    expect(ansAfter?.reply).toContain("Відповідь передано");
+    await hActionAnswered.runtime.dispose();
+
+    // Verify summarize aborts BEFORE sending if persisting sending=true fails with StoreError
+    let sendWhenUnwritable = 0;
+    const hUnwritable = setupHarness({
+      elevenImpl: () => ({
+        status: "done",
+        agent_id: "agent_1",
+        transcript: [{ role: "user", message: "Привіт" }],
+        analysis: { transcript_summary: "Короткий підсумок." },
+      }),
+      sendImpl: () =>
+        Effect.sync(() => {
+          sendWhenUnwritable += 1;
+          return { messageId: "m-should-not-send" };
+        }),
+    });
+    await hUnwritable.runtime.runPromise(
+      Effect.service(ActionStore).pipe(
+        Effect.flatMap((store) =>
+          store.upsertCall("conv_ro", () => ({
+            call: "ro",
+            ended: true,
+            since: Date.now() / 1000,
+            target: "test",
+          })),
+        ),
+      ),
+    );
+    // Block calls.json.new so patchCall({ sending: true }) fails with StoreError
+    NodeFS.mkdirSync(NodePath.join(hUnwritable.root, "calls.json.new"));
+    await hUnwritable.runtime.runPromise(
+      Effect.service(VoiceService).pipe(Effect.flatMap((v) => v.summarize("conv_ro"))),
+    );
+    expect(sendWhenUnwritable).toBe(0);
+    await hUnwritable.runtime.dispose();
   });
 
   test("runtime.dispose interrupts scoped background fibers and store write failures do not corrupt memory", async () => {

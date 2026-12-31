@@ -461,10 +461,11 @@ export function makeVoiceServiceLive(
                   link: out.link ?? null,
                 })
               : store.updateAction(actionId, {
-                  status: "sent",
+                  status: "done",
                   messageId: null,
                   runId: null,
                   link: null,
+                  reply: "Відповідь передано на очікуюче питання треду.",
                 }),
           ),
           Effect.catchTags({
@@ -879,7 +880,18 @@ export function makeVoiceServiceLive(
               gist,
               attempt === 0 ? timing.graceSeconds : 0,
             );
-            yield* patchCallSafe(conversationId, { sending: true });
+            const markedSending = yield* store.patchCall(conversationId, { sending: true }).pipe(
+              Effect.as(true),
+              Effect.catchTags({
+                StoreError: (error) =>
+                  Effect.logError(
+                    `summary aborted (failed to persist sending guard): ${error.message}`,
+                  ).pipe(Effect.as(false)),
+              }),
+            );
+            if (!markedSending) {
+              break;
+            }
             const outcome = yield* t3Sender.send(targets[target], summaryText).pipe(
               Effect.as({ ok: true as const }),
               Effect.catchTags({

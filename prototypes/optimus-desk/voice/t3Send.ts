@@ -42,6 +42,7 @@ export interface T3SenderLiveOptions {
 
 interface SpawnSendOutcome {
   readonly timedOut: boolean;
+  readonly signalCode: string | number | null;
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
@@ -61,30 +62,40 @@ async function readT3SendOutput(
   proc: Bun.Subprocess<Response, "pipe", "pipe">,
   timeoutMs: number,
 ): Promise<SpawnSendOutcome> {
+  let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<SpawnSendOutcome>((resolve) => {
     // oxlint-disable-next-line effecttsgo/global-timers -- subprocess deadline guard for Bun.spawn
     timer = setTimeout(() => {
+      timedOut = true;
       void terminateAndWait(proc).then(() =>
-        resolve({ timedOut: true, exitCode: -1, stdout: "", stderr: "" }),
+        resolve({
+          timedOut: true,
+          signalCode: proc.signalCode ?? "SIGKILL",
+          exitCode: -1,
+          stdout: "",
+          stderr: "",
+        }),
       );
     }, timeoutMs);
   });
 
   try {
-    return await Promise.race([
+    const result = await Promise.race([
       Promise.all([
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text(),
         proc.exited,
       ]).then(([stdout, stderr, exitCode]) => ({
-        timedOut: false,
+        timedOut,
+        signalCode: proc.signalCode,
         exitCode,
         stdout,
         stderr,
       })),
       timeoutPromise,
     ]);
+    return timedOut ? { ...result, timedOut: true } : result;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -119,10 +130,11 @@ export function makeT3SenderLive(options: T3SenderLiveOptions): Layer.Layer<T3Se
         (proc) =>
           Effect.tryPromise({
             try: () => readT3SendOutput(proc, timeoutMs),
+            // Once spawned, a read/stream error does not prove CLI refusal: never auto-retry.
             catch: (cause) =>
               new T3SendError({
                 timedOut: false,
-                retryable: true,
+                retryable: false,
                 message: cause instanceof Error ? cause.message : String(cause),
                 cause,
               }),
@@ -135,6 +147,14 @@ export function makeT3SenderLive(options: T3SenderLiveOptions): Layer.Layer<T3Se
           timedOut: true,
           retryable: false,
           message: `t3 thread send timed out after ${timeoutMs}ms`,
+        });
+      }
+
+      if (rawOutput.signalCode !== null) {
+        return yield* new T3SendError({
+          timedOut: false,
+          retryable: false,
+          message: `t3 thread send terminated by signal ${rawOutput.signalCode}`,
         });
       }
 

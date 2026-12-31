@@ -84,38 +84,36 @@ export const acquireVoiceLock = Effect.fn("Lock.acquireVoiceLock")(function* (
       }),
   });
 
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const rc = flockLib.symbols.flock(fd, LOCK_EX_NB);
-    if (rc === 0) {
-      let released = false;
-      const release = () => {
-        if (released) return;
-        released = true;
-        try {
-          flockLib.symbols.flock(fd, LOCK_UN);
-        } catch {
-          // Best-effort unlock.
-        }
-        try {
-          NodeFS.closeSync(fd);
-        } catch {
-          // Best-effort close.
-        }
-      };
-      return { lockPath, fd, release } satisfies AcquiredLock;
+  let acquired = false;
+  return yield* Effect.gen(function* () {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const rc = flockLib.symbols.flock(fd, LOCK_EX_NB);
+      if (rc === 0) {
+        acquired = true;
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          try {
+            flockLib.symbols.flock(fd, LOCK_UN);
+          } catch {
+            // Best-effort unlock.
+          }
+          closeFdQuietly(fd);
+        };
+        return { lockPath, fd, release } satisfies AcquiredLock;
+      }
+
+      if (attempt + 1 < maxAttempts) {
+        yield* Effect.sleep(Duration.millis(retryDelayMs));
+      }
     }
 
-    if (attempt + 1 < maxAttempts) {
-      yield* Effect.sleep(Duration.millis(retryDelayMs));
-    }
-  }
-
-  yield* Effect.sync(() => closeFdQuietly(fd));
-
-  return yield* new LockError({
-    lockPath,
-    message: "another voice server holds this state folder",
-  });
+    return yield* new LockError({
+      lockPath,
+      message: "another voice server holds this state folder",
+    });
+  }).pipe(Effect.onExit(() => (acquired ? Effect.void : Effect.sync(() => closeFdQuietly(fd)))));
 });
 
 export const scopedVoiceLock = (lockPath: string, options?: AcquireLockOptions) =>

@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 
@@ -247,6 +248,24 @@ CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title);`);
       stderr: "ignore",
     });
     expect(await proc.exited).toBe(42);
+
+    // Interrupting a contending acquire closes its opened fd without leaking
+    const fdDir = "/proc/self/fd";
+    const beforeFds = NodeFS.existsSync(fdDir) ? NodeFS.readdirSync(fdDir).length : null;
+    for (let i = 0; i < 3; i++) {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            acquireVoiceLock(lockPath, { maxAttempts: 50, retryDelayMs: 50 }),
+          );
+          yield* Effect.promise(() => Bun.sleep(15));
+          yield* Fiber.interrupt(fiber);
+        }),
+      );
+    }
+    if (beforeFds !== null) {
+      expect(NodeFS.readdirSync(fdDir).length).toBeLessThanOrEqual(beforeFds);
+    }
 
     // After release, lock file stays on disk (Python-compatible) and a new caller succeeds
     lock.release();

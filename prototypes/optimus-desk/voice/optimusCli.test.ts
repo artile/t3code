@@ -140,7 +140,7 @@ EOF
     exit 2
     ;;
   slow)
-    sleep 5
+    exec sleep 5
     ;;
 esac
 `,

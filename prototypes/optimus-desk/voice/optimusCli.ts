@@ -201,10 +201,12 @@ async function readOptimusOutput(
   proc: Bun.Subprocess<"ignore", "pipe", "pipe">,
   timeoutMs: number,
 ): Promise<string> {
+  let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     // oxlint-disable-next-line effecttsgo/global-timers -- subprocess deadline guard for Bun.spawn
     timer = setTimeout(() => {
+      timedOut = true;
       void terminateAndWait(proc).then(() => reject(new Error(`Timed out after ${timeoutMs}ms`)));
     }, timeoutMs);
   });
@@ -218,6 +220,9 @@ async function readOptimusOutput(
       ]),
       timeoutPromise,
     ]);
+    if (timedOut) {
+      throw new Error(`Timed out after ${timeoutMs}ms`);
+    }
     return (exitCode === 0 ? stdout : stderr || stdout).trim();
   } finally {
     if (timer !== undefined) clearTimeout(timer);
