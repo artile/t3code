@@ -79,15 +79,22 @@ describe("GET /desk-bridge/api/fleet", () => {
   });
 });
 
-it("exposes outbound decisions only when the environment flag is 1", async () => {
+it("exposes outbound decisions and batch approvals only when their environment flags are 1", async () => {
   try {
     for (const value of [undefined, "true", "1"]) {
       vi.stubEnv("OPTIMUS_DESK_OUTBOUND_DECISIONS", value);
+      vi.stubEnv("OPTIMUS_DESK_BATCH_APPROVALS", undefined);
       expect(await request({ path: "features" })).toEqual({
         status: 200,
-        body: { outboundDecisions: value === "1" },
+        body: { outboundDecisions: value === "1", batchApprovals: false },
       });
     }
+    vi.stubEnv("OPTIMUS_DESK_OUTBOUND_DECISIONS", undefined);
+    vi.stubEnv("OPTIMUS_DESK_BATCH_APPROVALS", "1");
+    expect(await request({ path: "features" })).toEqual({
+      status: 200,
+      body: { outboundDecisions: false, batchApprovals: true },
+    });
   } finally {
     vi.unstubAllEnvs();
   }

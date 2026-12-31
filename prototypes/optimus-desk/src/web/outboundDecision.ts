@@ -3,7 +3,10 @@ import type { AnswerInput, DeskCard } from "../shared/protocol.ts";
 
 declare global {
   interface Window {
-    __DESK_FLAGS__?: { outboundDecisions?: boolean };
+    __DESK_FLAGS__?: {
+      readonly outboundDecisions?: boolean;
+      readonly batchApprovals?: boolean;
+    };
   }
 }
 

@@ -417,7 +417,10 @@ async function serveFleet(res: NodeHttp.ServerResponse, path?: string) {
   }
 }
 
-const features = () => ({ outboundDecisions: process.env.OPTIMUS_DESK_OUTBOUND_DECISIONS === "1" });
+const features = () => ({
+  outboundDecisions: process.env.OPTIMUS_DESK_OUTBOUND_DECISIONS === "1",
+  batchApprovals: process.env.OPTIMUS_DESK_BATCH_APPROVALS === "1",
+});
 
 /** Loopback-only headless bridge behind the Cloudflare Tunnel (`/desk-bridge/*`). */
 export function openHeadlessBridge(
