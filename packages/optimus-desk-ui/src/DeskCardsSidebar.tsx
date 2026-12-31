@@ -179,11 +179,11 @@ export function DeskWorkRow(props: {
                 <DeskEnvIcon label={work.environmentLabel} className="size-3.5 shrink-0" />
                 <span className="truncate">{work.environmentLabel}</span>
               </>
-            ) : work.text ? (
+            ) : work.text && work.text !== title ? (
               <span className="truncate">{work.text}</span>
-            ) : (
+            ) : work.label && work.label !== title ? (
               <span className="truncate">{work.label}</span>
-            )}
+            ) : null}
           </span>
           <DeskModelIcon model={work.model} className="size-4 shrink-0" />
         </span>
