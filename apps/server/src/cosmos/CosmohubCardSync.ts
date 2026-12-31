@@ -158,7 +158,11 @@ const make = Effect.gen(function* () {
   const recent = new Map<string, Entry>();
   const evictedForClose = new Set<Entry>();
   const queuedCloses = new Map<string, Entry>();
-  const pendingClose = new Map<string, { readonly entry: Entry; readonly dueAt: number }>();
+  const pendingClose = new Map<
+    string,
+    { readonly entry: Entry; readonly dueAt: number; readonly attempts: number }
+  >();
+  const MAX_CLOSE_ATTEMPTS = 4;
   const closeWake = yield* Queue.sliding<void>(1);
   const enqueueClose = (cardId: string, entry: Entry) => {
     if (!pendingClose.has(cardId)) {
@@ -326,14 +330,14 @@ const make = Effect.gen(function* () {
       for (const [cardId, entry] of queuedCloses) {
         queuedCloses.delete(cardId);
         if (!pendingClose.has(cardId)) {
-          pendingClose.set(cardId, { entry, dueAt: now + closeGraceMs });
+          pendingClose.set(cardId, { entry, dueAt: now + closeGraceMs, attempts: 0 });
         }
       }
       let nextDue = Infinity;
-      const ready: Array<readonly [string, Entry]> = [];
+      const ready: Array<readonly [string, Entry, number]> = [];
       for (const [cardId, item] of pendingClose) {
         if (item.dueAt <= now) {
-          ready.push([cardId, item.entry]);
+          ready.push([cardId, item.entry, item.attempts]);
         } else if (item.dueAt < nextDue) {
           nextDue = item.dueAt;
         }
@@ -341,17 +345,29 @@ const make = Effect.gen(function* () {
       if (ready.length > 0) {
         yield* Effect.forEach(
           ready.slice(0, 16),
-          ([cardId, entry]) =>
+          ([cardId, entry, attempts]) =>
             Effect.gen(function* () {
               if (!pendingClose.delete(cardId)) return;
               if (entries.has(entry.payload.source_key)) return;
               if (entry.remote?.status !== "open" && entry.remote?.status !== "aside") return;
-              yield* send(
+              const ok = yield* send(
                 Request.post(`${config.base}/${cardId}/state`).pipe(
                   Request.bodyJsonUnsafe({ action: "dismissed", surface: "t3" }),
                 ),
                 entry,
               );
+              if (
+                !ok &&
+                attempts + 1 < MAX_CLOSE_ATTEMPTS &&
+                !entries.has(entry.payload.source_key) &&
+                !pendingClose.has(cardId) &&
+                (entry.remote?.status === "open" || entry.remote?.status === "aside")
+              ) {
+                const retryAt =
+                  (yield* Clock.currentTimeMillis) +
+                  Math.min(60_000, Math.max(10, closeGraceMs) * 2 ** attempts);
+                pendingClose.set(cardId, { entry, dueAt: retryAt, attempts: attempts + 1 });
+              }
             }),
           { concurrency: 4, discard: true },
         );

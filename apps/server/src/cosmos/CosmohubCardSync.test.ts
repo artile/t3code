@@ -152,6 +152,7 @@ it.live(
   () =>
     Effect.gen(function* () {
       const sent: string[] = [];
+      let dismissFailuresRemaining = 1;
       const dismissed = Promise.withResolvers<void>();
       const url = yield* Effect.acquireRelease(
         Effect.promise(async () => {
@@ -179,6 +180,11 @@ it.live(
                 return;
               }
               if (req.url === "/api/v1/cards/CRD-10/state" && body.includes('"dismissed"')) {
+                if (dismissFailuresRemaining > 0) {
+                  dismissFailuresRemaining -= 1;
+                  res.writeHead(503).end("retry");
+                  return;
+                }
                 dismissed.resolve();
               }
               res.end(

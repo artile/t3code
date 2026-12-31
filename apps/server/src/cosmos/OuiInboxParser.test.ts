@@ -366,8 +366,10 @@ describe("extractOuiInboxFromHtml", () => {
     expect(parsedNonQ?.pendingDecision).toBeUndefined();
 
     const multiBody =
+      `<template id="oui-static">` +
       `<div class="oui-q"><h5>Питання 1</h5><label><span class="l">А</span></label></div>` +
-      `<div class="oui-q"><h5>Питання 2</h5><label><span class="l">Б</span></label></div>`;
+      `<div class="oui-q"><h5>Питання 2</h5><label><span class="l">Б</span></label></div>` +
+      `</template>`;
     const multiHtml = wrapCfg({ parts: [{ type: "questions" }], reply: "multi.oui" }, multiBody);
     const page = readQuestionPage(multiHtml, "Multi");
     expect(page.answer).toBe("text");

@@ -346,7 +346,7 @@ function parseStaticDomStatusLines(html: string): ReadonlyArray<CosmosStatusLine
 }
 
 const NON_DOM_MARKUP =
-  /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<template\b[^>]*>[\s\S]*?<\/template\s*>/gi;
+  /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<template\b(?![^>]*\bid\s*=\s*["']oui-static["'])[^>]*>[\s\S]*?<\/template\s*>/gi;
 
 function extractDivBlock(
   html: string,
