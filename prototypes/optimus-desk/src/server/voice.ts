@@ -8,7 +8,7 @@ import { VOICE, VOICE_RUN } from "./paths.ts";
 import { API_HEADERS, refuse } from "./replies.ts";
 
 /**
- * Keeps the Python server alive. With no key at hand its own run.sh asks Infisical, so the key never
+ * Keeps the Bun voice server alive. With no key at hand its own run.sh asks Infisical, so the key never
  * enters this process and a sleeping Infisical at boot costs the voice only.
  */
 export function keepVoice(wanted: boolean, key: string | undefined) {
@@ -29,7 +29,8 @@ export function keepVoice(wanted: boolean, key: string | undefined) {
       LANG: LANG ?? "en_US.UTF-8",
       OPTIMUS_DESK_STATE: STATE,
     };
-    const [command, args] = key ? ["python3", ["-B", "-u", VOICE]] : ["/bin/sh", [VOICE_RUN]];
+    const bunBin = process.env.OPTIMUS_DESK_BUN ?? "bun";
+    const [command, args] = key ? [bunBin, ["run", VOICE]] : ["/bin/sh", [VOICE_RUN]];
     child = NodeChildProcess.spawn(command, args, {
       env: key ? { ...env, ELEVENLABS_API_KEY: key } : env,
       stdio: ["ignore", "inherit", "inherit"],

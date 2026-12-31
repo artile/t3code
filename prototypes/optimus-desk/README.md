@@ -28,5 +28,5 @@ POST /api/cards/seen          { key } → ActionResult, mark a card read without
 POST /api/cards/state         { key, action: "seen" | "aside" | "unaside" | "reopened" } or { key, tierOverride: "client" | "product" | "internal" | "personal" | null } → ActionResult
 POST /api/chat/send           SendInput → ActionResult
 POST /api/transcribe          audio/* → { text, language, duration } via MacBook fv-stt
-*    /api/voice/*             to voice/server.py over its unix socket, path minus /api/voice
+*    /api/voice/*             to voice/server.ts (Bun + Effect) over its unix socket, path minus /api/voice
 ```

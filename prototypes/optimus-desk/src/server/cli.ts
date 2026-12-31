@@ -24,7 +24,8 @@ const NEEDED = [
   "commit",
   "web/index.html",
   "web/login.html",
-  "voice/server.py",
+  "voice/server.js",
+  "voice/agent.js",
   "voice/run.sh",
 ];
 

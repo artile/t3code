@@ -41,9 +41,22 @@ for (const [name, entry] of Object.entries({ server: "main.ts", cli: "cli.ts" })
 }
 
 NodeFS.mkdirSync(NodePath.join(dist, "voice"));
-for (const name of NodeFS.readdirSync(NodePath.join(root, "voice")))
-  if (/\.(py|sh)$/.test(name) && name !== "check.py")
-    NodeFS.cpSync(NodePath.join(root, "voice", name), NodePath.join(dist, "voice", name));
+const bunBin = process.env.OPTIMUS_DESK_BUN ?? "bun";
+for (const entry of ["server", "agent"]) {
+  NodeChildProcess.execFileSync(
+    bunBin,
+    [
+      "build",
+      "--target=bun",
+      NodePath.join(root, "voice", `${entry}.ts`),
+      "--outfile",
+      NodePath.join(dist, "voice", `${entry}.js`),
+    ],
+    { cwd: NodePath.join(root, "voice"), stdio: "inherit" },
+  );
+}
+NodeFS.cpSync(NodePath.join(root, "voice/run.sh"), NodePath.join(dist, "voice/run.sh"));
+NodeFS.chmodSync(NodePath.join(dist, "voice/run.sh"), 0o755);
 for (const name of ["run.sh", "bin/desk"]) {
   NodeFS.cpSync(NodePath.join(root, name), NodePath.join(dist, name));
   NodeFS.chmodSync(NodePath.join(dist, name), 0o755);
