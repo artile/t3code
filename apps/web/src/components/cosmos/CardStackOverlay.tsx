@@ -19,10 +19,13 @@ import {
   DeskChatView,
   type DeskAttachment,
   type DeskChatPage,
+  DeskEnvIcon,
   DeskKbd,
+  DeskModelIcon,
   DeskNotice,
   type DeskOutgoingMessage,
   DeskPill,
+  DeskProjectIcon,
   type DeskSlashCatalog,
   type DeskView,
   type DeskWork,
@@ -1470,18 +1473,22 @@ export function CardStackOverlay() {
             tierOverride={shown.tierOverride}
             placement="bottom-end"
           />
-          <span className="hidden min-w-0 max-w-xs truncate text-(--desk-ink-2) text-(length:--desk-text-ui) lg:inline xl:max-w-md">
-            {shown.label}
+          <span className="hidden min-w-0 max-w-xs items-center gap-1.5 text-(--desk-ink-2) text-(length:--desk-text-ui) lg:inline-flex xl:max-w-md">
+            <DeskProjectIcon label={shown.label} className="size-4 shrink-0" />
+            <DeskModelIcon model={shown.thread.modelSelection?.model} className="size-3.5 shrink-0" />
             {shownEnvLabel ? (
-              <span className="ml-1.5 text-(--desk-ink-3) text-xs">{shownEnvLabel}</span>
+              <DeskEnvIcon label={shownEnvLabel} className="size-3.5 shrink-0 text-(--desk-ink-3)" />
             ) : null}
-            {shownSiblings.length > 1 ? (
-              <span className="tabular-nums">
-                {" "}
-                · {shownSiblings.findIndex((item) => item.key === shown.key) + 1} з{" "}
-                {shownSiblings.length}
-              </span>
-            ) : null}
+            <span className="min-w-0 truncate">
+              {shown.thread.title || shown.label}
+              {shownSiblings.length > 1 ? (
+                <span className="tabular-nums">
+                  {" "}
+                  · {shownSiblings.findIndex((item) => item.key === shown.key) + 1} з{" "}
+                  {shownSiblings.length}
+                </span>
+              ) : null}
+            </span>
           </span>
         </>
       ) : null}

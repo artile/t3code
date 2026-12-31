@@ -16,6 +16,8 @@ import {
   DeskEnvIcon,
   type DeskGroupScope,
   DeskKbd,
+  DeskModelIcon,
+  DeskProjectIcon,
   DeskSnoozeMenu,
   deskBucketGroupKey,
   deskGroupKey,
@@ -524,10 +526,9 @@ const PAGE_KEYS = [
 const BAR_BUTTON =
   "desk-pressable -outline-offset-2 flex min-h-[52px] min-w-11 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-(--desk-r-control) font-medium text-(--desk-ink-2) text-2xs leading-none active:bg-(--desk-subtle) disabled:opacity-40 [&_svg]:size-5 [&_svg]:text-(--desk-ink)";
 
-function CardMeta(props: {
+function CardHeaderBar(props: {
   readonly card: DeskCard;
   readonly failed: boolean;
-  readonly now: number;
   readonly className?: string;
 }) {
   const { card } = props;
@@ -536,35 +537,54 @@ function CardMeta(props: {
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-1.5 text-(--desk-ink-3) text-2xs",
+        "flex min-w-0 items-center gap-2 border-(--desk-line-subtle) border-b px-3.5 py-2.5 text-(--desk-ink-2) text-xs",
         props.className,
       )}
     >
-      <DeskBadge {...badge} />
+      <DeskProjectIcon label={card.label} className="size-4 shrink-0" />
+      <DeskModelIcon model={card.model} className="size-3.5 shrink-0" />
+      <DeskEnvIcon label={card.environmentLabel} className="size-3.5 shrink-0 text-(--desk-ink-3)" />
       {href ? (
         <a
           href={href}
           target="_top"
           rel="noreferrer"
           aria-label={`Відкрити в T3: ${card.threadTitle}`}
-          className="min-w-0 flex-1 truncate underline-offset-2 hover:text-(--desk-ink) hover:underline"
+          className="min-w-0 flex-1 truncate font-medium text-(--desk-ink) underline-offset-2 hover:underline"
         >
           {card.threadTitle}
         </a>
       ) : (
-        <span className="min-w-0 flex-1 truncate">{card.threadTitle}</span>
+        <span className="min-w-0 flex-1 truncate font-medium text-(--desk-ink)">
+          {card.threadTitle}
+        </span>
       )}
-      <span className="flex shrink-0 items-center gap-1">
-        <CardMetadata
-          cardId={card.cardId}
-          ticketId={card.ticketId}
-          tier={card.tier}
-          tierOverride={card.tierOverride}
-          placement="top-end"
-        />
-        <DeskEnvIcon label={card.environmentLabel} className="size-3" />
-        <span className="tabular-nums">{ageOf(card.createdAt, props.now)}</span>
-      </span>
+      <DeskBadge {...badge} />
+    </div>
+  );
+}
+
+function CardFooterMeta(props: {
+  readonly card: DeskCard;
+  readonly now: number;
+  readonly className?: string;
+}) {
+  const { card } = props;
+  return (
+    <div
+      className={cn(
+        "flex shrink-0 items-center justify-end gap-1.5 text-(--desk-ink-3) text-2xs",
+        props.className,
+      )}
+    >
+      <CardMetadata
+        cardId={card.cardId}
+        ticketId={card.ticketId}
+        tier={card.tier}
+        tierOverride={card.tierOverride}
+        placement="top-end"
+      />
+      <span className="tabular-nums">{ageOf(card.createdAt, props.now)}</span>
     </div>
   );
 }
@@ -738,6 +758,7 @@ function CardPageBox(props: {
         )}
         style={swipeCardStyle(dx, exit)}
       >
+        {isShown ? <CardHeaderBar card={card} failed={props.failed} className="md:hidden" /> : null}
         <PageFrame
           environmentId={card.environmentId}
           pageId={card.pageId!}
@@ -784,14 +805,7 @@ function CardPageBox(props: {
                 className="size-8 rounded-[13px]"
               />
             }
-            trailing={
-              <CardMeta
-                card={card}
-                failed={props.failed}
-                now={props.now}
-                className="justify-end md:hidden"
-              />
-            }
+            trailing={<CardFooterMeta card={card} now={props.now} className="md:hidden" />}
             onText={(spoken) => {
               commentRef.current?.(spoken);
               const scroller = props.scrollerRef.current;
@@ -799,8 +813,8 @@ function CardPageBox(props: {
             }}
           />
         ) : isShown ? (
-          <div className="px-4 pt-0.5 pb-3 md:hidden">
-            <CardMeta card={card} failed={props.failed} now={props.now} />
+          <div className="flex justify-end px-4 pt-0.5 pb-3 md:hidden">
+            <CardFooterMeta card={card} now={props.now} />
           </div>
         ) : null}
       </div>
@@ -1324,7 +1338,12 @@ export function Cards(props: { readonly visible: boolean }) {
             <div className="my-auto w-full">
               <header className="mx-auto mb-3 hidden w-full max-w-240 items-center gap-2 px-1 md:flex">
                 <h2 className="flex min-w-0 flex-1 items-center gap-2 text-(--desk-ink) text-sm">
-                  <DeskBadge {...(failed ? NOT_SENT : DESK_KIND[shown.kind])} />
+                  <DeskProjectIcon label={shown.label} className="size-4 shrink-0" />
+                  <DeskModelIcon model={shown.model} className="size-3.5 shrink-0" />
+                  <DeskEnvIcon
+                    label={shown.environmentLabel}
+                    className="size-3.5 shrink-0 text-(--desk-ink-3)"
+                  />
                   {t3Href ? (
                     <a
                       href={t3Href}
@@ -1338,8 +1357,8 @@ export function Cards(props: { readonly visible: boolean }) {
                   ) : (
                     <span className="min-w-0 truncate font-medium">{shown.threadTitle}</span>
                   )}
+                  <DeskBadge {...(failed ? NOT_SENT : DESK_KIND[shown.kind])} />
                   <span className="flex shrink-0 items-center gap-1 text-(--desk-ink-3) text-xs tabular-nums">
-                    <span>·</span>
                     <CardMetadata
                       cardId={shown.cardId}
                       ticketId={shown.ticketId}
@@ -1347,7 +1366,6 @@ export function Cards(props: { readonly visible: boolean }) {
                       tierOverride={shown.tierOverride}
                       placement="bottom-start"
                     />
-                    <DeskEnvIcon label={shown.environmentLabel} className="size-3" />
                     <span>{ageOf(shown.createdAt, now)}</span>
                   </span>
                 </h2>
@@ -1476,23 +1494,26 @@ export function Cards(props: { readonly visible: boolean }) {
                   {closed ? null : <SwipeHint dx={swipeDx} aside={shownIsAside} exit={swipeExit} />}
                   <div
                     className={cn(
-                      "overflow-hidden rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface) p-3 will-change-transform",
+                      "overflow-hidden rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface) will-change-transform",
                       (swipeDx !== 0 || swipeExit !== null) && "shadow-(--desk-shadow-floating)",
                     )}
                     style={swipeCardStyle(swipeDx, swipeExit)}
                   >
-                    <PlainCard
-                      card={toUiCard(shown)}
-                      front={visible}
-                      closed={closed || showDecisionButtons}
-                      slashCatalog={skills}
-                      readDraft={getDraft}
-                      writeDraft={setDraft}
-                      onSend={(text, picks) => answer(shown, text, picks)}
-                      onDone={finish}
-                    />
-                    <div className="mt-1.5 px-1 md:hidden">
-                      <CardMeta card={shown} failed={failed !== undefined} now={now} />
+                    <CardHeaderBar card={shown} failed={failed !== undefined} className="md:hidden" />
+                    <div className="p-3">
+                      <PlainCard
+                        card={toUiCard(shown)}
+                        front={visible}
+                        closed={closed || showDecisionButtons}
+                        slashCatalog={skills}
+                        readDraft={getDraft}
+                        writeDraft={setDraft}
+                        onSend={(text, picks) => answer(shown, text, picks)}
+                        onDone={finish}
+                      />
+                      <div className="mt-2 flex justify-end px-1 md:hidden">
+                        <CardFooterMeta card={shown} now={now} />
+                      </div>
                     </div>
                   </div>
                 </div>

@@ -150,7 +150,7 @@ function card(
   thread: string,
   threadTitle: string,
   minutes: number,
-  rest: Pick<DeskCard, "kind" | "title" | "pageId" | "plain" | "label" | "canSnooze">,
+  rest: Pick<DeskCard, "kind" | "title" | "pageId" | "plain" | "label" | "canSnooze" | "model">,
 ): DeskCard {
   return {
     key: `${environmentId}:${thread}:${rest.pageId ?? "ask-1"}`,
@@ -175,15 +175,18 @@ const firstCards = (): DeskCard[] => [
     ...page("fake-disk-html"),
     kind: "urgent",
     label: "CosmOS",
+    model: "claude-opus-5-6",
   }),
   card(MAC, "mcp:fake-merge", "MR-2160 Оплата підписки", 26, {
     ...page("fake-merge-html"),
     kind: "blocker",
     label: "MyRemotely",
+    model: "gpt-6.3-astra",
   }),
   card(BOX, "mcp:fake-plain", "Міграція черги листів", 41, {
     kind: "decision",
     label: "CosmOS",
+    model: "gemini-4-neon",
     title: "Агент питає про чергу листів",
     pageId: null,
     plain: {
@@ -217,6 +220,7 @@ const firstCards = (): DeskCard[] => [
   card(MAC, "mcp:fake-permission", "Прибирання старих гілок", 52, {
     kind: "decision",
     label: "T3 Code",
+    model: "gpt-6.3-astra",
     title: "Дозвіл на команду",
     canSnooze: false,
     pageId: null,
@@ -241,10 +245,12 @@ const firstCards = (): DeskCard[] => [
     ...page("fake-names-html"),
     kind: "decision",
     label: "MyRemotely",
+    model: "claude-sonnet-5-6",
   }),
   card(BOX, "mcp:fake-failed", "Нічна збірка айпада", 130, {
     kind: "alert",
     label: "CosmOS",
+    model: "deepseek-v4-flash",
     title: "Хід зупинився",
     pageId: null,
     plain: {
@@ -256,11 +262,13 @@ const firstCards = (): DeskCard[] => [
     ...page("fake-report-html"),
     kind: "result",
     label: "Нагляд",
+    model: "gemini-4-neon",
   }),
   card(BOX, "mcp:fake-worktree", "Розклад на телефоні", 260, {
     ...page("fake-worktree-html"),
     kind: "result",
     label: "MyRemotely",
+    model: "claude-opus-5-6",
   }),
 ];
 

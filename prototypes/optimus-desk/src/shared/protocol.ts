@@ -64,6 +64,7 @@ export interface DeskCard {
   readonly threadId: string;
   readonly threadTitle: string;
   readonly label: string;
+  readonly model?: string | undefined;
   readonly kind: CardKind;
   readonly cardId?: string | undefined;
   readonly ticketId?: string | undefined;

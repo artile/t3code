@@ -340,6 +340,9 @@ export function deskCard(
     threadId: item.threadId,
     threadTitle: item.thread.title,
     label: item.label,
+    ...(item.thread.modelSelection?.model === undefined
+      ? {}
+      : { model: item.thread.modelSelection.model }),
     kind,
     cardId: item.hubCardId,
     tier: item.tier,
