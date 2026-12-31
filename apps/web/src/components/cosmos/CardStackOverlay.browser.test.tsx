@@ -458,6 +458,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     // Put the newer reply-1 aside and revise the old closed card again -> still protected
     await userEvent.click(nav.getByRole("tab", { name: /Черга 1/ }));
     await userEvent.click(page.getByRole("button", { name: /Відкласти/ }));
+    await userEvent.click(page.getByRole("menuitem", { name: /Безкінечно/ }));
     await expect.element(nav.getByRole("button", { name: /Відкладені 1/ })).toBeVisible();
 
     await userEvent.click(nav.getByRole("tab", { name: /Закриті 1/ }));

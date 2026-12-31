@@ -11,14 +11,17 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import {
+  ageOf,
   CardVoiceBar,
   CollapsedQueueHint,
+  DESK_KIND,
+  type DeskAttachment,
+  DeskBadge,
   DeskButton,
   DeskCardDeck,
   DeskCardsSidebar,
-  DeskChatView,
-  type DeskAttachment,
   type DeskChatPage,
+  DeskChatView,
   DeskEnvIcon,
   DeskKbd,
   DeskModelIcon,
@@ -29,13 +32,25 @@ import {
   type DeskRenderProjectIcon,
   type DeskSidebarTab,
   type DeskSlashCatalog,
+  DeskSnoozeMenu,
   type DeskView,
   type DeskWork,
+  formatDeskSnoozeDetail,
+  NOT_SENT,
   OptimusDeskShell,
+  Sheet,
   showSent,
 } from "@t3tools/optimus-desk-ui";
 import { useNavigate, useParams } from "@tanstack/react-router";
-import { CheckIcon, ExternalLinkIcon } from "@t3tools/optimus-desk-ui/hugeicons";
+import {
+  ArchiveRestoreIcon,
+  CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  ExternalLinkIcon,
+  ListIcon,
+} from "@t3tools/optimus-desk-ui/hugeicons";
 import {
   type ReactNode,
   type SyntheticEvent,
@@ -366,11 +381,20 @@ function DesktopOptimusChatPanel(props: {
     return (
       <section
         data-optimus-inline-page={page.pageId}
-        className="mt-3 overflow-hidden rounded-(--desk-r-panel) border border-(--desk-line) bg-(--desk-surface)"
+        className="mt-3 overflow-hidden rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface)"
       >
-        <header className="flex min-h-10 items-center gap-2 border-(--desk-line-subtle) border-b py-1.5 pr-2 pl-4 text-xs">
-          <span className="min-w-0 flex-1 truncate font-medium text-(--desk-ink-2)">
-            {page.title}
+        <header className="flex min-h-12 items-center gap-2 border-(--desk-line-subtle) border-b py-1 pr-2 pl-4 text-sm">
+          {matchingItem ? (
+            <>
+              <DeskProjectIcon label={matchingItem.label} className="size-5 shrink-0" />
+              <DeskModelIcon
+                model={matchingItem.thread.modelSelection?.model}
+                className="size-4 shrink-0"
+              />
+            </>
+          ) : null}
+          <span className="min-w-0 flex-1 truncate font-medium text-(--desk-ink)">
+            {matchingItem ? matchingItem.thread.title || page.title : page.title}
           </span>
           {matchingItem ? (
             <DeskButton
@@ -488,6 +512,20 @@ export function CardStackOverlay() {
   const decisionDrafts = useAtomValue(decisionDraftsAtom);
   const cardImages = useAtomValue(cardImagesAtom);
   const [pickedCardKeys, setPickedCardKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  const [wide, setWide] = useState(
+    () => typeof window === "undefined" || window.matchMedia("(min-width: 768px)").matches,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to viewport breakpoint for desktop vs sheet snooze and mobile bar
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const query = window.matchMedia("(min-width: 768px)");
+    const onChange = () => setWide(query.matches);
+    onChange();
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
   const [stackTab, setStackTab] = useState<DeskSidebarTab>("waiting");
   const [revisionCounts, setRevisionCounts] = useState<Readonly<Record<string, number>>>({});
   const optimusText = useAtomValue(optimusTextAtom);
@@ -1110,6 +1148,32 @@ export function CardStackOverlay() {
         });
     });
   };
+  const snoozeCard = (item: StackItem, snoozedUntil: string) => {
+    setSnoozeOpen(false);
+    if (snoozedUntil === INDEFINITE_SNOOZE_UNTIL && !shownIsAside) {
+      putAside(item);
+      return;
+    }
+    if (item.key === heldKey) {
+      comeUpAfter(item);
+      return;
+    }
+    const next = shownIsAside ? item : selectNextCard(visibleWaiting, item);
+    if (next) showStackKey(next.key, shownIsAside ? "open" : "advance");
+    else if (!shownIsAside) showStackKey(null, "advance");
+    if (item.hubCardId || item.tier) {
+      changeCard(item, { status: "aside" });
+    } else if (!shownIsAside) {
+      toggleStackItemAside(item, false);
+    }
+    void snoozeThread(refOf(item), snoozedUntil).then((result) => {
+      if (result._tag === "Failure")
+        toastManager.add({
+          type: "error",
+          title: `Не вдалося приспати тред «${item.label}»`,
+        });
+    });
+  };
 
   const maybeSettleIfTail = async (
     item: StackItem,
@@ -1266,7 +1330,12 @@ export function CardStackOverlay() {
   const onRequest = useEffectEvent((event: Event) => {
     const request = (event as CustomEvent<CardStackRequest>).detail;
     if (request.type === "close") {
-      if (document.querySelector("[data-card-metadata-open]") === null) closeCardStack();
+      if (
+        !listOpen &&
+        document.querySelector("[data-card-metadata-open], [data-snooze-menu-open]") === null
+      ) {
+        closeCardStack();
+      }
     } else if (request.type === "step") step(request.step);
     else if (request.type === "jump") jump(request.index);
     else if (shown !== null) {
@@ -1369,7 +1438,6 @@ export function CardStackOverlay() {
     !composing && activeTab === "waiting" && waiting.length > 0 && visibleWaiting.length === 0;
   const allClosedCollapsed =
     !composing && activeTab === "closed" && closedItems.length > 0 && visibleClosed.length === 0;
-  const shownEnvLabel = shown !== null ? envLabelFor(shown.environmentId) : null;
   const failedAnswer = shown === null ? undefined : failedAnswers.get(shown.key);
   const failedAnswerKeys = new Set(failedAnswers.keys());
   const seenKeys = new Set([
@@ -1466,101 +1534,78 @@ export function CardStackOverlay() {
 
   const view: DeskView = composing ? "chat" : "cards";
 
+  const rawSnoozedUntil = shown?.thread.source?.snoozedUntil;
+  const shownSnoozedUntil =
+    rawSnoozedUntil == null
+      ? null
+      : typeof rawSnoozedUntil === "string"
+        ? rawSnoozedUntil
+        : new Date(rawSnoozedUntil.epochMilliseconds).toISOString();
+  const shownCanSnooze = shown !== null && snoozesThread(shown, { waiting });
+  const shownPlace =
+    shown === null
+      ? ""
+      : shownIsClosed
+        ? `${visibleClosedIndex === -1 ? "–" : visibleClosedIndex + 1} з ${visibleClosed.length}`
+        : shownIsAside || visibleShownIndex === -1
+          ? "Відкладена"
+          : `${visibleShownIndex + 1} з ${visibleWaiting.length}`;
+
+  const renderCardIdentity = (item: StackItem, compact = false) => {
+    const project = projectsByKey.get(`${item.environmentId}:${item.thread.projectId}`);
+    const envLabel = envLabelFor(item.environmentId);
+    const badge = failedAnswers.has(item.key) ? NOT_SENT : DESK_KIND[item.kind];
+    return (
+      <>
+        {project ? (
+          <ProjectFavicon project={project} className="size-5 shrink-0" />
+        ) : (
+          <DeskProjectIcon label={item.label} className="size-5 shrink-0" />
+        )}
+        <DeskModelIcon model={item.thread.modelSelection?.model} className="size-4 shrink-0" />
+        {envLabel ? (
+          <DeskEnvIcon label={envLabel} className="size-3.5 shrink-0 text-(--desk-ink-3)" />
+        ) : null}
+        <button
+          type="button"
+          onClick={() => openThread(item)}
+          aria-label={`Відкрити тред: ${item.thread.title || item.label}`}
+          className={cn(
+            "min-w-0 cursor-pointer truncate text-left font-medium text-(--desk-ink) underline-offset-2 hover:underline",
+            compact && "flex-1",
+          )}
+        >
+          {item.thread.title || item.label}
+          {shownSiblings.length > 1 && item.key === shown?.key ? (
+            <span className="font-normal text-(--desk-ink-3) tabular-nums">
+              {" "}
+              · {shownSiblings.findIndex((candidate) => candidate.key === item.key) + 1} з{" "}
+              {shownSiblings.length}
+            </span>
+          ) : null}
+        </button>
+        <DeskBadge {...badge} />
+      </>
+    );
+  };
+
+  const BAR_BUTTON =
+    "flex h-14 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-(--desk-r-control) text-(--desk-ink-2) transition-colors hover:bg-(--desk-fill-hover) hover:text-(--desk-ink) active:bg-(--desk-fill-active) disabled:cursor-default disabled:opacity-35 [&_svg]:size-5";
+
   const headerTrailing = (
     <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
       {unseenCount > 0 ? <DeskPill tone="info">Нових: {unseenCount}</DeskPill> : null}
-      {shown !== null && shown.key === heldKey ? (
-        <DeskPill role="status" tone="alert">
-          {newer === null ? "Картку вже закрито" : "Агент оновив цю картку"}
-        </DeskPill>
-      ) : shownClosed !== null ? (
-        <DeskPill role="status" tone={shownClosed.reason === "answered" ? "result" : "current"}>
-          {shownClosed.reason === "answered" ? "Вирішено" : "Закрито"}
-        </DeskPill>
-      ) : null}
-      {newer === null ? null : (
-        <DeskButton variant="ghost" size="xs" onClick={() => showStackKey(newer.item.key, "next")}>
-          Нова версія
-        </DeskButton>
-      )}
-      {shown !== null ? (
-        <>
-          <CardMetadata
-            cardId={shown.hubCardId}
-            ticketId={shown.ticketId}
-            tier={shown.tier}
-            tierOverride={shown.tierOverride}
-            placement="bottom-end"
-          />
-          <span className="hidden min-w-0 max-w-xs items-center gap-2 text-(--desk-ink-2) text-sm lg:inline-flex xl:max-w-md">
-            {shownProject ? (
-              <ProjectFavicon project={shownProject} className="size-5 shrink-0" />
-            ) : (
-              <DeskProjectIcon label={shown.label} className="size-5 shrink-0" />
-            )}
-            <DeskModelIcon model={shown.thread.modelSelection?.model} className="size-4 shrink-0" />
-            {shownEnvLabel ? (
-              <DeskEnvIcon
-                label={shownEnvLabel}
-                className="size-3.5 shrink-0 text-(--desk-ink-3)"
-              />
-            ) : null}
-            <span className="min-w-0 truncate">
-              {shown.thread.title || shown.label}
-              {shownSiblings.length > 1 ? (
-                <span className="tabular-nums">
-                  {" "}
-                  · {shownSiblings.findIndex((item) => item.key === shown.key) + 1} з{" "}
-                  {shownSiblings.length}
-                </span>
-              ) : null}
-            </span>
-          </span>
-        </>
-      ) : null}
       {waitingAnswers.length > 0 ? (
-        <span role="status" className="min-w-0 shrink truncate text-(--desk-ink-2) text-xs">
+        <span
+          role="status"
+          className="hidden min-w-0 shrink truncate text-(--desk-ink-2) text-xs md:inline"
+        >
           {waitingAnswers.length === 1
             ? waitingAnswers[0]!.toOptimus
               ? "Повідомлення для Optimus чекає на зв'язок, дійде само"
               : `Відповідь у «${waitingAnswers[0]!.label}» чекає на зв'язок, дійде сама`
             : `Відповідей чекає на зв'язок: ${waitingAnswers.length}, дійдуть самі`}
         </span>
-      ) : null}
-      {shown ? (
-        <>
-          {shownClosed !== null ? (
-            shownClosed.reason === "dismissed" ? (
-              <DeskButton
-                variant="ghost"
-                size="xs"
-                onClick={() => void reopenClosed(shown, shownClosed)}
-              >
-                Повернути в чергу <DeskKbd className="hidden md:inline-flex">⌫</DeskKbd>
-              </DeskButton>
-            ) : null
-          ) : (
-            <>
-              <DeskButton
-                variant="outline"
-                size="xs"
-                disabled={shown.thread.settledOverride === "settled" && shown.key !== heldKey}
-                onClick={() => void markDone(shown)}
-              >
-                <CheckIcon className="size-3.5" /> Виконано{" "}
-                <DeskKbd className="hidden md:inline-flex">⌘W</DeskKbd>
-              </DeskButton>
-              <DeskButton variant="ghost" size="xs" onClick={() => putAside(shown)}>
-                {shownIsAside ? "Повернути" : "Відкласти"}{" "}
-                <DeskKbd className="hidden md:inline-flex">⌫</DeskKbd>
-              </DeskButton>
-            </>
-          )}
-          <DeskButton variant="ghost" size="xs" onClick={() => openThread(shown)}>
-            Відкрити тред <ExternalLinkIcon className="size-3" />{" "}
-            <DeskKbd className="hidden md:inline-flex">⌘I</DeskKbd>
-          </DeskButton>
-        </>
       ) : null}
       <DeskButton variant="ghost" size="xs" onClick={closeCardStack}>
         До чату <DeskKbd className="hidden md:inline-flex">⌘G</DeskKbd>
@@ -1614,7 +1659,7 @@ export function CardStackOverlay() {
                 <div
                   data-oui-focus={!composing ? "" : undefined}
                   data-oui-warm={!composing ? undefined : ""}
-                  className="relative min-h-0 min-w-0 flex-1 overflow-y-auto p-3 scrollbar-gutter-both sm:p-5"
+                  className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-3.5 py-4 scrollbar-gutter-both sm:px-6 sm:py-5"
                 >
                   {shown === null ? (
                     allWaitingCollapsed ? (
@@ -1647,162 +1692,306 @@ export function CardStackOverlay() {
                       className="pointer-events-none fixed size-px resize-none opacity-0"
                     />
                   ) : null}
-                  {shownClosed !== null ? (
-                    <section
-                      aria-label="Попереднє рішення"
-                      className="mx-auto mb-3 w-full max-w-240"
-                    >
-                      <DeskNotice
-                        tone={shownClosed.reason === "answered" ? "ok" : undefined}
-                        className="flex flex-col gap-2 px-4 py-3 text-sm"
-                      >
-                        <div className="flex flex-wrap items-center gap-2 text-(--desk-ink-2) text-xs">
-                          <DeskPill tone={shownClosed.reason === "answered" ? "result" : "current"}>
-                            {shownClosed.reason === "answered"
-                              ? "Попереднє рішення"
-                              : "Закрито без відповіді"}
-                          </DeskPill>
-                          <span className="tabular-nums">
-                            {formatClockTime(shownClosed.closedAt)} ·{" "}
-                            {formatWaitingAge(shownClosed.closedAt, now)}
-                          </span>
-                          {shownEnvLabel ? (
-                            <span className="text-(--desk-ink-3)">{shownEnvLabel}</span>
-                          ) : null}
-                        </div>
-                        {shownClosed.answerText ? (
-                          <p className="whitespace-pre-wrap text-(--desk-ink)">
-                            {extractCardSignature(shownClosed.answerText).body ||
-                              shownClosed.answerText}
-                          </p>
-                        ) : null}
-                        <p className="text-(--desk-ink-2) text-xs">
-                          Обери нові варіанти або коментар нижче, щоб змінити рішення. Нове
-                          повідомлення піде в той самий тред.
-                        </p>
-                      </DeskNotice>
-                    </section>
-                  ) : null}
-                  {failedAnswer && shown ? (
-                    <DeskNotice
-                      role="alert"
-                      tone="danger"
-                      className="mx-auto mb-3 flex w-full max-w-240 items-start gap-3 px-4 py-3 text-sm"
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="font-medium text-(--desk-danger)">
-                          Відповідь не дійшла.
-                        </span>{" "}
-                        {failedAnswer.failed === "images-lost"
-                          ? "Зображення не збереглися: додай їх ще раз."
-                          : null}
-                        <span className="line-clamp-3 whitespace-pre-wrap text-(--desk-ink-2)">
-                          {failedAnswer.text}
-                        </span>
-                      </span>
-                      {failedAnswer.failed === "images-lost" ? null : (
+                  <div className={cn(shown !== null && "my-auto w-full")}>
+                    {shown !== null && shownClosed !== null ? (
+                      <header className="mx-auto mb-3 flex w-full max-w-240 items-center gap-2 px-1">
                         <DeskButton
+                          variant="ghost"
                           size="xs"
-                          onClick={() =>
-                            shownClosed !== null
-                              ? reviseCardAnswer(shown, failedAnswer.text, {
-                                  modelSelection: shown.thread.modelSelection,
-                                  runtimeMode: shown.thread.runtimeMode,
-                                  interactionMode: shown.thread.interactionMode,
-                                })
-                              : answer(shown, failedAnswer.text)
-                          }
+                          onClick={() => handleSidebarTabChange("waiting")}
                         >
-                          Надіслати ще раз
+                          <ChevronLeftIcon className="size-3.5" /> До черги
                         </DeskButton>
-                      )}
-                    </DeskNotice>
-                  ) : null}
-                  {pages.map((item) => {
-                    const isShown = item.key === shown?.key;
-                    const rev = revisionCounts[item.key] ?? 0;
-                    return (
-                      <DeskCardDeck
-                        key={rev === 0 ? item.key : `${item.key}:rev:${rev}`}
-                        ref={isShown ? cardRef : undefined}
-                        inert={!isShown}
-                        data-oui-warm={isShown ? undefined : ""}
-                        stacked={isShown && isStacked}
-                        className={cn(
-                          "mx-auto max-w-240",
-                          isShown
-                            ? "w-full"
-                            : "invisible absolute inset-x-3 top-0 h-0 overflow-hidden sm:inset-x-5",
+                        <span className="flex-1" />
+                        <DeskPill
+                          role="status"
+                          tone={shownClosed.reason === "answered" ? "result" : "current"}
+                        >
+                          {shownClosed.reason === "answered" ? "Вирішено" : "Закрито"}
+                        </DeskPill>
+                        <span className="shrink-0 text-(--desk-ink-3) text-xs tabular-nums">
+                          {formatClockTime(shownClosed.closedAt)} ·{" "}
+                          {formatWaitingAge(shownClosed.closedAt, now)}
+                        </span>
+                        <DeskButton variant="ghost" size="xs" onClick={() => openThread(shown)}>
+                          <ExternalLinkIcon className="size-3.5" />
+                          <span className="hidden sm:inline">У T3</span>
+                          <DeskKbd className="hidden md:inline-flex">⌘I</DeskKbd>
+                        </DeskButton>
+                      </header>
+                    ) : shown !== null ? (
+                      <header className="mx-auto mb-3 hidden w-full max-w-240 items-center gap-2 px-1 md:flex">
+                        <h2 className="flex min-w-0 flex-1 items-center gap-2 text-(--desk-ink) text-sm">
+                          {renderCardIdentity(shown)}
+                          <span className="flex shrink-0 items-center gap-1 text-(--desk-ink-3) text-xs tabular-nums">
+                            <CardMetadata
+                              cardId={shown.hubCardId}
+                              ticketId={shown.ticketId}
+                              tier={shown.tier}
+                              tierOverride={shown.tierOverride}
+                              placement="bottom-start"
+                            />
+                            <span>{ageOf(shown.createdAt, nowMs)}</span>
+                          </span>
+                        </h2>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {shown.key === heldKey ? (
+                            <DeskPill role="status" tone="alert">
+                              {newer === null ? "Картку вже закрито" : "Агент оновив цю картку"}
+                            </DeskPill>
+                          ) : null}
+                          {newer === null ? null : (
+                            <DeskButton
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => showStackKey(newer.item.key, "next")}
+                            >
+                              Нова версія
+                            </DeskButton>
+                          )}
+                          <span className="mr-1 text-(--desk-ink-3) text-(length:--desk-text-ui) tabular-nums">
+                            {shownPlace}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <DeskButton
+                              variant="outline"
+                              size="xs"
+                              disabled={
+                                shown.thread.settledOverride === "settled" && shown.key !== heldKey
+                              }
+                              onClick={() => void markDone(shown)}
+                            >
+                              <CheckIcon className="size-3.5" /> Виконано <DeskKbd>⌘W</DeskKbd>
+                            </DeskButton>
+                            <DeskSnoozeMenu
+                              variant="desktop"
+                              open={snoozeOpen && wide}
+                              onOpenChange={setSnoozeOpen}
+                              isAside={shownIsAside}
+                              snoozedUntil={shownSnoozedUntil}
+                              canSnooze={shownCanSnooze}
+                              onSnooze={(until) => snoozeCard(shown, until)}
+                              onUnsnooze={() => putAside(shown)}
+                            />
+                          </span>
+                        </div>
+                      </header>
+                    ) : null}
+                    {shown !== null && shownIsAside && shownClosed === null ? (
+                      <div className="mx-auto w-full max-w-240 px-1 md:hidden">
+                        <div className="mb-2.5 flex flex-wrap items-center gap-2 rounded-2xl border border-(--desk-line) bg-(--desk-surface) py-1 pr-1 pl-4 text-(length:--desk-text-ui)">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-(--desk-ink-2)">
+                            <ClockIcon className="size-3.5" />
+                            {shownSnoozedUntil
+                              ? `Відкладено ${formatDeskSnoozeDetail(shownSnoozedUntil, nowMs)}`
+                              : "Відкладена"}
+                          </span>
+                          <span className="flex-1" />
+                          <DeskButton
+                            variant="outline"
+                            size="xs"
+                            onClick={() => setSnoozeOpen(true)}
+                          >
+                            Змінити час
+                          </DeskButton>
+                        </div>
+                      </div>
+                    ) : null}
+                    {failedAnswer && shown ? (
+                      <DeskNotice
+                        role="alert"
+                        tone="danger"
+                        className="mx-auto mb-3 flex w-full max-w-240 items-start gap-3 px-4 py-3 text-sm"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="font-medium text-(--desk-danger)">
+                            Відповідь не дійшла.
+                          </span>{" "}
+                          {failedAnswer.failed === "images-lost"
+                            ? "Зображення не збереглися: додай їх ще раз."
+                            : null}
+                          <span className="line-clamp-3 whitespace-pre-wrap text-(--desk-ink-2)">
+                            {failedAnswer.text}
+                          </span>
+                        </span>
+                        {failedAnswer.failed === "images-lost" ? null : (
+                          <DeskButton
+                            size="xs"
+                            onClick={() =>
+                              shownClosed !== null
+                                ? reviseCardAnswer(shown, failedAnswer.text, {
+                                    modelSelection: shown.thread.modelSelection,
+                                    runtimeMode: shown.thread.runtimeMode,
+                                    interactionMode: shown.thread.interactionMode,
+                                  })
+                                : answer(shown, failedAnswer.text)
+                            }
+                          >
+                            Надіслати ще раз
+                          </DeskButton>
                         )}
+                      </DeskNotice>
+                    ) : null}
+                    {pages.map((item) => {
+                      const isShown = item.key === shown?.key;
+                      const rev = revisionCounts[item.key] ?? 0;
+                      return (
+                        <DeskCardDeck
+                          key={rev === 0 ? item.key : `${item.key}:rev:${rev}`}
+                          ref={isShown ? cardRef : undefined}
+                          inert={!isShown}
+                          data-oui-warm={isShown ? undefined : ""}
+                          stacked={isShown && isStacked}
+                          className={cn(
+                            "mx-auto max-w-240",
+                            isShown
+                              ? "w-full"
+                              : "invisible absolute inset-x-3.5 top-0 h-0 overflow-hidden sm:inset-x-6",
+                          )}
+                        >
+                          <div className="overflow-hidden rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface)">
+                            {isShown ? (
+                              <div className="flex min-h-12 min-w-0 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-1 text-(--desk-ink-2) text-sm md:hidden">
+                                {renderCardIdentity(item, true)}
+                              </div>
+                            ) : null}
+                            <HtmlRenderFrame
+                              environmentId={item.environmentId}
+                              htmlRender={{
+                                attachmentId: item.cardId!,
+                                title: item.summary,
+                                height: 420,
+                                ...(item.name === undefined ? {} : { card: { name: item.name } }),
+                              }}
+                              threadRef={refOf(item)}
+                              highlightCard
+                            />
+                            <CardImageStrip
+                              cardKey={item.cardId!}
+                              environmentId={item.environmentId}
+                              className="border-(--desk-line-subtle) border-t px-4 py-3"
+                            />
+                            {isShown ? (
+                              <CardVoiceBar
+                                owner={`desktop-card:${item.cardId!}`}
+                                active={!composing && isShown}
+                                leading={
+                                  <CardFilePickButton
+                                    cardKey={item.cardId!}
+                                    environmentId={item.environmentId}
+                                  />
+                                }
+                                trailing={
+                                  <span className="flex shrink-0 items-center gap-1 text-(--desk-ink-3) text-xs tabular-nums md:hidden">
+                                    <CardMetadata
+                                      cardId={item.hubCardId}
+                                      ticketId={item.ticketId}
+                                      tier={item.tier}
+                                      tierOverride={item.tierOverride}
+                                      placement="top-end"
+                                    />
+                                    <span>{ageOf(item.createdAt, nowMs)}</span>
+                                  </span>
+                                }
+                                onText={(spoken) => {
+                                  const frame = cardRef.current?.querySelector<HTMLIFrameElement>(
+                                    `[data-html-render-id="${CSS.escape(item.cardId!)}"] iframe`,
+                                  );
+                                  frame?.focus();
+                                  frame?.contentWindow?.postMessage(
+                                    {
+                                      jsonrpc: "2.0",
+                                      method: "oui/nav",
+                                      params: { action: "comment", text: spoken },
+                                    },
+                                    "*",
+                                  );
+                                }}
+                              />
+                            ) : null}
+                          </div>
+                        </DeskCardDeck>
+                      );
+                    })}
+                    {shown && shown.cardId === null ? (
+                      <DeskCardDeck
+                        ref={cardRef}
+                        stacked={isStacked}
+                        className="mx-auto w-full max-w-240"
                       >
                         <div className="overflow-hidden rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface)">
-                          <HtmlRenderFrame
-                            environmentId={item.environmentId}
-                            htmlRender={{
-                              attachmentId: item.cardId!,
-                              title: item.summary,
-                              height: 420,
-                              ...(item.name === undefined ? {} : { card: { name: item.name } }),
-                            }}
-                            threadRef={refOf(item)}
-                            highlightCard
-                          />
-                          <CardImageStrip
-                            cardKey={item.cardId!}
-                            environmentId={item.environmentId}
-                            className="border-(--desk-line-subtle) border-t px-4 py-3"
-                          />
-                          {isShown ? (
-                            <CardVoiceBar
-                              owner={`desktop-card:${item.cardId!}`}
-                              active={!composing && isShown}
-                              leading={
-                                <CardFilePickButton
-                                  cardKey={item.cardId!}
-                                  environmentId={item.environmentId}
-                                />
+                          <div className="flex min-h-12 min-w-0 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-1 text-(--desk-ink-2) text-sm md:hidden">
+                            {renderCardIdentity(shown, true)}
+                          </div>
+                          <div className="p-4 sm:p-5">
+                            <PlainStackItem
+                              key={`${shown.key}:${revisionCounts[shown.key] ?? 0}`}
+                              item={shown}
+                              slashCatalog={plainSlashCatalog}
+                              onOpenThread={() => openThread(shown)}
+                              onSend={(text) =>
+                                shownClosed !== null
+                                  ? reviseClosed(shownClosed, text)
+                                  : answer(shown, text)
                               }
-                              onText={(spoken) => {
-                                const frame = cardRef.current?.querySelector<HTMLIFrameElement>(
-                                  `[data-html-render-id="${CSS.escape(item.cardId!)}"] iframe`,
-                                );
-                                frame?.focus();
-                                frame?.contentWindow?.postMessage(
-                                  {
-                                    jsonrpc: "2.0",
-                                    method: "oui/nav",
-                                    params: { action: "comment", text: spoken },
-                                  },
-                                  "*",
-                                );
-                              }}
                             />
-                          ) : null}
+                          </div>
+                          <div className="flex min-h-12 items-center justify-end gap-1 border-(--desk-line-subtle) border-t px-4 py-1 text-(--desk-ink-3) text-xs tabular-nums md:hidden">
+                            <CardMetadata
+                              cardId={shown.hubCardId}
+                              ticketId={shown.ticketId}
+                              tier={shown.tier}
+                              tierOverride={shown.tierOverride}
+                              placement="top-end"
+                            />
+                            <span>{ageOf(shown.createdAt, nowMs)}</span>
+                          </div>
                         </div>
                       </DeskCardDeck>
-                    );
-                  })}
-                  {shown && shown.cardId === null ? (
-                    <DeskCardDeck
-                      ref={cardRef}
-                      stacked={isStacked}
-                      className="mx-auto w-full max-w-240"
-                    >
-                      <div className="rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface) p-4 sm:p-5">
-                        <PlainStackItem
-                          key={`${shown.key}:${revisionCounts[shown.key] ?? 0}`}
-                          item={shown}
-                          slashCatalog={plainSlashCatalog}
-                          onOpenThread={() => openThread(shown)}
-                          onSend={(text) =>
-                            shownClosed !== null
-                              ? reviseClosed(shownClosed, text)
-                              : answer(shown, text)
-                          }
-                        />
-                      </div>
-                    </DeskCardDeck>
-                  ) : null}
+                    ) : null}
+                    {shown !== null && shownClosed !== null ? (
+                      <section
+                        aria-label="Попереднє рішення"
+                        className="mx-auto mt-3 flex w-full max-w-240 flex-col gap-3 rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface) p-4 text-sm"
+                      >
+                        {shownClosed.answerText ? (
+                          <div className="flex flex-col gap-1">
+                            <span className="font-medium text-(--desk-ink-3) text-xs">
+                              Що ти вказав
+                            </span>
+                            <p className="whitespace-pre-wrap text-(--desk-ink)">
+                              {extractCardSignature(shownClosed.answerText).body ||
+                                shownClosed.answerText}
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="text-(--desk-ink-2) text-(length:--desk-text-ui)">
+                            Закрито без відповіді.
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {shownClosed.reason === "dismissed" ? (
+                            <DeskButton
+                              variant="outline"
+                              size="xs"
+                              onClick={() => void reopenClosed(shown, shownClosed)}
+                            >
+                              <ArchiveRestoreIcon className="size-3.5" /> Повернути в чергу{" "}
+                              <DeskKbd className="hidden md:inline-flex">⌫</DeskKbd>
+                            </DeskButton>
+                          ) : null}
+                          <DeskButton variant="ghost" size="xs" onClick={() => openThread(shown)}>
+                            Відкрити тред <ExternalLinkIcon className="size-3" />{" "}
+                            <DeskKbd className="hidden md:inline-flex">⌘I</DeskKbd>
+                          </DeskButton>
+                          <span className="text-(--desk-ink-3) text-xs">
+                            Обери нові варіанти або коментар вище, щоб надіслати оновлену відповідь
+                            у цей тред.
+                          </span>
+                        </div>
+                      </section>
+                    ) : null}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1838,7 +2027,7 @@ export function CardStackOverlay() {
         }}
       />
 
-      {composing ? null : (
+      {composing ? null : wide ? (
         <footer className="flex h-10 shrink-0 items-center gap-4 overflow-hidden border-(--desk-line-subtle) border-t bg-(--desk-canvas) px-4 text-(--desk-ink-3) text-xs pointer-coarse:h-12">
           {(shownIsClosed ? visibleClosed.length : visibleWaiting.length) > 1 && shown !== null ? (
             <span className="flex shrink-0 items-center gap-1">
@@ -1865,7 +2054,129 @@ export function CardStackOverlay() {
             </span>
           ))}
         </footer>
+      ) : (
+        <div
+          role="toolbar"
+          aria-label="Дії з карткою"
+          className="flex shrink-0 border-(--desk-line-subtle) border-t bg-(--desk-canvas) px-1"
+          style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+        >
+          <button
+            type="button"
+            className={BAR_BUTTON}
+            aria-label="Попередня картка"
+            disabled={
+              shown === null ||
+              (shownIsClosed ? visibleClosed.length < 2 : visibleWaiting.length < 2)
+            }
+            onClick={() => step(-1)}
+          >
+            <ChevronLeftIcon />
+          </button>
+          <button
+            type="button"
+            className={BAR_BUTTON}
+            aria-label={shownIsAside ? "Повернути картку" : "Відкласти картку"}
+            disabled={shown === null || shownClosed !== null}
+            onClick={() => {
+              if (!shown) return;
+              if (shownIsAside) putAside(shown);
+              else setSnoozeOpen(true);
+            }}
+          >
+            {shownIsAside ? <ArchiveRestoreIcon /> : <ClockIcon />}
+          </button>
+          <button
+            type="button"
+            className={BAR_BUTTON}
+            aria-label={shown !== null ? `${shownPlace}. Відкрити список` : "Відкрити список"}
+            onClick={() => setListOpen(true)}
+          >
+            <ListIcon />
+          </button>
+          <button
+            type="button"
+            className={BAR_BUTTON}
+            aria-label="Виконано"
+            disabled={
+              shown === null ||
+              shownClosed !== null ||
+              (shown.thread.settledOverride === "settled" && shown.key !== heldKey)
+            }
+            onClick={() => shown && void markDone(shown)}
+          >
+            <CheckIcon />
+          </button>
+          <button
+            type="button"
+            className={BAR_BUTTON}
+            aria-label="Наступна картка"
+            disabled={
+              shown === null ||
+              (shownIsClosed ? visibleClosed.length < 2 : visibleWaiting.length < 2)
+            }
+            onClick={() => step(1)}
+          >
+            <ChevronRightIcon />
+          </button>
+        </div>
       )}
+
+      <Sheet open={listOpen} title="Черга карток" onClose={() => setListOpen(false)}>
+        <DeskCardsSidebar
+          waiting={deskWaiting}
+          aside={deskAside}
+          closed={deskClosed}
+          closedCount={closedCount}
+          answers={deskAnswers}
+          working={deskWorking}
+          later={deskLater}
+          activeTab={activeTab}
+          onTabChange={handleSidebarTabChange}
+          shownKey={shown?.key}
+          seenKeys={seenKeys}
+          failedKeys={failedAnswerKeys}
+          collapsedGroups={collapsedGroups}
+          onToggleGroup={handleToggleGroup}
+          onOpenCard={(card) => {
+            appAtomRegistry.set(composingAtom, false);
+            showStackKey(card.key, "open");
+            setListOpen(false);
+          }}
+          onOpenClosedCard={(card) => {
+            appAtomRegistry.set(composingAtom, false);
+            showStackKey(card.key, "open");
+            setListOpen(false);
+          }}
+          onDoneCard={(card) => {
+            const item = activeByKey.get(card.key);
+            if (item) void markDone(item);
+          }}
+          onOpenWork={(work) => {
+            setListOpen(false);
+            goToThread(
+              scopeThreadRef(work.environmentId as EnvironmentId, work.threadId as ThreadId),
+            );
+          }}
+          renderProjectIcon={renderProjectIcon}
+          now={nowMs}
+          asList
+          showPlaces={false}
+        />
+      </Sheet>
+
+      {shown !== null && shownClosed === null && !wide ? (
+        <DeskSnoozeMenu
+          variant="sheet"
+          open={snoozeOpen}
+          onOpenChange={setSnoozeOpen}
+          isAside={shownIsAside}
+          snoozedUntil={shownSnoozedUntil}
+          canSnooze={shownCanSnooze}
+          onSnooze={(until) => snoozeCard(shown, until)}
+          onUnsnooze={() => putAside(shown)}
+        />
+      ) : null}
     </div>
   );
 }
