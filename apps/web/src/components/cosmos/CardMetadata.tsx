@@ -1,5 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork card stack is intentionally authored in Ukrainian */
 import { effectiveTierOf, type CardTier } from "@t3tools/shared/cardPriority";
+import { DeskPill } from "@t3tools/optimus-desk-ui";
+
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 
 const TIERS = {
@@ -18,19 +20,25 @@ export function CardMetadata(props: {
 }) {
   const label = TIERS[effectiveTierOf(props)];
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      {props.cardId ? <span className="font-mono">{props.cardId}</span> : null}
+    <div className="mb-2.5 flex flex-wrap items-center gap-1.5 text-(--desk-ink-2) text-xs">
+      {props.cardId ? (
+        <span className="rounded-full border border-(--desk-line) bg-(--desk-surface) px-2.5 py-0.5 font-medium tabular-nums">
+          {props.cardId}
+        </span>
+      ) : null}
       {props.ticketId ? (
         <a
           href={`https://cosmos.warmdevs.com/task/${encodeURIComponent(props.ticketId)}`}
           target="_blank"
           rel="noopener noreferrer"
-          className="font-mono text-primary underline-offset-2 hover:underline"
+          className="rounded-full focus-visible:outline-2"
         >
-          {props.ticketId}
+          <DeskPill tone="info" className="hover:underline">
+            {props.ticketId}
+          </DeskPill>
         </a>
       ) : null}
-      <span className="rounded-md bg-muted text-foreground">
+      <span className="rounded-lg border border-(--desk-line) bg-(--desk-surface) font-medium text-(--desk-ink)">
         {props.onChange ? (
           <Select<CardTier | "auto">
             value={props.tierOverride ?? "auto"}
@@ -50,7 +58,7 @@ export function CardMetadata(props: {
             </SelectPopup>
           </Select>
         ) : (
-          <span className="inline-block px-2 py-1">{label}</span>
+          <span className="inline-block px-2.5 py-0.5">{label}</span>
         )}
       </span>
     </div>

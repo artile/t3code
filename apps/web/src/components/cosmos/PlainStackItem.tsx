@@ -15,6 +15,9 @@ import {
 import {
   appendDictatedText,
   cancelDictation,
+  DeskButton,
+  DeskKbd,
+  DeskNotice,
   type DeskSlashCatalog,
   DictationBar,
   dictationStore,
@@ -43,8 +46,6 @@ import {
 } from "../../cosmos/cosmosDecisions";
 import { cn } from "../../lib/utils";
 import { useEnvironmentThread } from "../../state/threads";
-import { Button } from "../ui/button";
-import { Kbd } from "../ui/kbd";
 import { CardFilePickButton, CardImageStrip } from "./CardImageStrip";
 import { useImageTokens } from "./useImageTokens";
 
@@ -67,7 +68,7 @@ function InlineCodeText({ text }: { readonly text: string }) {
         token.code ? (
           <code
             key={token.key}
-            className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground"
+            className="rounded-md border border-(--desk-line) bg-(--desk-subtle) px-1.5 py-px font-mono text-(--desk-ink) text-xs"
           >
             {token.value}
           </code>
@@ -96,8 +97,8 @@ function OuiStatusBlock({
     return { key: `${base}#${count}`, line };
   });
   return (
-    <div className="rounded-lg border border-border bg-card/50 p-4">
-      <h4 className="mb-2.5 text-base font-semibold leading-snug text-foreground">{title}</h4>
+    <div className="border-(--desk-line-subtle) border-t pt-4">
+      <h4 className="mb-2.5 font-medium text-(--desk-ink) text-sm">{title}</h4>
       <ul className="flex flex-col gap-1.5">
         {keyedLines.map(({ key, line }) => {
           const indentPx = (line.indent ?? 0) * 20;
@@ -111,24 +112,24 @@ function OuiStatusBlock({
             >
               <span className="mt-0.5 flex size-4.5 shrink-0 items-center justify-center">
                 {line.state === "+" ? (
-                  <CheckCircle2Icon className="size-4 text-success" />
+                  <CheckCircle2Icon className="size-4 text-(--desk-ok)" />
                 ) : line.state === ">" ? (
-                  <ArrowRightCircleIcon className="size-4 text-warning" />
+                  <ArrowRightCircleIcon className="size-4 text-(--desk-warn)" />
                 ) : line.state === "~" ? (
-                  <ClockIcon className="size-4 text-destructive" />
+                  <ClockIcon className="size-4 text-(--desk-danger)" />
                 ) : line.state === "!" ? (
-                  <OctagonAlertIcon className="size-4 text-destructive" />
+                  <OctagonAlertIcon className="size-4 text-(--desk-danger)" />
                 ) : (
-                  <CircleIcon className="size-4 text-muted-foreground" />
+                  <CircleIcon className="size-4 text-(--desk-ink-3)" />
                 )}
               </span>
               <span
                 className={cn(
                   isBlocked
-                    ? "text-destructive"
+                    ? "text-(--desk-danger)"
                     : isTodo
-                      ? "text-muted-foreground"
-                      : "text-foreground/90",
+                      ? "text-(--desk-ink-2)"
+                      : "text-(--desk-ink)",
                 )}
               >
                 <InlineCodeText text={line.text} />
@@ -151,23 +152,23 @@ function OuiFilesDisclosure({ files }: { readonly files: ReadonlyArray<string> }
     setTimeout(() => setCopiedPath((curr) => (curr === path ? null : curr)), 1400);
   };
   return (
-    <details className="group rounded-lg border border-border bg-card/40 px-3.5 py-2.5 text-sm">
-      <summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+    <details className="group border-(--desk-line-subtle) border-t pt-3 text-sm">
+      <summary className="-mx-2 flex min-h-8 cursor-pointer list-none items-center gap-2 rounded-xl px-2 font-medium text-(--desk-ink-2) text-(length:--desk-text-ui) transition-colors hover:bg-(--desk-subtle) hover:text-(--desk-ink) pointer-coarse:min-h-11">
         <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
         <span>Файли ({files.length})</span>
       </summary>
-      <ul className="mt-2.5 flex flex-col gap-1.5 border-t border-border/60 pt-2.5">
+      <ul className="mt-1.5 flex flex-col gap-1.5 rounded-2xl border border-(--desk-line-subtle) p-3">
         {files.map((filePath) => (
           <li key={filePath} className="flex min-w-0 items-center justify-between gap-2">
-            <span className="truncate font-mono text-xs text-primary">{filePath}</span>
+            <span className="truncate font-mono text-(--desk-info) text-xs">{filePath}</span>
             <button
               type="button"
               onClick={() => copy(filePath)}
               className={cn(
-                "shrink-0 rounded-full border px-2 py-0.5 text-2xs transition-colors",
+                "shrink-0 cursor-pointer transition-colors rounded-full border border-(--desk-line) px-2.5 py-0.5 font-medium text-2xs pointer-coarse:min-h-11 pointer-coarse:min-w-11",
                 copiedPath === filePath
-                  ? "border-success/60 text-success"
-                  : "border-border text-muted-foreground hover:text-foreground",
+                  ? "text-(--desk-ok)"
+                  : "text-(--desk-ink-2) hover:bg-(--desk-fill-hover) hover:text-(--desk-ink)",
               )}
             >
               {copiedPath === filePath ? "copied" : "copy"}
@@ -184,19 +185,30 @@ function OuiOptionRow({
   index,
   option,
   checked,
+  lit,
+  keyed,
   onToggle,
 }: {
   readonly index: number;
   readonly option: CosmosDecisionOption;
   readonly checked: boolean;
+  /** Space acts on this row. */
+  readonly lit: boolean;
+  /** The arrow keys brought the reader here. */
+  readonly keyed: boolean;
   readonly onToggle: () => void;
 }) {
   const [whyOpen, setWhyOpen] = useState(false);
   return (
     <div
       className={cn(
-        "rounded-md px-2.5 py-2 transition-colors",
-        checked ? "bg-info/10" : "hover:bg-muted/60",
+        "rounded-xl border px-2.5 py-2 transition-colors",
+        checked
+          ? "border-(--desk-selected-line) bg-(--desk-selected)"
+          : lit
+            ? "border-(--desk-line) bg-(--desk-subtle)"
+            : "border-transparent hover:bg-(--desk-subtle)",
+        keyed && "outline-(--desk-focus) outline-2 -outline-offset-1",
       )}
     >
       <div className="flex items-start gap-2.5">
@@ -205,24 +217,24 @@ function OuiOptionRow({
           role="checkbox"
           aria-checked={checked}
           onClick={onToggle}
-          className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+          className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-lg text-left pointer-coarse:min-h-7"
         >
           <div className="flex h-5.5 shrink-0 items-center gap-2">
             <span
               className={cn(
-                "flex size-4 shrink-0 items-center justify-center rounded border text-3xs font-bold transition-colors",
+                "flex size-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
                 checked
-                  ? "border-primary bg-primary text-primary-foreground"
+                  ? "border-(--desk-accent) bg-(--desk-accent) text-(--desk-on-accent)"
                   : option.recommended
-                    ? "border-success bg-success/20"
-                    : "border-muted-foreground/50 bg-transparent",
+                    ? "border-(--desk-ok) bg-(--desk-ok)/18"
+                    : "border-(--desk-ink-3)",
               )}
             >
               {checked ? <CheckIcon className="size-3" strokeWidth={3} /> : null}
             </span>
-            <Kbd className="shrink-0">{index + 1}</Kbd>
+            <DeskKbd>{index + 1}</DeskKbd>
           </div>
-          <span className="min-w-0 flex-1 text-sm leading-relaxed text-foreground">
+          <span className="min-w-0 flex-1 text-(--desk-ink) text-sm leading-relaxed">
             {option.label}
           </span>
         </button>
@@ -237,10 +249,10 @@ function OuiOptionRow({
               setWhyOpen((prev) => !prev);
             }}
             className={cn(
-              "mt-0.5 flex size-4.5 shrink-0 items-center justify-center rounded-full border text-2xs font-semibold transition-colors",
+              "relative mt-0.5 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full border font-medium text-2xs transition-colors pointer-coarse:after:absolute pointer-coarse:after:size-11",
               whyOpen
-                ? "border-primary text-foreground"
-                : "border-border text-muted-foreground hover:border-foreground/50 hover:text-foreground",
+                ? "border-(--desk-info) text-(--desk-info)"
+                : "border-(--desk-line-strong) text-(--desk-ink-2) hover:bg-(--desk-fill-hover) hover:text-(--desk-ink)",
             )}
           >
             ?
@@ -249,7 +261,7 @@ function OuiOptionRow({
       </div>
 
       {whyOpen && option.why ? (
-        <div className="mt-1.5 ml-13 rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs leading-relaxed text-muted-foreground shadow-xs">
+        <div className="mt-1.5 ml-13 text-(--desk-ink-2) text-(length:--desk-text-ui) leading-relaxed">
           {option.why}
         </div>
       ) : null}
@@ -294,6 +306,11 @@ export function PlainStackItem(props: {
   const isPlan =
     item.kind === "decision" && item.decision.source === "proposed-plan" && shown.proposal !== null;
   const [cursor, setCursor] = useState(0);
+  const [cursorMoved, setCursorMoved] = useState(false);
+  const moveCursor = (next: number) => {
+    setCursor(next);
+    setCursorMoved(true);
+  };
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const commentText = draft?.customText ?? "";
@@ -363,8 +380,8 @@ export function PlainStackItem(props: {
     else if (typing && event.key === "Escape") boxRef.current?.focus();
     else if (typing || event.metaKey || event.ctrlKey || event.shiftKey) return;
     else if (event.key === "ArrowDown")
-      setCursor(Math.min(cursor + 1, Math.max(0, shown.options.length - 1)));
-    else if (event.key === "ArrowUp") setCursor(Math.max(cursor - 1, 0));
+      moveCursor(Math.min(cursor + 1, Math.max(0, shown.options.length - 1)));
+    else if (event.key === "ArrowUp") moveCursor(Math.max(cursor - 1, 0));
     else if (event.key === " " && shown.options[cursor]) toggle(shown.options[cursor].id);
     else if (digit && shown.options[Number(digit) - 1])
       toggle(shown.options[Number(digit) - 1]!.id);
@@ -383,12 +400,12 @@ export function PlainStackItem(props: {
       tabIndex={-1}
       data-oui-plain
       onKeyDown={onKeyDown}
-      className="flex flex-col gap-3.5 p-2 focus:outline-none"
+      className="flex flex-col gap-4 focus:outline-none"
     >
       {isPlan ? null : (
-        <div className="rounded-lg border border-border/80 bg-secondary/35 p-4 text-sm leading-relaxed text-foreground/90">
+        <div className="rounded-2xl border border-(--desk-line-subtle) bg-(--desk-subtle)/70 p-4 text-(--desk-ink) text-sm leading-relaxed">
           {shown.author ? (
-            <div className="mb-1 text-muted-foreground text-xs">{shown.author}</div>
+            <div className="mb-1 font-medium text-(--desk-ink-3) text-xs">{shown.author}</div>
           ) : null}
           <p className="whitespace-pre-wrap">
             <InlineCodeText text={shown.trigger} />
@@ -403,30 +420,33 @@ export function PlainStackItem(props: {
         </div>
       )}
       {shown.proposal ? (
-        <p className="whitespace-pre-wrap rounded-lg border border-info/30 bg-info/10 p-4 text-sm leading-relaxed">
+        <DeskNotice
+          tone="info"
+          className="whitespace-pre-wrap p-4 text-(--desk-ink) text-sm leading-relaxed"
+        >
           <InlineCodeText text={shown.proposal} />
-        </p>
+        </DeskNotice>
       ) : null}
       <OuiStatusBlock lines={shown.statusLines} />
       <OuiFilesDisclosure files={shown.files} />
-      <div className="rounded-lg border border-border bg-card/50 p-4">
-        <h3 className="mb-2 font-semibold text-sm">{shown.question}</h3>
-        {shown.options.map((option, index) => (
-          <div
-            key={option.id}
-            className={cn("rounded-md", index === cursor && "ring-2 ring-ring/60")}
-          >
+      <div className="border-(--desk-line-subtle) border-t pt-4 first:border-t-0 first:pt-0">
+        <h3 className="mb-2 font-medium text-(--desk-ink) text-sm">{shown.question}</h3>
+        <div className="flex flex-col gap-1">
+          {shown.options.map((option, index) => (
             <OuiOptionRow
+              key={option.id}
               index={index}
               option={option}
               checked={draft?.selectedOptionIds.includes(option.id) ?? false}
+              lit={index === cursor}
+              keyed={cursorMoved && index === cursor}
               onToggle={() => toggle(option.id)}
             />
-          </div>
-        ))}
+          ))}
+        </div>
         <div className="relative mt-3 flex flex-col gap-2">
           <SlashCommandMenu controller={slashMenu} />
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-1.5">
             <textarea
               ref={inputRef}
               aria-label="Коментар"
@@ -448,19 +468,19 @@ export function PlainStackItem(props: {
               onSelect={(event) => {
                 setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
               }}
-              className="min-w-0 flex-1 resize-y rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm focus:border-primary/70 focus:outline-none"
+              className="min-h-9.5 min-w-0 flex-1 resize-y rounded-(--desk-r-control) border border-(--desk-line-strong) bg-(--desk-surface) px-3 py-2 text-(--desk-ink) text-sm leading-5 transition-colors placeholder:text-(--desk-ink-3) focus:border-(--desk-accent) focus:outline-none pointer-coarse:min-h-11 pointer-coarse:text-base"
             />
             {recordingHere ? null : (
               <>
                 <CardFilePickButton
                   cardKey={item.key}
                   environmentId={item.environmentId}
-                  className="size-8"
+                  className="size-9.5"
                 />
                 <MicButton
                   owner={dictationOwner}
                   label="Надиктувати коментар"
-                  className="size-8"
+                  className="size-9.5"
                   onText={(spoken) => {
                     const next = appendDictatedText(commentText, spoken);
                     setText(next);
@@ -469,13 +489,13 @@ export function PlainStackItem(props: {
                 />
               </>
             )}
-            <Button size="sm" disabled={!canSend} onClick={submit}>
-              <SendIcon className="size-3.5" />
+            <DeskButton disabled={!canSend} onClick={submit}>
+              <SendIcon />
               {ready ? "Надіслати" : "Прийняти рекомендоване"}
-            </Button>
+            </DeskButton>
           </div>
           {recordingHere ? (
-            <div className="flex items-center rounded-xl border border-border bg-muted/40 px-1.5 py-1">
+            <div className="flex items-center rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-1">
               <DictationBar owner={dictationOwner} />
             </div>
           ) : null}

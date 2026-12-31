@@ -142,8 +142,8 @@ function InlinePage(props: {
     return () => watch.disconnect();
   }, []);
   return (
-    <section className="mt-3 rounded-2xl border border-border bg-background shadow-sm">
-      <header className="flex items-center gap-2 border-border border-b px-3.5 py-2 text-xs">
+    <section className="mt-3 overflow-hidden rounded-(--desk-r-panel) border border-(--desk-line) bg-(--desk-surface)">
+      <header className="flex min-h-10 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-1.5 text-xs">
         {card && !sent ? <DeskBadge {...DESK_KIND[card.kind]} /> : null}
         {(() => {
           const title = card && !sent ? card.threadTitle : page.title;
@@ -154,20 +154,20 @@ function InlinePage(props: {
               target="_top"
               rel="noreferrer"
               aria-label={`Відкрити в T3: ${title}`}
-              className="min-w-0 flex-1 cursor-pointer truncate text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              className="min-w-0 flex-1 cursor-pointer truncate font-medium text-(--desk-ink-2) underline-offset-2 hover:text-(--desk-ink) hover:underline pointer-coarse:py-3.5"
             >
               {title}
             </a>
           ) : (
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">{title}</span>
+            <span className="min-w-0 flex-1 truncate font-medium text-(--desk-ink-2)">{title}</span>
           );
         })()}
         {confirmed ? (
-          <span className="inline-flex shrink-0 items-center gap-1 font-medium text-success-foreground">
+          <span data-tone="result" className="desk-pill">
             <CheckIcon className="size-3.5" strokeWidth={2.5} /> Надіслано
           </span>
         ) : sending ? (
-          <span className="shrink-0 text-muted-foreground">Надсилаю…</span>
+          <span className="shrink-0 text-(--desk-ink-2)">Надсилаю…</span>
         ) : null}
       </header>
       <div
@@ -176,7 +176,7 @@ function InlinePage(props: {
         style={live ? undefined : { minHeight: height ?? 420 }}
       >
         {stopped ? (
-          <p role="alert" className="p-4 text-sm text-warning-foreground">
+          <p role="alert" className="p-4 text-(--desk-warn) text-sm">
             Ця сторінка забирала клавіші, поки ти писав. Я її закрив.
           </p>
         ) : live ? (
@@ -236,7 +236,7 @@ function InlinePage(props: {
           scope={photoScope}
           numbered
           onRemove={(_id, index) => removePhoto(index)}
-          className="border-border/60 border-t px-2.5 pt-2.5 pb-1 md:px-3"
+          className="border-(--desk-line-subtle) border-t px-3 py-3"
         />
       ) : null}
       {live && !stopped && card && !sent && outbound ? (
@@ -256,7 +256,7 @@ function InlinePage(props: {
               scope={photoScope}
               environmentId={card.environmentId}
               icon="attach"
-              className="size-8 rounded-lg hover:bg-muted pointer-coarse:size-9"
+              className="size-8 rounded-[13px]"
             />
           }
           onBeforeStart={() => {

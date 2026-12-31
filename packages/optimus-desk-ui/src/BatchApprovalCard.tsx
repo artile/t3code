@@ -29,7 +29,7 @@ export interface BatchApprovalCardProps {
 }
 
 const FIELD =
-  "h-9 min-w-0 rounded-md border border-input bg-transparent px-2.5 text-base focus:border-primary/70 focus:outline-none md:text-sm pointer-coarse:h-11";
+  "h-9.5 min-w-0 rounded-(--desk-r-control) border border-(--desk-line-strong) bg-(--desk-surface) px-3 text-(--desk-ink) text-base transition-colors placeholder:text-(--desk-ink-3) focus:border-(--desk-accent) focus:outline-none md:text-sm pointer-coarse:h-11";
 
 /** Render it with `key={batch.batchKey}`: the ticks belong to one batch. */
 export function BatchApprovalCard({
@@ -66,47 +66,51 @@ export function BatchApprovalCard({
     <section
       aria-labelledby={headingId}
       className={cn(
-        "flex flex-col gap-3 rounded-2xl border border-border bg-card/55 p-3 shadow-lg md:p-4",
+        "flex flex-col gap-3 rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface) p-3.5 md:p-4",
         className,
       )}
     >
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <div className="min-w-0 flex-1 basis-48">
-          <h3 id={headingId} className="wrap-anywhere font-semibold text-base leading-snug">
+          <h3
+            id={headingId}
+            className="wrap-anywhere font-medium text-(--desk-ink) text-[0.9375rem] leading-5 tracking-[-0.01em]"
+          >
             {batch.label}
           </h3>
-          <p className="text-muted-foreground text-xs">
+          <p className="mt-0.5 text-(--desk-ink-2) text-(length:--desk-text-ui) tabular-nums">
             {cards.length} однотипних схвалень · обрано {selected.length}
           </p>
         </div>
         <DeskButton
           variant="ghost"
           size="xs"
-          className="pointer-coarse:h-11"
           onClick={() => setTicked(new Set(allTicked ? [] : cards.map((card) => card.key)))}
         >
           {allTicked ? "Зняти всі" : "Обрати всі"}
         </DeskButton>
       </header>
 
-      <ul className="flex max-h-80 flex-col overflow-y-auto overscroll-contain rounded-lg border border-border bg-card/50 p-1">
+      <ul className="flex max-h-80 flex-col overflow-y-auto overscroll-contain rounded-[16px] border border-(--desk-line-subtle) bg-(--desk-subtle)/50 p-1">
         {cards.map((card) => (
           <li key={card.key}>
-            <label className="flex min-h-9 cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-2 hover:bg-muted pointer-coarse:min-h-11">
+            <label className="flex min-h-9 cursor-pointer items-start gap-2.5 rounded-[12px] px-2.5 py-2 transition-colors hover:bg-(--desk-fill-hover) pointer-coarse:min-h-11">
               <input
                 type="checkbox"
                 checked={ticked.has(card.key)}
                 onChange={() => toggle(card.key)}
-                className="mt-0.5 size-4 shrink-0 accent-primary"
+                className="mt-0.5 size-4 shrink-0 accent-(--desk-accent)"
               />
               <span className="min-w-0 flex-1">
-                <span className="wrap-anywhere block text-sm leading-snug">{card.title}</span>
+                <span className="wrap-anywhere block text-(--desk-ink) text-sm leading-snug">
+                  {card.title}
+                </span>
                 {card.summary && card.summary !== card.title ? (
-                  <span className="wrap-anywhere line-clamp-2 text-muted-foreground text-xs">
+                  <span className="wrap-anywhere line-clamp-2 text-(--desk-ink-2) text-xs">
                     {card.summary}
                   </span>
                 ) : null}
-                <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+                <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-(--desk-ink-3) text-2xs">
                   <DeskBadge {...DESK_KIND[card.kind]} />
                   <span className="min-w-0 truncate">{card.threadTitle || card.label}</span>
                   <span className="shrink-0 tabular-nums">· {ageOf(card.createdAt, now)}</span>
@@ -127,7 +131,7 @@ export function BatchApprovalCard({
         className={cn(FIELD, "w-full")}
       />
       {noteBlocksApprove ? (
-        <p role="status" className="text-warning-foreground text-xs">
+        <p role="status" className="text-(--desk-warn) text-(length:--desk-text-ui)">
           Дозвіл тут діє лише без коментаря. Прибери коментар або відхили.
         </p>
       ) : null}
@@ -135,7 +139,6 @@ export function BatchApprovalCard({
       <div className="flex flex-wrap items-center justify-end gap-2">
         <DeskButton
           variant="outline"
-          className="pointer-coarse:h-11"
           disabled={selected.length === 0}
           onClick={() => resolve("reject")}
         >
@@ -146,7 +149,10 @@ export function BatchApprovalCard({
           value={scope}
           disabled={availableScopes.length < 2}
           onChange={(event) => setScope(event.target.value as DeskApprovalScope)}
-          className={cn(FIELD, "cursor-pointer disabled:cursor-default max-md:flex-1")}
+          className={cn(
+            FIELD,
+            "cursor-pointer disabled:cursor-default disabled:text-(--desk-ink-3) max-md:flex-1",
+          )}
         >
           {availableScopes.map((option) => (
             <option key={option} value={option} className="bg-popover text-popover-foreground">
@@ -155,7 +161,7 @@ export function BatchApprovalCard({
           ))}
         </select>
         <DeskButton
-          className="pointer-coarse:h-11 max-md:w-full"
+          className="max-md:w-full"
           disabled={selected.length === 0 || noteBlocksApprove}
           onClick={() => resolve("approve")}
         >

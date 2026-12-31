@@ -9,15 +9,11 @@ export function DecisionButtons({ onAnswer }: { onAnswer: (label: string) => str
     if (error) say(error, { tone: "error" });
   };
   return (
-    <div className="mx-auto flex w-full max-w-240 justify-end gap-3 p-3">
-      <DeskButton
-        variant="outline"
-        className="pointer-coarse:h-11"
-        onClick={() => choose("Відхилити")}
-      >
+    <div className="mx-auto flex w-full max-w-240 justify-end gap-2 p-3">
+      <DeskButton variant="outline" className="max-md:flex-1" onClick={() => choose("Відхилити")}>
         Відхилити
       </DeskButton>
-      <DeskButton className="pointer-coarse:h-11" onClick={() => choose("Схвалити")}>
+      <DeskButton className="max-md:flex-1" onClick={() => choose("Схвалити")}>
         Схвалити
       </DeskButton>
     </div>

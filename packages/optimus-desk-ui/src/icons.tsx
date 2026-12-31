@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { cn } from "./cn.ts";
+import { DeskPill, type DeskTone } from "./primitives.tsx";
 import type { DeskCardKind } from "./types.ts";
 
 export function OptimusHeadIcon({ className }: { readonly className?: string }) {
@@ -42,53 +43,53 @@ export function OptimusHeadIcon({ className }: { readonly className?: string }) 
 export interface DeskKindSpec {
   readonly label: string;
   readonly className: string;
-  readonly pillClassName: string;
+  readonly tone: DeskTone;
   readonly Icon: LucideIcon;
 }
 
 export const DESK_KIND: Readonly<Record<DeskCardKind, DeskKindSpec>> = {
   urgent: {
     label: "Терміново",
-    className: "text-destructive-foreground",
-    pillClassName: "bg-destructive/15 text-destructive-foreground",
+    className: "text-(--desk-danger)",
+    tone: "urgent",
     Icon: SirenIcon,
   },
   blocker: {
     label: "Блокер руху",
-    className: "text-warning-foreground",
-    pillClassName: "bg-warning/15 text-warning-foreground",
+    className: "text-(--desk-danger)",
+    tone: "blocker",
     Icon: ShieldAlertIcon,
   },
   decision: {
     label: "Рішення",
-    className: "text-info-foreground",
-    pillClassName: "bg-info/15 text-info-foreground",
+    className: "text-(--desk-ask)",
+    tone: "decision",
     Icon: ScaleIcon,
   },
   alert: {
     label: "Увага",
-    className: "text-warning-foreground",
-    pillClassName: "bg-warning/15 text-warning-foreground",
+    className: "text-(--desk-warn)",
+    tone: "alert",
     Icon: TriangleAlertIcon,
   },
   result: {
     label: "Результат",
-    className: "text-success-foreground",
-    pillClassName: "bg-success/15 text-success-foreground",
+    className: "text-(--desk-ok)",
+    tone: "result",
     Icon: CircleCheckIcon,
   },
   current: {
     label: "Цей тред",
-    className: "text-muted-foreground",
-    pillClassName: "bg-muted text-muted-foreground",
+    className: "text-(--desk-ink-3)",
+    tone: "current",
     Icon: CircleDotIcon,
   },
 };
 
 export const NOT_SENT: DeskKindSpec = {
   label: "Не надіслано",
-  className: "text-destructive-foreground",
-  pillClassName: "bg-destructive/15 text-destructive-foreground",
+  className: "text-(--desk-danger)",
+  tone: "blocker",
   Icon: CircleAlertIcon,
 };
 
@@ -120,15 +121,9 @@ export function DeskKindPill({
   readonly className?: string;
 }) {
   return (
-    <span
-      className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-medium text-2xs",
-        spec.pillClassName,
-        className,
-      )}
-    >
+    <DeskPill tone={spec.tone} className={className}>
       {spec.label}
-    </span>
+    </DeskPill>
   );
 }
 

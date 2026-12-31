@@ -81,7 +81,7 @@ function CustomSnoozePanel(props: {
 
   return (
     <form
-      className="flex flex-col gap-3.5 p-2"
+      className="flex flex-col gap-4 p-1 text-(length:--desk-text-ui)"
       onSubmit={(event) => {
         event.preventDefault();
         const snoozedUntil = resolveDeskCustomSnooze(input, new Date());
@@ -100,7 +100,7 @@ function CustomSnoozePanel(props: {
         <button
           type="button"
           onClick={props.onBack}
-          className="-mt-1 inline-flex w-fit cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-muted-foreground text-xs hover:bg-accent hover:text-foreground"
+          className="-mt-1 inline-flex min-h-8 w-fit cursor-pointer items-center gap-1 rounded-[11px] px-2 font-medium text-(--desk-ink-2) text-xs transition-colors hover:bg-(--desk-fill-hover) hover:text-(--desk-ink) pointer-coarse:min-h-11"
         >
           <ChevronLeftIcon className="size-3.5" />
           Назад до варіантів
@@ -110,7 +110,7 @@ function CustomSnoozePanel(props: {
       <div
         role="tablist"
         aria-label="Спосіб вибору часу"
-        className="grid grid-cols-2 gap-1 rounded-lg bg-muted/60 p-1"
+        className="grid grid-cols-2 gap-0.5 rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-0.5"
       >
         <button
           type="button"
@@ -121,10 +121,10 @@ function CustomSnoozePanel(props: {
             setError(null);
           }}
           className={cn(
-            "flex h-8 cursor-pointer items-center justify-center rounded-md border font-medium text-xs transition-colors pointer-coarse:h-9",
+            "flex h-8 cursor-pointer items-center justify-center rounded-[11px] border font-medium text-(length:--desk-text-ui) transition-colors pointer-coarse:h-11",
             mode === "date"
-              ? "border-border bg-accent text-foreground shadow-xs"
-              : "border-transparent text-muted-foreground hover:text-foreground",
+              ? "border-(--desk-line) bg-(--desk-surface) text-(--desk-info)"
+              : "border-transparent text-(--desk-ink-2) hover:text-(--desk-ink)",
           )}
         >
           Дата й час
@@ -138,10 +138,10 @@ function CustomSnoozePanel(props: {
             setError(null);
           }}
           className={cn(
-            "flex h-8 cursor-pointer items-center justify-center rounded-md border font-medium text-xs transition-colors pointer-coarse:h-9",
+            "flex h-8 cursor-pointer items-center justify-center rounded-[11px] border font-medium text-(length:--desk-text-ui) transition-colors pointer-coarse:h-11",
             mode === "duration"
-              ? "border-border bg-accent text-foreground shadow-xs"
-              : "border-transparent text-muted-foreground hover:text-foreground",
+              ? "border-(--desk-line) bg-(--desk-surface) text-(--desk-info)"
+              : "border-transparent text-(--desk-ink-2) hover:text-(--desk-ink)",
           )}
         >
           Тривалість
@@ -150,8 +150,11 @@ function CustomSnoozePanel(props: {
 
       {mode === "date" ? (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label htmlFor={`${id}-date`} className="flex min-w-0 flex-col gap-1.5 text-xs">
-            <span className="font-medium text-muted-foreground">Дата</span>
+          <label
+            htmlFor={`${id}-date`}
+            className="flex min-w-0 flex-col gap-1.5 text-(length:--desk-text-ui)"
+          >
+            <span className="font-medium text-(--desk-ink-2)">Дата</span>
             <input
               id={`${id}-date`}
               type="date"
@@ -162,11 +165,14 @@ function CustomSnoozePanel(props: {
                 setDate(event.target.value);
                 setError(null);
               }}
-              className="h-10 w-full rounded-lg border border-input bg-background px-3 text-foreground text-sm focus:border-foreground/40 focus:outline-none"
+              className="h-10 w-full rounded-(--desk-r-control) border border-(--desk-line-strong) bg-(--desk-surface) px-3 text-(--desk-ink) text-base transition-colors focus:border-(--desk-accent) focus:outline-none sm:text-(length:--desk-text-ui) pointer-coarse:h-11"
             />
           </label>
-          <label htmlFor={`${id}-time`} className="flex min-w-0 flex-col gap-1.5 text-xs">
-            <span className="font-medium text-muted-foreground">Час</span>
+          <label
+            htmlFor={`${id}-time`}
+            className="flex min-w-0 flex-col gap-1.5 text-(length:--desk-text-ui)"
+          >
+            <span className="font-medium text-(--desk-ink-2)">Час</span>
             <input
               id={`${id}-time`}
               type="time"
@@ -176,23 +182,23 @@ function CustomSnoozePanel(props: {
                 setTime(event.target.value);
                 setError(null);
               }}
-              className="h-10 w-full rounded-lg border border-input bg-background px-3 text-foreground text-sm focus:border-foreground/40 focus:outline-none"
+              className="h-10 w-full rounded-(--desk-r-control) border border-(--desk-line-strong) bg-(--desk-surface) px-3 text-(--desk-ink) text-base transition-colors focus:border-(--desk-accent) focus:outline-none sm:text-(length:--desk-text-ui) pointer-coarse:h-11"
             />
           </label>
         </div>
       ) : (
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex min-w-0 flex-col gap-1.5 text-xs">
-              <label htmlFor={`${id}-amount`} className="font-medium text-muted-foreground">
+            <div className="flex min-w-0 flex-col gap-1.5 text-(length:--desk-text-ui)">
+              <label htmlFor={`${id}-amount`} className="font-medium text-(--desk-ink-2)">
                 Відкласти на
               </label>
-              <div className="flex h-10 items-center overflow-hidden rounded-lg border border-input bg-background">
+              <div className="flex h-10 items-center overflow-hidden rounded-(--desk-r-control) border border-(--desk-line-strong) bg-(--desk-surface) transition-colors focus-within:border-(--desk-accent) pointer-coarse:h-11">
                 <button
                   type="button"
                   aria-label="Зменшити тривалість"
                   onClick={() => stepAmount(-1)}
-                  className="flex h-full w-10 shrink-0 cursor-pointer items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
+                  className="flex h-full w-10 shrink-0 cursor-pointer items-center justify-center text-(--desk-ink-2) transition-colors hover:bg-(--desk-fill-hover) hover:text-(--desk-ink) pointer-coarse:w-11"
                 >
                   <MinusIcon className="size-3.5" />
                 </button>
@@ -206,22 +212,22 @@ function CustomSnoozePanel(props: {
                     setAmount(event.target.value);
                     setError(null);
                   }}
-                  className="h-full min-w-0 flex-1 bg-transparent text-center font-medium text-foreground text-sm tabular-nums focus:outline-none"
+                  className="h-full min-w-0 flex-1 bg-transparent text-center font-medium text-(--desk-ink) text-base tabular-nums focus:outline-none sm:text-(length:--desk-text-ui)"
                 />
                 <button
                   type="button"
                   aria-label="Збільшити тривалість"
                   onClick={() => stepAmount(1)}
-                  className="flex h-full w-10 shrink-0 cursor-pointer items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
+                  className="flex h-full w-10 shrink-0 cursor-pointer items-center justify-center text-(--desk-ink-2) transition-colors hover:bg-(--desk-fill-hover) hover:text-(--desk-ink) pointer-coarse:w-11"
                 >
                   <PlusIcon className="size-3.5" />
                 </button>
               </div>
             </div>
 
-            <div className="flex min-w-0 flex-col gap-1.5 text-xs">
-              <span className="font-medium text-muted-foreground">Одиниця</span>
-              <div className="grid h-10 grid-cols-3 gap-1 rounded-lg border border-input bg-muted/40 p-1">
+            <div className="flex min-w-0 flex-col gap-1.5 text-(length:--desk-text-ui)">
+              <span className="font-medium text-(--desk-ink-2)">Одиниця</span>
+              <div className="grid h-10 grid-cols-3 gap-0.5 rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-0.5 pointer-coarse:h-12">
                 {(
                   [
                     ["minutes", "Хв"],
@@ -238,10 +244,10 @@ function CustomSnoozePanel(props: {
                       setError(null);
                     }}
                     className={cn(
-                      "cursor-pointer rounded-md border font-medium text-xs transition-colors",
+                      "cursor-pointer rounded-[11px] border font-medium text-(length:--desk-text-ui) transition-colors",
                       unit === value
-                        ? "border-border bg-accent text-foreground shadow-xs"
-                        : "border-transparent text-muted-foreground hover:text-foreground",
+                        ? "border-(--desk-line) bg-(--desk-surface) text-(--desk-info)"
+                        : "border-transparent text-(--desk-ink-2) hover:text-(--desk-ink)",
                     )}
                   >
                     {label}
@@ -264,10 +270,10 @@ function CustomSnoozePanel(props: {
                     setError(null);
                   }}
                   className={cn(
-                    "cursor-pointer rounded-full border px-2.5 py-1 text-xs transition-colors",
+                    "desk-pressable h-7 cursor-pointer rounded-full border px-3 font-medium text-xs pointer-coarse:h-11 pointer-coarse:px-4",
                     active
-                      ? "border-foreground/35 bg-accent font-medium text-foreground"
-                      : "border-border bg-card/50 text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                      ? "border-(--desk-selected-line) bg-(--desk-selected) text-(--desk-info)"
+                      : "border-(--desk-line) bg-(--desk-surface) text-(--desk-ink-2) hover:bg-(--desk-fill-hover) hover:text-(--desk-ink)",
                   )}
                 >
                   {chip.label}
@@ -279,11 +285,11 @@ function CustomSnoozePanel(props: {
       )}
 
       {previewIso ? (
-        <p className="flex items-center gap-1.5 rounded-lg bg-muted/50 px-3 py-2 text-muted-foreground text-xs">
-          <CalendarClockIcon className="size-3.5 shrink-0 text-foreground/70" />
+        <p className="flex items-center gap-2 rounded-(--desk-r-control) bg-(--desk-subtle) px-3 py-2.5 text-(--desk-ink-2) text-(length:--desk-text-ui)">
+          <CalendarClockIcon className="size-4 shrink-0 text-(--desk-ink-3)" />
           <span>
             Відкладеться{" "}
-            <span className="font-medium text-foreground">
+            <span className="font-medium text-(--desk-ink)">
               {formatDeskSnoozeDetail(previewIso, props.nowMs)}
             </span>
           </span>
@@ -293,7 +299,8 @@ function CustomSnoozePanel(props: {
       {error ? (
         <p
           role="alert"
-          className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive-foreground text-xs"
+          data-tone="danger"
+          className="desk-notice px-3 py-2 text-(--desk-danger) text-(length:--desk-text-ui)"
         >
           {error}
         </p>
@@ -423,20 +430,20 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
                     closeMenu();
                     onUnsnooze();
                   }}
-                  className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left font-medium text-foreground text-sm hover:bg-accent active:bg-accent"
+                  className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-[16px] px-3 py-2 text-left font-medium text-(--desk-ink) text-sm transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-subtle)"
                 >
-                  <ArchiveRestoreIcon className="size-4 shrink-0 text-primary" />
+                  <ArchiveRestoreIcon className="size-4 shrink-0 text-(--desk-info)" />
                   <span className="flex-1">Повернути в чергу зараз</span>
                   {wakeLabel ? (
-                    <span className="font-mono text-muted-foreground text-xs">{wakeLabel}</span>
+                    <span className="text-(--desk-ink-3) text-xs tabular-nums">{wakeLabel}</span>
                   ) : null}
                 </button>
-                <div className="my-1 border-border border-t" />
+                <div className="my-1 border-(--desk-line-subtle) border-t" />
               </>
             ) : null}
 
             {!canTimedSnooze ? (
-              <p className="px-3 py-1.5 text-muted-foreground text-xs">
+              <p className="px-3 py-1.5 text-(--desk-ink-2) text-xs">
                 Цей тред не підтримує таймер у T3: можна відкласти безкінечно.
               </p>
             ) : null}
@@ -450,42 +457,36 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
                   disabled={itemDisabled}
                   onClick={() => pickPreset(preset)}
                   className={cn(
-                    "flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors",
+                    "flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-[16px] px-3 py-2 text-left text-sm transition-colors",
                     itemDisabled
-                      ? "cursor-not-allowed text-muted-foreground/45"
-                      : "text-foreground hover:bg-accent active:bg-accent",
+                      ? "cursor-not-allowed text-(--desk-ink-3) opacity-60"
+                      : "text-(--desk-ink) hover:bg-(--desk-subtle) active:bg-(--desk-subtle)",
                   )}
                 >
-                  <PresetIcon
-                    preset={preset}
-                    className={cn(
-                      "size-4 shrink-0",
-                      itemDisabled ? "text-muted-foreground/40" : "text-muted-foreground",
-                    )}
-                  />
+                  <PresetIcon preset={preset} className="size-4 shrink-0 text-(--desk-ink-2)" />
                   <span className="min-w-0 flex-1 truncate">{preset.label}</span>
-                  <span className="shrink-0 font-mono text-muted-foreground text-xs tabular-nums">
+                  <span className="shrink-0 text-(--desk-ink-3) text-xs tabular-nums">
                     {preset.whenLabel}
                   </span>
                 </button>
               );
             })}
 
-            <div className="my-1 border-border border-t" />
+            <div className="my-1 border-(--desk-line-subtle) border-t" />
             <button
               type="button"
               disabled={!canTimedSnooze}
               onClick={() => setCustomOpen(true)}
               className={cn(
-                "flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors",
+                "flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-[16px] px-3 py-2 text-left text-sm transition-colors",
                 !canTimedSnooze
-                  ? "cursor-not-allowed text-muted-foreground/45"
-                  : "text-foreground hover:bg-accent active:bg-accent",
+                  ? "cursor-not-allowed text-(--desk-ink-3) opacity-60"
+                  : "text-(--desk-ink) hover:bg-(--desk-subtle) active:bg-(--desk-subtle)",
               )}
             >
-              <SlidersHorizontalIcon className="size-4 shrink-0 text-muted-foreground" />
+              <SlidersHorizontalIcon className="size-4 shrink-0 text-(--desk-ink-2)" />
               <span className="min-w-0 flex-1 truncate">Інший час…</span>
-              <span className="shrink-0 text-muted-foreground text-xs">дата / тривалість</span>
+              <span className="shrink-0 text-(--desk-ink-3) text-xs">дата / тривалість</span>
             </button>
           </div>
         )}
@@ -501,7 +502,7 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
       {isAside ? (
         <div className="inline-flex items-center gap-0.5">
           {wakeLabel ? (
-            <span className="mr-1 inline-flex items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5 text-2xs text-muted-foreground">
+            <span className="desk-pill mr-1">
               <ClockIcon className="size-3" />
               {wakeLabel}
             </span>
@@ -554,10 +555,10 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
             ref={menuRef}
             role="menu"
             aria-label="Відкласти картку"
-            className="absolute top-full right-0 z-50 mt-1.5 w-64 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+            className="desk-pop absolute top-full right-0 z-50 mt-1.5 w-68 rounded-(--desk-r-panel) border border-(--desk-line) bg-(--desk-raised) p-1 text-(--desk-ink) shadow-(--desk-shadow-raised)"
           >
             {!canTimedSnooze ? (
-              <p className="px-2.5 py-1.5 text-2xs text-muted-foreground leading-snug">
+              <p className="px-2.5 py-1.5 text-(--desk-ink-2) text-xs leading-snug">
                 Цей тред не підтримує таймер у T3: доступно «Безкінечно».
               </p>
             ) : null}
@@ -571,42 +572,36 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
                   disabled={itemDisabled}
                   onClick={() => pickPreset(preset)}
                   className={cn(
-                    "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus:outline-none",
+                    "flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-[16px] px-2.5 py-1 text-left text-(length:--desk-text-ui) transition-colors focus:outline-none pointer-coarse:min-h-11",
                     itemDisabled
-                      ? "cursor-not-allowed text-muted-foreground/45"
-                      : "text-popover-foreground hover:bg-accent focus:bg-accent",
+                      ? "cursor-not-allowed text-(--desk-ink-3) opacity-60"
+                      : "text-(--desk-ink) hover:bg-(--desk-subtle) focus:bg-(--desk-subtle)",
                   )}
                 >
-                  <PresetIcon
-                    preset={preset}
-                    className={cn(
-                      "size-3.5 shrink-0",
-                      itemDisabled ? "text-muted-foreground/40" : "text-muted-foreground",
-                    )}
-                  />
+                  <PresetIcon preset={preset} className="size-4 shrink-0 text-(--desk-ink-2)" />
                   <span className="min-w-0 flex-1 truncate">{preset.label}</span>
-                  <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                  <span className="shrink-0 text-(--desk-ink-3) text-xs tabular-nums">
                     {preset.whenLabel}
                   </span>
                 </button>
               );
             })}
-            <div className="my-1 border-border border-t" />
+            <div className="my-1 border-(--desk-line-subtle) border-t" />
             <button
               type="button"
               role="menuitem"
               disabled={!canTimedSnooze}
               onClick={() => setCustomOpen(true)}
               className={cn(
-                "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus:outline-none",
+                "flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-[16px] px-2.5 py-1 text-left text-(length:--desk-text-ui) transition-colors focus:outline-none pointer-coarse:min-h-11",
                 !canTimedSnooze
-                  ? "cursor-not-allowed text-muted-foreground/45"
-                  : "text-popover-foreground hover:bg-accent focus:bg-accent",
+                  ? "cursor-not-allowed text-(--desk-ink-3) opacity-60"
+                  : "text-(--desk-ink) hover:bg-(--desk-subtle) focus:bg-(--desk-subtle)",
               )}
             >
-              <SlidersHorizontalIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <SlidersHorizontalIcon className="size-4 shrink-0 text-(--desk-ink-2)" />
               <span className="min-w-0 flex-1 truncate">Інший час…</span>
-              <span className="shrink-0 text-2xs text-muted-foreground">деталі</span>
+              <span className="shrink-0 text-(--desk-ink-3) text-xs">деталі</span>
             </button>
           </div>
         </>

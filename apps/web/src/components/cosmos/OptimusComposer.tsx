@@ -3,6 +3,8 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   appendDictatedText,
   cancelDictation,
+  DeskIconButton,
+  DeskNotice,
   type DeskSlashCatalog,
   DictationBar,
   dictationStore,
@@ -121,11 +123,8 @@ export function OptimusComposer(props: {
         />
       </div>
       {failed.inField !== null || failed.next.length > 0 ? (
-        <p
-          role="alert"
-          className="mb-3 rounded-lg border border-destructive/40 bg-background px-3 py-2 text-sm"
-        >
-          <span className="font-medium text-destructive">Повідомлення не дійшло.</span>{" "}
+        <DeskNotice role="alert" tone="danger" className="mb-3 px-4 py-3 text-sm">
+          <span className="font-medium text-(--desk-danger)">Повідомлення не дійшло.</span>{" "}
           {failed.inField === null
             ? "Воно повернеться в поле, щойно поле звільниться."
             : failed.inField.failed === "images-lost"
@@ -136,12 +135,12 @@ export function OptimusComposer(props: {
           {failed.inField !== null && failed.next.length > 0
             ? ` Після нього чекає ще ${failed.next.length}.`
             : null}
-        </p>
+        </DeskNotice>
       ) : null}
       {props.reachable ? (
         <div
           data-optimus="box"
-          className="relative flex items-end gap-2 rounded-3xl border border-foreground/8 bg-card py-2 pr-3 pl-3 transition-[border-color] focus-within:border-foreground/16"
+          className="relative flex items-end gap-1 rounded-(--desk-r-composer) border border-(--desk-line) bg-(--desk-raised) p-2 shadow-(--desk-shadow-raised) transition-[border-color] focus-within:border-(--desk-accent)"
         >
           <SlashCommandMenu controller={slashMenu} />
           {rising !== null ? (
@@ -150,7 +149,7 @@ export function OptimusComposer(props: {
             </p>
           ) : null}
           {recordingHere ? (
-            <DictationBar owner={dictationOwner} className="min-h-10 py-1 pl-1.5" />
+            <DictationBar owner={dictationOwner} className="min-h-10" />
           ) : (
             <>
               <textarea
@@ -190,12 +189,11 @@ export function OptimusComposer(props: {
                   event.preventDefault();
                   event.stopPropagation();
                 }}
-                className="field-sizing-content block max-h-60 min-w-0 flex-1 resize-none self-center bg-transparent px-3 py-3 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
+                className="field-sizing-content block max-h-60 min-w-0 flex-1 resize-none self-center bg-transparent px-2.5 py-1.5 text-(--desk-ink) text-base leading-6 placeholder:text-(--desk-ink-3) focus:outline-none"
               />
               <MicButton
                 owner={dictationOwner}
                 label="Голосове повідомлення"
-                className="mb-1"
                 onText={(spoken) => {
                   const next = appendDictatedText(text, spoken);
                   props.onText(next);
@@ -203,22 +201,21 @@ export function OptimusComposer(props: {
                   fieldRef.current?.focus({ preventScroll: true });
                 }}
               />
-              <button
-                type="button"
+              <DeskIconButton
                 aria-label="Надіслати"
                 data-optimus="send"
                 data-charged={mood === "sending" || undefined}
                 disabled={!canSend}
                 onClick={submit}
                 className={cn(
-                  "relative mb-1.5 flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full transition-colors duration-200",
+                  "relative overflow-hidden rounded-full disabled:opacity-100",
                   canSend || mood === "sending"
-                    ? "bg-foreground text-background"
-                    : "bg-foreground/8 text-muted-foreground",
+                    ? "bg-(--desk-accent) text-(--desk-on-accent) hover:bg-(--desk-accent-hover) hover:text-(--desk-on-accent)"
+                    : "bg-(--desk-subtle) text-(--desk-ink-3)",
                 )}
               >
                 <ArrowUpIcon className="relative size-4.5" strokeWidth={2.25} />
-              </button>
+              </DeskIconButton>
             </>
           )}
           {/* Out of the flow, so the field stays where it is when an image arrives. */}

@@ -239,12 +239,14 @@ function ClosedCardView(props: {
 
   return (
     <div className="my-auto mx-auto flex w-full max-w-240 flex-col gap-2.5">
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card/60 px-3 py-1.5 text-xs">
-        <span className="inline-flex items-center gap-1.5 font-medium text-success-foreground">
+      <div className="flex flex-wrap items-center gap-2 rounded-[16px] border border-(--desk-line) bg-(--desk-surface) py-1.5 pr-1.5 pl-3 text-(length:--desk-text-ui)">
+        <span data-tone="result" className="desk-pill">
           <CheckIcon className="size-3.5" strokeWidth={2.5} />
           {CLOSED_ACTION[card.action]}
         </span>
-        <span className="text-muted-foreground">· {ageOf(card.closedAt, props.now)}</span>
+        <span className="text-(--desk-ink-3) text-xs tabular-nums">
+          {ageOf(card.closedAt, props.now)}
+        </span>
         <span className="flex-1" />
         {canReopen ? (
           <DeskButton
@@ -262,7 +264,7 @@ function ClosedCardView(props: {
             href={href}
             target="_top"
             rel="noreferrer"
-            className="rounded-md px-2 py-1 text-muted-foreground underline-offset-2 hover:bg-muted hover:text-foreground hover:underline"
+            className="desk-pressable inline-flex h-7 items-center justify-center rounded-[11px] px-2.5 font-medium text-(--desk-ink-2) text-xs hover:bg-(--desk-fill-hover) hover:text-(--desk-ink) pointer-coarse:h-11 pointer-coarse:min-w-11"
           >
             У T3
           </a>
@@ -280,7 +282,8 @@ function ClosedCardView(props: {
       {problem ? (
         <p
           role="alert"
-          className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive-foreground text-xs"
+          data-tone="danger"
+          className="desk-notice px-4 py-2.5 text-(--desk-danger) text-(length:--desk-text-ui)"
         >
           {problem}
         </p>
@@ -317,8 +320,12 @@ function ClosedCardView(props: {
             : undefined
         }
         className={cn(
-          "rounded-2xl border bg-card shadow-xs transition-[border-color]",
-          draggingFiles ? "border-primary/60 ring-2 ring-primary/25" : "border-border",
+          "rounded-(--desk-r-surface) border bg-(--desk-surface) transition-[border-color]",
+          // The command menu of a card without a page opens above the box.
+          effectivePageId && "overflow-hidden",
+          draggingFiles
+            ? "border-(--desk-accent) ring-(--desk-focus) ring-2"
+            : "border-(--desk-line)",
         )}
       >
         {effectivePageId ? (
@@ -354,7 +361,7 @@ function ClosedCardView(props: {
                 scope={photoScope}
                 numbered
                 onRemove={(id) => removeScopePhotoById(photoScope, id)}
-                className="px-3.5 pt-1 pb-2"
+                className="border-(--desk-line-subtle) border-t px-3 py-3"
               />
             ) : null}
             {canComment ? (
@@ -366,11 +373,10 @@ function ClosedCardView(props: {
                     scope={photoScope}
                     environmentId={card.environmentId}
                     icon="attach"
-                    className="size-8 rounded-lg hover:bg-muted pointer-coarse:size-9"
+                    className="size-8 rounded-[13px]"
                   />
                 }
                 onText={(spoken) => commentRef.current?.(spoken)}
-                className="px-3.5 pb-1.5"
               />
             ) : null}
           </>
@@ -391,9 +397,11 @@ function ClosedCardView(props: {
           </div>
         ) : (
           <div className="flex flex-col gap-3 p-4">
-            <h3 className="font-semibold text-base leading-snug">{card.title}</h3>
+            <h3 className="font-medium text-(--desk-ink) text-base leading-snug tracking-[-0.01em]">
+              {card.title}
+            </h3>
             {card.sentText ? (
-              <p className="rounded-lg bg-muted/40 px-3 py-2 whitespace-pre-wrap text-muted-foreground text-xs">
+              <p className="whitespace-pre-wrap rounded-[16px] border border-(--desk-line-subtle) bg-(--desk-subtle) px-4 py-3 text-(--desk-ink-2) text-(length:--desk-text-ui)">
                 {stripPageFooter(card.sentText)}
               </p>
             ) : null}
@@ -430,7 +438,7 @@ function ClosedCardView(props: {
                   }}
                   placeholder="Уточнити або надіслати відповідь ще раз…"
                   rows={3}
-                  className="min-w-0 flex-1 resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm focus:border-foreground/40 focus:outline-none"
+                  className="min-w-0 flex-1 resize-none rounded-(--desk-r-control) border border-(--desk-line-strong) bg-(--desk-surface) px-3 py-2.5 text-(--desk-ink) text-base transition-colors placeholder:text-(--desk-ink-3) focus:border-(--desk-accent) focus:outline-none md:text-sm"
                 />
                 {recordingFallback ? null : (
                   <MicButton
@@ -447,7 +455,7 @@ function ClosedCardView(props: {
                 )}
               </div>
               {recordingFallback ? (
-                <div className="flex items-center rounded-xl border border-border bg-muted/40 px-1.5 py-1">
+                <div className="flex items-center rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-1">
                   <DictationBar owner={dictationOwner} />
                 </div>
               ) : null}
@@ -463,7 +471,7 @@ function ClosedCardView(props: {
             </div>
           </div>
         )}
-        <div className="px-3.5 pb-2.5 md:hidden">
+        <div className="px-4 pb-3 md:hidden">
           <CardMeta card={deskCardShape} failed={false} now={props.now} />
         </div>
       </div>
@@ -478,9 +486,10 @@ const OffMachines = ({ state }: { readonly state: DeskState }) =>
       <p
         key={machine.id}
         role="status"
-        className="rounded-lg border border-warning/32 bg-warning-surface px-3 py-2 text-sm text-warning-foreground"
+        data-tone="warn"
+        className="desk-notice px-4 py-2.5 text-(--desk-ink) text-(length:--desk-text-ui)"
       >
-        <span className="font-medium">{machine.label} не на зв'язку.</span>{" "}
+        <span className="font-medium text-(--desk-warn)">{machine.label} не на зв'язку.</span>{" "}
         {machine.problem ?? "Його карток зараз тут не видно."}
       </p>
     ));
@@ -499,7 +508,7 @@ function playArrival(card: HTMLElement) {
       { opacity: move === "advance" ? 0.5 : 0, transform: from },
       { opacity: 1, transform: "none" },
     ],
-    { duration: 190, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+    { duration: 180, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
   );
 }
 
@@ -512,7 +521,7 @@ const PAGE_KEYS = [
 ] as const;
 
 const BAR_BUTTON =
-  "flex h-14 min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 text-2xs text-muted-foreground active:bg-accent disabled:opacity-40 [&_svg]:size-5 [&_svg]:text-foreground";
+  "desk-pressable -outline-offset-2 flex min-h-[52px] min-w-11 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-(--desk-r-control) font-medium text-(--desk-ink-2) text-2xs leading-none active:bg-(--desk-subtle) disabled:opacity-40 [&_svg]:size-5 [&_svg]:text-(--desk-ink)";
 
 function CardMeta(props: {
   readonly card: DeskCard;
@@ -526,7 +535,7 @@ function CardMeta(props: {
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground",
+        "flex min-w-0 items-center gap-1.5 text-(--desk-ink-3) text-2xs",
         props.className,
       )}
     >
@@ -537,14 +546,14 @@ function CardMeta(props: {
           target="_top"
           rel="noreferrer"
           aria-label={`Відкрити в T3: ${card.threadTitle}`}
-          className="min-w-0 flex-1 truncate underline-offset-2 hover:text-foreground hover:underline"
+          className="min-w-0 flex-1 truncate underline-offset-2 hover:text-(--desk-ink) hover:underline"
         >
           {card.threadTitle}
         </a>
       ) : (
         <span className="min-w-0 flex-1 truncate">{card.threadTitle}</span>
       )}
-      <span className="flex shrink-0 items-center gap-1 opacity-80">
+      <span className="flex shrink-0 items-center gap-1">
         <DeskEnvIcon label={card.environmentLabel} className="size-3" />
         <span className="tabular-nums">{ageOf(card.createdAt, props.now)}</span>
       </span>
@@ -569,7 +578,8 @@ function swipeCardStyle(rawDx: number, exit: "left" | "right" | null) {
     return {
       transform: `translate3d(${sign * 115}%, 0, 0) rotate(${sign * 6}deg)`,
       opacity: 0,
-      transition: "transform 210ms cubic-bezier(0.32, 0, 0.67, 0), opacity 180ms ease-out",
+      transition:
+        "transform var(--desk-t-std) var(--desk-ease-exit), opacity var(--desk-t-std) var(--desk-ease)",
     } as const;
   }
   const offset = rubberBand(rawDx);
@@ -581,7 +591,7 @@ function swipeCardStyle(rawDx: number, exit: "left" | "right" | null) {
   }
   return {
     transform: "translate3d(0, 0, 0) rotate(0deg)",
-    transition: "transform 380ms cubic-bezier(0.22, 1.32, 0.36, 1)",
+    transition: "transform var(--desk-t-slow) var(--desk-ease)",
   } as const;
 }
 
@@ -603,9 +613,8 @@ function SwipeHint({
     <div
       aria-hidden="true"
       className={cn(
-        "pointer-events-none absolute inset-0 flex items-center rounded-2xl px-5 transition-colors duration-150 md:hidden",
+        "pointer-events-none absolute inset-0 flex items-center px-4 md:hidden",
         right ? "justify-start" : "justify-end",
-        armed ? (right ? "bg-success/12" : "bg-warning/12") : "bg-transparent",
       )}
     >
       <span
@@ -613,14 +622,8 @@ function SwipeHint({
           opacity: armed ? 1 : progress * 0.85,
           transform: `scale(${armed ? 1.04 : 0.84 + progress * 0.14})`,
         }}
-        className={cn(
-          "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-medium text-xs transition-[background-color,border-color,color] duration-150",
-          armed
-            ? right
-              ? "border-success/50 bg-success/20 text-success-foreground"
-              : "border-warning/50 bg-warning/20 text-warning-foreground"
-            : "border-border/80 bg-card/80 text-muted-foreground",
-        )}
+        data-tone={armed ? (right ? "result" : aside ? "info" : "alert") : "current"}
+        className="desk-pill h-8 px-3 text-(length:--desk-text-ui)"
       >
         {right ? (
           <>
@@ -648,6 +651,8 @@ function CardPageBox(props: {
   readonly failed: boolean;
   readonly now: number;
   readonly shownIsAside: boolean;
+  /** Other cards wait behind this one. */
+  readonly stacked: boolean;
   readonly swipeDx: number;
   readonly swipeExit: "left" | "right" | null;
   readonly cardRef: React.RefObject<HTMLDivElement | null>;
@@ -676,10 +681,11 @@ function CardPageBox(props: {
     <div
       ref={isShown ? props.cardRef : undefined}
       inert={!isShown}
+      data-stacked={isShown && props.stacked}
       className={cn(
         "mx-auto w-full max-w-240",
         isShown
-          ? "relative isolate"
+          ? "desk-card-deck"
           : "invisible absolute inset-x-2 top-0 h-0 overflow-hidden md:inset-x-6",
       )}
     >
@@ -716,8 +722,11 @@ function CardPageBox(props: {
             : undefined
         }
         className={cn(
-          "overflow-hidden rounded-2xl border bg-card/55 shadow-lg will-change-transform transition-[border-color]",
-          draggingFiles ? "border-primary/60 ring-2 ring-primary/25" : "border-border",
+          "overflow-hidden rounded-(--desk-r-surface) border bg-(--desk-surface) will-change-transform",
+          (dx !== 0 || exit !== null) && "shadow-(--desk-shadow-floating)",
+          draggingFiles
+            ? "border-(--desk-accent) ring-(--desk-focus) ring-2"
+            : "border-(--desk-line)",
         )}
         style={swipeCardStyle(dx, exit)}
       >
@@ -752,7 +761,7 @@ function CardPageBox(props: {
             scope={card.key}
             numbered
             onRemove={(_id, index) => removePhoto(index)}
-            className="border-border/60 border-t px-2.5 pt-2.5 pb-1 md:px-3"
+            className="border-(--desk-line-subtle) border-t px-3 py-3"
           />
         ) : null}
         {isShown && !closed && canComment && !outbound ? (
@@ -764,7 +773,7 @@ function CardPageBox(props: {
                 scope={card.key}
                 environmentId={card.environmentId}
                 icon="attach"
-                className="size-8 rounded-lg hover:bg-muted pointer-coarse:size-9"
+                className="size-8 rounded-[13px]"
               />
             }
             trailing={
@@ -782,7 +791,7 @@ function CardPageBox(props: {
             }}
           />
         ) : isShown ? (
-          <div className="px-3.5 pt-0.5 pb-2.5 md:hidden">
+          <div className="px-4 pt-0.5 pb-3 md:hidden">
             <CardMeta card={card} failed={props.failed} now={props.now} />
           </div>
         ) : null}
@@ -900,6 +909,7 @@ export function Cards(props: { readonly visible: boolean }) {
     isOutboundDecisionCard(shown) &&
     !hasDecisionOptions(shown);
   const shownIsAside = shown !== null && !closed && shownIndex === -1;
+  const isStacked = !closed && !shownIsAside && visibleWaiting.length > 1;
   if (foundVisible !== null && last !== foundVisible) setLast(foundVisible);
 
   useLayoutEffect(() => {
@@ -1119,7 +1129,7 @@ export function Cards(props: { readonly visible: boolean }) {
 
   if (state === null)
     return (
-      <p role="status" className="m-auto p-6 text-muted-foreground text-sm">
+      <p role="status" className="m-auto p-6 text-(--desk-ink-2) text-(length:--desk-text-ui)">
         {online ? "Завантажую картки…" : "З'єднуюся…"}
       </p>
     );
@@ -1216,7 +1226,6 @@ export function Cards(props: { readonly visible: boolean }) {
         {...sidebarProps}
         onOpenCard={(card) => openFromSidebar(card, () => {})}
         onOpenClosedCard={(card) => openClosedFromSidebar(card, () => {})}
-        className="w-72"
       />
       <div className="flex min-w-0 flex-1 flex-col">
         <div
@@ -1253,7 +1262,7 @@ export function Cards(props: { readonly visible: boolean }) {
             />
           ) : sidebarTab === "closed" ? (
             <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
-              <p className="text-muted-foreground text-sm">
+              <p className="text-(--desk-ink-2) text-(length:--desk-text-ui)">
                 Поки немає закритих або вирішених карток.
               </p>
               <DeskButton variant="outline" size="sm" onClick={() => setSidebarTab("waiting")}>
@@ -1271,8 +1280,8 @@ export function Cards(props: { readonly visible: boolean }) {
             <Empty state={state} aside={aside} now={now} visible={visible} />
           ) : (
             <div className="my-auto w-full">
-              <header className="mx-auto mb-3 hidden w-full max-w-240 items-center gap-2 px-1.5 md:flex">
-                <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+              <header className="mx-auto mb-3 hidden w-full max-w-240 items-center gap-2 px-1 md:flex">
+                <h2 className="flex min-w-0 flex-1 items-center gap-2 text-(--desk-ink) text-sm">
                   <DeskBadge {...(failed ? NOT_SENT : DESK_KIND[shown.kind])} />
                   {t3Href ? (
                     <a
@@ -1280,24 +1289,26 @@ export function Cards(props: { readonly visible: boolean }) {
                       target="_top"
                       rel="noreferrer"
                       aria-label={`Відкрити в T3: ${shown.threadTitle}`}
-                      className="min-w-0 cursor-pointer truncate font-semibold underline-offset-2 hover:underline"
+                      className="min-w-0 cursor-pointer truncate font-medium underline-offset-2 hover:underline"
                     >
                       {shown.threadTitle}
                     </a>
                   ) : (
-                    <span className="min-w-0 truncate font-semibold">{shown.threadTitle}</span>
+                    <span className="min-w-0 truncate font-medium">{shown.threadTitle}</span>
                   )}
-                  <span className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
+                  <span className="flex shrink-0 items-center gap-1 text-(--desk-ink-3) text-xs tabular-nums">
                     <span>·</span>
                     <DeskEnvIcon label={shown.environmentLabel} className="size-3" />
                     <span>{ageOf(shown.createdAt, now)}</span>
                   </span>
                 </h2>
                 <div className="flex shrink-0 items-center gap-2">
-                  <span className="mr-1 text-muted-foreground text-sm tabular-nums">{place}</span>
+                  <span className="mr-1 text-(--desk-ink-3) text-(length:--desk-text-ui) tabular-nums">
+                    {place}
+                  </span>
                   {closed ? null : (
-                    <span className="flex items-center">
-                      <DeskButton variant="ghost" size="xs" onClick={finish}>
+                    <span className="flex items-center gap-1">
+                      <DeskButton variant="outline" size="xs" onClick={finish}>
                         <CheckIcon className="size-3.5" /> Виконано <DeskKbd>⇧⌘S</DeskKbd>
                       </DeskButton>
                       <DeskSnoozeMenu
@@ -1319,8 +1330,8 @@ export function Cards(props: { readonly visible: boolean }) {
               )}
               <div className="mx-auto w-full max-w-240 px-1.5">
                 {shownIsAside && !closed ? (
-                  <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card/60 px-3 py-1.5 text-xs md:hidden">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-muted-foreground">
+                  <div className="mb-2.5 flex flex-wrap items-center gap-2 rounded-[16px] border border-(--desk-line) bg-(--desk-surface) py-1 pr-1 pl-4 text-(length:--desk-text-ui) md:hidden">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-(--desk-ink-2)">
                       <ClockIcon className="size-3.5" />
                       {shown.snoozedUntil
                         ? `Відкладено ${formatDeskSnoozeDetail(shown.snoozedUntil, now)}`
@@ -1347,10 +1358,11 @@ export function Cards(props: { readonly visible: boolean }) {
               {closed ? (
                 <div
                   role="alert"
-                  className="mx-auto mb-5 flex w-full max-w-240 flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-surface px-3 py-2 text-sm"
+                  data-tone="warn"
+                  className="desk-notice mx-auto mb-4 flex w-full max-w-240 flex-wrap items-center gap-3 px-4 py-3 text-(length:--desk-text-ui)"
                 >
                   <p className="min-w-0 flex-1 basis-60">
-                    <span className="font-medium text-warning-foreground">
+                    <span className="font-medium text-(--desk-warn)">
                       {isMachineOff(state, shown)
                         ? `${shown.environmentLabel} не на зв'язку.`
                         : "Цю картку вже закрили деінде."}
@@ -1359,7 +1371,7 @@ export function Cards(props: { readonly visible: boolean }) {
                       ? "Твій вибір збережено тут. Картка повернеться разом із машиною."
                       : "Твій вибір не надіслано."}
                   </p>
-                  <DeskButton size="sm" className="pointer-coarse:h-11" onClick={leaveClosed}>
+                  <DeskButton size="sm" onClick={leaveClosed}>
                     Далі
                   </DeskButton>
                 </div>
@@ -1367,14 +1379,15 @@ export function Cards(props: { readonly visible: boolean }) {
               {failed ? (
                 <div
                   role="alert"
-                  className="mx-auto mb-5 w-full max-w-240 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
+                  data-tone="danger"
+                  className="desk-notice mx-auto mb-4 w-full max-w-240 px-4 py-3 text-(length:--desk-text-ui)"
                 >
-                  <span className="font-medium text-destructive-foreground">
+                  <span className="font-medium text-(--desk-danger)">
                     {failed.kind === "done" ? "Не вдалося закрити." : "Відповідь не дійшла."}
                   </span>{" "}
                   {failed.failed}
                   {failed.text ? (
-                    <span className="mt-1 line-clamp-3 whitespace-pre-wrap text-muted-foreground">
+                    <span className="mt-1 line-clamp-3 whitespace-pre-wrap text-(--desk-ink-2)">
                       {failed.text.replace(/\n+— зі сторінки \S+\s*$/, "")}
                     </span>
                   ) : null}
@@ -1399,6 +1412,7 @@ export function Cards(props: { readonly visible: boolean }) {
                   failed={failedOf(parcels, card.key) !== undefined}
                   now={now}
                   shownIsAside={shownIsAside}
+                  stacked={isStacked}
                   swipeDx={swipeDx}
                   swipeExit={swipeExit}
                   cardRef={cardRef}
@@ -1418,11 +1432,15 @@ export function Cards(props: { readonly visible: boolean }) {
                   onTouchMove={onCardTouchMove}
                   onTouchEnd={onCardTouchEnd}
                   onTouchCancel={cancelSwipe}
-                  className="relative isolate mx-auto w-full max-w-240"
+                  data-stacked={isStacked}
+                  className="desk-card-deck mx-auto w-full max-w-240"
                 >
                   {closed ? null : <SwipeHint dx={swipeDx} aside={shownIsAside} exit={swipeExit} />}
                   <div
-                    className="overflow-hidden rounded-2xl border border-border bg-card/55 p-3 shadow-lg will-change-transform"
+                    className={cn(
+                      "overflow-hidden rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface) p-3 will-change-transform",
+                      (swipeDx !== 0 || swipeExit !== null) && "shadow-(--desk-shadow-floating)",
+                    )}
                     style={swipeCardStyle(swipeDx, swipeExit)}
                   >
                     <PlainCard
@@ -1452,7 +1470,7 @@ export function Cards(props: { readonly visible: boolean }) {
         allWaitingCollapsed ||
         viewingClosed !== null ||
         closedList.length > 0 ? (
-          <footer className="flex shrink-0 border-border border-t bg-background pb-[env(safe-area-inset-bottom)] md:hidden [@media(max-height:26rem)]:hidden">
+          <footer className="flex shrink-0 border-(--desk-line-subtle) border-t bg-(--desk-canvas) px-1 pb-[env(safe-area-inset-bottom)] md:hidden [@media(max-height:26rem)]:hidden">
             <button
               type="button"
               className={BAR_BUTTON}
@@ -1505,7 +1523,7 @@ export function Cards(props: { readonly visible: boolean }) {
           </footer>
         ) : null}
         {shown === null || viewingClosed !== null ? null : (
-          <footer className="hidden h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs md:flex">
+          <footer className="hidden h-10 shrink-0 items-center gap-4 overflow-hidden border-(--desk-line-subtle) border-t bg-(--desk-canvas) px-4 text-(--desk-ink-3) text-xs md:flex pointer-coarse:h-12">
             {visibleWaiting.length > 1 ? (
               <span className="flex shrink-0 items-center gap-1">
                 <DeskButton
@@ -1586,10 +1604,10 @@ function Empty(props: {
             </Suspense>
           ) : null}
         </div>
-        <h2 className="font-semibold text-lg">
+        <h2 className="font-medium text-(--desk-ink) text-xl leading-[26px] tracking-[-0.02em]">
           {off ? "На зв'язку карток немає" : "Жодна картка не чекає"}
         </h2>
-        <p className="text-muted-foreground text-sm leading-relaxed">
+        <p className="text-(--desk-ink-2) text-sm leading-relaxed">
           {working > 0
             ? `Агенти працюють: ${working}. Нова картка з'явиться тут сама.`
             : "Агенти теж мовчать."}
@@ -1597,17 +1615,11 @@ function Empty(props: {
         </p>
         <div className="mt-1 flex flex-wrap justify-center gap-2">
           {aside.length > 0 ? (
-            <DeskButton
-              variant="outline"
-              className="pointer-coarse:h-11"
-              onClick={() => showCard(aside[0]!.key, "open")}
-            >
+            <DeskButton variant="outline" onClick={() => showCard(aside[0]!.key, "open")}>
               Показати відкладені
             </DeskButton>
           ) : null}
-          <DeskButton className="pointer-coarse:h-11" onClick={() => goTo("chat")}>
-            Написати Optimus
-          </DeskButton>
+          <DeskButton onClick={() => goTo("chat")}>Написати Optimus</DeskButton>
         </div>
       </div>
     </Fragment>

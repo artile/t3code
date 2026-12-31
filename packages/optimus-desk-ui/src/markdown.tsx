@@ -50,7 +50,7 @@ function Code({ children }: ComponentProps<"pre">) {
             setTimeout(() => setCopied(false), 1_400);
           });
         }}
-        className="absolute top-1.5 right-1.5 flex size-7 cursor-pointer items-center justify-center rounded-md border border-border bg-background text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover/code:opacity-100 pointer-coarse:opacity-100 pointer-coarse:after:absolute pointer-coarse:after:size-11"
+        className="absolute top-1.5 right-1.5 flex size-7 cursor-pointer items-center justify-center rounded-[9px] border border-(--desk-line) bg-(--desk-surface) text-(--desk-ink-2) opacity-0 transition-opacity hover:text-(--desk-ink) focus-visible:opacity-100 group-hover/code:opacity-100 pointer-coarse:opacity-100 pointer-coarse:after:absolute pointer-coarse:after:size-11"
       >
         <Icon className="size-3.5" />
       </button>

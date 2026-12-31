@@ -7,6 +7,7 @@ import { Lightbox } from "./lightbox.tsx";
 import { useStore, wideStore } from "./store.ts";
 import { Toaster } from "./toast.tsx";
 import type { DeskView } from "./types.ts";
+import "./uiArc.css";
 
 const ALL_TABS = [
   ["cards", "Картки", LayersIcon],
@@ -76,19 +77,24 @@ export function OptimusDeskShell(props: OptimusDeskShellProps) {
 
   return (
     <div
+      data-desk-surface=""
       className={cn(
-        "flex h-dvh flex-col bg-background pt-safe pr-safe pl-safe text-foreground",
+        "flex h-dvh flex-col bg-(--desk-canvas) pt-safe pr-safe pl-safe text-(--desk-ink) antialiased",
         props.className,
       )}
     >
       <header
         className={cn(
-          "flex h-13 shrink-0 items-center gap-2 border-border border-b px-1.5 md:h-12 md:px-3",
+          "flex h-14 shrink-0 items-center gap-2 border-(--desk-line-subtle) border-b bg-(--desk-canvas) px-1.5 md:h-12 md:px-3",
           props.headerClassName,
         )}
       >
         {props.headerLeading}
-        <nav role="tablist" aria-label="Вигляди" className="flex min-w-0 flex-1 gap-1 md:flex-none">
+        <nav
+          role="tablist"
+          aria-label="Вигляди"
+          className="flex min-w-0 flex-1 items-center gap-0.5 rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-0.5 md:flex-none"
+        >
           {tabs.map(([name, label, Icon]) => {
             const isOptimus = name === "chat";
             return (
@@ -100,15 +106,15 @@ export function OptimusDeskShell(props: OptimusDeskShellProps) {
                 aria-label={label}
                 onClick={() => onViewChange(name)}
                 className={cn(
-                  "flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 transition-colors md:h-8 md:w-14 md:flex-none md:px-2.5",
+                  "flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border px-3 transition-colors pointer-fine:h-8 md:h-8 md:w-14 md:flex-none md:px-2.5",
                   view === name
-                    ? "bg-foreground/10 text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
+                    ? "border-(--desk-line) bg-(--desk-surface) text-(--desk-info)"
+                    : "border-transparent text-(--desk-ink-2) hover:text-(--desk-ink)",
                 )}
               >
                 <Icon className={cn("shrink-0", isOptimus ? "size-5.5" : "size-5")} />
                 {name === "cards" && cardCount > 0 ? (
-                  <span className="shrink-0 rounded-full bg-primary px-1.5 font-medium text-2xs text-primary-foreground leading-4.5 tabular-nums">
+                  <span className="shrink-0 rounded-full bg-(--desk-accent) px-1.5 font-medium text-(--desk-on-accent) text-2xs leading-4.5 tabular-nums">
                     {cardCount}
                   </span>
                 ) : null}
@@ -116,7 +122,7 @@ export function OptimusDeskShell(props: OptimusDeskShellProps) {
                   <span
                     role="img"
                     aria-label="Працює"
-                    className="size-1.5 shrink-0 rounded-full bg-info"
+                    className="size-1.5 shrink-0 rounded-full bg-(--desk-info)"
                   />
                 ) : null}
               </button>
@@ -126,7 +132,7 @@ export function OptimusDeskShell(props: OptimusDeskShellProps) {
         {news && wide ? (
           <p
             role="status"
-            className="min-w-0 flex-1 truncate text-right text-muted-foreground text-xs"
+            className="min-w-0 flex-1 truncate text-right text-(--desk-ink-2) text-xs"
           >
             {news}
           </p>
@@ -138,7 +144,7 @@ export function OptimusDeskShell(props: OptimusDeskShellProps) {
       {news && !wide ? (
         <p
           role="status"
-          className="shrink-0 border-border border-b bg-card px-3 py-1.5 text-center text-muted-foreground text-xs"
+          className="shrink-0 border-(--desk-line-subtle) border-b bg-(--desk-surface) px-3 py-1.5 text-center text-(--desk-ink-2) text-xs"
         >
           {news}
         </p>

@@ -13,11 +13,16 @@ import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import {
   CardVoiceBar,
   CollapsedQueueHint,
+  DeskButton,
+  DeskCardDeck,
   DeskCardsSidebar,
   DeskChatView,
   type DeskAttachment,
   type DeskChatPage,
+  DeskKbd,
+  DeskNotice,
   type DeskOutgoingMessage,
+  DeskPill,
   type DeskSlashCatalog,
   type DeskView,
   type DeskWork,
@@ -174,8 +179,6 @@ import {
   HTML_RENDER_THREAD_MESSAGE_EVENT,
   type HtmlRenderThreadMessageDetail,
 } from "../files/BrowserDocumentFrame";
-import { Button } from "../ui/button";
-import { Kbd } from "../ui/kbd";
 import { toastManager } from "../ui/toast";
 import { changeCard, replayStackEdits, seeCard, syncCardState } from "../../cosmos/cardSync";
 import { CardMetadata } from "./CardMetadata";
@@ -239,7 +242,7 @@ function playArrival(card: HTMLElement) {
       { opacity: 0, transform: from },
       { opacity: 1, transform: "none" },
     ],
-    { duration: 160, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+    { duration: 180, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
   );
 }
 
@@ -257,10 +260,10 @@ function EmptyCardsView(props: {
         workingCount={props.workingCount}
         fieldRef={emptyFieldRef}
       />
-      <p className="text-muted-foreground text-sm">Карток, що чекають, немає.</p>
-      <Button variant="outline" size="sm" onClick={props.onOpenOptimus}>
-        Написати Optimus <Kbd className="hidden md:inline-flex">⌘~</Kbd>
-      </Button>
+      <p className="text-(--desk-ink-2) text-(length:--desk-text-ui)">Карток, що чекають, немає.</p>
+      <DeskButton variant="outline" size="sm" onClick={props.onOpenOptimus}>
+        Написати Optimus <DeskKbd className="hidden md:inline-flex">⌘~</DeskKbd>
+      </DeskButton>
     </div>
   );
 }
@@ -356,14 +359,20 @@ function DesktopOptimusChatPanel(props: {
     return (
       <section
         data-optimus-inline-page={page.pageId}
-        className="mt-3 rounded-2xl border border-border bg-background shadow-sm"
+        className="mt-3 overflow-hidden rounded-(--desk-r-panel) border border-(--desk-line) bg-(--desk-surface)"
       >
-        <header className="flex items-center gap-2 border-border border-b px-3.5 py-2 text-xs">
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">{page.title}</span>
+        <header className="flex min-h-10 items-center gap-2 border-(--desk-line-subtle) border-b py-1.5 pr-2 pl-4 text-xs">
+          <span className="min-w-0 flex-1 truncate font-medium text-(--desk-ink-2)">
+            {page.title}
+          </span>
           {matchingItem ? (
-            <Button variant="ghost" size="xs" onClick={() => props.onOpenCardKey(matchingItem.key)}>
+            <DeskButton
+              variant="ghost"
+              size="xs"
+              onClick={() => props.onOpenCardKey(matchingItem.key)}
+            >
               До картки
-            </Button>
+            </DeskButton>
           ) : null}
         </header>
         <div className="md:p-1">
@@ -393,7 +402,9 @@ function DesktopOptimusChatPanel(props: {
         workingCount={props.work.filter((item) => item.state !== "later").length}
         fieldRef={emptyFieldRef}
       />
-      <p className="text-muted-foreground text-sm">Тред Optimus наразі недоступний.</p>
+      <p className="text-(--desk-ink-2) text-(length:--desk-text-ui)">
+        Тред Optimus наразі недоступний.
+      </p>
     </div>
   );
 
@@ -1333,6 +1344,7 @@ export function CardStackOverlay() {
     shown === null || shownIsAside || shownIsClosed
       ? []
       : waiting.filter((item) => stackGroupKey(item) === stackGroupKey(shown));
+  const isStacked = !shownIsAside && !shownIsClosed && visibleWaiting.length > 1;
   const activeTab = shownIsClosed ? "closed" : stackTab;
   const allWaitingCollapsed =
     !composing && activeTab === "waiting" && waiting.length > 0 && visibleWaiting.length === 0;
@@ -1421,40 +1433,26 @@ export function CardStackOverlay() {
 
   const headerTrailing = (
     <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-      {unseenCount > 0 ? (
-        <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-primary text-xs">
-          Нових: {unseenCount}
-        </span>
-      ) : null}
+      {unseenCount > 0 ? <DeskPill tone="info">Нових: {unseenCount}</DeskPill> : null}
       {shown !== null && shown.key === heldKey ? (
-        <span role="status" className="shrink-0 text-warning text-xs">
+        <DeskPill role="status" tone="alert">
           {newer === null ? "Картку вже закрито" : "Агент оновив цю картку"}
-        </span>
+        </DeskPill>
       ) : shownClosed !== null ? (
-        <span
-          role="status"
-          className={cn(
-            "shrink-0 rounded-full px-2 py-0.5 text-xs font-medium",
-            shownClosed.reason === "answered"
-              ? "bg-success/15 text-success"
-              : "bg-muted text-muted-foreground",
-          )}
-        >
+        <DeskPill role="status" tone={shownClosed.reason === "answered" ? "result" : "current"}>
           {shownClosed.reason === "answered" ? "Вирішено" : "Закрито"}
-        </span>
+        </DeskPill>
       ) : null}
       {newer === null ? null : (
-        <Button variant="ghost" size="xs" onClick={() => showStackKey(newer.item.key, "next")}>
+        <DeskButton variant="ghost" size="xs" onClick={() => showStackKey(newer.item.key, "next")}>
           Нова версія
-        </Button>
+        </DeskButton>
       )}
       {shown !== null ? (
-        <span className="hidden min-w-0 max-w-xs truncate text-muted-foreground text-xs lg:inline xl:max-w-md">
+        <span className="hidden min-w-0 max-w-xs truncate text-(--desk-ink-2) text-(length:--desk-text-ui) lg:inline xl:max-w-md">
           {shown.label}
           {shownEnvLabel ? (
-            <span className="ml-1.5 rounded bg-muted px-1.5 py-0.5 font-mono text-2xs">
-              {shownEnvLabel}
-            </span>
+            <span className="ml-1.5 text-(--desk-ink-3) text-xs">{shownEnvLabel}</span>
           ) : null}
           {shownSiblings.length > 1 ? (
             <span className="tabular-nums">
@@ -1466,7 +1464,7 @@ export function CardStackOverlay() {
         </span>
       ) : null}
       {waitingAnswers.length > 0 ? (
-        <span role="status" className="min-w-0 shrink truncate text-muted-foreground text-xs">
+        <span role="status" className="min-w-0 shrink truncate text-(--desk-ink-2) text-xs">
           {waitingAnswers.length === 1
             ? waitingAnswers[0]!.toOptimus
               ? "Повідомлення для Optimus чекає на зв'язок, дійде само"
@@ -1478,40 +1476,40 @@ export function CardStackOverlay() {
         <>
           {shownClosed !== null ? (
             shownClosed.reason === "dismissed" ? (
-              <Button
+              <DeskButton
                 variant="ghost"
                 size="xs"
                 onClick={() => void reopenClosed(shown, shownClosed)}
               >
-                Повернути в чергу <Kbd className="hidden md:inline-flex">⌫</Kbd>
-              </Button>
+                Повернути в чергу <DeskKbd className="hidden md:inline-flex">⌫</DeskKbd>
+              </DeskButton>
             ) : null
           ) : (
             <>
-              <Button
-                variant="ghost"
+              <DeskButton
+                variant="outline"
                 size="xs"
                 disabled={shown.thread.settledOverride === "settled" && shown.key !== heldKey}
                 onClick={() => void markDone(shown)}
               >
                 <CheckIcon className="size-3.5" /> Виконано{" "}
-                <Kbd className="hidden md:inline-flex">⌘W</Kbd>
-              </Button>
-              <Button variant="ghost" size="xs" onClick={() => putAside(shown)}>
+                <DeskKbd className="hidden md:inline-flex">⌘W</DeskKbd>
+              </DeskButton>
+              <DeskButton variant="ghost" size="xs" onClick={() => putAside(shown)}>
                 {shownIsAside ? "Повернути" : "Відкласти"}{" "}
-                <Kbd className="hidden md:inline-flex">⌫</Kbd>
-              </Button>
+                <DeskKbd className="hidden md:inline-flex">⌫</DeskKbd>
+              </DeskButton>
             </>
           )}
-          <Button variant="ghost" size="xs" onClick={() => openThread(shown)}>
+          <DeskButton variant="ghost" size="xs" onClick={() => openThread(shown)}>
             Відкрити тред <ExternalLinkIcon className="size-3" />{" "}
-            <Kbd className="hidden md:inline-flex">⌘I</Kbd>
-          </Button>
+            <DeskKbd className="hidden md:inline-flex">⌘I</DeskKbd>
+          </DeskButton>
         </>
       ) : null}
-      <Button variant="ghost" size="xs" onClick={closeCardStack}>
-        До чату <Kbd className="hidden md:inline-flex">⌘G</Kbd>
-      </Button>
+      <DeskButton variant="ghost" size="xs" onClick={closeCardStack}>
+        До чату <DeskKbd className="hidden md:inline-flex">⌘G</DeskKbd>
+      </DeskButton>
     </div>
   );
 
@@ -1522,8 +1520,9 @@ export function CardStackOverlay() {
       aria-modal="true"
       aria-label="Optimus Desk"
       data-card-stack
+      data-desk-surface="t3"
       data-voice-ready={voiceReady ? "true" : undefined}
-      className="fixed inset-0 z-50 flex flex-col bg-background text-foreground"
+      className="fixed inset-0 z-50 flex flex-col bg-(--desk-canvas) text-(--desk-ink) antialiased"
       onPaste={(event) => takePastedFiles(event, event.clipboardData)}
       onDragOver={(event) => {
         if (!composing && event.dataTransfer.types.includes("Files")) {
@@ -1560,7 +1559,7 @@ export function CardStackOverlay() {
                 <div
                   data-oui-focus={!composing ? "" : undefined}
                   data-oui-warm={!composing ? undefined : ""}
-                  className="relative min-h-0 min-w-0 flex-1 overflow-y-auto p-2.5 sm:p-3.5"
+                  className="relative min-h-0 min-w-0 flex-1 overflow-y-auto p-3 scrollbar-gutter-both sm:p-5"
                 >
                   {shown === null ? (
                     allWaitingCollapsed ? (
@@ -1585,20 +1584,22 @@ export function CardStackOverlay() {
                     )
                   ) : null}
                   {shown ? (
-                    <CardMetadata
-                      cardId={shown.hubCardId}
-                      ticketId={shown.ticketId}
-                      tier={shown.tier}
-                      tierOverride={shown.tierOverride}
-                      onChange={
-                        (shown.hubCardId || shown.tier) &&
-                        canChangeTier &&
-                        !shownIsClosed &&
-                        shown.key !== heldKey
-                          ? (tierOverride) => changeCard(shown, { tierOverride })
-                          : undefined
-                      }
-                    />
+                    <div className="mx-auto w-full max-w-240">
+                      <CardMetadata
+                        cardId={shown.hubCardId}
+                        ticketId={shown.ticketId}
+                        tier={shown.tier}
+                        tierOverride={shown.tierOverride}
+                        onChange={
+                          (shown.hubCardId || shown.tier) &&
+                          canChangeTier &&
+                          !shownIsClosed &&
+                          shown.key !== heldKey
+                            ? (tierOverride) => changeCard(shown, { tierOverride })
+                            : undefined
+                        }
+                      />
+                    </div>
                   ) : null}
                   {/* Holds focus for the card keys; typed or dictated text goes on to the card's comment. */}
                   {shown?.cardId ? (
@@ -1612,59 +1613,58 @@ export function CardStackOverlay() {
                   {shownClosed !== null ? (
                     <section
                       aria-label="Попереднє рішення"
-                      className="mb-3 flex w-full flex-col gap-1.5 rounded-xl border border-border bg-card/80 px-4 py-3 text-sm"
+                      className="mx-auto mb-3 w-full max-w-240"
                     >
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                        <span
-                          className={cn(
-                            "rounded px-1.5 py-0.5 text-2xs font-medium",
-                            shownClosed.reason === "answered"
-                              ? "bg-success/15 text-success"
-                              : "bg-muted text-muted-foreground",
-                          )}
-                        >
-                          {shownClosed.reason === "answered"
-                            ? "Попереднє рішення"
-                            : "Закрито без відповіді"}
-                        </span>
-                        <span className="font-mono text-2xs tabular-nums">
-                          {formatClockTime(shownClosed.closedAt)} ·{" "}
-                          {formatWaitingAge(shownClosed.closedAt, now)}
-                        </span>
-                        {shownEnvLabel ? (
-                          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-2xs">
-                            {shownEnvLabel}
+                      <DeskNotice
+                        tone={shownClosed.reason === "answered" ? "ok" : undefined}
+                        className="flex flex-col gap-2 px-4 py-3 text-sm"
+                      >
+                        <div className="flex flex-wrap items-center gap-2 text-(--desk-ink-2) text-xs">
+                          <DeskPill tone={shownClosed.reason === "answered" ? "result" : "current"}>
+                            {shownClosed.reason === "answered"
+                              ? "Попереднє рішення"
+                              : "Закрито без відповіді"}
+                          </DeskPill>
+                          <span className="tabular-nums">
+                            {formatClockTime(shownClosed.closedAt)} ·{" "}
+                            {formatWaitingAge(shownClosed.closedAt, now)}
                           </span>
+                          {shownEnvLabel ? (
+                            <span className="text-(--desk-ink-3)">{shownEnvLabel}</span>
+                          ) : null}
+                        </div>
+                        {shownClosed.answerText ? (
+                          <p className="whitespace-pre-wrap text-(--desk-ink)">
+                            {extractCardSignature(shownClosed.answerText).body ||
+                              shownClosed.answerText}
+                          </p>
                         ) : null}
-                      </div>
-                      {shownClosed.answerText ? (
-                        <p className="whitespace-pre-wrap text-foreground/90">
-                          {extractCardSignature(shownClosed.answerText).body ||
-                            shownClosed.answerText}
+                        <p className="text-(--desk-ink-2) text-xs">
+                          Обери нові варіанти або коментар нижче, щоб змінити рішення. Нове
+                          повідомлення піде в той самий тред.
                         </p>
-                      ) : null}
-                      <p className="text-xs text-muted-foreground">
-                        Обери нові варіанти або коментар нижче, щоб змінити рішення. Нове
-                        повідомлення піде в той самий тред.
-                      </p>
+                      </DeskNotice>
                     </section>
                   ) : null}
                   {failedAnswer && shown ? (
-                    <div
+                    <DeskNotice
                       role="alert"
-                      className="mb-3 flex w-full items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
+                      tone="danger"
+                      className="mx-auto mb-3 flex w-full max-w-240 items-start gap-3 px-4 py-3 text-sm"
                     >
                       <span className="min-w-0 flex-1">
-                        <span className="font-medium text-destructive">Відповідь не дійшла.</span>{" "}
+                        <span className="font-medium text-(--desk-danger)">
+                          Відповідь не дійшла.
+                        </span>{" "}
                         {failedAnswer.failed === "images-lost"
                           ? "Зображення не збереглися: додай їх ще раз."
                           : null}
-                        <span className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">
+                        <span className="line-clamp-3 whitespace-pre-wrap text-(--desk-ink-2)">
                           {failedAnswer.text}
                         </span>
                       </span>
                       {failedAnswer.failed === "images-lost" ? null : (
-                        <Button
+                        <DeskButton
                           size="xs"
                           onClick={() =>
                             shownClosed !== null
@@ -1677,88 +1677,93 @@ export function CardStackOverlay() {
                           }
                         >
                           Надіслати ще раз
-                        </Button>
+                        </DeskButton>
                       )}
-                    </div>
+                    </DeskNotice>
                   ) : null}
                   {pages.map((item) => {
                     const isShown = item.key === shown?.key;
                     const rev = revisionCounts[item.key] ?? 0;
                     return (
-                      <div
+                      <DeskCardDeck
                         key={rev === 0 ? item.key : `${item.key}:rev:${rev}`}
                         ref={isShown ? cardRef : undefined}
                         inert={!isShown}
                         data-oui-warm={isShown ? undefined : ""}
+                        stacked={isShown && isStacked}
                         className={cn(
-                          "w-full",
+                          "mx-auto max-w-240",
                           isShown
-                            ? "relative isolate"
-                            : "invisible absolute inset-x-3 top-0 h-0 overflow-hidden",
+                            ? "w-full"
+                            : "invisible absolute inset-x-3 top-0 h-0 overflow-hidden sm:inset-x-5",
                         )}
                       >
-                        <HtmlRenderFrame
-                          environmentId={item.environmentId}
-                          htmlRender={{
-                            attachmentId: item.cardId!,
-                            title: item.summary,
-                            height: 420,
-                            ...(item.name === undefined ? {} : { card: { name: item.name } }),
-                          }}
-                          threadRef={refOf(item)}
-                          highlightCard
-                        />
-                        <CardImageStrip
-                          cardKey={item.cardId!}
-                          environmentId={item.environmentId}
-                          className="pt-2"
-                        />
-                        {isShown ? (
-                          <CardVoiceBar
-                            owner={`desktop-card:${item.cardId!}`}
-                            active={!composing && isShown}
-                            className="px-0 pt-2 pb-0 md:px-0"
-                            leading={
-                              <CardFilePickButton
-                                cardKey={item.cardId!}
-                                environmentId={item.environmentId}
-                              />
-                            }
-                            onText={(spoken) => {
-                              const frame = cardRef.current?.querySelector<HTMLIFrameElement>(
-                                `[data-html-render-id="${CSS.escape(item.cardId!)}"] iframe`,
-                              );
-                              frame?.focus();
-                              frame?.contentWindow?.postMessage(
-                                {
-                                  jsonrpc: "2.0",
-                                  method: "oui/nav",
-                                  params: { action: "comment", text: spoken },
-                                },
-                                "*",
-                              );
+                        <div className="overflow-hidden rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface)">
+                          <HtmlRenderFrame
+                            environmentId={item.environmentId}
+                            htmlRender={{
+                              attachmentId: item.cardId!,
+                              title: item.summary,
+                              height: 420,
+                              ...(item.name === undefined ? {} : { card: { name: item.name } }),
                             }}
+                            threadRef={refOf(item)}
+                            highlightCard
                           />
-                        ) : null}
-                      </div>
+                          <CardImageStrip
+                            cardKey={item.cardId!}
+                            environmentId={item.environmentId}
+                            className="border-(--desk-line-subtle) border-t px-4 py-3"
+                          />
+                          {isShown ? (
+                            <CardVoiceBar
+                              owner={`desktop-card:${item.cardId!}`}
+                              active={!composing && isShown}
+                              leading={
+                                <CardFilePickButton
+                                  cardKey={item.cardId!}
+                                  environmentId={item.environmentId}
+                                />
+                              }
+                              onText={(spoken) => {
+                                const frame = cardRef.current?.querySelector<HTMLIFrameElement>(
+                                  `[data-html-render-id="${CSS.escape(item.cardId!)}"] iframe`,
+                                );
+                                frame?.focus();
+                                frame?.contentWindow?.postMessage(
+                                  {
+                                    jsonrpc: "2.0",
+                                    method: "oui/nav",
+                                    params: { action: "comment", text: spoken },
+                                  },
+                                  "*",
+                                );
+                              }}
+                            />
+                          ) : null}
+                        </div>
+                      </DeskCardDeck>
                     );
                   })}
                   {shown && shown.cardId === null ? (
-                    <div
+                    <DeskCardDeck
                       ref={cardRef}
-                      className="relative isolate w-full rounded-xl border border-border bg-card/50 p-2"
+                      stacked={isStacked}
+                      className="mx-auto w-full max-w-240"
                     >
-                      <PlainStackItem
-                        key={`${shown.key}:${revisionCounts[shown.key] ?? 0}`}
-                        item={shown}
-                        slashCatalog={plainSlashCatalog}
-                        onSend={(text) =>
-                          shownClosed !== null
-                            ? reviseClosed(shownClosed, text)
-                            : answer(shown, text)
-                        }
-                      />
-                    </div>
+                      <div className="rounded-(--desk-r-surface) border border-(--desk-line) bg-(--desk-surface) p-4 sm:p-5">
+                        <PlainStackItem
+                          key={`${shown.key}:${revisionCounts[shown.key] ?? 0}`}
+                          item={shown}
+                          slashCatalog={plainSlashCatalog}
+                          onSend={(text) =>
+                            shownClosed !== null
+                              ? reviseClosed(shownClosed, text)
+                              : answer(shown, text)
+                          }
+                        />
+                      </div>
+                    </DeskCardDeck>
                   ) : null}
                 </div>
               </div>
@@ -1796,27 +1801,27 @@ export function CardStackOverlay() {
       />
 
       {composing ? null : (
-        <footer className="flex h-10 shrink-0 items-center gap-4 overflow-hidden border-border border-t px-4 text-muted-foreground text-xs">
+        <footer className="flex h-10 shrink-0 items-center gap-4 overflow-hidden border-(--desk-line-subtle) border-t bg-(--desk-canvas) px-4 text-(--desk-ink-3) text-xs pointer-coarse:h-12">
           {(shownIsClosed ? visibleClosed.length : visibleWaiting.length) > 1 && shown !== null ? (
             <span className="flex shrink-0 items-center gap-1">
-              <Button variant="ghost" size="xs" onClick={() => step(-1)}>
-                <Kbd>←</Kbd>
-              </Button>
+              <DeskButton variant="ghost" size="xs" onClick={() => step(-1)}>
+                <DeskKbd>←</DeskKbd>
+              </DeskButton>
               <span className="min-w-10 text-center tabular-nums">
                 {shownIsClosed
                   ? `${visibleClosedIndex + 1} / ${visibleClosed.length}`
                   : `${shownIsAside || visibleShownIndex === -1 ? "–" : visibleShownIndex + 1} / ${visibleWaiting.length}`}
               </span>
-              <Button variant="ghost" size="xs" onClick={() => step(1)}>
-                <Kbd>→</Kbd>
-              </Button>
+              <DeskButton variant="ghost" size="xs" onClick={() => step(1)}>
+                <DeskKbd>→</DeskKbd>
+              </DeskButton>
               картки
             </span>
           ) : null}
           {(shown?.cardId ? CARD_KEYS : shown ? PLAIN_KEYS : []).map(([keys, label]) => (
             <span key={label} className="hidden shrink-0 items-center gap-1 lg:flex">
               {keys.map((key) => (
-                <Kbd key={key}>{key}</Kbd>
+                <DeskKbd key={key}>{key}</DeskKbd>
               ))}
               {label}
             </span>

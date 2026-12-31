@@ -3,6 +3,7 @@ import { CheckIcon, XIcon } from "lucide-react";
 import { useEffect } from "react";
 
 import { cn } from "./cn.ts";
+import { DeskButton } from "./primitives.tsx";
 import { createStore, useStore, visibleStore } from "./store.ts";
 
 export interface DeskToast {
@@ -40,8 +41,8 @@ export function SentBadge() {
       data-sent-indicator
       className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+4.25rem)] z-50 flex justify-center md:bottom-12"
     >
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-success/35 bg-background/95 px-3 py-1 font-medium text-success-foreground text-xs shadow-sm backdrop-blur-sm">
-        <CheckIcon className="size-3.5" strokeWidth={2.5} />
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-(--desk-line) bg-(--desk-raised) px-3 py-1.5 font-medium text-(--desk-ink) text-xs shadow-(--desk-shadow-floating)">
+        <CheckIcon className="size-3.5 text-(--desk-ok)" strokeWidth={2.5} />
         Надіслано
       </span>
     </div>
@@ -63,35 +64,38 @@ function Said() {
     <div
       role={toast.tone === "error" ? "alert" : "status"}
       className={cn(
-        "fixed inset-x-3 top-[calc(env(safe-area-inset-top)+3.75rem)] z-60 mx-auto flex max-w-md items-start gap-2 rounded-xl border bg-popover py-2 pr-1 pl-3.5 text-sm shadow-lg md:top-auto md:right-4 md:bottom-14 md:left-auto md:w-md",
-        toast.tone === "error" ? "border-destructive/50" : "border-border",
+        "fixed inset-x-3 top-[calc(env(safe-area-inset-top)+3.75rem)] z-60 mx-auto flex max-w-md items-start gap-2 rounded-(--desk-r-panel) border bg-(--desk-raised) py-2 pr-2 pl-4 text-(--desk-ink) text-(length:--desk-text-ui) shadow-(--desk-shadow-floating) md:top-auto md:right-4 md:bottom-14 md:left-auto md:w-md",
+        toast.tone === "error"
+          ? "border-[color-mix(in_oklab,var(--desk-danger)_40%,var(--desk-line))]"
+          : "border-(--desk-line)",
       )}
     >
       <div className="min-w-0 flex-1 py-1">
-        <p className="leading-snug">{toast.text}</p>
+        <p className="font-medium leading-snug">{toast.text}</p>
         {toast.detail ? (
-          <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-muted-foreground text-xs">
+          <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-(--desk-ink-2) text-xs">
             {toast.detail}
           </p>
         ) : null}
         {toast.action ? (
-          <button
-            type="button"
+          <DeskButton
+            variant="outline"
+            size="sm"
+            className="mt-2"
             onClick={() => {
               toastStore.set(null);
               toast.action!.run();
             }}
-            className="mt-1.5 h-8 cursor-pointer rounded-md border border-input px-2.5 font-medium hover:bg-accent pointer-coarse:h-11"
           >
             {toast.action.label}
-          </button>
+          </DeskButton>
         ) : null}
       </div>
       <button
         type="button"
         aria-label="Закрити"
         onClick={() => toastStore.set(null)}
-        className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent pointer-coarse:size-11"
+        className="desk-pressable flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-(--desk-ink-2) hover:bg-(--desk-fill-hover) hover:text-(--desk-ink) pointer-coarse:size-11"
       >
         <XIcon className="size-4" />
       </button>

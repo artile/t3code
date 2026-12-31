@@ -24,7 +24,7 @@ export function Help() {
   const open = useStore(helpStore);
   return (
     <Sheet open={open} title="Клавіші карток" onClose={() => helpStore.set(false)}>
-      <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 px-2 py-1 text-sm">
+      <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2.5 px-2 py-1 text-(--desk-ink-2) text-(length:--desk-text-ui) leading-[18px]">
         {KEYS.map(([keys, label]) => (
           <div key={label} className="contents">
             <dt className="flex justify-end gap-1">
@@ -36,7 +36,7 @@ export function Help() {
           </div>
         ))}
       </dl>
-      <p className="px-2 pt-2 text-muted-foreground text-xs leading-relaxed">
+      <p className="mx-2 mt-3 border-(--desk-line-subtle) border-t pt-3 pb-1 text-(--desk-ink-3) text-xs leading-relaxed">
         ⌘W, ⌘1–⌘9 і ⌘~ у вкладці забирає браузер. Вони працюють, якщо встановити сторінку як
         застосунок.
       </p>

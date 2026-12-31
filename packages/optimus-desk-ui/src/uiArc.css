@@ -1,0 +1,266 @@
+/* Token values derive from the MIT foundation of github.com/kuratlielia/uiarc,
+   Copyright (c) 2026 Elia Kuratli, MIT. Keep this notice. The recipes are our own. */
+
+/* A bundler may put this sheet before the app's own, so it repeats the app's layer order. */
+@layer theme, base, clerk, components, utilities;
+
+[data-desk-surface] {
+  --desk-canvas: oklch(99.2% 0 0);
+  --desk-surface: oklch(100% 0 0);
+  --desk-raised: oklch(100% 0 0);
+  --desk-subtle: oklch(97.2% 0 0);
+  --desk-fill-hover: oklch(95.8% 0 0);
+  --desk-ink: oklch(20.5% 0 0);
+  --desk-ink-2: oklch(44% 0 0);
+  --desk-ink-3: oklch(52% 0 0);
+  --desk-line-subtle: oklch(96.8% 0 0);
+  --desk-line: oklch(94.4% 0 0);
+  --desk-line-strong: oklch(88.5% 0 0);
+  --desk-accent: oklch(54% 0.2 259);
+  --desk-on-accent: oklch(100% 0 0);
+  --desk-info: oklch(54% 0.2 259);
+  --desk-ok: oklch(52% 0.165 150);
+  --desk-warn: oklch(57% 0.15 68);
+  --desk-danger: oklch(54% 0.21 25);
+  --desk-ask: oklch(51% 0.16 290);
+  --desk-tint: 7%;
+  --desk-edge: 18%;
+  --desk-step: black;
+  --desk-scrim: oklch(12% 0 0 / 0.34);
+  --desk-shadow-raised: 0 8px 24px -8px oklch(0% 0 0 / 0.1), 0 1px 3px oklch(0% 0 0 / 0.035);
+  --desk-shadow-floating:
+    0 16px 36px -10px oklch(0% 0 0 / 0.16), 0 2px 6px -2px oklch(0% 0 0 / 0.05);
+
+  --desk-text-ui: 0.8125rem;
+
+  --desk-r-control: 14px;
+  --desk-r-panel: 20px;
+  --desk-r-surface: 24px;
+  --desk-r-composer: 22px;
+  --desk-r-pill: 9999px;
+
+  --desk-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --desk-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --desk-ease-exit: cubic-bezier(0.7, 0, 0.84, 0);
+  --desk-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --desk-t-instant: 80ms;
+  --desk-t-fast: 140ms;
+  --desk-t-std: 180ms;
+  --desk-t-spring: 240ms;
+  --desk-t-slow: 280ms;
+  --desk-press: 0.97;
+
+  --desk-focus: color-mix(in oklab, var(--desk-accent) 62%, transparent);
+  --desk-accent-hover: color-mix(in oklab, var(--desk-accent) 91%, var(--desk-step));
+  --desk-selected: color-mix(in oklab, var(--desk-info) 8%, var(--desk-surface));
+  --desk-selected-line: color-mix(in oklab, var(--desk-info) 24%, var(--desk-line));
+
+  /* Every `transition-*` utility on the desk takes its time from here, so reduced motion needs
+     no variant at the call site. */
+  --default-transition-duration: var(--desk-t-fast);
+  --default-transition-timing-function: var(--desk-ease);
+
+  /* Markdown, the app's own controls and the fleet tab draw with the app's names. */
+  --background: var(--desk-canvas);
+  --foreground: var(--desk-ink);
+  --card: var(--desk-surface);
+  --popover: var(--desk-raised);
+  --primary: var(--desk-accent);
+  --primary-foreground: var(--desk-on-accent);
+  --secondary: var(--desk-subtle);
+  --muted: var(--desk-subtle);
+  --accent: var(--desk-fill-hover);
+  --info: var(--desk-info);
+  --info-foreground: var(--desk-info);
+  --success: var(--desk-ok);
+  --success-foreground: var(--desk-ok);
+  --warning: var(--desk-warn);
+  --warning-foreground: var(--desk-warn);
+  --destructive: var(--desk-danger);
+  --destructive-foreground: var(--desk-danger);
+  --message-surface: var(--desk-subtle);
+  --code-background: var(--desk-subtle);
+  --code-foreground: var(--desk-ink);
+  --contrast-foreground: var(--desk-ink);
+  --contrast-card-foreground: var(--desk-ink);
+  --contrast-popover-foreground: var(--desk-ink);
+  --contrast-accent-foreground: var(--desk-ink);
+  --contrast-secondary-foreground: var(--desk-ink);
+  --contrast-message-foreground: var(--desk-ink);
+  --contrast-muted-foreground: var(--desk-ink-2);
+  --contrast-placeholder: var(--desk-ink-3);
+  --contrast-icon-muted: var(--desk-ink-3);
+  --contrast-accent: var(--desk-fill-hover);
+  --contrast-border: var(--desk-line);
+  --contrast-input: var(--desk-line-strong);
+  --contrast-ring: var(--desk-focus);
+}
+
+:is(.dark, [data-theme="dark"]) [data-desk-surface],
+:is(.dark, [data-theme="dark"])[data-desk-surface] {
+  --desk-canvas: oklch(16.5% 0.002 286);
+  --desk-surface: oklch(19.5% 0.002 286);
+  --desk-raised: oklch(21.5% 0.002 286);
+  --desk-subtle: oklch(23.5% 0.002 286);
+  --desk-fill-hover: oklch(26% 0.002 286);
+  --desk-ink: oklch(94% 0 0);
+  --desk-ink-2: oklch(77% 0 0);
+  --desk-ink-3: oklch(67% 0 0);
+  --desk-line-subtle: oklch(23% 0.002 286);
+  --desk-line: oklch(26.5% 0.002 286);
+  --desk-line-strong: oklch(33% 0.002 286);
+  --desk-accent: oklch(60% 0.19 258);
+  --desk-info: oklch(72% 0.17 257);
+  --desk-ok: oklch(78% 0.175 150);
+  --desk-warn: oklch(84% 0.16 78);
+  --desk-danger: oklch(72% 0.18 23);
+  --desk-ask: oklch(74% 0.125 290);
+  --desk-tint: 12%;
+  --desk-edge: 24%;
+  --desk-step: white;
+  --desk-scrim: oklch(0% 0 0 / 0.52);
+  --desk-shadow-raised: 0 10px 28px -8px oklch(0% 0 0 / 0.45);
+  --desk-shadow-floating: 0 18px 44px -10px oklch(0% 0 0 / 0.6), 0 0 0 1px oklch(100% 0 0 / 0.04);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-desk-surface] {
+    --desk-t-instant: 0ms;
+    --desk-t-fast: 0ms;
+    --desk-t-std: 0ms;
+    --desk-t-spring: 0ms;
+    --desk-t-slow: 0ms;
+    --desk-press: 1;
+  }
+}
+
+@layer components {
+  [data-desk-surface] :is(a, button, summary, select, input[type="checkbox"]):focus-visible {
+    outline: 2px solid var(--desk-focus);
+    outline-offset: 2px;
+  }
+
+  .desk-pressable {
+    transition:
+      background-color var(--desk-t-fast) var(--desk-ease),
+      border-color var(--desk-t-fast) var(--desk-ease),
+      color var(--desk-t-fast) var(--desk-ease),
+      opacity var(--desk-t-fast) var(--desk-ease),
+      transform var(--desk-t-instant) var(--desk-ease);
+  }
+  /* A button that opens a menu stays still: the menu hangs from it. */
+  .desk-pressable:active:not(:disabled):not([aria-haspopup]) {
+    transform: scale(var(--desk-press));
+  }
+
+  .desk-pill {
+    --desk-tone: var(--desk-ink-3);
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 4px;
+    min-height: 22px;
+    padding: 0 8px;
+    border: 1px solid color-mix(in oklab, var(--desk-tone) var(--desk-edge), var(--desk-surface));
+    border-radius: var(--desk-r-pill);
+    background: color-mix(in oklab, var(--desk-tone) var(--desk-tint), var(--desk-surface));
+    color: var(--desk-tone);
+    font-size: 0.71875rem;
+    line-height: 1rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .desk-pill[data-tone="urgent"] {
+    border-color: var(--desk-danger);
+    background: var(--desk-danger);
+    color: var(--desk-canvas);
+  }
+  .desk-pill[data-tone="blocker"] {
+    --desk-tone: var(--desk-danger);
+  }
+  .desk-pill[data-tone="decision"] {
+    --desk-tone: var(--desk-ask);
+  }
+  .desk-pill[data-tone="alert"] {
+    --desk-tone: var(--desk-warn);
+  }
+  .desk-pill[data-tone="result"] {
+    --desk-tone: var(--desk-ok);
+  }
+  .desk-pill[data-tone="info"] {
+    --desk-tone: var(--desk-info);
+  }
+  .desk-pill[data-tone="current"] {
+    border-color: var(--desk-line);
+    background: var(--desk-subtle);
+    color: var(--desk-ink-2);
+  }
+
+  .desk-notice {
+    --desk-tone: var(--desk-ink-3);
+    border: 1px solid color-mix(in oklab, var(--desk-tone) var(--desk-edge), var(--desk-surface));
+    border-radius: 16px;
+    background: color-mix(in oklab, var(--desk-tone) var(--desk-tint), var(--desk-surface));
+  }
+  .desk-notice[data-tone="danger"] {
+    --desk-tone: var(--desk-danger);
+  }
+  .desk-notice[data-tone="warn"] {
+    --desk-tone: var(--desk-warn);
+  }
+  .desk-notice[data-tone="ok"] {
+    --desk-tone: var(--desk-ok);
+  }
+  .desk-notice[data-tone="info"] {
+    --desk-tone: var(--desk-info);
+  }
+
+  /* The next cards look out from under the front one. They take no room in the layout. */
+  .desk-card-deck {
+    position: relative;
+    isolation: isolate;
+  }
+  .desk-card-deck[data-stacked="true"]::before,
+  .desk-card-deck[data-stacked="true"]::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 24px 14px -6px;
+    border: 1px solid var(--desk-line);
+    border-radius: var(--desk-r-surface);
+    background: color-mix(in oklab, var(--desk-surface) 60%, var(--desk-canvas));
+    pointer-events: none;
+  }
+  .desk-card-deck[data-stacked="true"]::after {
+    z-index: -2;
+    inset: 24px 28px -11px;
+    background: var(--desk-canvas);
+  }
+
+  .desk-pop {
+    transform-origin: top right;
+    transition:
+      opacity var(--desk-t-fast) var(--desk-ease-enter),
+      transform var(--desk-t-fast) var(--desk-ease-enter);
+    @starting-style {
+      opacity: 0;
+      transform: translateY(-5px) scale(0.97);
+    }
+  }
+
+  .desk-sheet[open] {
+    transition:
+      opacity var(--desk-t-slow) var(--desk-ease-drawer),
+      transform var(--desk-t-slow) var(--desk-ease-drawer);
+    @starting-style {
+      transform: translateY(100%);
+    }
+    @media (width >= 48rem) {
+      @starting-style {
+        opacity: 0;
+        transform: translateY(8px) scale(0.96);
+      }
+    }
+  }
+}

@@ -54,11 +54,11 @@ export function DeskFold(props: {
         type="button"
         aria-expanded={open}
         onClick={toggle}
-        className="mt-2 flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1.5 text-left text-muted-foreground text-xs hover:text-foreground pointer-coarse:min-h-11"
+        className="mt-2 flex min-h-8 w-full cursor-pointer items-center gap-1.5 rounded-[12px] px-2.5 py-1 text-left font-medium text-(--desk-ink-2) text-xs transition-colors hover:bg-(--desk-subtle) hover:text-(--desk-ink) pointer-coarse:min-h-11"
       >
-        <Chevron className="size-3.5 shrink-0" />
-        <span className="truncate">{props.title}</span>
-        <span className="font-mono text-2xs tabular-nums">{props.count}</span>
+        <Chevron className="size-3.5 shrink-0 text-(--desk-ink-3)" />
+        <span className="min-w-0 flex-1 truncate">{props.title}</span>
+        <span className="text-(--desk-ink-3) text-2xs tabular-nums">{props.count}</span>
       </button>
       {open ? props.children : null}
     </>
@@ -80,16 +80,16 @@ export function DeskWorkRow(props: {
         <span
           className={cn(
             "size-1.5 shrink-0 rounded-full",
-            running ? "bg-info" : "border border-muted-foreground",
+            running ? "bg-(--desk-info)" : "border border-(--desk-ink-3)",
           )}
         />
-        <span className={cn("min-w-0 flex-1 truncate font-semibold", running && "text-foreground")}>
+        <span className={cn("min-w-0 flex-1 truncate font-medium", running && "text-(--desk-ink)")}>
           {work.label}
         </span>
         <span
           className={cn(
-            "shrink-0 font-mono text-2xs tabular-nums",
-            work.stalled && "text-warning-foreground",
+            "shrink-0 text-(--desk-ink-3) text-2xs tabular-nums",
+            work.stalled && "text-(--desk-warn)",
           )}
         >
           {timing}
@@ -102,7 +102,7 @@ export function DeskWorkRow(props: {
     </>
   );
   const cls =
-    "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground text-xs transition-colors hover:bg-muted";
+    "flex w-full cursor-pointer flex-col gap-0.5 rounded-[12px] px-2.5 py-2 text-left text-(--desk-ink-2) text-xs transition-colors hover:bg-(--desk-subtle)";
   if (onOpen) {
     return (
       <button type="button" onClick={() => onOpen(work)} className={cls}>
@@ -137,13 +137,13 @@ export function DeskStackRow(props: {
   const displayLabel = card.threadTitle || card.label;
   const placeBadge =
     props.place !== undefined && props.place <= 9 ? (
-      <span className="shrink-0 font-mono text-2xs text-muted-foreground/70 max-md:hidden">
+      <span className="shrink-0 font-mono text-(--desk-ink-3) text-2xs max-md:hidden">
         ⌘{props.place}
       </span>
     ) : null;
   const snoozeBadge = card.snoozedUntil ? (
-    <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
-      <ClockIcon className="size-2.5" />
+    <span className="desk-pill">
+      <ClockIcon className="size-3" />
       {formatDeskSnoozeShort(card.snoozedUntil, props.now)}
     </span>
   ) : null;
@@ -166,32 +166,39 @@ export function DeskStackRow(props: {
         props.onDone(card);
       }}
       className={cn(
-        "flex w-full cursor-pointer flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
+        "flex w-full cursor-pointer flex-col gap-1 rounded-(--desk-r-control) border p-2.5 text-left transition-colors",
         props.shown
-          ? "border-foreground/20 bg-card shadow-xs"
-          : "border-transparent hover:bg-muted/60",
+          ? "border-(--desk-selected-line) bg-(--desk-selected)"
+          : "border-transparent hover:bg-(--desk-subtle)",
       )}
     >
-      <span className="flex w-full items-center gap-1.5 text-xs">
-        {props.unseen ? <span className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
+      <span className="flex w-full items-center gap-1.5 text-(length:--desk-text-ui)">
+        {props.unseen ? <span className="size-1.5 shrink-0 rounded-full bg-(--desk-info)" /> : null}
         {props.grouped ? (
           <DeskKindPill spec={spec} />
         ) : (
-          <span className="min-w-0 truncate font-semibold">{displayLabel}</span>
+          <span className={cn("min-w-0 truncate font-medium", props.shown && "text-(--desk-info)")}>
+            {displayLabel}
+          </span>
         )}
         <span className="flex-1" />
-        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+        <span className="shrink-0 text-(--desk-ink-3) text-2xs tabular-nums">
           {ageOf(card.createdAt, props.now)}
         </span>
       </span>
       <span className="flex w-full items-end gap-1.5">
-        <span className="line-clamp-2 min-w-0 flex-1 text-foreground/90 text-sm leading-snug">
+        <span
+          className={cn(
+            "line-clamp-2 min-w-0 flex-1 text-(length:--desk-text-ui) leading-[18px]",
+            props.shown || props.unseen ? "text-(--desk-ink)" : "text-(--desk-ink-2)",
+          )}
+        >
           {displayTitle}
         </span>
         {props.grouped ? (snoozeBadge ?? placeBadge) : null}
       </span>
       {props.grouped ? null : (
-        <span className="flex w-full items-center gap-1.5 text-2xs text-muted-foreground">
+        <span className="flex w-full items-center gap-1.5 text-(--desk-ink-3) text-2xs">
           <DeskBadge {...spec} />
           <DeskEnvIcon label={card.environmentLabel} className="size-3.5" />
           <span className="flex-1" />
@@ -242,7 +249,7 @@ function StackGroups(props: {
     return (
       <Fragment key={group.groupKey}>
         {showResultsDivider ? (
-          <h3 className="mx-2 mt-3 border-border border-t pt-2 font-semibold text-muted-foreground text-xs">
+          <h3 className="mx-2.5 mt-3 border-(--desk-line-subtle) border-t pt-3 font-medium text-(--desk-ink-3) text-xs">
             Результати
           </h3>
         ) : null}
@@ -253,18 +260,18 @@ function StackGroups(props: {
             data-stack-group={deskCollapsedGroupId(props.scope, group.groupKey)}
             onClick={() => props.onToggleGroup(group.groupKey)}
             className={cn(
-              "mt-2 flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors pointer-coarse:min-h-11",
-              collapsed ? "bg-muted/40 hover:bg-muted/80" : "hover:bg-muted/60",
+              "mt-2 flex min-h-8 w-full cursor-pointer items-center gap-1.5 rounded-[12px] px-2.5 py-1 text-left font-medium text-(--desk-ink-2) text-xs transition-colors hover:bg-(--desk-fill-hover) pointer-coarse:min-h-11",
+              collapsed && "bg-(--desk-subtle)",
             )}
           >
-            <Chevron className="size-3.5 shrink-0 text-muted-foreground" />
+            <Chevron className="size-3.5 shrink-0 text-(--desk-ink-3)" />
             {hasUnseen ? (
               <span
                 aria-label="Є непрочитані"
-                className="size-1.5 shrink-0 rounded-full bg-primary"
+                className="size-1.5 shrink-0 rounded-full bg-(--desk-info)"
               />
             ) : null}
-            <span className="min-w-0 flex-1 truncate font-semibold text-foreground">
+            <span className="min-w-0 flex-1 truncate text-(--desk-ink)">
               {first.threadTitle || first.label}
             </span>
             {hasUrgent ? (
@@ -274,7 +281,7 @@ function StackGroups(props: {
             ) : hasBlocker ? (
               <DeskKindPill spec={DESK_KIND.blocker} />
             ) : null}
-            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+            <span className="shrink-0 text-(--desk-ink-3) text-2xs tabular-nums">
               {group.items.length}
             </span>
           </button>
@@ -317,12 +324,7 @@ export function DeskClosedRow(props: {
   const age = ageOf(card.closedAt, props.now);
   const answered = card.action === "answered";
   const reasonPill = (
-    <span
-      className={cn(
-        "rounded px-1.5 py-0.5 font-medium text-2xs",
-        answered ? "bg-success/15 text-success-foreground" : "bg-muted text-muted-foreground",
-      )}
-    >
+    <span data-tone={answered ? "result" : "current"} className="desk-pill">
       {CLOSED_REASON_LABEL[card.action]}
     </span>
   );
@@ -336,35 +338,37 @@ export function DeskClosedRow(props: {
       }}
       onClick={props.onOpen}
       className={cn(
-        "flex w-full cursor-pointer flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
+        "flex w-full cursor-pointer flex-col gap-1 rounded-(--desk-r-control) border p-2.5 text-left transition-colors",
         props.shown
-          ? "border-foreground/20 bg-card shadow-xs"
-          : "border-transparent hover:bg-muted/60",
+          ? "border-(--desk-selected-line) bg-(--desk-selected)"
+          : "border-transparent hover:bg-(--desk-subtle)",
       )}
     >
-      <span className="flex w-full items-center gap-1.5 text-xs">
+      <span className="flex w-full items-center gap-1.5 text-(length:--desk-text-ui)">
         {props.grouped ? (
           reasonPill
         ) : (
           <>
-            <span className="min-w-0 truncate font-semibold">{card.threadTitle || card.label}</span>
+            <span
+              className={cn("min-w-0 truncate font-medium", props.shown && "text-(--desk-info)")}
+            >
+              {card.threadTitle || card.label}
+            </span>
             {card.environmentLabel ? (
-              <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-2xs text-muted-foreground">
-                {card.environmentLabel}
-              </span>
+              <span className="shrink-0 text-(--desk-ink-3) text-2xs">{card.environmentLabel}</span>
             ) : null}
           </>
         )}
         <span className="flex-1" />
-        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+        <span className="shrink-0 text-(--desk-ink-3) text-2xs tabular-nums">
           {clock ? `${clock} · ${age}` : age}
         </span>
       </span>
-      <span className="line-clamp-2 text-foreground/90 text-sm leading-snug">
+      <span className="line-clamp-2 text-(--desk-ink) text-(length:--desk-text-ui) leading-[18px]">
         {card.summary ?? card.title}
       </span>
       {answerPreview ? (
-        <span className="line-clamp-2 rounded bg-muted/60 px-1.5 py-1 text-muted-foreground text-xs leading-snug">
+        <span className="line-clamp-2 border-(--desk-line-strong) border-l-2 pl-2 text-(--desk-ink-2) text-xs leading-4">
           {answerPreview}
         </span>
       ) : null}
@@ -399,20 +403,20 @@ function ClosedGroups(props: {
             data-stack-group={deskCollapsedGroupId("closed", group.groupKey)}
             onClick={() => props.onToggleGroup(group.groupKey)}
             className={cn(
-              "mt-2 flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors pointer-coarse:min-h-11",
-              collapsed ? "bg-muted/40 hover:bg-muted/80" : "hover:bg-muted/60",
+              "mt-2 flex min-h-8 w-full cursor-pointer items-center gap-1.5 rounded-[12px] px-2.5 py-1 text-left font-medium text-(--desk-ink-2) text-xs transition-colors hover:bg-(--desk-fill-hover) pointer-coarse:min-h-11",
+              collapsed && "bg-(--desk-subtle)",
             )}
           >
-            <Chevron className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate font-semibold text-foreground">
+            <Chevron className="size-3.5 shrink-0 text-(--desk-ink-3)" />
+            <span className="min-w-0 flex-1 truncate text-(--desk-ink)">
               {first.threadTitle || first.label}
             </span>
             {first.environmentLabel ? (
-              <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-2xs text-muted-foreground">
+              <span className="shrink-0 text-(--desk-ink-3) text-2xs">
                 {first.environmentLabel}
               </span>
             ) : null}
-            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+            <span className="shrink-0 text-(--desk-ink-3) text-2xs tabular-nums">
               {group.items.length}
             </span>
           </button>
@@ -442,12 +446,12 @@ export function CollapsedQueueHint(props: {
 }) {
   return (
     <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
-      <p className="font-medium text-base text-foreground">
+      <p className="font-medium text-(--desk-ink) text-[0.9375rem] tracking-[-0.01em]">
         {props.scope === "waiting"
           ? "Усі групи в черзі згорнуто"
           : "Усі групи в «Закриті» згорнуто"}
       </p>
-      <p className="text-muted-foreground text-sm">
+      <p className="text-(--desk-ink-2) text-(length:--desk-text-ui) leading-5">
         Згорнуто карток: <span className="tabular-nums">{props.cardCount}</span> (груп:{" "}
         <span className="tabular-nums">{props.groupCount}</span>). Розгорни потрібну групу зліва або
         відкрий усі одразу.
@@ -508,7 +512,7 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
       <div
         role="tablist"
         aria-label="Розділи карток"
-        className="mb-1 grid shrink-0 grid-cols-2 gap-1 rounded-lg bg-muted/60 p-1"
+        className="mb-1 grid shrink-0 grid-cols-2 gap-0.5 rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-0.5"
       >
         <button
           type="button"
@@ -516,16 +520,14 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
           aria-selected={props.activeTab === "waiting"}
           onClick={() => props.onTabChange("waiting")}
           className={cn(
-            "flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 py-1 font-medium text-xs transition-colors pointer-coarse:min-h-9",
+            "flex h-7.5 cursor-pointer items-center justify-center gap-1.5 rounded-[11px] border px-2 font-medium text-(length:--desk-text-ui) transition-colors pointer-coarse:h-11",
             props.activeTab === "waiting"
-              ? "bg-background text-foreground shadow-xs"
-              : "text-muted-foreground hover:text-foreground",
+              ? "border-(--desk-line) bg-(--desk-surface) text-(--desk-info)"
+              : "border-transparent text-(--desk-ink-2) hover:text-(--desk-ink)",
           )}
         >
           Черга{" "}
-          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-            {props.waiting.length}
-          </span>
+          <span className="text-(--desk-ink-3) text-xs tabular-nums">{props.waiting.length}</span>
         </button>
         <button
           type="button"
@@ -533,16 +535,14 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
           aria-selected={props.activeTab === "closed"}
           onClick={() => props.onTabChange("closed")}
           className={cn(
-            "flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 py-1 font-medium text-xs transition-colors pointer-coarse:min-h-9",
+            "flex h-7.5 cursor-pointer items-center justify-center gap-1.5 rounded-[11px] border px-2 font-medium text-(length:--desk-text-ui) transition-colors pointer-coarse:h-11",
             props.activeTab === "closed"
-              ? "bg-background text-foreground shadow-xs"
-              : "text-muted-foreground hover:text-foreground",
+              ? "border-(--desk-line) bg-(--desk-surface) text-(--desk-info)"
+              : "border-transparent text-(--desk-ink-2) hover:text-(--desk-ink)",
           )}
         >
           Закриті{" "}
-          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-            {props.closed.length}
-          </span>
+          <span className="text-(--desk-ink-3) text-xs tabular-nums">{props.closed.length}</span>
         </button>
       </div>
 
@@ -557,7 +557,7 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
             now={now}
           />
         ) : (
-          <p className="px-2.5 py-4 text-center text-muted-foreground text-xs">
+          <p className="px-2.5 py-6 text-center text-(--desk-ink-3) text-(length:--desk-text-ui)">
             Поки немає закритих або вирішених карток.
           </p>
         )
@@ -578,7 +578,7 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
               showPlaces={showPlaces}
             />
           ) : (
-            <p className="px-2.5 py-4 text-center text-muted-foreground text-xs">
+            <p className="px-2.5 py-6 text-center text-(--desk-ink-3) text-(length:--desk-text-ui)">
               Карток, що чекають, немає.
             </p>
           )}
@@ -630,7 +630,7 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
     <nav
       aria-label="Черга карток"
       className={cn(
-        "hidden w-64 shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain border-border border-r p-2 [-ms-overflow-style:none] [scrollbar-width:none] md:flex [&::-webkit-scrollbar]:hidden",
+        "hidden w-[268px] shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain border-(--desk-line-subtle) border-r bg-(--desk-canvas) p-2.5 [-ms-overflow-style:none] [scrollbar-width:none] md:flex [&::-webkit-scrollbar]:hidden",
         props.className,
       )}
     >

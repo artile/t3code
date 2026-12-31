@@ -23,7 +23,7 @@ export function CallTime({ since }: { readonly since: number }) {
 }
 
 const ROUND =
-  "flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full pointer-coarse:size-11";
+  "desk-pressable flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border pointer-coarse:size-11";
 
 /** The running call while another view is open. */
 export function CallBar() {
@@ -32,17 +32,17 @@ export function CallBar() {
   return (
     <aside
       aria-label="Дзвінок триває"
-      className="flex shrink-0 items-center gap-2 border-border border-b bg-card py-1 pr-2 pl-1"
+      className="flex shrink-0 items-center gap-2 border-(--desk-line-subtle) border-b bg-(--desk-surface) py-1.5 pr-2 pl-1.5"
     >
       <button
         type="button"
         onClick={() => goTo("call")}
-        className="flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-accent pointer-coarse:min-h-11"
+        className="flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-(--desk-r-control) px-3 text-left text-(--desk-ink) text-(length:--desk-text-ui) transition-colors hover:bg-(--desk-subtle) pointer-coarse:min-h-11"
       >
-        <span className="size-2 shrink-0 rounded-full bg-success" />
+        <span className="size-2 shrink-0 rounded-full bg-(--desk-ok)" />
         <span className="min-w-0 truncate">
           <span className="font-medium">Optimus на лінії</span>
-          <span className="text-muted-foreground"> · {words}</span>
+          <span className="text-(--desk-ink-2)"> · {words}</span>
         </span>
         <span className="flex-1" />
         {startedAt === null ? null : <CallTime since={startedAt} />}
@@ -55,8 +55,10 @@ export function CallBar() {
           onClick={toggleMute}
           className={cn(
             ROUND,
-            "border",
-            muted ? "border-destructive text-destructive-foreground" : "border-input",
+            "bg-(--desk-surface) hover:bg-(--desk-fill-hover)",
+            muted
+              ? "border-(--desk-danger) text-(--desk-danger)"
+              : "border-(--desk-line) text-(--desk-ink)",
           )}
         >
           {muted ? <MicOffIcon className="size-4.5" /> : <MicIcon className="size-4.5" />}
@@ -66,7 +68,7 @@ export function CallBar() {
         type="button"
         aria-label="Завершити дзвінок"
         onClick={hangUp}
-        className={cn(ROUND, "bg-[#c63122] text-white")}
+        className={cn(ROUND, "border-(--desk-danger) bg-(--desk-danger) text-(--desk-canvas)")}
       >
         <PhoneOffIcon className="size-4.5" />
       </button>

@@ -1,4 +1,4 @@
-import { OptimusDeskShell, say, useLate, useStore } from "@t3tools/optimus-desk-ui";
+import { DeskButton, OptimusDeskShell, say, useLate, useStore } from "@t3tools/optimus-desk-ui";
 import { BellIcon, BellOffIcon, BellRingIcon } from "lucide-react";
 import {
   Component,
@@ -127,25 +127,24 @@ function PushButton() {
       <button
         type="button"
         aria-label={label}
+        aria-haspopup={pushState === "on" ? "menu" : undefined}
         aria-expanded={pushState === "on" ? menuOpen : undefined}
         disabled={pushState === "busy"}
         onClick={() => void onClick()}
         className={cn(
-          "relative flex size-10 cursor-pointer items-center justify-center rounded-lg transition-colors disabled:opacity-40 md:size-8",
-          pushState === "on"
-            ? "text-foreground hover:bg-foreground/10"
-            : "text-muted-foreground hover:bg-foreground/8 hover:text-foreground",
+          "desk-pressable relative flex size-11 cursor-pointer items-center justify-center rounded-(--desk-r-control) hover:bg-(--desk-fill-hover) hover:text-(--desk-ink) disabled:opacity-40 md:size-8 md:rounded-[11px]",
+          pushState === "on" ? "text-(--desk-ink)" : "text-(--desk-ink-2)",
         )}
       >
         <Icon className="size-4.5 md:size-4" />
         {pushState === "on" ? (
-          <span className="absolute top-2 right-2 size-1.5 rounded-full bg-success md:top-1.5 md:right-1.5" />
+          <span className="absolute top-2.5 right-2.5 size-1.5 rounded-full bg-(--desk-ok) md:top-1.5 md:right-1.5" />
         ) : null}
       </button>
       {menuOpen && pushState === "on" ? (
         <div
           role="menu"
-          className="absolute top-full right-0 z-50 mt-1.5 flex w-48 flex-col gap-0.5 rounded-xl border border-border bg-popover p-1 text-sm shadow-lg"
+          className="desk-pop absolute top-full right-0 z-50 mt-1.5 flex w-54 flex-col rounded-(--desk-r-panel) border border-(--desk-line) bg-(--desk-raised) p-1 text-(length:--desk-text-ui) shadow-(--desk-shadow-raised)"
         >
           <button
             type="button"
@@ -157,7 +156,7 @@ function PushButton() {
                 else say(res.message, { tone: "error" });
               });
             }}
-            className="flex h-10 w-full cursor-pointer items-center rounded-lg px-3 text-left hover:bg-accent"
+            className="flex min-h-11 w-full cursor-pointer items-center rounded-[16px] px-3 text-left text-(--desk-ink) transition-colors hover:bg-(--desk-subtle) md:min-h-8.5"
           >
             Тестове сповіщення
           </button>
@@ -171,7 +170,7 @@ function PushButton() {
                 else say(res.message, { tone: "error" });
               });
             }}
-            className="flex h-10 w-full cursor-pointer items-center rounded-lg px-3 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="flex min-h-11 w-full cursor-pointer items-center rounded-[16px] px-3 text-left text-(--desk-ink-2) transition-colors hover:bg-(--desk-subtle) hover:text-(--desk-ink) md:min-h-8.5"
           >
             Вимкнути сповіщення
           </button>
@@ -253,7 +252,11 @@ export function App() {
         chat: <Chat visible={view === "chat"} />,
         call: (
           <Suspense
-            fallback={<p className="m-auto text-muted-foreground text-sm">Відкриваю дзвінок…</p>}
+            fallback={
+              <p className="m-auto text-(--desk-ink-2) text-(length:--desk-text-ui)">
+                Відкриваю дзвінок…
+              </p>
+            }
           >
             <CallView visible={view === "call"} />
           </Suspense>
@@ -278,15 +281,14 @@ export class Guard extends Component<
   override render() {
     if (!this.state.broken) return this.props.children;
     return (
-      <div className="flex h-dvh flex-col items-center justify-center gap-3 p-6 text-center text-sm">
+      <div
+        data-desk-surface=""
+        className="flex h-dvh flex-col items-center justify-center gap-4 bg-(--desk-canvas) p-6 text-center text-(--desk-ink) text-sm"
+      >
         <p>Сторінка зламалась. Те, що ти відповів і написав, збережено.</p>
-        <button
-          type="button"
-          onClick={() => location.reload()}
-          className="h-11 cursor-pointer rounded-lg bg-primary px-5 font-medium text-primary-foreground"
-        >
+        <DeskButton className="h-11 px-5" onClick={() => location.reload()}>
           Оновити
-        </button>
+        </DeskButton>
       </div>
     );
   }

@@ -104,21 +104,23 @@ function OptionRow(props: {
       disabled={props.disabled}
       onClick={props.onToggle}
       className={cn(
-        "flex min-h-9 w-full cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors disabled:cursor-default pointer-coarse:min-h-11 pointer-coarse:items-center",
-        checked ? "bg-info/10" : "hover:bg-muted",
-        props.lit && "ring-2 ring-ring/60",
+        "flex min-h-9.5 w-full cursor-pointer items-start gap-2.5 rounded-[12px] border px-2.5 py-2 text-left transition-colors disabled:cursor-default pointer-coarse:min-h-11 pointer-coarse:items-center",
+        checked
+          ? "border-(--desk-selected-line) bg-(--desk-selected)"
+          : "border-transparent hover:bg-(--desk-subtle)",
+        props.lit && "outline-(--desk-focus) outline-2 -outline-offset-1",
       )}
     >
       <span className="flex h-5.5 shrink-0 items-center gap-2">
         <span
           className={cn(
             "flex size-4 items-center justify-center border transition-colors",
-            multiple ? "rounded" : "rounded-full",
+            multiple ? "rounded-[5px]" : "rounded-full",
             checked
-              ? "border-primary bg-primary text-primary-foreground"
+              ? "border-(--desk-accent) bg-(--desk-accent) text-(--desk-on-accent)"
               : option.recommended
-                ? "border-success bg-success/20"
-                : "border-muted-foreground/50",
+                ? "border-(--desk-ok) bg-(--desk-ok)/18"
+                : "border-(--desk-ink-3)",
           )}
         >
           {checked ? <CheckIcon className="size-3" strokeWidth={3} /> : null}
@@ -128,7 +130,7 @@ function OptionRow(props: {
       <span className="min-w-0 flex-1 text-sm leading-relaxed">
         {option.label}
         {option.hint ? (
-          <span className="block text-muted-foreground text-xs leading-relaxed">{option.hint}</span>
+          <span className="block text-(--desk-ink-2) text-xs leading-relaxed">{option.hint}</span>
         ) : null}
       </span>
     </button>
@@ -205,14 +207,14 @@ function PlainFreeText(props: {
           onKeyDown={(event) => {
             slashMenu.onKeyDown(event);
           }}
-          className="field-sizing-content block max-h-60 min-h-9 min-w-0 flex-1 resize-none rounded-md border border-input bg-transparent px-2.5 py-1.5 text-base focus:border-primary/70 focus:outline-none md:text-sm pointer-coarse:min-h-11 pointer-coarse:py-2.5"
+          className="field-sizing-content block max-h-60 min-h-9.5 min-w-0 flex-1 resize-none rounded-(--desk-r-control) border border-(--desk-line-strong) bg-(--desk-surface) px-3 py-2 text-(--desk-ink) text-base leading-5 transition-colors placeholder:text-(--desk-ink-3) focus:border-(--desk-accent) focus:outline-none md:text-sm pointer-coarse:min-h-11 pointer-coarse:py-[11px]"
         />
         {closed || recordingHere ? null : (
           <MicButton owner={owner} label="Надиктувати коментар" onText={props.onDictated} />
         )}
       </div>
       {recordingHere ? (
-        <div className="flex items-center rounded-xl border border-border bg-muted/40 px-1.5 py-1">
+        <div className="flex items-center rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-1">
           <DictationBar owner={owner} />
         </div>
       ) : null}
@@ -351,10 +353,12 @@ export function PlainCard(props: PlainCardProps) {
       ref={boxRef}
       tabIndex={-1}
       data-oui-plain
-      className="flex flex-col gap-3 p-1 focus:outline-none md:p-2"
+      className="flex flex-col gap-4 p-1 focus:outline-none md:p-2"
     >
-      <div className="rounded-lg border border-border/80 bg-secondary p-4">
-        <h3 className="mb-2 font-semibold text-base leading-snug">{card.title}</h3>
+      <div className="rounded-[16px] border border-(--desk-line-subtle) bg-(--desk-subtle)/65 p-4">
+        <h3 className="mb-2 font-medium text-(--desk-ink) text-base leading-snug tracking-[-0.01em]">
+          {card.title}
+        </h3>
         {body ? (
           <Markdown
             text={body}
@@ -366,8 +370,8 @@ export function PlainCard(props: PlainCardProps) {
       {questions.map((question) => {
         const { options, text } = picks[question.id] ?? EMPTY;
         return (
-          <section key={question.id} className="rounded-lg border border-border bg-card/50 p-4">
-            <h4 className="mb-2 font-semibold text-sm">{question.text}</h4>
+          <section key={question.id} className="border-(--desk-line-subtle) border-t pt-4">
+            <h4 className="mb-2 px-0.5 font-medium text-(--desk-ink) text-sm">{question.text}</h4>
             <div role={question.multiple ? "group" : "radiogroup"} aria-label={question.text}>
               {question.options.map((option, index) => (
                 <OptionRow
@@ -403,20 +407,18 @@ export function PlainCard(props: PlainCardProps) {
       })}
       {closed ? null : questions.length === 0 ? (
         <div className="flex justify-end">
-          <DeskButton className="pointer-coarse:h-11 max-md:w-full" onClick={props.onDone}>
+          <DeskButton className="max-md:w-full" onClick={props.onDone}>
             <CheckIcon /> Зрозуміло, закрити
           </DeskButton>
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-end gap-3">
           {ready ? null : (
-            <span className="text-muted-foreground text-xs">Дай відповідь на кожне питання.</span>
+            <span className="text-(--desk-ink-2) text-(length:--desk-text-ui)">
+              Дай відповідь на кожне питання.
+            </span>
           )}
-          <DeskButton
-            className="pointer-coarse:h-11 max-md:w-full"
-            disabled={!ready}
-            onClick={send}
-          >
+          <DeskButton className="max-md:w-full" disabled={!ready} onClick={send}>
             <SendIcon className="size-3.5" />
             {advice ? "Прийняти рекомендоване" : "Надіслати"}
           </DeskButton>

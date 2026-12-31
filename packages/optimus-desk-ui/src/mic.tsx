@@ -9,6 +9,7 @@ import {
   startDictation,
   stopDictation,
 } from "./dictation.ts";
+import { DeskIconButton } from "./primitives.tsx";
 import { useStore } from "./store.ts";
 
 const LEVEL_BARS = [
@@ -35,7 +36,7 @@ function LevelBars({ level }: { readonly level: number }) {
           <span
             key={id}
             style={{ height: `${pct}%` }}
-            className="w-0.75 rounded-full bg-destructive/80 transition-[height] duration-75"
+            className="w-0.75 rounded-full bg-(--desk-danger) transition-[height] duration-75 motion-reduce:transition-none"
           />
         );
       })}
@@ -50,7 +51,7 @@ export function DictationBar(props: {
 }) {
   const state = useStore(dictationStore);
   if (state.owner !== props.owner || state.phase === "idle") return null;
-  const btnSize = props.compact ? "size-7 pointer-coarse:size-7" : "size-9 pointer-coarse:size-10";
+  const btnSize = props.compact ? "size-8 pointer-coarse:size-11" : "size-9 pointer-coarse:size-11";
 
   if (state.phase === "transcribing") {
     return (
@@ -59,8 +60,8 @@ export function DictationBar(props: {
         data-dictation-state="transcribing"
         className={cn("flex min-w-0 flex-1 items-center gap-2", props.className)}
       >
-        <span className="flex min-w-0 flex-1 items-center gap-2 pl-1.5 text-muted-foreground text-sm">
-          <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-foreground" />
+        <span className="flex min-w-0 flex-1 items-center gap-2 pl-1.5 text-(--desk-ink-2) text-(length:--desk-text-ui)">
+          <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-(--desk-info)" />
           <span className="truncate">Розпізнаю…</span>
         </span>
         <button
@@ -69,7 +70,7 @@ export function DictationBar(props: {
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => cancelDictation(props.owner)}
           className={cn(
-            "flex shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground",
+            "desk-pressable flex shrink-0 cursor-pointer items-center justify-center rounded-[12px] text-(--desk-ink-2) hover:bg-(--desk-fill-hover) hover:text-(--desk-ink)",
             btnSize,
           )}
         >
@@ -91,15 +92,17 @@ export function DictationBar(props: {
         onPointerDown={(event) => event.preventDefault()}
         onClick={() => cancelDictation(props.owner)}
         className={cn(
-          "flex shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground",
+          "desk-pressable flex shrink-0 cursor-pointer items-center justify-center rounded-[12px] text-(--desk-ink-2) hover:bg-(--desk-fill-hover) hover:text-(--desk-ink)",
           btnSize,
         )}
       >
         <XIcon className="size-4" />
       </button>
       <span className="flex min-w-0 flex-1 items-center justify-center gap-2.5">
-        <span className="size-2 shrink-0 rounded-full bg-destructive" />
-        <span className="font-mono text-sm tabular-nums">{formatElapsed(state.elapsedMs)}</span>
+        <span className="size-2 shrink-0 rounded-full bg-(--desk-danger)" />
+        <span className="font-medium text-(--desk-ink) text-(length:--desk-text-ui) tabular-nums">
+          {formatElapsed(state.elapsedMs)}
+        </span>
         <LevelBars level={state.level} />
       </span>
       <button
@@ -108,13 +111,14 @@ export function DictationBar(props: {
         onPointerDown={(event) => event.preventDefault()}
         onClick={stopDictation}
         className={cn(
-          "flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-90",
-          props.compact ? "size-8" : cn("bg-destructive text-white", btnSize),
+          "desk-pressable flex shrink-0 cursor-pointer items-center justify-center rounded-full hover:opacity-90",
+          btnSize,
+          !props.compact && "bg-(--desk-danger) text-(--desk-canvas)",
         )}
       >
         {props.compact ? (
-          <span className="flex size-5.5 items-center justify-center rounded-full bg-destructive text-white">
-            <SquareIcon className="size-2 fill-current" />
+          <span className="flex size-6 items-center justify-center rounded-full bg-(--desk-danger) text-(--desk-canvas)">
+            <SquareIcon className="size-2.5 fill-current" />
           </span>
         ) : (
           <SquareIcon className="size-3.5 fill-current" />
@@ -135,20 +139,16 @@ export function MicButton(props: {
   if (!canDeskDictate()) return null;
   const busyOther = state.phase !== "idle" && state.owner !== props.owner;
   return (
-    <button
-      type="button"
+    <DeskIconButton
       data-mic-button={props.owner}
       aria-label={props.label}
       disabled={props.disabled || busyOther}
       onPointerDown={(event) => event.preventDefault()}
       onClick={() => void startDictation(props.owner, props.onText)}
-      className={cn(
-        "flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground disabled:cursor-default disabled:opacity-40 pointer-coarse:size-11",
-        props.className,
-      )}
+      className={props.className}
     >
       <MicIcon className="size-4.5" />
-    </button>
+    </DeskIconButton>
   );
 }
 
@@ -179,7 +179,7 @@ export function CardVoiceBar(props: {
     <div
       data-card-voice-bar={props.owner}
       className={cn(
-        "flex min-h-8 items-center gap-1.5 px-3.5 pt-0 pb-2 md:px-4.5",
+        "flex min-h-8 items-center gap-1.5 border-(--desk-line-subtle) border-t px-2.5 py-1.5 md:px-3",
         props.className,
       )}
     >
@@ -200,7 +200,7 @@ export function CardVoiceBar(props: {
                   props.onBeforeStart?.();
                   void startDictation(props.owner, props.onText);
                 }}
-                className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:bg-muted disabled:cursor-default disabled:opacity-40 pointer-coarse:size-9"
+                className="desk-pressable flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[13px] text-(--desk-ink-2) hover:bg-(--desk-fill-hover) hover:text-(--desk-ink) disabled:cursor-default disabled:opacity-40 pointer-coarse:size-11"
               >
                 <MicIcon className="size-4" />
               </button>

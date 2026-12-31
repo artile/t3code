@@ -65,21 +65,21 @@ function AgentEntry({
   const [open, setOpen] = useState(false);
   const summary = entry.text.replace(/```\w*\n?|\*\*|`/g, "").trim();
   return (
-    <div className="max-w-[92%] rounded-xl border border-border/70 bg-card/50 text-sm md:max-w-[80%]">
+    <div className="max-w-[92%] overflow-hidden rounded-[16px] border border-(--desk-line) bg-(--desk-surface) text-sm md:max-w-[80%]">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex w-full cursor-pointer items-start gap-1.5 rounded-xl px-2.5 py-2 text-left text-xs hover:bg-muted pointer-coarse:min-h-11"
+        className="-outline-offset-2 flex w-full cursor-pointer items-start gap-2 rounded-[16px] px-3 py-2.5 text-left text-(length:--desk-text-ui) transition-colors hover:bg-(--desk-subtle) pointer-coarse:min-h-11"
       >
         <ChevronRightIcon
-          className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground", open && "rotate-90")}
+          className={cn("mt-0.5 size-3.5 shrink-0 text-(--desk-ink-3)", open && "rotate-90")}
         />
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium">{entry.name ?? "Агент"}</span>
-          {open ? null : <span className="line-clamp-2 text-muted-foreground">{summary}</span>}
+          {open ? null : <span className="line-clamp-2 text-(--desk-ink-2)">{summary}</span>}
         </span>
-        <time className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+        <time className="shrink-0 text-(--desk-ink-3) text-2xs tabular-nums">
           {clock.format(new Date(entry.at))}
         </time>
       </button>
@@ -87,7 +87,7 @@ function AgentEntry({
         <Markdown
           text={entry.text}
           onOpenThread={onOpenThread}
-          className="px-3.5 pb-3 text-sm leading-relaxed"
+          className="px-4 pb-3.5 text-sm leading-relaxed"
         />
       ) : null}
     </div>
@@ -112,18 +112,20 @@ const EntryRow = memo(function EntryRow(props: {
   return (
     <li data-entry={entry.id} className="flex flex-col">
       {props.newDay ? (
-        <p className="pt-2 pb-5 text-center text-muted-foreground text-xs">{dayName(entry.at)}</p>
+        <p className="pt-2 pb-5 text-center font-medium text-(--desk-ink-3) text-xs">
+          {dayName(entry.at)}
+        </p>
       ) : null}
       {entry.from === "tao" ? (
         <div className="flex flex-col items-end gap-1">
-          <div className="min-w-0 max-w-[86%] rounded-2xl bg-message p-3 text-message-foreground md:max-w-[80%]">
+          <div className="min-w-0 max-w-[86%] rounded-(--desk-r-panel) border border-(--desk-line) bg-(--desk-subtle) px-4 py-2.5 text-(--desk-ink) md:max-w-[80%]">
             <Markdown
               text={entry.text}
               onOpenThread={props.onOpenThread}
               className="user-message-markdown leading-relaxed"
             />
           </div>
-          <time className="px-1 text-2xs text-muted-foreground tabular-nums">{time}</time>
+          <time className="px-1 text-(--desk-ink-3) text-2xs tabular-nums">{time}</time>
         </div>
       ) : entry.from === "agent" ? (
         <AgentEntry entry={entry} onOpenThread={props.onOpenThread} />
@@ -138,7 +140,7 @@ const EntryRow = memo(function EntryRow(props: {
             />
           ) : null}
           {entry.streaming ? null : (
-            <time className="mt-1 block text-2xs text-muted-foreground tabular-nums">{time}</time>
+            <time className="mt-1 block text-(--desk-ink-3) text-2xs tabular-nums">{time}</time>
           )}
         </div>
       )}
@@ -170,8 +172,10 @@ function OutgoingRow(props: {
     <li className="flex flex-col items-end gap-1">
       <div
         className={cn(
-          "min-w-0 max-w-[86%] whitespace-pre-wrap rounded-2xl bg-message p-3 text-message-foreground leading-relaxed [overflow-wrap:anywhere] md:max-w-[80%]",
-          failed ? "border border-destructive/50" : "opacity-75",
+          "min-w-0 max-w-[86%] whitespace-pre-wrap rounded-(--desk-r-panel) border bg-(--desk-subtle) px-4 py-2.5 text-(--desk-ink) leading-relaxed [overflow-wrap:anywhere] md:max-w-[80%]",
+          failed
+            ? "border-[color-mix(in_oklab,var(--desk-danger)_50%,var(--desk-line))]"
+            : "border-(--desk-line) opacity-75",
         )}
       >
         {photos.length > 0 ? (
@@ -180,15 +184,15 @@ function OutgoingRow(props: {
               isDeskFileAttachment(attachment) ? (
                 <div
                   key={`${attachment.id}:${attachment.name}:${attachment.sizeBytes}`}
-                  className="flex max-w-52 items-center gap-2 rounded-lg bg-background/15 px-2.5 py-1.5 text-xs"
+                  className="flex max-w-52 items-center gap-2 rounded-[12px] border border-(--desk-line) bg-(--desk-surface) px-2.5 py-1.5 text-xs"
                 >
                   <AttachmentKindIcon
                     mimeType={attachment.mimeType}
                     name={attachment.name}
-                    className="size-4 shrink-0 opacity-85"
+                    className="size-4 shrink-0 text-(--desk-ink-2)"
                   />
                   <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
-                  <span className="shrink-0 text-2xs opacity-75 tabular-nums">
+                  <span className="shrink-0 text-(--desk-ink-3) text-2xs tabular-nums">
                     {formatFileSize(attachment.sizeBytes)}
                   </span>
                 </div>
@@ -197,7 +201,7 @@ function OutgoingRow(props: {
                   key={`${attachment.name}:${attachment.sizeBytes}:${attachment.dataUrl.slice(-24)}`}
                   src={attachment.dataUrl}
                   alt={attachment.name}
-                  className="size-16 rounded-lg object-cover"
+                  className="size-16 rounded-[12px] object-cover"
                 />
               ),
             )}
@@ -209,34 +213,26 @@ function OutgoingRow(props: {
       </div>
       {failed ? (
         <div role="alert" className="flex max-w-[86%] flex-wrap items-center justify-end gap-2">
-          <p className="text-destructive-foreground text-xs">Не дійшло. {message.failed}</p>
+          <p className="text-(--desk-danger) text-(length:--desk-text-ui)">
+            Не дійшло. {message.failed}
+          </p>
           {message.missingAttachments || !props.onResend ? null : (
-            <DeskButton
-              variant="outline"
-              size="xs"
-              className="pointer-coarse:h-11"
-              onClick={() => props.onResend!(message)}
-            >
+            <DeskButton variant="outline" size="xs" onClick={() => props.onResend!(message)}>
               Ще раз
             </DeskButton>
           )}
           {props.onEdit ? (
-            <DeskButton
-              variant="ghost"
-              size="xs"
-              className="pointer-coarse:h-11"
-              onClick={() => props.onEdit!(message)}
-            >
+            <DeskButton variant="ghost" size="xs" onClick={() => props.onEdit!(message)}>
               Виправити
             </DeskButton>
           ) : null}
         </div>
       ) : message.arrivedAt !== undefined ? (
-        <p className="inline-flex items-center gap-1 px-1 text-2xs text-success-foreground">
+        <p className="inline-flex items-center gap-1 px-1 text-(--desk-ok) text-2xs">
           <CheckIcon className="size-3" strokeWidth={2.5} /> Надіслано
         </p>
       ) : (
-        <p className="px-1 text-2xs text-muted-foreground">
+        <p className="px-1 text-(--desk-ink-3) text-2xs">
           {online ? "Надсилаю…" : "Чекає на зв'язок, дійде саме"}
         </p>
       )}
@@ -258,30 +254,30 @@ export function DeskWorkTray(props: {
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
 
   return (
-    <div className="shrink-0 border-border border-b bg-card/40">
+    <div className="shrink-0 border-(--desk-line-subtle) border-b bg-(--desk-surface)">
       <div className="mx-auto w-full max-w-(--chat-content-max-width)">
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((was) => !was)}
-          className="flex h-10 w-full cursor-pointer items-center gap-3 px-3 text-left text-muted-foreground text-xs transition-colors hover:text-foreground md:px-6"
+          className="-outline-offset-2 flex h-10 w-full cursor-pointer items-center gap-3 px-3 text-left text-(--desk-ink-2) text-xs transition-colors hover:text-(--desk-ink) md:px-6 pointer-coarse:h-11"
         >
           {working.length > 0 ? (
             <span className="inline-flex items-center gap-1.5">
               <span
                 className={cn(
                   "size-1.5 shrink-0 rounded-full",
-                  hasRunning ? "bg-info" : "border border-muted-foreground",
+                  hasRunning ? "bg-(--desk-info)" : "border border-(--desk-ink-3)",
                 )}
               />
-              <span className={cn(hasRunning && "font-medium text-foreground")}>
+              <span className={cn(hasRunning && "font-medium text-(--desk-ink)")}>
                 У роботі {working.length}
               </span>
             </span>
           ) : null}
           {later.length > 0 ? (
             <span className="inline-flex items-center gap-1.5">
-              <span className="size-1.5 shrink-0 rounded-full border border-muted-foreground" />
+              <span className="size-1.5 shrink-0 rounded-full border border-(--desk-ink-3)" />
               <span>Повернуться пізніше {later.length}</span>
             </span>
           ) : null}
@@ -289,11 +285,11 @@ export function DeskWorkTray(props: {
           <Chevron className="size-3.5 shrink-0" />
         </button>
         {open ? (
-          <div className="max-h-[40dvh] overflow-y-auto border-border/60 border-t px-2 pt-1.5 pb-2.5 md:px-4">
+          <div className="max-h-[40dvh] overflow-y-auto border-(--desk-line-subtle) border-t px-2 pt-1.5 pb-2.5 md:px-4">
             {working.length > 0 ? (
               <div className="flex flex-col gap-0.5">
                 {later.length > 0 ? (
-                  <p className="px-2.5 pt-0.5 pb-0.5 font-medium text-2xs text-muted-foreground/80">
+                  <p className="px-2.5 pt-0.5 pb-0.5 font-medium text-(--desk-ink-3) text-xs">
                     У роботі
                   </p>
                 ) : null}
@@ -304,7 +300,7 @@ export function DeskWorkTray(props: {
             ) : null}
             {later.length > 0 ? (
               <div className={cn("flex flex-col gap-0.5", working.length > 0 && "mt-2")}>
-                <p className="px-2.5 pt-0.5 pb-0.5 font-medium text-2xs text-muted-foreground/80">
+                <p className="px-2.5 pt-0.5 pb-0.5 font-medium text-(--desk-ink-3) text-xs">
                   Повернуться пізніше
                 </p>
                 {later.map((item) => (
@@ -426,8 +422,8 @@ function DeskComposer(props: {
   return (
     <div
       className={cn(
-        "relative flex flex-col rounded-3xl border bg-card shadow-composer transition-[border-color] focus-within:border-foreground/16",
-        props.dragging ? "border-primary/60" : "border-foreground/8",
+        "relative flex flex-col rounded-(--desk-r-composer) border bg-(--desk-raised) p-2 shadow-(--desk-shadow-raised) transition-[border-color] focus-within:border-(--desk-accent)",
+        props.dragging ? "border-(--desk-accent)" : "border-(--desk-line)",
       )}
     >
       <SlashCommandMenu controller={slashMenu} />
@@ -435,17 +431,14 @@ function DeskComposer(props: {
         photos={photos}
         scope={photoScope}
         onRemove={(id) => removeScopePhotoById(photoScope, id)}
-        className="px-3 pt-2.5 pb-1"
+        className="px-1.5 pt-1.5 pb-2.5"
       />
-      <div className="flex items-end gap-1 py-1 pr-1.5 pl-1.5">
+      <div className="flex items-end gap-1">
         {dictating ? (
-          <DictationBar
-            owner={photoScope}
-            className="min-h-10 py-0.5 pl-1.5 pointer-coarse:min-h-11"
-          />
+          <DictationBar owner={photoScope} className="min-h-10 pointer-coarse:min-h-11" />
         ) : (
           <>
-            <PhotoPickButton scope={photoScope} environmentId={environmentId} className="mb-0.5" />
+            <PhotoPickButton scope={photoScope} environmentId={environmentId} />
             <textarea
               ref={fieldRef}
               data-optimus-input
@@ -487,12 +480,11 @@ function DeskComposer(props: {
                 event.preventDefault();
                 submit();
               }}
-              className="field-sizing-content block max-h-[min(15rem,40dvh)] min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-2.5 text-base leading-6 placeholder:text-muted-foreground focus:outline-none"
+              className="field-sizing-content block max-h-[min(15rem,40dvh)] min-w-0 flex-1 resize-none self-center bg-transparent px-1.5 py-1.5 text-(--desk-ink) text-base leading-6 placeholder:text-(--desk-ink-3) focus:outline-none md:text-[0.9375rem]"
             />
             <MicButton
               owner={photoScope}
               label="Голосове повідомлення"
-              className="mb-0.5"
               onText={(spoken) => {
                 const next = appendDictatedText(text, spoken);
                 onTextChange(next);
@@ -507,8 +499,10 @@ function DeskComposer(props: {
               onPointerDown={(event) => event.preventDefault()}
               onClick={submit}
               className={cn(
-                "mb-0.5 flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors duration-200 disabled:cursor-default pointer-coarse:size-11",
-                canSend ? "bg-foreground text-background" : "bg-foreground/8 text-muted-foreground",
+                "desk-pressable flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full disabled:cursor-default pointer-coarse:size-11",
+                canSend
+                  ? "bg-(--desk-accent) text-(--desk-on-accent) hover:bg-(--desk-accent-hover)"
+                  : "bg-(--desk-subtle) text-(--desk-ink-3)",
               )}
             >
               <ArrowUpIcon className="size-4.5" strokeWidth={2.25} />
@@ -657,7 +651,7 @@ export function DeskChatView(props: DeskChatViewProps) {
   if (chat === null) {
     if (props.emptyState) return <>{props.emptyState}</>;
     return (
-      <p role="status" className="m-auto p-6 text-muted-foreground text-sm">
+      <p role="status" className="m-auto p-6 text-(--desk-ink-2) text-(length:--desk-text-ui)">
         {online ? "Завантажую розмову…" : "З'єднуюся…"}
       </p>
     );
@@ -699,9 +693,9 @@ export function DeskChatView(props: DeskChatViewProps) {
         <div
           aria-hidden="true"
           data-desk-file-drop-overlay="true"
-          className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-2xl border-2 border-primary/55 border-dashed bg-background/75 backdrop-blur-[2px]"
+          className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-(--desk-r-surface) border-(--desk-accent) border-2 border-dashed bg-(--desk-canvas)/80"
         >
-          <span className="rounded-full border border-primary/30 bg-card px-4 py-2 font-medium text-foreground text-sm shadow-sm">
+          <span className="rounded-full border border-(--desk-line) bg-(--desk-raised) px-4 py-2 font-medium text-(--desk-ink) text-(length:--desk-text-ui) shadow-(--desk-shadow-raised)">
             Відпусти файли, щоб прикріпити
           </span>
         </div>
@@ -718,7 +712,7 @@ export function DeskChatView(props: DeskChatViewProps) {
           aria-label="Розмова з Optimus"
           className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-5"
         >
-          <li className="min-h-6 text-center text-muted-foreground text-xs">
+          <li className="min-h-6 text-center text-(--desk-ink-3) text-xs">
             {chat.earlier === null ? (
               "Початок розмови"
             ) : olderProblem ? (
@@ -756,9 +750,9 @@ export function DeskChatView(props: DeskChatViewProps) {
           {chat.running ? (
             <li
               role="status"
-              className="flex items-center gap-2 px-1 text-muted-foreground text-sm"
+              className="flex items-center gap-2 px-1 text-(--desk-ink-2) text-(length:--desk-text-ui)"
             >
-              <span className="size-2 shrink-0 rounded-full bg-info" />
+              <span className="size-1.5 shrink-0 rounded-full bg-(--desk-info)" />
               <span className="min-w-0 truncate">{chat.activity ?? "Працює"}</span>
             </li>
           ) : null}
@@ -770,9 +764,9 @@ export function DeskChatView(props: DeskChatViewProps) {
             type="button"
             aria-label="До останнього повідомлення"
             onClick={toEnd}
-            className="-top-14 absolute right-4 flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-popover shadow-lg hover:bg-accent md:right-8"
+            className="desk-pressable -top-13 absolute right-4 flex size-9 cursor-pointer items-center justify-center rounded-full border border-(--desk-line) bg-(--desk-raised) text-(--desk-ink) shadow-(--desk-shadow-raised) hover:bg-(--desk-fill-hover) md:right-8 pointer-coarse:size-11"
           >
-            <ArrowDownIcon className="size-4.5" />
+            <ArrowDownIcon className="size-4" />
           </button>
         ) : null}
         <div className="mx-auto w-full max-w-(--chat-content-max-width)">

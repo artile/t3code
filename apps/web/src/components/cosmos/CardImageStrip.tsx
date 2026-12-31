@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- CosmOS fork card attachments are intentionally authored in Ukrainian */
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { AttachmentKindIcon, formatFileSize } from "@t3tools/optimus-desk-ui";
+import { AttachmentKindIcon, DeskIconButton, formatFileSize } from "@t3tools/optimus-desk-ui";
 import { LoaderCircleIcon, PaperclipIcon, RotateCwIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 
@@ -37,24 +37,20 @@ export function CardFilePickButton(props: {
           }
         }}
       />
-      <button
-        type="button"
+      <DeskIconButton
         data-card-file-pick={props.cardKey}
         aria-label="Додати файл або фото"
         aria-busy={preparing || undefined}
         onPointerDown={(event) => event.preventDefault()}
         onClick={() => inputRef.current?.click()}
-        className={cn(
-          "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground pointer-coarse:size-9",
-          props.className,
-        )}
+        className={cn("size-8 rounded-xl", props.className)}
       >
         {preparing ? (
           <LoaderCircleIcon className="size-4 animate-spin" />
         ) : (
           <PaperclipIcon className="size-4" />
         )}
-      </button>
+      </DeskIconButton>
     </>
   );
 }
@@ -135,13 +131,13 @@ export function CardImageStrip(props: {
             data-file-attachment={item.name}
             data-upload-state={item.error ? "failed" : item.uploading ? "uploading" : "ready"}
             className={cn(
-              "relative flex h-16 max-w-56 shrink-0 items-center gap-2.5 rounded-xl border bg-muted/40 pr-3 pl-2.5",
-              item.error ? "border-destructive/60 bg-destructive/10" : "border-border",
+              "relative flex h-16 max-w-56 shrink-0 items-center gap-2.5 rounded-2xl border bg-(--desk-subtle) pr-3 pl-2.5",
+              item.error ? "border-(--desk-danger)" : "border-(--desk-line)",
             )}
           >
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background/80 text-muted-foreground">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--desk-surface) text-(--desk-ink-2)">
               {item.uploading ? (
-                <LoaderCircleIcon className="size-4.5 animate-spin text-foreground" />
+                <LoaderCircleIcon className="size-4.5 animate-spin text-(--desk-info)" />
               ) : (
                 <AttachmentKindIcon
                   mimeType={item.mimeType}
@@ -151,10 +147,12 @@ export function CardImageStrip(props: {
               )}
             </span>
             <div className="min-w-0 flex-1">
-              <p className="truncate font-medium text-xs leading-tight">{item.name}</p>
-              <p className="mt-0.5 truncate text-2xs text-muted-foreground tabular-nums">
+              <p className="truncate font-medium text-(--desk-ink) text-xs leading-tight">
+                {item.name}
+              </p>
+              <p className="mt-0.5 truncate text-(--desk-ink-3) text-2xs tabular-nums">
                 {item.error ? (
-                  <span className="text-destructive-foreground">Помилка завантаження</span>
+                  <span className="text-(--desk-danger)">Помилка завантаження</span>
                 ) : item.uploading ? (
                   item.progress && item.progress > 0 ? (
                     `Завантаження ${item.progress}%`
@@ -172,7 +170,7 @@ export function CardImageStrip(props: {
                 aria-label={`Повторити завантаження ${item.name}`}
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={() => retryCardFileUpload(cardKey, item.id)}
-                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-background text-foreground hover:bg-accent"
+                className="relative flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-(--desk-line) bg-(--desk-surface) text-(--desk-ink) transition-colors hover:bg-(--desk-fill-hover) pointer-coarse:after:absolute pointer-coarse:after:size-11"
               >
                 <RotateCwIcon className="size-3.5" />
               </button>
@@ -182,7 +180,7 @@ export function CardImageStrip(props: {
               aria-label={`Прибрати файл ${item.name}`}
               onPointerDown={(event) => event.preventDefault()}
               onClick={() => removeCardAttachment(cardKey, item.id)}
-              className="-top-1.5 -right-1.5 absolute flex size-6 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-xs hover:text-foreground"
+              className="-top-1.5 -right-1.5 absolute flex size-6 cursor-pointer items-center justify-center rounded-full border border-(--desk-line-strong) bg-(--desk-raised) text-(--desk-ink-2) transition-colors hover:text-(--desk-ink) pointer-coarse:after:absolute pointer-coarse:after:size-11"
             >
               <XIcon className="size-3.5" />
             </button>
@@ -192,18 +190,18 @@ export function CardImageStrip(props: {
             <img
               src={item.dataUrl}
               alt={item.name}
-              className="h-20 max-w-40 rounded-md border border-border object-cover"
+              className="h-20 max-w-40 rounded-xl border border-(--desk-line) object-cover"
             />
-            <span className="absolute bottom-1 left-1 rounded bg-background/80 px-1 font-mono text-2xs">
+            <span className="absolute bottom-1 left-1 rounded-md bg-(--desk-raised) px-1 font-mono text-(--desk-ink-2) text-2xs">
               IMG{index + 1}
             </span>
             <button
               type="button"
               aria-label={`Прибрати IMG${index + 1}`}
               onClick={() => removeCardAttachment(cardKey, item.id)}
-              className="-top-1.5 -right-1.5 absolute rounded-full border border-border bg-background p-0.5 text-muted-foreground hover:text-foreground"
+              className="-top-1.5 -right-1.5 absolute flex size-6 cursor-pointer items-center justify-center rounded-full border border-(--desk-line-strong) bg-(--desk-raised) text-(--desk-ink-2) transition-colors hover:text-(--desk-ink) pointer-coarse:after:absolute pointer-coarse:after:size-11"
             >
-              <XIcon className="size-3" />
+              <XIcon className="size-3.5" />
             </button>
           </div>
         ),

@@ -25,7 +25,8 @@
     "./DeskSnoozeMenu": "./src/DeskSnoozeMenu.tsx",
     "./snooze": "./src/snooze.ts",
     "./batchApprovals": "./src/batchApprovals.ts",
-    "./BatchApprovalCard": "./src/BatchApprovalCard.tsx"
+    "./BatchApprovalCard": "./src/BatchApprovalCard.tsx",
+    "./uiArc.css": "./src/uiArc.css"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit"
