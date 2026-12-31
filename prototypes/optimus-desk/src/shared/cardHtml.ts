@@ -7,8 +7,9 @@ const MARKER = "data-desk-card-style";
  */
 const CARD_HEAD =
   `<style ${MARKER}>` +
-  "html{padding:0!important}" +
-  "body{margin:0!important;padding:14px 14px 4px!important;box-sizing:border-box!important}" +
+  "html{padding:0!important;scrollbar-width:none;-ms-overflow-style:none}" +
+  "body{margin:0!important;padding:14px 14px 4px!important;box-sizing:border-box!important;scrollbar-width:none;-ms-overflow-style:none}" +
+  "html::-webkit-scrollbar,body::-webkit-scrollbar{display:none}" +
   "@media (min-width:768px){body{padding:16px 18px 6px!important}}" +
   "#oui-shell,body.oui-kbd-armed #oui-shell,body.oui-kbd-active #oui-shell{" +
   "border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;padding:0!important" +

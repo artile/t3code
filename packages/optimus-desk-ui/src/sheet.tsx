@@ -50,7 +50,10 @@ export function Sheet(props: {
           <XIcon className="size-4" />
         </button>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain px-3 pt-1 pb-[calc(env(safe-area-inset-bottom)+0.75rem)]">
+      <div
+        data-desk-scroller
+        className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain px-3 pt-1 pb-[calc(env(safe-area-inset-bottom)+0.75rem)]"
+      >
         {props.children}
       </div>
     </dialog>

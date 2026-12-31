@@ -1657,6 +1657,7 @@ export function CardStackOverlay() {
               <div className="flex min-h-0 flex-1">
                 {renderSidebar()}
                 <div
+                  data-card-scroller
                   data-oui-focus={!composing ? "" : undefined}
                   data-oui-warm={!composing ? undefined : ""}
                   className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-3.5 py-4 scrollbar-gutter-both sm:px-6 sm:py-5"

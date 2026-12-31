@@ -249,3 +249,14 @@
     }
   }
 }
+
+/* Unlayered so hidden scrollbars override scrollbar-gutter-both without leaving blank side gutters. */
+[data-desk-surface] :is([data-card-scroller], [data-chat-scroller], [data-desk-scroller]) {
+  scrollbar-width: none;
+  scrollbar-gutter: auto;
+  -ms-overflow-style: none;
+}
+[data-desk-surface]
+  :is([data-card-scroller], [data-chat-scroller], [data-desk-scroller])::-webkit-scrollbar {
+  display: none;
+}
