@@ -1,0 +1,17 @@
+{
+  "name": "@t3tools/optimus-desk-voice",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run server.ts",
+    "agent": "bun run agent.ts",
+    "check": "bun run check.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "effect": "4.2.2"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.10"
+  }
+}
