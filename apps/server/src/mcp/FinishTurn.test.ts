@@ -375,6 +375,23 @@ it.layer(makeLayer(unavailable))("t3_finish_turn", (it) => {
         recipient: "user",
         reportSummary: "The answer",
       });
+      yield* TestClock.adjust(1);
+      yield* sink.write({
+        events: [
+          messageUpdatedEvent(
+            "ask-" + threadId,
+            makeMessage(threadId, MessageId.make("ask-" + threadId), yield* DateTime.now, {
+              runId,
+              role: "user",
+              createdBy: "agent",
+              creationSource: "mcp",
+            }),
+          ),
+        ],
+      });
+      yield* invoke(threadId, { to: "orchestrator", report: "One more" });
+      const both = yield* store.getThreadRecords(threadId, ["runs"]);
+      expect(both.runs[0]?.turnFinish?.reportSummary).toBe("The answer\n\nOne more");
     }),
   );
   it.effect("a repeated report goes out once, and another asker still gets the same words", () =>

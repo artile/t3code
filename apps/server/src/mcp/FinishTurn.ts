@@ -184,6 +184,11 @@ interface Settlement {
   readonly requested_at: string;
   readonly requested_sequence: number;
 }
+/** A parent reads its child's reports once, when the run ends, so a later one follows the first. */
+const reportSummary = (report: string, earlier: string | undefined) =>
+  earlier === undefined || earlier === report || earlier.endsWith(`\n\n${report}`)
+    ? (earlier ?? report)
+    : `${earlier}\n\n${report}`;
 const record = Effect.fn("FinishTurn.finish")(function* (
   input: FinishInput,
   schedule: (row: Settlement) => Effect.Effect<void>,
@@ -357,7 +362,7 @@ const record = Effect.fn("FinishTurn.finish")(function* (
           reportStatus: told.reportStatus,
           data: told.data,
         }
-      : {};
+      : { reportSummary: undefined, data: undefined };
   const turnFinish: OrchestrationV2TurnFinish = kept
     ? { ...kept, answeredMessageIds, reportKeys, repeatedAt: recordedAt, settleAfterSequence }
     : {
@@ -373,12 +378,12 @@ const record = Effect.fn("FinishTurn.finish")(function* (
         ...(input.to === "orchestrator"
           ? {
               targetThreadId: routing?.targetThreadId,
-              reportSummary: input.report,
+              reportSummary: reportSummary(input.report, reported.reportSummary),
               environmentId: isDelegatedAppThread(thread)
                 ? thread.delegatedFrom?.environmentId
                 : input.environmentId,
               reportStatus: input.status ?? "done",
-              data: input.data,
+              data: input.data ?? reported.data,
             }
           : {}),
         settleAfterSequence,
