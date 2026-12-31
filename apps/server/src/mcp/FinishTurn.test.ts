@@ -314,6 +314,8 @@ it.layer(makeLayer(unavailable))("t3_finish_turn", (it) => {
         yield* steer("two-");
         const second = yield* invoke(threadId, card("Second"));
         expect(second).toMatchObject({ recipient: "user" });
+        // Neither card has a name, and the later one leaves the first open.
+        expect(yield* store.listOpenUserCardsForThread(threadId)).toHaveLength(2);
         expect(yield* recorded).toMatchObject({ cardIds: second.cardIds });
         expect(yield* invoke(threadId, quiet)).toMatchObject(refused);
       }),
@@ -353,6 +355,26 @@ it.layer(makeLayer(unavailable))("t3_finish_turn", (it) => {
         reportSummary: "The answer",
       });
       expect(yield* invoke(threadId, report)).toMatchObject({ code: "invalid_request" });
+      yield* TestClock.adjust(1);
+      yield* sink.write({
+        events: [
+          messageUpdatedEvent(
+            "last-" + threadId,
+            makeMessage(threadId, MessageId.make("last-" + threadId), yield* DateTime.now, {
+              runId,
+              role: "user",
+              createdBy: "agent",
+              creationSource: "mcp",
+            }),
+          ),
+        ],
+      });
+      yield* invoke(threadId, { to: "user", card: { kind: "result", title: "Card" } });
+      const later = yield* store.getThreadRecords(threadId, ["runs"]);
+      expect(later.runs[0]?.turnFinish).toMatchObject({
+        recipient: "user",
+        reportSummary: "The answer",
+      });
     }),
   );
   it.effect("a repeated report goes out once, and another asker still gets the same words", () =>
@@ -476,6 +498,8 @@ it.layer(makeLayer(unavailable))("t3_finish_turn", (it) => {
           ),
         ],
       });
+      expect(yield* invoke(threadId, { to: "user" })).toMatchObject({ code: "invalid_request" });
+      expect(yield* settles).toHaveLength(1);
       const card = { kind: "result", title: "Late result" };
       expect(yield* invoke(threadId, { to: "user", card })).toMatchObject({ recipient: "user" });
       expect(yield* settles).toHaveLength(0);

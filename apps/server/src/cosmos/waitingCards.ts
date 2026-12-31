@@ -135,6 +135,7 @@ export function finishInputs(
   );
   const open = inputs.filter((message) => !answered.has(message.id));
   return {
+    answered: inputs.length - open.length,
     open,
     /** The messages that a finish at `now` answers. */
     answeredAt: (now: DateTime.Utc) => {

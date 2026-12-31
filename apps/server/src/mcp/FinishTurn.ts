@@ -53,12 +53,22 @@ type Routing = {
   reason?: string | undefined;
   reportKey?: string;
 };
+const hash = Effect.fn("FinishTurn.hash")(function* (parts: ReadonlyArray<unknown>) {
+  const digest = yield* Digest.Digest;
+  return yield* digest
+    .digestHex(Digest.sha256, new TextEncoder().encode(stableStringify(parts)))
+    .pipe(Effect.mapError(unavailable));
+});
 const route = Effect.fn("FinishTurn.route")(function* (
   input: Report,
   runId: RunId,
   readOnly: boolean,
   originRunId: RunId = runId,
-  previous: { readonly at: string | undefined; readonly reportKeys: ReadonlyArray<string> },
+  previous: {
+    readonly at: string | undefined;
+    readonly reportKeys: ReadonlyArray<string>;
+    readonly open: ReturnType<typeof finishInputs>["open"];
+  },
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -112,29 +122,32 @@ const route = Effect.fn("FinishTurn.route")(function* (
     );
   if (!debt && (!input.targetThreadId || repliesToReport))
     return { delivered: false, reason: "no_owed_recipient" };
-  const digest = yield* Digest.Digest;
-  const reportKey = yield* digest
-    .digestHex(
-      Digest.sha256,
-      new TextEncoder().encode(
-        stableStringify([
-          environmentId ?? null,
-          targetThreadId,
-          input.status ?? "done",
-          input.report,
-        ]),
-      ),
-    )
-    .pipe(Effect.mapError(unavailable));
+  const reportKey = yield* hash([
+    runId,
+    environmentId ?? null,
+    targetThreadId,
+    input.status ?? "done",
+    input.report,
+  ]);
   const repeats = previous.reportKeys.includes(reportKey);
-  // A call repeated because its answer got lost. With a new debt, the same words answer it.
-  if (repeats && !debt) return { targetThreadId, delivered: false, reason: "already_sent" };
+  // Another environment keeps its own debts, so there its last open message is the new request.
+  const ask =
+    debt?.lastAskId ??
+    (environmentId
+      ? previous.open.findLast(
+          ({ linkedSender }) =>
+            linkedSender?.environmentId === environmentId &&
+            linkedSender.threadId === targetThreadId,
+        )?.id
+      : undefined);
+  // A call repeated because its answer got lost. For a new request, the same words answer it.
+  if (repeats && !ask) return { targetThreadId, delivered: false, reason: "already_sent" };
   if (readOnly) return yield* denied("Read-only turns cannot send to another thread.");
   const request = {
     threadId: targetThreadId,
     message: input.report,
     reportInMinutes: 0,
-    clientRequestId: `finish-${runId}-${reportKey}${repeats ? `-${debt?.lastAskId}` : ""}`,
+    clientRequestId: `finish-${repeats ? yield* hash([reportKey, ask]) : reportKey}`,
   };
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
   const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -273,8 +286,6 @@ const record = Effect.fn("FinishTurn.finish")(function* (
         );
     }
   }
-  // The turn went on after it asked to settle.
-  if (run.turnFinish?.settleAfterSequence !== undefined) yield* unschedule(threadId);
   const pages =
     input.to === "user"
       ? yield* publishCards(
@@ -283,6 +294,7 @@ const record = Effect.fn("FinishTurn.finish")(function* (
           runId,
           !readOnly && limits.runtimeMode === "full-access" && bound.localFiles,
           children && !reader,
+          run.turnFinish ? inputs.answered : 0,
         )
       : [];
   const routing: Routing | undefined =
@@ -295,6 +307,7 @@ const record = Effect.fn("FinishTurn.finish")(function* (
         : yield* route(input, runId, readOnly, run.guardOriginRunId, {
             at: explicit ? (finish.repeatedAt ?? finish.recordedAt) : undefined,
             reportKeys: run.turnFinish?.reportKeys ?? [],
+            open: inputs.open,
           })
       : undefined;
   const now = yield* DateTime.now;
@@ -334,9 +347,21 @@ const record = Effect.fn("FinishTurn.finish")(function* (
   const settleAfterSequence = settle
     ? yield* threads.getThreadEventSequence(threadId).pipe(Effect.mapError(unavailable))
     : undefined;
+  // The parent reads a child's report from the record, so a later card carries it.
+  const reported =
+    isDelegatedAppThread(thread) && told?.reportSummary !== undefined
+      ? {
+          targetThreadId: told.targetThreadId,
+          reportSummary: told.reportSummary,
+          environmentId: told.environmentId,
+          reportStatus: told.reportStatus,
+          data: told.data,
+        }
+      : {};
   const turnFinish: OrchestrationV2TurnFinish = kept
     ? { ...kept, answeredMessageIds, reportKeys, repeatedAt: recordedAt, settleAfterSequence }
     : {
+        ...reported,
         source: "finish_turn",
         answeredMessageIds,
         reportKeys,
@@ -370,6 +395,8 @@ const record = Effect.fn("FinishTurn.finish")(function* (
     })
     .pipe(Effect.mapError(dispatchFailure));
   bound.sentTo.clear();
+  // The turn went on after it asked to settle.
+  if (run.turnFinish?.settleAfterSequence !== undefined && !settle) yield* unschedule(threadId);
   if (turnFinish.settleAfterSequence !== undefined)
     yield* schedule({
       thread_id: threadId,

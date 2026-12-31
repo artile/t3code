@@ -118,6 +118,8 @@ export const publishCards = Effect.fn("FinishTurn.publishCards")(function* (
   runId: RunId,
   localFiles: boolean,
   refuseReport: boolean,
+  /** What earlier finishes of the run answered: a later card must not take an earlier one's name. */
+  answered: number,
 ) {
   if (input.settle) return yield* invalid("A user card cannot settle its thread.");
   if ([input.card, input.cards, input.htmlPath].filter((value) => value !== undefined).length !== 1)
@@ -133,7 +135,7 @@ export const publishCards = Effect.fn("FinishTurn.publishCards")(function* (
   const names = new Set<string>();
   const named = cards.map((card, index) => ({
     card,
-    name: card.name ?? `finish-${prefix}-${index + 1}`,
+    name: card.name ?? `finish-${prefix}-${answered ? `${answered}-` : ""}${index + 1}`,
   }));
   for (const { card, name } of named) {
     if (reserved(name) || card.closes?.some(reserved) || names.has(name))
