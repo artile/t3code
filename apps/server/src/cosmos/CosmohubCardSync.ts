@@ -162,9 +162,12 @@ const make = Effect.gen(function* () {
     string,
     { readonly entry: Entry; readonly dueAt: number; readonly attempts: number }
   >();
+  const closingInFlight = new Set<string>();
+  const closeCancelled = new Set<string>();
   const MAX_CLOSE_ATTEMPTS = 4;
   const closeWake = yield* Queue.sliding<void>(1);
   const enqueueClose = (cardId: string, entry: Entry) => {
+    closeCancelled.delete(cardId);
     if (!pendingClose.has(cardId)) {
       queuedCloses.set(cardId, entry);
       Queue.offerUnsafe(closeWake, undefined);
@@ -173,6 +176,7 @@ const make = Effect.gen(function* () {
   const cancelClose = (cardId: string) => {
     queuedCloses.delete(cardId);
     pendingClose.delete(cardId);
+    if (closingInFlight.has(cardId)) closeCancelled.add(cardId);
   };
   const retain = (id: ThreadId, current?: Set<Entry>, closeActive = true) => {
     for (const entry of active.get(id) ?? []) {
@@ -251,14 +255,18 @@ const make = Effect.gen(function* () {
     if (!value) return false;
     const row = "card" in value ? value.card : value;
     const entry =
-      expected ?? (row.source_key ? entries.get(row.source_key) : byId.get(row.card_id));
+      expected ??
+      (row.source_key ? entries.get(row.source_key) : undefined) ??
+      byId.get(row.card_id) ??
+      recent.get(row.card_id);
     if (!entry || (row.source_key && row.source_key !== entry.payload.source_key)) return false;
     const prev = entry.remote;
     if (prev && prev.card_id !== row.card_id) return false;
     if ((prev?.updated_at ?? 0) > (row.updated_at ?? Infinity)) return true;
     if (entries.get(entry.payload.source_key) !== entry) {
+      entry.remote = row;
+      if (row.status !== "open" && row.status !== "aside") cancelClose(row.card_id);
       if (evictedForClose.delete(entry)) {
-        entry.remote = row;
         recent.set(row.card_id, entry);
         if (recent.size > 512) recent.delete(recent.keys().next().value!);
         if (row.status === "open" || row.status === "aside") enqueueClose(row.card_id, entry);
@@ -350,14 +358,17 @@ const make = Effect.gen(function* () {
               if (!pendingClose.delete(cardId)) return;
               if (entries.has(entry.payload.source_key)) return;
               if (entry.remote?.status !== "open" && entry.remote?.status !== "aside") return;
+              closingInFlight.add(cardId);
               const ok = yield* send(
                 Request.post(`${config.base}/${cardId}/state`).pipe(
                   Request.bodyJsonUnsafe({ action: "dismissed", surface: "t3" }),
                 ),
                 entry,
-              );
+              ).pipe(Effect.ensuring(Effect.sync(() => closingInFlight.delete(cardId))));
+              const cancelled = closeCancelled.delete(cardId);
               if (
                 !ok &&
+                !cancelled &&
                 attempts + 1 < MAX_CLOSE_ATTEMPTS &&
                 !entries.has(entry.payload.source_key) &&
                 !pendingClose.has(cardId) &&
