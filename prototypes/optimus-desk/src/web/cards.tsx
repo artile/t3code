@@ -155,10 +155,8 @@ function ClosedCardView(props: {
   const commentRef = useRef<((spoken: string) => void) | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [, setCanComment] = useState(false);
-  const [text, setText] = useState(() => (card.sentText ? stripPageFooter(card.sentText) : ""));
-  const [cursor, setCursor] = useState(() =>
-    card.sentText ? stripPageFooter(card.sentText).length : 0,
-  );
+  const [text, setText] = useState("");
+  const [cursor, setCursor] = useState(0);
   const [sending, setSending] = useState(false);
   const [reopening, setReopening] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
