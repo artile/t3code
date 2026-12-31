@@ -263,6 +263,29 @@ async function serveCardResponse(
   return res.end(withDeskCardStyle(html));
 }
 
+const PROJECT_ICON_ROUTE = /^\/api\/project-icon\/([^/]+)\/([^/]+)$/;
+
+async function serveProjectIconResponse(
+  res: NodeHttp.ServerResponse,
+  bridge: Bridge,
+  match: RegExpExecArray,
+) {
+  if (!bridge.projectIcon) return refuse(res, 404);
+  const [environment, projectId] = [match[1], match[2]].map((part) => decodedSegment(part!));
+  const asset = await bridge.projectIcon(environment!, projectId!);
+  if (asset === null) return refuse(res, 404);
+  const isSvg = asset.contentType.toLowerCase().includes("svg");
+  res.writeHead(200, {
+    "Content-Type": asset.contentType,
+    "Content-Length": asset.bytes.byteLength,
+    "Cache-Control": "private, max-age=86400",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    ...(isSvg ? { "Content-Security-Policy": "default-src 'none'; sandbox" } : {}),
+  });
+  return res.end(asset.bytes);
+}
+
 async function uploadFileAttachment(
   req: NodeHttp.IncomingMessage,
   res: NodeHttp.ServerResponse,
@@ -452,6 +475,11 @@ export function openHeadlessBridge(
       return;
     }
     if (path === "/api/skills") return json(res, 200, bridge.skills());
+    const icon = PROJECT_ICON_ROUTE.exec(path);
+    if (icon) {
+      await serveProjectIconResponse(res, bridge, icon);
+      return;
+    }
     const card = /^\/card\/([^/]+)\/([^/]+)$/.exec(path);
     if (card) {
       await serveCardResponse(res, bridge, card);
@@ -722,6 +750,8 @@ export function openDesk(
         return json(res, 200, await (before ? bridge.chatBefore(before) : bridge.chat()));
       }
       if (path === "/api/skills") return json(res, 200, bridge.skills());
+      const icon = PROJECT_ICON_ROUTE.exec(path);
+      if (icon) return await serveProjectIconResponse(res, bridge, icon);
       if (path === "/api/push/config") {
         if (!push) return refuse(res, 503);
         const endpoint = new URLSearchParams(query).get("endpoint");

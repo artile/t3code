@@ -358,8 +358,12 @@ export function stackItemToDeskCard(item: StackItem, environmentLabel: string): 
     environmentId: item.environmentId,
     environmentLabel,
     threadId: item.threadId,
-    threadTitle: item.label,
+    projectId: item.thread.projectId,
+    threadTitle: item.thread.title || item.label,
     label: item.label,
+    ...(item.thread.modelSelection?.model === undefined
+      ? {}
+      : { model: item.thread.modelSelection.model }),
     kind: item.kind,
     title: item.summary,
     summary: item.summary,
@@ -385,8 +389,12 @@ export function closedStackItemToDeskClosedCard(
     environmentId: item.environmentId,
     environmentLabel,
     threadId: item.threadId,
-    threadTitle: item.label,
+    projectId: item.thread.projectId,
+    threadTitle: item.thread.title || item.label,
     label: item.label,
+    ...(item.thread.modelSelection?.model === undefined
+      ? {}
+      : { model: item.thread.modelSelection.model }),
     title: item.summary,
     summary: item.summary,
     kind: item.kind,
@@ -431,6 +439,7 @@ export function workingThreadToDeskWork(
     key: thread.key,
     environmentId: thread.environmentId,
     threadId: thread.threadId,
+    ...(thread.projectId === undefined ? {} : { projectId: thread.projectId }),
     environmentLabel,
     label: thread.label,
     ...(thread.threadTitle === undefined ? {} : { threadTitle: thread.threadTitle }),

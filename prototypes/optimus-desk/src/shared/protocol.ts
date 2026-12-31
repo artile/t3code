@@ -56,15 +56,28 @@ export interface PlainQuestion {
   readonly freeText: boolean;
 }
 
+export type DeskProjectIconSpec =
+  | { readonly kind: "image"; readonly src: string }
+  | { readonly kind: "lucide"; readonly name: string; readonly color: string }
+  | { readonly kind: "emoji"; readonly emoji: string }
+  | { readonly kind: "monogram"; readonly text: string; readonly color: string };
+
+export interface ProjectIconAsset {
+  readonly bytes: Uint8Array;
+  readonly contentType: string;
+}
+
 export interface DeskCard {
   /** `${environmentId}:${threadId}:${cardId or plain id}`, the key T3's own card stack uses. */
   readonly key: string;
   readonly environmentId: string;
   readonly environmentLabel: string;
   readonly threadId: string;
+  readonly projectId?: string | undefined;
   readonly threadTitle: string;
   readonly label: string;
   readonly model?: string | undefined;
+  readonly projectIcon?: DeskProjectIconSpec | undefined;
   readonly kind: CardKind;
   readonly cardId?: string | undefined;
   readonly ticketId?: string | undefined;
@@ -88,10 +101,12 @@ export interface DeskWork {
   readonly key: string;
   readonly environmentId: string;
   readonly threadId: string;
+  readonly projectId?: string | undefined;
   readonly environmentLabel: string;
   readonly label: string;
   readonly threadTitle?: string | undefined;
   readonly model?: string | undefined;
+  readonly projectIcon?: DeskProjectIconSpec | undefined;
   readonly text: string | null;
   readonly since: string;
   readonly state: "running" | "waiting" | "later";
@@ -248,6 +263,11 @@ export type ActionResult =
 export const cardPagePath = (environmentId: string, pageId: string) =>
   `/card/${encodeURIComponent(environmentId)}/${encodeURIComponent(pageId)}`;
 
+export const projectIconPath = (environmentId: string, projectId: string, version?: string) =>
+  `/api/project-icon/${encodeURIComponent(environmentId)}/${encodeURIComponent(projectId)}${
+    version ? `?v=${encodeURIComponent(version)}` : ""
+  }`;
+
 /** The seam between src/server (HTTP, sign-in) and src/bridge (T3). */
 export interface Bridge {
   readonly state: () => DeskState;
@@ -258,6 +278,11 @@ export interface Bridge {
   readonly chatBefore: (cursor: string) => Promise<ChatState>;
   /** Null: no such page in a thread this desk may show. */
   readonly cardPage: (environmentId: string, pageId: string) => Promise<string | null>;
+  /** Null: project has no favicon image or is unknown. */
+  readonly projectIcon?: (
+    environmentId: string,
+    projectId: string,
+  ) => Promise<ProjectIconAsset | null>;
   readonly answer: (input: AnswerInput) => Promise<ActionResult>;
   readonly done: (key: string) => Promise<ActionResult>;
   readonly updateCard: (key: string, update: CardUpdate) => Promise<ActionResult>;

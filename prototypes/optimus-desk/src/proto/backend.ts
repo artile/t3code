@@ -364,6 +364,23 @@ export function createDeskProtoController(options: DeskProtoOptions) {
         const before = url.searchParams.get("before");
         return sendJson(res, 200, await (before ? bridge.chatBefore(before) : bridge.chat()));
       }
+      const icon = /^\/api\/project-icon\/([^/]+)\/([^/]+)$/.exec(path);
+      if (icon) {
+        if (!bridge.projectIcon) return refuse(res, 404);
+        const asset = await bridge.projectIcon(
+          decodeURIComponent(icon[1]!),
+          decodeURIComponent(icon[2]!),
+        );
+        if (asset === null) return refuse(res, 404);
+        res.writeHead(200, {
+          "Content-Type": asset.contentType,
+          "Content-Length": asset.bytes.byteLength,
+          "Cache-Control": "private, max-age=86400",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(asset.bytes);
+        return;
+      }
       const card = /^\/card\/([^/]+)\/([^/]+)$/.exec(path);
       if (card) {
         const html = await bridge.cardPage(
@@ -388,7 +405,7 @@ export function createDeskProtoController(options: DeskProtoOptions) {
         key: String(body.key ?? ""),
         text: String(body.text ?? ""),
         ...(body.picks && typeof body.picks === "object"
-          ? { picks: body.picks as AnswerInput["picks"] }
+          ? { picks: body.picks as NonNullable<AnswerInput["picks"]> }
           : {}),
         ...(attachments ? { attachments } : {}),
       });

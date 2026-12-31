@@ -154,7 +154,7 @@ function ClosedCardView(props: {
   const { photos } = useScopePhotos(photoScope);
   const commentRef = useRef<((spoken: string) => void) | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [canComment, setCanComment] = useState(false);
+  const [, setCanComment] = useState(false);
   const [text, setText] = useState(() => (card.sentText ? stripPageFooter(card.sentText) : ""));
   const [cursor, setCursor] = useState(() =>
     card.sentText ? stripPageFooter(card.sentText).length : 0,
@@ -545,7 +545,7 @@ function CardHeaderBar(props: {
         props.className,
       )}
     >
-      <DeskProjectIcon label={card.label} className="size-5 shrink-0" />
+      <DeskProjectIcon label={card.label} icon={card.projectIcon} className="size-5 shrink-0" />
       <DeskModelIcon model={card.model} className="size-4 shrink-0" />
       <DeskEnvIcon
         label={card.environmentLabel}
@@ -708,13 +708,14 @@ function CardPageBox(props: {
   const { photos } = useScopePhotos(card.key);
 
   useEffect(() => {
-    if (pageReady || !isShown) {
-      setShowPending(false);
-      return;
-    }
+    if (pageReady || !isShown) return;
     const timer = window.setTimeout(() => setShowPending(true), 2_500);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      setShowPending(false);
+    };
   }, [pageReady, isShown]);
+  const effectiveShowPending = showPending && isShown && !pageReady;
 
   const addFiles = (files: readonly File[]) => {
     void addPhotosToScope(card.key, files, { environmentId: card.environmentId });
@@ -733,7 +734,7 @@ function CardPageBox(props: {
         isShown
           ? cn(
               "desk-card-deck transition-opacity duration-150",
-              pageReady || showPending ? "opacity-100" : "opacity-0",
+              pageReady || effectiveShowPending ? "opacity-100" : "opacity-0",
             )
           : "invisible absolute inset-x-3.5 top-0 h-0 overflow-hidden md:inset-x-6",
       )}
@@ -1360,7 +1361,11 @@ export function Cards(props: { readonly visible: boolean }) {
             <div className="my-auto w-full">
               <header className="mx-auto mb-3 hidden w-full max-w-240 items-center gap-2 px-1 md:flex">
                 <h2 className="flex min-w-0 flex-1 items-center gap-2 text-(--desk-ink) text-sm">
-                  <DeskProjectIcon label={shown.label} className="size-5 shrink-0" />
+                  <DeskProjectIcon
+                    label={shown.label}
+                    icon={shown.projectIcon}
+                    className="size-5 shrink-0"
+                  />
                   <DeskModelIcon model={shown.model} className="size-4 shrink-0" />
                   <DeskEnvIcon
                     label={shown.environmentLabel}

@@ -1,3 +1,5 @@
+import { createElement, lazy, Suspense, useState } from "react";
+
 import {
   BoxIcon,
   BriefcaseIcon,
@@ -18,7 +20,8 @@ import {
 
 import { cn } from "./cn.ts";
 import { DeskPill, type DeskTone } from "./primitives.tsx";
-import type { DeskCardKind, DeskTier } from "./types.ts";
+import { deriveDeskProjectMonogram, deskProjectColorClassName } from "./projectIcon.ts";
+import type { DeskCardKind, DeskProjectIconSpec, DeskTier } from "./types.ts";
 
 export function OptimusHeadIcon({ className }: { readonly className?: string }) {
   return (
@@ -192,66 +195,63 @@ export function DeskTierIcon({
   );
 }
 
-const PROJECT_ACCENTS = [
-  "text-(--desk-info)",
-  "text-(--desk-ok)",
-  "text-(--desk-ask)",
-  "text-(--desk-warn)",
-  "text-(--desk-danger)",
-  "text-(--desk-ink-2)",
-] as const;
+const LucideProjectIcon = lazy(() =>
+  import("./lucideIconByName.ts").then(({ lucideIconByName }) => ({
+    default: function LucideProjectIcon(props: {
+      readonly name: string;
+      readonly className: string;
+      readonly fallbackText: string;
+      readonly fallbackColor: string;
+    }) {
+      const Icon = lucideIconByName(props.name);
+      if (!Icon) {
+        return (
+          <MonogramBadge
+            text={props.fallbackText}
+            color={props.fallbackColor}
+            className="size-full"
+          />
+        );
+      }
+      return createElement(Icon, { className: props.className });
+    },
+  })),
+);
 
-function projectMonogramOf(label: string): string {
-  const trimmed = label.trim();
-  if (!trimmed) return "?";
-  const words = trimmed.split(/[\s/_-]+/).filter(Boolean);
-  if (words.length >= 2) {
-    return `${Array.from(words[0]!)[0] ?? ""}${Array.from(words[1]!)[0] ?? ""}`.toUpperCase();
-  }
-  const caps = Array.from(trimmed).filter((ch) => ch >= "A" && ch <= "Z");
-  if (caps.length >= 2) return `${caps[0]}${caps[1]}`;
-  return Array.from(trimmed).slice(0, 2).join("").toUpperCase();
-}
-
-function projectAccentOf(label: string): string {
-  let hash = 0;
-  for (let i = 0; i < label.length; i += 1) {
-    hash = (hash * 31 + label.charCodeAt(i)) >>> 0;
-  }
-  return PROJECT_ACCENTS[hash % PROJECT_ACCENTS.length]!;
-}
-
-export function DeskProjectIcon({
-  label,
+function MonogramBadge({
+  text,
+  color,
   className,
 }: {
-  readonly label: string;
-  readonly className?: string;
+  readonly text: string;
+  readonly color: string;
+  readonly className?: string | undefined;
 }) {
-  const text = projectMonogramOf(label);
   const single = Array.from(text).length === 1;
   return (
     <span
       aria-hidden="true"
+      data-slot="project-monogram"
       className={cn("inline-flex size-4 shrink-0 items-center justify-center", className)}
     >
       <svg
         viewBox="0 0 16 16"
         className={cn(
           "size-full overflow-hidden rounded-[25%] font-mono select-none",
-          projectAccentOf(label),
+          deskProjectColorClassName(color),
         )}
-        style={{ backgroundColor: "color-mix(in oklab, currentColor 14%, transparent)" }}
+        style={{ backgroundColor: "color-mix(in srgb, currentColor 14%, transparent)" }}
       >
         <text
           x="8"
-          y="10.8"
+          y="8.4"
           textAnchor="middle"
+          dominantBaseline="central"
           fill="currentColor"
           className="font-mono"
-          fontSize="8.25"
+          fontSize="7.75"
           fontWeight="700"
-          textLength={single ? 6 : 12}
+          textLength={single ? 5.5 : 10.8}
           lengthAdjust="spacingAndGlyphs"
           textRendering="geometricPrecision"
         >
@@ -260,6 +260,74 @@ export function DeskProjectIcon({
       </svg>
     </span>
   );
+}
+
+export function DeskProjectIcon({
+  label,
+  icon,
+  className,
+}: {
+  readonly label: string;
+  readonly icon?: DeskProjectIconSpec | null | undefined;
+  readonly className?: string;
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const fallback = deriveDeskProjectMonogram(label);
+
+  if (icon?.kind === "image" && icon.src !== "" && failedSrc !== icon.src) {
+    return (
+      <img
+        src={icon.src}
+        alt=""
+        aria-hidden="true"
+        className={cn("size-4 shrink-0 rounded-[25%] object-contain", className)}
+        onError={() => setFailedSrc(icon.src)}
+      />
+    );
+  }
+
+  if (icon?.kind === "emoji") {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn(
+          "inline-flex size-4 shrink-0 items-center justify-center leading-none [container-type:size]",
+          className,
+        )}
+      >
+        <span className="text-[length:80cqh] leading-none">{icon.emoji}</span>
+      </span>
+    );
+  }
+
+  if (icon?.kind === "lucide") {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn(
+          "inline-flex size-4 shrink-0 items-center justify-center",
+          deskProjectColorClassName(icon.color),
+          className,
+        )}
+      >
+        <Suspense
+          fallback={
+            <MonogramBadge text={fallback.text} color={fallback.color} className="size-full" />
+          }
+        >
+          <LucideProjectIcon
+            name={icon.name}
+            className="size-full"
+            fallbackText={fallback.text}
+            fallbackColor={fallback.color}
+          />
+        </Suspense>
+      </span>
+    );
+  }
+
+  const spec = icon?.kind === "monogram" ? icon : fallback;
+  return <MonogramBadge text={spec.text} color={spec.color} className={className} />;
 }
 
 const OPENAI_LOGO_PATH =

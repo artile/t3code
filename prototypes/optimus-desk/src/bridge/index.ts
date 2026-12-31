@@ -29,6 +29,7 @@ import { makeChat } from "./chat.ts";
 import { type Host, makeReach } from "./host.ts";
 import { makeMachine, type MachineProblem, request, requestGuarded } from "./machine.ts";
 import { makePageCache } from "./pages.ts";
+import { makeProjectIconCache } from "./projectIcons.ts";
 import { findThreads } from "./remote.ts";
 import { makeBridgeRuntime } from "./runtime.ts";
 import {
@@ -97,12 +98,15 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
   };
   const chat = makeChat({ hosts, reach, optimus: config.optimus, names, readTitles });
   const loadPage = makePageCache(reach);
+  const projectIcons = makeProjectIconCache(reach, () => schedule());
 
   function buildState(): DeskState {
     const nowMs = DateTime.toEpochMillis(DateTime.nowUnsafe());
     const { waiting, aside, working, later } = readStack();
     const snoozed = readSnoozedItems(nowMs);
     const labelOf = (id: string) => hosts.get(id)?.machine.label ?? "";
+    const iconOf = (environmentId: string, projectId: string | undefined, fallbackLabel: string) =>
+      projectIcons.resolve(hosts.get(environmentId), projectId, fallbackLabel);
     let closedCardTotal = 0;
     let hasClosedCardCount = false;
     for (const host of hosts.values()) {
@@ -125,13 +129,31 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
           problem: problem === null ? null : PROBLEM[problem],
         })),
       cards: [...waiting, ...aside, ...snoozed].map((item) =>
-        deskCard(item, labelOf(item.environmentId), requests.get(item.key), nowMs),
+        deskCard(
+          item,
+          labelOf(item.environmentId),
+          requests.get(item.key),
+          nowMs,
+          iconOf(item.environmentId, item.thread.projectId, item.label),
+        ),
       ),
       work: [
         ...working.map((row) =>
-          deskWork(row, row.running ? "running" : "waiting", labelOf(row.environmentId)),
+          deskWork(
+            row,
+            row.running ? "running" : "waiting",
+            labelOf(row.environmentId),
+            iconOf(row.environmentId, row.projectId, row.label),
+          ),
         ),
-        ...later.map((row) => deskWork(row, "later", labelOf(row.environmentId))),
+        ...later.map((row) =>
+          deskWork(
+            row,
+            "later",
+            labelOf(row.environmentId),
+            iconOf(row.environmentId, row.projectId, row.label),
+          ),
+        ),
       ],
       ...(hasClosedCardCount ? { closedCardCount: closedCardTotal } : {}),
     };
@@ -347,6 +369,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
         for (const key of recentThreads.keys())
           if (key.startsWith(prefix)) recentThreads.delete(key);
         loadPage.clearEnvironment(host.machine.environmentId);
+        projectIcons.clearEnvironment(host.machine.environmentId);
       }
       changed.add(host);
       schedule();
@@ -431,6 +454,11 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
         matchesHostThread ||
         (environmentId === config.optimus.environmentId && chat.hasPage(pageId));
       return !allowed ? null : loadPage(host, pageId);
+    },
+    projectIcon: async (environmentId, projectId) => {
+      const host = hosts.get(environmentId);
+      if (host === undefined || (host.optional && host.problem !== null)) return null;
+      return projectIcons.load(host, projectId);
     },
     answer: actions.answer,
     done: actions.done,

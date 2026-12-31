@@ -25,7 +25,25 @@ import {
 import { DeskButton } from "./primitives.tsx";
 import { formatDeskSnoozeShort } from "./snooze.ts";
 import { ageOf, formatClockTime, minuteStore, useStore } from "./store.ts";
-import type { DeskCard, DeskClosedAction, DeskClosedCard, DeskWork } from "./types.ts";
+import type {
+  DeskCard,
+  DeskClosedAction,
+  DeskClosedCard,
+  DeskProjectIconSpec,
+  DeskWork,
+} from "./types.ts";
+
+export interface DeskProjectIconRenderTarget {
+  readonly environmentId: string;
+  readonly projectId?: string | undefined;
+  readonly label: string;
+  readonly projectIcon?: DeskProjectIconSpec | undefined;
+}
+
+export type DeskRenderProjectIcon = (
+  target: DeskProjectIconRenderTarget,
+  className: string,
+) => ReactNode;
 
 const CLOSED_REASON_LABEL: Readonly<Record<DeskClosedAction, string>> = {
   answered: "Вирішено",
@@ -77,15 +95,33 @@ export function DeskWorkRow(props: {
   readonly work: DeskWork;
   readonly now: number;
   readonly onOpen?: ((work: DeskWork) => void) | undefined;
+  readonly renderProjectIcon?: DeskRenderProjectIcon | undefined;
 }) {
-  const { work, now, onOpen } = props;
+  const { work, now, onOpen, renderProjectIcon } = props;
   const running = work.state === "running";
   const href = onOpen ? null : workThreadHref(work);
   const timing = work.timingText ?? ageOf(work.since, now);
   const title = work.threadTitle?.trim() || work.label;
+  const projectIconNode = renderProjectIcon ? (
+    renderProjectIcon(
+      {
+        environmentId: work.environmentId,
+        projectId: work.projectId,
+        label: work.label,
+        projectIcon: work.projectIcon,
+      },
+      "mt-0.5 size-5 shrink-0",
+    )
+  ) : (
+    <DeskProjectIcon
+      label={work.label}
+      icon={work.projectIcon}
+      className="mt-0.5 size-5 shrink-0"
+    />
+  );
   const body = (
     <>
-      <DeskProjectIcon label={work.label} className="mt-0.5 size-5 shrink-0" />
+      {projectIconNode}
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span
           className={cn(
@@ -151,6 +187,7 @@ export function DeskStackRow(props: {
   readonly grouped: boolean;
   readonly onOpen: () => void;
   readonly onDone?: ((card: DeskCard) => void) | undefined;
+  readonly renderProjectIcon?: DeskRenderProjectIcon | undefined;
 }) {
   const { card } = props;
   const spec = props.failed ? NOT_SENT : DESK_KIND[card.kind];
@@ -198,7 +235,23 @@ export function DeskStackRow(props: {
           <DeskKindPill spec={spec} />
         ) : (
           <>
-            <DeskProjectIcon label={card.label} className="size-5 shrink-0" />
+            {props.renderProjectIcon ? (
+              props.renderProjectIcon(
+                {
+                  environmentId: card.environmentId,
+                  projectId: card.projectId,
+                  label: card.label,
+                  projectIcon: card.projectIcon,
+                },
+                "size-5 shrink-0",
+              )
+            ) : (
+              <DeskProjectIcon
+                label={card.label}
+                icon={card.projectIcon}
+                className="size-5 shrink-0"
+              />
+            )}
             <DeskModelIcon model={card.model} className="size-4 shrink-0" />
             <DeskEnvIcon
               label={card.environmentLabel}
@@ -259,6 +312,7 @@ function StackGroups(props: {
   readonly failedKeys: ReadonlySet<string>;
   readonly now: number;
   readonly showPlaces: boolean;
+  readonly renderProjectIcon?: DeskRenderProjectIcon | undefined;
 }) {
   const placeByKey = props.showPlaces
     ? new Map(
@@ -329,6 +383,7 @@ function StackGroups(props: {
                   onOpen={() => props.onOpenCard(card)}
                   onDone={props.onDoneCard}
                   place={place}
+                  renderProjectIcon={props.renderProjectIcon}
                 />
               );
             })}
@@ -343,6 +398,7 @@ export function DeskClosedRow(props: {
   readonly now: number;
   readonly grouped: boolean;
   readonly onOpen: () => void;
+  readonly renderProjectIcon?: DeskRenderProjectIcon | undefined;
 }) {
   const { card } = props;
   const rawAnswer = card.answerText ?? card.sentText;
@@ -376,7 +432,23 @@ export function DeskClosedRow(props: {
           reasonPill
         ) : (
           <>
-            <DeskProjectIcon label={card.label ?? card.threadTitle} className="size-5 shrink-0" />
+            {props.renderProjectIcon ? (
+              props.renderProjectIcon(
+                {
+                  environmentId: card.environmentId,
+                  projectId: card.projectId,
+                  label: card.label ?? card.threadTitle,
+                  projectIcon: card.projectIcon,
+                },
+                "size-5 shrink-0",
+              )
+            ) : (
+              <DeskProjectIcon
+                label={card.label ?? card.threadTitle}
+                icon={card.projectIcon}
+                className="size-5 shrink-0"
+              />
+            )}
             <DeskModelIcon model={card.model} className="size-4 shrink-0" />
             {card.environmentLabel ? (
               <DeskEnvIcon
@@ -418,6 +490,7 @@ function ClosedGroups(props: {
   readonly onOpenClosedCard: (card: DeskClosedCard) => void;
   readonly shownKey: string | null | undefined;
   readonly now: number;
+  readonly renderProjectIcon?: DeskRenderProjectIcon | undefined;
 }) {
   return props.groups.map((group) => {
     const grouped = group.items.length > 1;
@@ -462,6 +535,7 @@ function ClosedGroups(props: {
                 now={props.now}
                 grouped={grouped}
                 onOpen={() => props.onOpenClosedCard(card)}
+                renderProjectIcon={props.renderProjectIcon}
               />
             ))}
       </Fragment>
@@ -523,6 +597,7 @@ export interface DeskCardsSidebarProps {
   readonly now?: number | undefined;
   readonly showPlaces?: boolean | undefined;
   readonly asList?: boolean | undefined;
+  readonly renderProjectIcon?: DeskRenderProjectIcon | undefined;
   readonly className?: string | undefined;
 }
 
@@ -642,7 +717,13 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
                     Відповіді без картки
                   </p>
                   {answers.map((work) => (
-                    <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
+                    <DeskWorkRow
+                      key={work.key}
+                      work={work}
+                      now={now}
+                      onOpen={props.onOpenWork}
+                      renderProjectIcon={props.renderProjectIcon}
+                    />
                   ))}
                 </>
               ) : null}
@@ -654,7 +735,13 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
                     </p>
                   ) : null}
                   {working.map((work) => (
-                    <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
+                    <DeskWorkRow
+                      key={work.key}
+                      work={work}
+                      now={now}
+                      onOpen={props.onOpenWork}
+                      renderProjectIcon={props.renderProjectIcon}
+                    />
                   ))}
                 </>
               ) : null}
@@ -664,7 +751,13 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
                     Повернуться пізніше
                   </p>
                   {later.map((work) => (
-                    <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
+                    <DeskWorkRow
+                      key={work.key}
+                      work={work}
+                      now={now}
+                      onOpen={props.onOpenWork}
+                      renderProjectIcon={props.renderProjectIcon}
+                    />
                   ))}
                 </>
               ) : null}
@@ -683,6 +776,7 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
               onOpenClosedCard={props.onOpenClosedCard}
               shownKey={props.shownKey}
               now={now}
+              renderProjectIcon={props.renderProjectIcon}
             />
           ) : (
             <p className="px-2.5 py-6 text-center text-(--desk-ink-3) text-(length:--desk-text-ui)">
@@ -704,6 +798,7 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
                 failedKeys={failedKeys}
                 now={now}
                 showPlaces={showPlaces}
+                renderProjectIcon={props.renderProjectIcon}
               />
             ) : (
               <p className="px-2.5 py-6 text-center text-(--desk-ink-3) text-(length:--desk-text-ui)">
@@ -728,6 +823,7 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
                 failedKeys={failedKeys}
                 now={now}
                 showPlaces={false}
+                renderProjectIcon={props.renderProjectIcon}
               />
             </DeskFold>
           </>

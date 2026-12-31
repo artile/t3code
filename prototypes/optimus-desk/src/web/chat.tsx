@@ -132,17 +132,15 @@ function InlinePage(props: {
   useEffect(() => {
     if (!live) {
       frameReadyRef.current = false;
-      setPageReady(false);
-      setShowPending(false);
     }
   }, [live]);
   useEffect(() => {
-    if (!live || pageReady) {
-      setShowPending(false);
-      return;
-    }
+    if (!live || pageReady) return;
     const timer = window.setTimeout(() => setShowPending(true), 2_000);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      setShowPending(false);
+    };
   }, [live, pageReady]);
   useEffect(() => {
     if (pageReady && boxRef.current && boxRef.current.clientHeight > 0) {
@@ -162,6 +160,7 @@ function InlinePage(props: {
         // He writes in it, however far he scrolls to read.
         if (!isNear && box.contains(document.activeElement)) return;
         if (!isNear && box.clientHeight > 0) setHeight(box.clientHeight);
+        if (!isNear) setPageReady(false);
         setNear(isNear);
       },
       { root: box.closest("[data-chat-scroller]"), rootMargin: NEAR },
@@ -169,7 +168,9 @@ function InlinePage(props: {
     watch.observe(box);
     return () => watch.disconnect();
   }, []);
-  const readyToShow = stopped || pageReady || showPending;
+  const effectivePageReady = live && pageReady;
+  const effectiveShowPending = showPending && live && !pageReady;
+  const readyToShow = stopped || effectivePageReady || effectiveShowPending;
   return (
     <section
       className={cn(
@@ -180,7 +181,11 @@ function InlinePage(props: {
       <header className="flex min-h-12 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-1 text-sm">
         {card && !sent ? (
           <>
-            <DeskProjectIcon label={card.label} className="size-5 shrink-0" />
+            <DeskProjectIcon
+              label={card.label}
+              icon={card.projectIcon}
+              className="size-5 shrink-0"
+            />
             <DeskModelIcon model={card.model} className="size-4 shrink-0" />
             <DeskEnvIcon
               label={card.environmentLabel}

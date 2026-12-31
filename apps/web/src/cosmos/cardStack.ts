@@ -23,7 +23,7 @@ import {
   resolveThreadRequest,
 } from "@t3tools/client-runtime/state/thread-status";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import {
@@ -204,6 +204,7 @@ export interface WorkingThread {
   readonly key: string;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly projectId?: ProjectId | undefined;
   readonly label: string;
   readonly threadTitle?: string | undefined;
   readonly model?: string | undefined;
@@ -351,6 +352,7 @@ function readWork(
       key: cardKey(thread.environmentId, thread.id, "work"),
       environmentId: thread.environmentId,
       threadId: thread.id,
+      projectId: thread.projectId,
       label,
       threadTitle: thread.title,
       ...(thread.modelSelection?.model === undefined ? {} : { model: thread.modelSelection.model }),
@@ -544,7 +546,12 @@ export function buildCardStack(
         key: cardKey(thread.environmentId, thread.id, "answer"),
         environmentId: thread.environmentId,
         threadId: thread.id,
+        projectId: thread.projectId,
         label: roleBadgeFor(thread),
+        threadTitle: thread.title,
+        ...(thread.modelSelection?.model === undefined
+          ? {}
+          : { model: thread.modelSelection.model }),
         text: thread.source.latestVisibleMessage?.text.trim() ?? "",
         running: false,
         timing: {

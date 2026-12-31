@@ -26,6 +26,7 @@ import {
   type DeskOutgoingMessage,
   DeskPill,
   DeskProjectIcon,
+  type DeskRenderProjectIcon,
   type DeskSidebarTab,
   type DeskSlashCatalog,
   type DeskView,
@@ -184,6 +185,7 @@ import {
   HTML_RENDER_THREAD_MESSAGE_EVENT,
   type HtmlRenderThreadMessageDetail,
 } from "../files/BrowserDocumentFrame";
+import { ProjectFavicon } from "../ProjectFavicon";
 import { toastManager } from "../ui/toast";
 import { changeCard, replayStackEdits, seeCard, syncCardState } from "../../cosmos/cardSync";
 import { CardMetadata } from "./CardMetadata";
@@ -1399,6 +1401,19 @@ export function CardStackOverlay() {
   );
   const deskWorkAll = [...deskWorking, ...deskLater];
 
+  const projectsByKey = new Map<string, (typeof projects)[number]>(
+    projects.map((project) => [`${project.environmentId}:${project.id}`, project]),
+  );
+  const renderProjectIcon: DeskRenderProjectIcon = (target, className) => {
+    const project = target.projectId
+      ? projectsByKey.get(`${target.environmentId}:${target.projectId}`)
+      : undefined;
+    if (project) {
+      return <ProjectFavicon project={project} className={className} />;
+    }
+    return <DeskProjectIcon label={target.label} icon={target.projectIcon} className={className} />;
+  };
+
   const handleSidebarTabChange = (tab: DeskSidebarTab) => {
     setStackTab(tab);
     if (tab === "work") return;
@@ -1443,6 +1458,7 @@ export function CardStackOverlay() {
       onOpenWork={(work) =>
         goToThread(scopeThreadRef(work.environmentId as EnvironmentId, work.threadId as ThreadId))
       }
+      renderProjectIcon={renderProjectIcon}
       now={nowMs}
       showPlaces
     />
@@ -1477,7 +1493,11 @@ export function CardStackOverlay() {
             placement="bottom-end"
           />
           <span className="hidden min-w-0 max-w-xs items-center gap-2 text-(--desk-ink-2) text-sm lg:inline-flex xl:max-w-md">
-            <DeskProjectIcon label={shown.label} className="size-5 shrink-0" />
+            {shownProject ? (
+              <ProjectFavicon project={shownProject} className="size-5 shrink-0" />
+            ) : (
+              <DeskProjectIcon label={shown.label} className="size-5 shrink-0" />
+            )}
             <DeskModelIcon model={shown.thread.modelSelection?.model} className="size-4 shrink-0" />
             {shownEnvLabel ? (
               <DeskEnvIcon

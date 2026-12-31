@@ -26,14 +26,22 @@ export interface DeskPlainPick {
 
 export type DeskPlainPicks = Readonly<Record<string, DeskPlainPick>>;
 
+export type DeskProjectIconSpec =
+  | { readonly kind: "image"; readonly src: string }
+  | { readonly kind: "lucide"; readonly name: string; readonly color: string }
+  | { readonly kind: "emoji"; readonly emoji: string }
+  | { readonly kind: "monogram"; readonly text: string; readonly color: string };
+
 export interface DeskCard {
   readonly key: string;
   readonly environmentId: string;
   readonly environmentLabel: string;
   readonly threadId: string;
+  readonly projectId?: string | undefined;
   readonly threadTitle: string;
   readonly label: string;
   readonly model?: string | undefined;
+  readonly projectIcon?: DeskProjectIconSpec | undefined;
   readonly kind: DeskCardKind;
   readonly title: string;
   readonly summary?: string | undefined;
@@ -63,9 +71,11 @@ export interface DeskClosedCard {
   readonly environmentId: string;
   readonly environmentLabel: string;
   readonly threadId: string;
+  readonly projectId?: string | undefined;
   readonly threadTitle: string;
   readonly label?: string | undefined;
   readonly model?: string | undefined;
+  readonly projectIcon?: DeskProjectIconSpec | undefined;
   readonly title: string;
   readonly summary?: string | undefined;
   readonly kind: DeskCardKind;
@@ -88,10 +98,12 @@ export interface DeskWork {
   readonly key: string;
   readonly environmentId: string;
   readonly threadId: string;
+  readonly projectId?: string | undefined;
   readonly environmentLabel: string;
   readonly label: string;
   readonly threadTitle?: string | undefined;
   readonly model?: string | undefined;
+  readonly projectIcon?: DeskProjectIconSpec | undefined;
   readonly text: string | null;
   readonly since: string;
   readonly state: DeskWorkState;

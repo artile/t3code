@@ -44,6 +44,7 @@ import { canSnooze as canSnoozeThread } from "../../../../packages/client-runtim
 import type {
   AnswerInput,
   DeskCard,
+  DeskProjectIconSpec,
   DeskWork,
   PlainOption,
   PlainQuestion,
@@ -325,6 +326,7 @@ export function deskCard(
   environmentLabel: string,
   request: CardRequest | undefined,
   nowMs: number = DateTime.toEpochMillis(DateTime.nowUnsafe()),
+  projectIcon?: DeskProjectIconSpec | undefined,
 ): DeskCard {
   const kind = item.kind === "current" ? "result" : item.kind;
   const snoozedUntil = isThreadSnoozed(item.thread, nowMs)
@@ -338,11 +340,13 @@ export function deskCard(
     environmentId: item.environmentId,
     environmentLabel,
     threadId: item.threadId,
+    projectId: item.thread.projectId,
     threadTitle: item.thread.title,
     label: item.label,
     ...(item.thread.modelSelection?.model === undefined
       ? {}
       : { model: item.thread.modelSelection.model }),
+    ...(projectIcon === undefined ? {} : { projectIcon }),
     kind,
     cardId: item.hubCardId,
     tier: item.tier,
@@ -374,14 +378,17 @@ export const deskWork = (
   thread: WorkingThread,
   state: DeskWork["state"],
   environmentLabel: string,
+  projectIcon?: DeskProjectIconSpec | undefined,
 ): DeskWork => ({
   key: thread.key,
   environmentId: thread.environmentId,
   threadId: thread.threadId,
+  ...(thread.projectId === undefined ? {} : { projectId: thread.projectId }),
   environmentLabel,
   label: thread.label,
   ...(thread.threadTitle === undefined ? {} : { threadTitle: thread.threadTitle }),
   ...(thread.model === undefined ? {} : { model: thread.model }),
+  ...(projectIcon === undefined ? {} : { projectIcon }),
   text: thread.text,
   since: workSinceOf(thread.timing),
   state,

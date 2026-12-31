@@ -11,6 +11,7 @@
     "./SlashCommandMenu": "./src/SlashCommandMenu.tsx",
     "./hugeicons": "./src/hugeicons.tsx",
     "./icons": "./src/icons.tsx",
+    "./projectIcon": "./src/projectIcon.ts",
     "./deeplink": "./src/deeplink.ts",
     "./dictation": "./src/dictation.ts",
     "./mic": "./src/mic.tsx",

@@ -12,22 +12,39 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
-import type {
-  ActionResult,
-  Bridge,
-  ChatEntry,
-  ChatState,
-  DeskCard,
-  DeskEvent,
-  DeskSlashCatalog,
-  DeskState,
-  ReopenCardInput,
+import {
+  type ActionResult,
+  type Bridge,
+  type ChatEntry,
+  type ChatState,
+  type DeskCard,
+  type DeskEvent,
+  type DeskProjectIconSpec,
+  type DeskSlashCatalog,
+  type DeskState,
+  type ProjectIconAsset,
+  projectIconPath,
+  type ReopenCardInput,
 } from "../shared/protocol.ts";
 
 const MAC = "e7431f1f-45fb-4985-891f-d97d152fa9c1";
 const BOX = "92e69d66-cdae-4e47-a04d-77514ecbcc79";
 const OPTIMUS = "mcp:4afe8bbb-ee3e-4b59-903d-56cb91c929eb";
 const LABELS: Record<string, string> = { [MAC]: "Mac", [BOX]: "cosmobox" };
+
+const FAKE_SVG_ICONS: Readonly<Record<string, string>> = {
+  cosmos:
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><ellipse cx="32" cy="32" rx="27.5" ry="10.5" transform="rotate(-28 32 32)" stroke="#FF6B00" stroke-width="6"/><circle cx="32" cy="32" r="16" fill="#FF6B00"/></svg>',
+  optimus:
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="#E11D48"><path fill-rule="evenodd" d="M20 10.5Q50 0.5 80 10.5L76.5 19.5L50 30.5L23.5 19.5ZM39 14.5Q50 11 61 14.5L50 21.5Z"/><path d="M6 8L17 8L20.5 21.5L38.5 29L41.5 46.5L22.5 46.5L11.5 37ZM94 8L83 8L79.5 21.5L61.5 29L58.5 46.5L77.5 46.5L88.5 37Z"/><path d="M42 30.5L50 34.5L58 30.5L55.2 46.5L54.6 73L45.4 73L44.8 46.5Z"/><path d="M12 41.5L19 47L20.5 54.5L31 61L31 89.5L14.5 82.5Z"/><path d="M88 41.5L81 47L79.5 54.5L69 61L69 89.5L85.5 82.5Z"/><path d="M33.5 60.5L42.5 54L42.5 75.5L57.5 75.5L57.5 54L66.5 60.5L66.5 90.5L60.5 93.2L58 80L42 80L39.5 93.2L33.5 90.5Z"/><path d="M43.8 83L56.2 83L58.2 95L41.8 95Z"/></svg>',
+  myremotely:
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#0F172A"/><path d="M15 44V20h7l10 14 10-14h7v24h-7V31l-10 13-10-13v13h-7Z" fill="#38BDF8"/></svg>',
+};
+
+const fakeImageIcon = (env: string, id: keyof typeof FAKE_SVG_ICONS): DeskProjectIconSpec => ({
+  kind: "image",
+  src: projectIconPath(env, id, "fake1"),
+});
 const run = NodeUtil.promisify(NodeChildProcess.execFile);
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
@@ -150,7 +167,10 @@ function card(
   thread: string,
   threadTitle: string,
   minutes: number,
-  rest: Pick<DeskCard, "kind" | "title" | "pageId" | "plain" | "label" | "canSnooze" | "model">,
+  rest: Pick<
+    DeskCard,
+    "kind" | "title" | "pageId" | "plain" | "label" | "canSnooze" | "model" | "projectIcon"
+  >,
 ): DeskCard {
   return {
     key: `${environmentId}:${thread}:${rest.pageId ?? "ask-1"}`,
@@ -176,17 +196,20 @@ const firstCards = (): DeskCard[] => [
     kind: "urgent",
     label: "CosmOS",
     model: "claude-opus-5-6",
+    projectIcon: fakeImageIcon(BOX, "cosmos"),
   }),
   card(MAC, "mcp:fake-merge", "MR-2160 Оплата підписки", 26, {
     ...page("fake-merge-html"),
     kind: "blocker",
     label: "MyRemotely",
     model: "gpt-6.3-astra",
+    projectIcon: fakeImageIcon(MAC, "myremotely"),
   }),
   card(BOX, "mcp:fake-plain", "Міграція черги листів", 41, {
     kind: "decision",
     label: "CosmOS",
     model: "gemini-4-neon",
+    projectIcon: { kind: "lucide", name: "home", color: "violet" },
     title: "Агент питає про чергу листів",
     pageId: null,
     plain: {
@@ -246,11 +269,13 @@ const firstCards = (): DeskCard[] => [
     kind: "decision",
     label: "MyRemotely",
     model: "claude-sonnet-5-6",
+    projectIcon: fakeImageIcon(MAC, "myremotely"),
   }),
   card(BOX, "mcp:fake-failed", "Нічна збірка айпада", 130, {
     kind: "alert",
     label: "CosmOS",
     model: "deepseek-v4-flash",
+    projectIcon: fakeImageIcon(BOX, "cosmos"),
     title: "Хід зупинився",
     pageId: null,
     plain: {
@@ -407,8 +432,9 @@ export async function startFakeBridge(): Promise<Bridge> {
         threadId: "mcp:fake-w1",
         environmentLabel: "Mac",
         label: "MyRemotely",
-        threadTitle: "Перевірка екрана входу",
+        threadTitle: "MR-3498: fallback onNoAnswer при втраті AI до bridge",
         model: "claude-opus-5-6",
+        projectIcon: fakeImageIcon(MAC, "myremotely"),
         text: "3 перевірки екрана входу в роботі, повернуся з одним висновком.",
         since: ago(12),
         state: "running",
@@ -421,6 +447,7 @@ export async function startFakeBridge(): Promise<Bridge> {
         label: "CosmOS",
         threadTitle: "Збірка для iPad",
         model: "gemini-4-neon",
+        projectIcon: fakeImageIcon(BOX, "cosmos"),
         text: "Чекаю на збірку для айпада.",
         since: ago(34),
         state: "waiting",
@@ -430,11 +457,25 @@ export async function startFakeBridge(): Promise<Bridge> {
         environmentId: BOX,
         threadId: "mcp:fake-w3",
         environmentLabel: "cosmobox",
-        label: "Нагляд",
-        threadTitle: "Нічний аудит флоту",
-        model: "gpt-6.3-astra",
+        label: "Optimus",
+        threadTitle: "Optimus",
+        model: "gemini-4-neon",
+        projectIcon: fakeImageIcon(BOX, "optimus"),
         text: null,
-        since: ago(200),
+        since: ago(240),
+        state: "later",
+      },
+      {
+        key: `${BOX}:mcp:fake-w4:work`,
+        environmentId: BOX,
+        threadId: "mcp:fake-w4",
+        environmentLabel: "cosmobox",
+        label: "coop FP",
+        threadTitle: "coop FP",
+        model: "claude-opus-5-6",
+        projectIcon: { kind: "lucide", name: "key-round", color: "blue" },
+        text: null,
+        since: ago(16),
         state: "later",
       },
     ],
@@ -520,6 +561,14 @@ export async function startFakeBridge(): Promise<Bridge> {
       return Promise.resolve({ ...chatFrom(from), entries: talk.slice(from, end) });
     },
     cardPage: (_environmentId, pageId) => Promise.resolve(pages.get(pageId) ?? null),
+    projectIcon: (_environmentId, projectId): Promise<ProjectIconAsset | null> => {
+      const svg = FAKE_SVG_ICONS[projectId];
+      if (!svg) return Promise.resolve(null);
+      return Promise.resolve({
+        bytes: Buffer.from(svg, "utf8"),
+        contentType: "image/svg+xml; charset=utf-8",
+      });
+    },
     answer: (input) => once(input.requestId, () => close(input.key)),
     done: (key) => Promise.resolve(close(key)),
     updateCard: async (key, update) => {

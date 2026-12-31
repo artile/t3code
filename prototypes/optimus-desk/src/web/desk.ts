@@ -63,7 +63,10 @@ export const frontStore = createStore<Front>({ key: null, move: "open" });
 export const showCard = (key: string | null, move: Front["move"]) => frontStore.set({ key, move });
 
 export interface ClosedCard extends Partial<
-  Pick<DeskCard, "cardId" | "tier" | "tierOverride" | "ticketId" | "bucket">
+  Pick<
+    DeskCard,
+    "cardId" | "tier" | "tierOverride" | "ticketId" | "bucket" | "model" | "projectIcon"
+  >
 > {
   readonly key: string;
   readonly environmentId: string;
@@ -123,6 +126,8 @@ export function recordClosedCard(
         threadId: card.threadId,
         threadTitle: card.threadTitle,
         label: card.label,
+        ...(card.model === undefined ? {} : { model: card.model }),
+        ...(card.projectIcon === undefined ? {} : { projectIcon: card.projectIcon }),
         title: card.title,
         kind: card.kind,
         cardId: card.cardId,

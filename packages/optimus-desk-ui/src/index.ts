@@ -10,6 +10,7 @@ export * from "./dictation.ts";
 export * from "./groups.ts";
 export * from "./hugeicons.tsx";
 export * from "./icons.tsx";
+export * from "./projectIcon.ts";
 export * from "./lightbox.tsx";
 export * from "./markdown.tsx";
 export * from "./mic.tsx";
