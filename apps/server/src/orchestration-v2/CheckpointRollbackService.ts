@@ -325,7 +325,7 @@ export const layer: Layer.Layer<
           taskFolder,
           branch,
           projectCommands: TaskFolders.projectCommandsForLink(context.thread.linkOrigin),
-          recreate: (checkout) =>
+          recreate: (checkout, options) =>
             gitWorkflow
               .pruneWorktrees({
                 cwd: checkout.repositoryPath,
@@ -337,7 +337,7 @@ export const layer: Layer.Layer<
                   gitWorkflow.createWorktree(
                     { cwd: checkout.repositoryPath, refName: branch, path: checkout.worktreePath },
                     // The restore that follows needs index.lock.
-                    { refreshIndexBeforeReturning: true },
+                    { ...options, refreshIndexBeforeReturning: true },
                   ),
                 ),
               ),
@@ -362,7 +362,11 @@ export const layer: Layer.Layer<
                 Effect.andThen(
                   gitWorkflow.createWorktree(
                     { cwd: project.value.workspaceRoot, refName: branch, path: worktreePath },
-                    { refreshIndexBeforeReturning: true },
+                    {
+                      refreshIndexBeforeReturning: true,
+                      // The thread's own ignored files move back in, and only where nothing is.
+                      ...(leftover ? { cowPaths: [] } : {}),
+                    },
                   ),
                 ),
               );

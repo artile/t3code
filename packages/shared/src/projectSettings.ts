@@ -247,6 +247,25 @@ export function mergeProjectDisabledSkills(
   return [...disabled.values()].sort();
 }
 
+/**
+ * What a new worktree copies from its source checkout. `settings` are the project's resolved
+ * settings; a list there replaces the one in t3.json, and only settings can turn copying on.
+ */
+export function resolveWorktreeCowPaths(
+  settings: Pick<ServerSettings, "worktreeCowEnabled" | "worktreeCowPaths">,
+  projectFile: T3ProjectFile | null,
+): ReadonlyArray<string> {
+  if (!settings.worktreeCowEnabled) return [];
+  const paths =
+    settings.worktreeCowPaths.length > 0
+      ? settings.worktreeCowPaths
+      : [
+          ...(projectFile?.worktreeCowPaths ?? []),
+          ...(projectFile?.worktreeLayout?.cowPaths ?? []),
+        ];
+  return [...new Set(paths)];
+}
+
 /** New name-only projects use their checkout until the first thread, even when the default is worktree. */
 export function resolveNewThreadEnvMode(input: {
   readonly projectSettings: ResolvedProjectSettings<ResolvedServerSettings>;

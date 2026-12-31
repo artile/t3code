@@ -46,6 +46,7 @@ export interface TaskFoldersTestState {
   onLayoutCommand?: Effect.Effect<void>;
   /** Runs in place of forgetting a task folder's record. */
   onForget?: Effect.Effect<void, TaskFolderError>;
+  settings?: Parameters<typeof ServerSettings.layerTest>[0];
   /** Folders of other registered projects. */
   otherProjectRoots?: ReadonlyArray<string>;
 }
@@ -186,7 +187,7 @@ export const layerTaskFoldersWithGit = (
       Layer.mergeAll(
         layerProjectStore,
         layerProjectionStore,
-        ServerSettings.layerTest(),
+        ServerSettings.layerTest(state.settings),
         sqlite,
         Layer.effect(
           VcsProcess.VcsProcess,

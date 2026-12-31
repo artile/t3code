@@ -55,7 +55,10 @@ import type {
   PullRequestDiffResult,
   PullRequestRef,
 } from "@t3tools/contracts/pullRequest";
-import type { SourceControlWritingStyleSettings } from "@t3tools/contracts/settings";
+import type {
+  ServerSettings as ServerSettingsValues,
+  SourceControlWritingStyleSettings,
+} from "@t3tools/contracts/settings";
 import { SourceControlProviderError, type ChangeRequest } from "@t3tools/contracts/sourceControl";
 import type { ThreadPullRequestKey } from "@t3tools/contracts/threadPullRequest";
 import {
@@ -108,6 +111,7 @@ import * as SourceControlProvider from "@t3tools/source-control-core/server/Sour
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import type { WithLocalChanges } from "../workspace/workspaceLease.ts";
+import { readWorktreeCowPaths } from "../workspace/worktreeCowClone.ts";
 
 export interface GitActionProgressReporter {
   readonly publish: (event: GitActionProgressEvent) => Effect.Effect<void, never>;
@@ -1163,6 +1167,11 @@ export const make = Effect.gen(function* () {
     Stream.runForEach(() => gitCore.clearWorktreeCheckoutCache),
     Effect.forkScoped,
   );
+  const cowPathsFor = (settings: ServerSettingsValues, projectRoot: string) =>
+    readWorktreeCowPaths(settings, projectRoot).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
   const createWorktree: GitManager["Service"]["createWorktree"] = Effect.fn(
     "GitManager.createWorktree",
   )(function* (input, options) {
@@ -1185,11 +1194,15 @@ export const make = Effect.gen(function* () {
         onNone: () => "checkout" as const,
         onSome: (settings) => settings.worktreeCreateStrategy,
       });
+    const cowPaths =
+      options?.cowPaths ??
+      (Option.isSome(projectSettings) ? yield* cowPathsFor(projectSettings.value, input.cwd) : []);
     const result = yield* gitCore.createWorktree(input, {
       ...(yield* readWorktreeCreationSettings),
       ...options,
       submodules,
       createStrategy,
+      cowPaths,
     });
     if (input.newRefName && input.baseRefName) {
       yield* shareBranchBase(input.cwd, input.newRefName);
@@ -4824,13 +4837,17 @@ export const make = Effect.gen(function* () {
             // Best effort: a settings read failure falls back to the checkout's
             // t3.json for submodules and to a plain checkout for the strategy.
             ...(yield* projectSettingsFor(input).pipe(
-              Effect.map(({ settings }) => ({
-                submodules: settings.worktreeSubmodules,
-                createStrategy: settings.worktreeCreateStrategy,
-              })),
+              Effect.flatMap(({ settings }) =>
+                Effect.map(cowPathsFor(settings, input.cwd), (cowPaths) => ({
+                  submodules: settings.worktreeSubmodules,
+                  createStrategy: settings.worktreeCreateStrategy,
+                  cowPaths,
+                })),
+              ),
               Effect.orElseSucceed(() => ({
                 submodules: null,
                 createStrategy: "checkout" as const,
+                cowPaths: [],
               })),
             )),
           },

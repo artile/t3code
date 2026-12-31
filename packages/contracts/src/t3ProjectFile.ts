@@ -12,6 +12,7 @@ export const T3_PROJECT_FILE_SCHEMA_URL = "https://t3.codes/schema/t3.json";
 const T3_PROJECT_FILE_PATH_MAX_LENGTH = 512;
 const T3_PROJECT_FILE_COMMAND_MAX_LENGTH = 4096;
 const T3_PROJECT_FILE_MAX_SCRIPTS = 50;
+const T3_PROJECT_FILE_MAX_COW_PATHS = 64;
 
 // Encoded-side annotations survive into JSON Schema; decoding still trims and rejects empty strings.
 const trimmedNonEmpty = (annotations: { readonly description: string }, maxLength?: number) => {
@@ -22,6 +23,18 @@ const trimmedNonEmpty = (annotations: { readonly description: string }, maxLengt
       : annotated.check(Schema.isNonEmpty(), Schema.isMaxLength(maxLength));
   return encoded.pipe(Schema.decodeTo(encoded, SchemaTransformation.trim()));
 };
+
+const cowPaths = (description: string) =>
+  Schema.optionalKey(
+    Schema.Array(
+      trimmedNonEmpty(
+        { description: 'Relative path such as "node_modules" or ".cache".' },
+        T3_PROJECT_FILE_PATH_MAX_LENGTH,
+      ),
+    )
+      .annotate({ description })
+      .check(Schema.isMaxLength(T3_PROJECT_FILE_MAX_COW_PATHS)),
+  );
 
 export const T3ProjectFileScript = Schema.Struct({
   name: trimmedNonEmpty({
@@ -127,10 +140,16 @@ export const T3ProjectFile = Schema.Struct({
           T3_PROJECT_FILE_COMMAND_MAX_LENGTH,
         ),
       ),
+      cowPaths: cowPaths(
+        "Like the top-level worktreeCowPaths, and combined with it: paths to copy into each checkout the create command makes.",
+      ),
     }).annotate({
       description:
         "Lets the project create and remove a worktree thread's folder itself, for layouts with shared build output or workspace metadata.",
     }),
+  ),
+  worktreeCowPaths: cowPaths(
+    "Files and folders, typically Git-ignored ones such as node_modules, to copy from the source checkout into each new worktree, copy-on-write where the file system supports it. Relative to the project folder, or to each repository in a project tracking several. Ignored until someone turns on worktreeCowEnabled in their T3 Code settings; worktreeCowPaths there replaces this list.",
   ),
   worktreeSparsePatternsPath: Schema.optionalKey(
     trimmedNonEmpty(

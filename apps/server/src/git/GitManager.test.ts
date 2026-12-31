@@ -54,6 +54,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { expect } from "vite-plus/test";
 
 import * as DateTime from "effect/DateTime";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
   fromRunner,
@@ -5128,20 +5129,59 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           "source.tanstack.com/fork/web": { url: sourceUrl, sshUrl: sourceUrl },
         },
       });
+      NodeFS.mkdirSync(NodePath.join(repoDir, "deps"));
+      NodeFS.writeFileSync(NodePath.join(repoDir, "deps/index.js"), "deps");
       const { manager } = yield* makeManager({
         providersByKind: { "tanstack-source": source.service },
+        serverSettings: { worktreeCowEnabled: true, worktreeCowPaths: ["deps"] },
       });
       const result = yield* preparePullRequestThread(manager, {
         cwd: repoDir,
         reference: url,
         mode: "worktree",
       });
+      if (!(yield* HostProcess.isWindows)) {
+        expect(
+          NodeFS.readFileSync(NodePath.join(result.worktreePath!, "deps/index.js"), "utf8"),
+        ).toBe("deps");
+      }
       const head = (yield* runGit(result.worktreePath ?? repoDir, [
         "rev-parse",
         "HEAD",
       ])).stdout.trim();
       expect(head).toBe(expectedHead);
     }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "a new worktree copies the t3.json paths of a package project only when settings allow it",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const project = NodePath.join(repoDir, "packages/app");
+        NodeFS.mkdirSync(NodePath.join(project, "deps"), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(repoDir, ".gitignore"), "deps/\n");
+        NodeFS.writeFileSync(NodePath.join(project, "t3.json"), '{ "worktreeCowPaths": ["deps"] }');
+        NodeFS.writeFileSync(NodePath.join(project, "deps/index.js"), "deps");
+        yield* runGit(repoDir, ["add", "."]);
+        yield* runGit(repoDir, ["commit", "-m", "Add a package"]);
+        const worktrees = yield* makeTempDir("t3code-git-worktrees-");
+
+        for (const worktreeCowEnabled of [false, true]) {
+          const { manager } = yield* makeManager({ serverSettings: { worktreeCowEnabled } });
+          const { worktree } = yield* manager.createWorktree({
+            cwd: project,
+            refName: "main",
+            newRefName: `feature/copied-${worktreeCowEnabled}`,
+            path: NodePath.join(worktrees, String(worktreeCowEnabled)),
+          });
+          // The worktree is the whole repository, so the package keeps its place inside it.
+          const copy = NodePath.join(worktree.path, "packages/app/deps/index.js");
+          expect(NodeFS.existsSync(copy)).toBe(worktreeCowEnabled);
+          expect((yield* runGit(worktree.path, ["status", "--porcelain"])).stdout).toBe("");
+        }
+      }),
   );
 
   const setUpLocalCheckoutPullRequest = Effect.fnUntraced(function* (

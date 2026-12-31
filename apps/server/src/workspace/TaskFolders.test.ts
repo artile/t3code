@@ -112,10 +112,106 @@ const withState = <A, E>(
     state: TaskFoldersTestState,
   ) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof layerFor>> | Scope.Scope>,
   policy?: ManagedPolicyDocument,
+  settings?: TaskFoldersTestState["settings"],
 ) => {
-  const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
+  const state: TaskFoldersTestState = {
+    workspaceRoot: "/unset",
+    trackedFolders: [],
+    thread: null,
+    ...(settings === undefined ? {} : { settings }),
+  };
   return test(state).pipe(Effect.provide(layerFor(state, policy)), Effect.scoped);
 };
+
+/** A project repository tracking another, both with an ignored `deps` folder t3.json asks to copy. */
+const cowFixture = Effect.fnUntraced(function* (
+  state: TaskFoldersTestState,
+  worktreeLayout?: { readonly create: string; readonly cowPaths: ReadonlyArray<string> },
+) {
+  const { fileSystem, path, run, repository, ...rest } = yield* fixture;
+  const project = yield* repository("shop");
+  const api = yield* repository("shop/api");
+  for (const folder of [project, api]) {
+    yield* fileSystem.writeFileString(path.join(folder, ".gitignore"), "/deps\n/api\n");
+    yield* fileSystem.writeFileString(
+      path.join(folder, "t3.json"),
+      JSON.stringify(worktreeLayout ? { worktreeLayout } : { worktreeCowPaths: ["deps"] }),
+    );
+    yield* run(folder, "add", ".");
+    yield* run(folder, "commit", "-m", "ignore deps");
+    yield* fileSystem.makeDirectory(path.join(folder, "deps/lib"), { recursive: true });
+    yield* fileSystem.writeFileString(path.join(folder, "deps/lib/index.js"), folder);
+  }
+  state.workspaceRoot = project;
+  state.trackedFolders = tracked(api);
+  const depsOf = (worktree: string) =>
+    fileSystem
+      .readFileString(path.join(worktree, "deps/lib/index.js"))
+      .pipe(Effect.orElseSucceed(() => null));
+  return { ...rest, fileSystem, path, run, project, api, depsOf };
+});
+
+it.live("copies nothing into new worktrees while t3.json alone asks for it", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { depsOf } = yield* cowFixture(state);
+      const { taskFolder } = yield* create("feature");
+      assert.isNull(yield* depsOf(taskFolder.projectPath));
+      assert.isNull(yield* depsOf(taskFolder.repositories[0]!.worktreePath));
+    }),
+  ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "copies the opted-in project's paths into every checkout, and leaves each clean",
+  () =>
+    withState(
+      (state) =>
+        Effect.gen(function* () {
+          const { run, project, api, depsOf } = yield* cowFixture(state);
+          const { taskFolder } = yield* create("feature");
+          const { projectPath } = taskFolder;
+          const { worktreePath } = taskFolder.repositories[0]!;
+          assert.equal(yield* depsOf(projectPath), project);
+          assert.equal(yield* depsOf(worktreePath), api);
+          assert.equal(yield* run(projectPath, "status", "--porcelain"), "");
+          assert.equal(yield* run(worktreePath, "status", "--porcelain"), "");
+        }),
+      undefined,
+      // On for this project only: the tracked repository's own path names no project.
+      { projectSettingsOverrides: { [projectId]: { worktreeCowEnabled: true } } },
+    ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "copies the layout's paths into the checkouts its command makes, again after a restore",
+  () =>
+    withState(
+      (state) =>
+        Effect.gen(function* () {
+          const { fileSystem, run, project, depsOf } = yield* cowFixture(state, {
+            create:
+              'git worktree add -q "$T3_WORKTREE_PROJECT_PATH" "$T3_WORKTREE_BRANCH" 2>/dev/null || git worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH"',
+            cowPaths: ["deps"],
+          });
+          yield* approveLayoutCommands;
+          const { taskFolder } = yield* create("feature");
+          assert.equal(yield* depsOf(taskFolder.projectPath), project);
+
+          yield* run(project, "worktree", "remove", "--force", taskFolder.projectPath);
+          assert.isFalse(yield* fileSystem.exists(taskFolder.projectPath));
+          yield* (yield* TaskFolders.TaskFolders).restore({
+            taskFolder,
+            branch: "feature",
+            projectCommands: "permitted",
+            recreate: () => Effect.die("the layout command rebuilds the folder"),
+          });
+          assert.equal(yield* depsOf(taskFolder.projectPath), project);
+        }),
+      undefined,
+      { worktreeCowEnabled: true },
+    ),
+);
 
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>
   withState((state) =>

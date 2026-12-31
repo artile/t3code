@@ -1319,6 +1319,11 @@ export const WorktreeCleanup = Schema.NullOr(
 );
 export type WorktreeCleanup = typeof WorktreeCleanup.Type;
 
+/** Relative to the project folder; the server refuses paths that leave it or reach into `.git`. */
+const WorktreeCowPaths = Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(512))).check(
+  Schema.isMaxLength(64),
+);
+
 export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "worktreeCleanup",
   "defaultModelSelection",
@@ -1327,6 +1332,8 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "newWorktreesStartFromOrigin",
   "worktreeSubmodules",
   "worktreeCreateStrategy",
+  "worktreeCowEnabled",
+  "worktreeCowPaths",
   "defaultAutoPull",
   "defaultProjectScripts",
   "enableAgentBrowserAccess",
@@ -1368,6 +1375,8 @@ export const ProjectSettingsOverrides = Schema.Struct({
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
   worktreeSubmodules: ForwardCompatibleOptional(WorktreeSubmodules),
   worktreeCreateStrategy: ForwardCompatibleOptional(WorktreeCreateStrategy),
+  worktreeCowEnabled: Schema.optionalKey(Schema.Boolean),
+  worktreeCowPaths: Schema.optionalKey(WorktreeCowPaths),
   defaultAutoPull: Schema.optionalKey(Schema.Boolean),
   defaultProjectScripts: Schema.optionalKey(Schema.Array(ProjectScript)),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
@@ -1786,6 +1795,10 @@ export const ServerSettings = Schema.Struct({
   worktreeCreateStrategy: WorktreeCreateStrategy.pipe(
     Schema.withDecodingDefault(Effect.succeed("checkout" as const)),
   ),
+  /** Off by default: t3.json paths alone never copy anything into a new worktree. */
+  worktreeCowEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Copied copy-on-write from the source checkout into new worktrees. Empty inherits t3.json. */
+  worktreeCowPaths: WorktreeCowPaths.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   addProjectBaseDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** Clones default to `<addProjectBaseDirectory>/<host>/<owner>/<repo>`, like ghq. */
   ghqCloneLayout: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -2536,6 +2549,8 @@ export const ServerSettingsPatch = Schema.Struct({
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
   worktreeSubmodules: Schema.optionalKey(Schema.NullOr(WorktreeSubmodules)),
   worktreeCreateStrategy: Schema.optionalKey(WorktreeCreateStrategy),
+  worktreeCowEnabled: Schema.optionalKey(Schema.Boolean),
+  worktreeCowPaths: Schema.optionalKey(WorktreeCowPaths),
   addProjectBaseDirectory: Schema.optionalKey(TrimmedString),
   ghqCloneLayout: Schema.optionalKey(Schema.Boolean),
   textGenerationModelSelection: Schema.optionalKey(ModelSelectionPatch),

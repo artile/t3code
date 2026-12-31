@@ -76,6 +76,7 @@ import { indexRefreshCreatedAt } from "./gitIndexRefreshCopy.ts";
 import { EXCLUDE_NUL_FILES, isNulFileFailure } from "./gitNulFiles.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+import { cloneWorktreePaths } from "../workspace/worktreeCowClone.ts";
 import type { PreparedCheckout } from "./worktreeCheckoutCache.ts";
 
 export interface ExecuteGitInput {
@@ -223,6 +224,11 @@ export interface CreateWorktreeOptions {
    * plain checkout when any clone step fails.
    */
   readonly createStrategy?: WorktreeCreateStrategy;
+  /**
+   * Paths copied from the checkout at `cwd`, relative to it. `GitManager` reads them from the
+   * settings of the project at `cwd` when omitted; an empty list copies nothing.
+   */
+  readonly cowPaths?: ReadonlyArray<string>;
 }
 
 export interface GitCommitProgress {
@@ -4467,8 +4473,46 @@ export const makeVcsDriver = Effect.gen(function* () {
 
 export const make = Effect.gen(function* () {
   const git = yield* makeGitVcsDriverCore();
-  return GitVcsDriver.of(git);
+  const cloneContext = yield* Effect.context<
+    VcsProcess.VcsProcess | FileSystem.FileSystem | Path.Path
+  >();
+  const path = yield* Path.Path;
+  return GitVcsDriver.of({
+    ...git,
+    createWorktree: Effect.fnUntraced(function* (input, options) {
+      const created = yield* git.createWorktree(input, options);
+      const paths = options?.cowPaths ?? [];
+      // One made ahead is gone by now, used or not; the launch that takes it copies the paths.
+      if (paths.length === 0 || input.ahead) return created;
+      // A project can be a folder of its repository, while a worktree is always the whole of it.
+      yield* git
+        .execute({
+          operation: "GitVcsDriver.createWorktree.cowPrefix",
+          cwd: input.cwd,
+          args: ["rev-parse", "--show-prefix"],
+        })
+        .pipe(
+          Effect.flatMap(({ stdout }) =>
+            cloneWorktreePaths({
+              sourceRoot: input.cwd,
+              worktreeRoot: path.join(created.worktree.path, stdout.replace(/\r?\n$/u, "")),
+              paths,
+            }),
+          ),
+          Effect.provideContext(cloneContext),
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not copy paths into a new worktree", {
+              worktreePath: created.worktree.path,
+              cause,
+            }),
+          ),
+        );
+      return created;
+    }),
+  });
 });
 
 export const layerVcs = Layer.effect(VcsDriver.VcsDriver, makeVcsDriver);
-export const layer = Layer.effect(GitVcsDriver, make).pipe(Layer.provide(CheckoutCloner.layer));
+export const layer = Layer.effect(GitVcsDriver, make).pipe(
+  Layer.provide([CheckoutCloner.layer, VcsProcess.layer]),
+);

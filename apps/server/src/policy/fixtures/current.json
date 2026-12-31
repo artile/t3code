@@ -151,6 +151,8 @@
     "worktreeCleanup": { "value": { "mode": "off" }, "locked": true },
     "worktreeCreateStrategy": { "value": "checkout", "locked": true },
     "worktreeSubmodules": { "value": "recursive", "locked": true },
+    "worktreeCowEnabled": { "value": false, "locked": true },
+    "worktreeCowPaths": { "value": ["node_modules"], "locked": true },
     "worktreesDirectory": { "value": "", "locked": true }
   },
   "limits": {

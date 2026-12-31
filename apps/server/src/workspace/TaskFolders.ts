@@ -71,6 +71,7 @@ import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
+import { cloneWorktreePaths, readWorktreeCowPaths } from "./worktreeCowClone.ts";
 
 // Each worktree is a checkout: enough at once to finish four repositories together, few enough
 // to leave Git's server-wide process slots to running threads.
@@ -277,15 +278,19 @@ export class TaskFolders extends Context.Service<
       readonly newBranch: string;
     }) => Effect.Effect<{ readonly branch: string }, TaskFolderError>;
     /**
-     * Puts back whatever is missing; `recreate` checks a branch out again at a path. When the
-     * project's layout command may not run, every missing checkout comes back plain.
+     * Puts back whatever is missing; `recreate` checks a branch out again at a path, with the
+     * project's `cowPaths`. When the project's layout command may not run, every missing checkout
+     * comes back plain.
      */
     readonly restore: <E>(input: {
       readonly taskFolder: TaskFolder;
       readonly projectCommands: ProjectCommandsNow;
       /** The thread's branch, for a project that lays its folder out with its own command. */
       readonly branch: string;
-      readonly recreate: (checkout: TaskFolderCheckout) => Effect.Effect<void, E>;
+      readonly recreate: (
+        checkout: TaskFolderCheckout,
+        options: { readonly cowPaths: ReadonlyArray<string> },
+      ) => Effect.Effect<void, E>;
     }) => Effect.Effect<void, TaskFolderError | TaskFolderCheckoutBlockedError | E>;
     /** The project's layout commands as its `t3.json` holds them now, and whether each is approved. */
     readonly layoutCommands: (
@@ -1259,12 +1264,43 @@ const make = Effect.gen(function* () {
   const locked = <A, E>(taskFolder: Pick<TaskFolder, "projectPath">, effect: Effect.Effect<A, E>) =>
     withWorkspaceLease(path.resolve(taskFolder.projectPath), effect);
 
+  /** What each of the project's new checkouts copies. Best effort: unreadable settings copy nothing. */
+  const cowPathsFor = Effect.fnUntraced(function* (
+    project: Pick<TaskFolder, "projectId" | "projectRoot">,
+  ) {
+    const current = yield* settings.getSettings.pipe(Effect.option);
+    if (Option.isNone(current)) return [];
+    return yield* readWorktreeCowPaths(
+      resolveProjectSettings(current.value, project.projectId).settings,
+      project.projectRoot,
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+  });
+  /** For checkouts the layout command made, which `git.createWorktree` never sees. */
+  const copyIntoLayout = (
+    checkouts: ReadonlyArray<TaskFolderCheckout>,
+    paths: ReadonlyArray<string>,
+  ) =>
+    Effect.forEach(
+      checkouts,
+      ({ repositoryPath, worktreePath }) =>
+        cloneWorktreePaths({ sourceRoot: repositoryPath, worktreeRoot: worktreePath, paths }),
+      { discard: true },
+    ).pipe(
+      Effect.provideService(VcsProcess.VcsProcess, processes),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+
   const createRepositoryWorktree = Effect.fnUntraced(function* (
     taskFolder: TaskFolder,
     repository: ProjectTrackedFolder,
     branch: string,
     startFromOrigin: boolean,
     baseBranch: string | undefined,
+    cowPaths: ReadonlyArray<string>,
     recordBranch: <A, E>(exit: Exit.Exit<A, E>) => Effect.Effect<void>,
     onClaimed: (repository: TaskFolderRepository) => Effect.Effect<void>,
   ) {
@@ -1294,6 +1330,7 @@ const make = Effect.gen(function* () {
           path: worktreePath,
         },
         {
+          cowPaths,
           progress: {
             onBranchCreated: () =>
               Effect.sync(() => {
@@ -1509,6 +1546,15 @@ const make = Effect.gen(function* () {
               taskPlan.projectIsRepository && (yield* isRepository(empty.projectPath)),
           };
           yield* store.put(taskFolder);
+          yield* copyIntoLayout(
+            [
+              ...(taskFolder.projectIsWorktree
+                ? [{ repositoryPath: taskFolder.projectRoot, worktreePath: taskFolder.projectPath }]
+                : []),
+              ...taskFolder.repositories,
+            ],
+            yield* cowPathsFor(taskPlan),
+          );
           return {
             taskFolder,
             branch,
@@ -1518,6 +1564,7 @@ const make = Effect.gen(function* () {
             skippedRepositories: [],
           };
         }
+        const cowPaths = yield* cowPathsFor(taskPlan);
         if (taskPlan.projectIsRepository) {
           yield* fileSystem.makeDirectory(path.dirname(empty.projectPath), { recursive: true });
           yield* git
@@ -1529,7 +1576,10 @@ const make = Effect.gen(function* () {
                 baseRefName: input.projectStart.baseRefName,
                 path: empty.projectPath,
               },
-              input.projectProgress === undefined ? {} : { progress: input.projectProgress },
+              {
+                cowPaths,
+                ...(input.projectProgress === undefined ? {} : { progress: input.projectProgress }),
+              },
             )
             .pipe(Effect.onExit(recordBranch(taskPlan.projectRoot)));
         } else {
@@ -1563,6 +1613,7 @@ const make = Effect.gen(function* () {
                     branch,
                     input.startFromOrigin,
                     baseBranch,
+                    cowPaths,
                     recordBranch(repository.path),
                     (worktree) => Effect.sync(() => created.push(worktree)),
                   )
@@ -1835,28 +1886,31 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(fail("add-repository", "Could not list branches")))).includes(
           branch,
         );
+        const cowPaths = yield* cowPathsFor(taskFolder);
         yield* Effect.gen(function* () {
           yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true });
           if (existing) {
             // The thread's branch is already there, so it is checked out, not started again.
-            yield* git.createWorktree({
-              cwd: repositoryPath,
-              refName: branch,
-              path: worktreePath,
-            });
+            yield* git.createWorktree(
+              { cwd: repositoryPath, refName: branch, path: worktreePath },
+              { cowPaths },
+            );
           } else {
             const start = yield* repositoryStart(
               repositoryPath,
               startFromOrigin,
               taskFolder.baseBranch,
             );
-            yield* git.createWorktree({
-              cwd: repositoryPath,
-              refName: start.refName,
-              newRefName: branch,
-              baseRefName: start.baseRefName,
-              path: worktreePath,
-            });
+            yield* git.createWorktree(
+              {
+                cwd: repositoryPath,
+                refName: start.refName,
+                newRefName: branch,
+                baseRefName: start.baseRefName,
+                path: worktreePath,
+              },
+              { cowPaths },
+            );
           }
         }).pipe(
           // Git keeps a worktree whose post-checkout hook failed; nothing records it, so it goes.
@@ -2138,13 +2192,15 @@ const make = Effect.gen(function* () {
     }
     // A project that lays its own folder out rebuilds it; whatever is still missing after that
     // comes back as a plain checkout below.
-    const present = yield* Effect.forEach(
-      [taskFolder.projectPath, ...repositories.map((entry) => entry.worktreePath)],
-      exists,
+    const missing = yield* Effect.filter(
+      [
+        { repositoryPath: taskFolder.projectRoot, worktreePath: taskFolder.projectPath },
+        ...repositories,
+      ],
+      ({ worktreePath }) => exists(worktreePath).pipe(Effect.map((present) => !present)),
     );
-    const layout = present.includes(false)
-      ? yield* layoutCommand(taskFolder, "create", projectCommands)
-      : null;
+    const layout =
+      missing.length > 0 ? yield* layoutCommand(taskFolder, "create", projectCommands) : null;
     if (layout !== null && "refusal" in layout) {
       yield* Effect.logInfo("Restoring plain checkouts in place of the project's worktree layout", {
         root: taskFolder.root,
@@ -2162,6 +2218,12 @@ const make = Effect.gen(function* () {
         undefined,
         repositories.map((repository) => repository.repositoryPath),
       ).pipe(Effect.ignoreCause({ log: true }));
+      yield* copyIntoLayout(
+        yield* Effect.filter(missing, (checkout) =>
+          linkedGitDir(checkout).pipe(Effect.map((gitDir) => gitDir !== null)),
+        ),
+        yield* cowPathsFor(taskFolder),
+      );
     }
     const recreateMissing = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
       if (yield* isRepository(checkout.worktreePath)) {
@@ -2178,7 +2240,7 @@ const make = Effect.gen(function* () {
       yield* fileSystem
         .makeDirectory(path.dirname(checkout.worktreePath), { recursive: true })
         .pipe(Effect.ignore);
-      yield* recreate(checkout);
+      yield* recreate(checkout, { cowPaths: yield* cowPathsFor(taskFolder) });
     });
     if (taskFolder.projectIsWorktree) {
       yield* recreateMissing({

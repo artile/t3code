@@ -310,9 +310,11 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   });
   const recreateMissingWorktree = Effect.fn("restoreMissingWorktree.recreate")(function* (
     input: Parameters<typeof addCheckout>[0],
+    options?: Pick<GitVcsDriver.CreateWorktreeOptions, "cowPaths">,
   ) {
     let mark: string | null = null;
     yield* addCheckout(input, {
+      ...options,
       progress: {
         onWorktreeClaimed: (worktreePath) =>
           recordPendingSubmodules(worktreePath).pipe(
@@ -354,7 +356,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
           taskFolder,
           branch,
           projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
-          recreate: (checkout) =>
+          recreate: (checkout, options) =>
             Effect.logWarning("recreating missing worktree", {
               threadId: thread.id,
               worktreePath: checkout.worktreePath,
@@ -365,11 +367,10 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
                 leftover ? clearLeftovers(checkout.worktreePath) : Effect.void,
               ),
               Effect.andThen(
-                recreateMissingWorktree({
-                  cwd: checkout.repositoryPath,
-                  worktreePath: checkout.worktreePath,
-                  branch,
-                }),
+                recreateMissingWorktree(
+                  { cwd: checkout.repositoryPath, worktreePath: checkout.worktreePath, branch },
+                  options,
+                ),
               ),
               Effect.mapError((cause) =>
                 cause._tag === "WorktreeRecreateNoBaseError"
