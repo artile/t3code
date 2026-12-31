@@ -495,6 +495,10 @@ export function CollapsedQueueHint(props: {
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
+export type DeskSidebarTab = "waiting" | "work" | "closed";
+
+const SIDEBAR_TABS: readonly DeskSidebarTab[] = ["waiting", "work", "closed"];
+
 export interface DeskCardsSidebarProps {
   readonly waiting: readonly DeskCard[];
   readonly aside?: readonly DeskCard[] | undefined;
@@ -504,8 +508,8 @@ export interface DeskCardsSidebarProps {
   readonly answers?: readonly DeskWork[] | undefined;
   readonly working?: readonly DeskWork[] | undefined;
   readonly later?: readonly DeskWork[] | undefined;
-  readonly activeTab: "waiting" | "closed";
-  readonly onTabChange: (tab: "waiting" | "closed") => void;
+  readonly activeTab: DeskSidebarTab;
+  readonly onTabChange: (tab: DeskSidebarTab) => void;
   readonly shownKey: string | null | undefined;
   readonly seenKeys?: ReadonlySet<string> | undefined;
   readonly failedKeys?: ReadonlySet<string> | undefined;
@@ -537,6 +541,9 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
   const touchRef = useRef<{ x: number; y: number; axis: "h" | "v" | null } | null>(null);
   const shownIsAside = props.shownKey != null && aside.some((card) => card.key === props.shownKey);
 
+  const tabIndex = SIDEBAR_TABS.indexOf(props.activeTab);
+  const workCount = answers.length + working.length + later.length;
+
   const onTouchStart = (event: TouchEvent<HTMLElement>) => {
     if (event.touches.length !== 1) return;
     const touch = event.touches[0]!;
@@ -555,7 +562,7 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
     }
     if (start.axis !== "h") return;
     const canMove =
-      (dx < 0 && props.activeTab === "waiting") || (dx > 0 && props.activeTab === "closed");
+      (dx < 0 && tabIndex < SIDEBAR_TABS.length - 1) || (dx > 0 && tabIndex > 0);
     setSwipeDx(Math.max(-64, Math.min(64, canMove ? dx * 0.45 : dx * 0.14)));
   };
   const onTouchEnd = (event: TouchEvent<HTMLElement>) => {
@@ -566,8 +573,11 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
     const touch = event.changedTouches[0];
     if (!touch) return;
     const dx = touch.clientX - start.x;
-    if (dx <= -48 && props.activeTab === "waiting") props.onTabChange("closed");
-    else if (dx >= 48 && props.activeTab === "closed") props.onTabChange("waiting");
+    if (dx <= -48 && tabIndex < SIDEBAR_TABS.length - 1) {
+      props.onTabChange(SIDEBAR_TABS[tabIndex + 1]!);
+    } else if (dx >= 48 && tabIndex > 0) {
+      props.onTabChange(SIDEBAR_TABS[tabIndex - 1]!);
+    }
   };
   const onTouchCancel = () => {
     touchRef.current = null;
@@ -584,37 +594,32 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
       <div
         role="tablist"
         aria-label="Розділи карток"
-        className="mb-1 grid shrink-0 grid-cols-2 gap-0.5 rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-0.5"
+        className="mb-1 grid shrink-0 grid-cols-3 gap-0.5 rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-0.5"
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={props.activeTab === "waiting"}
-          onClick={() => props.onTabChange("waiting")}
-          className={cn(
-            "flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-[11px] border px-2 font-medium text-sm transition-colors pointer-coarse:h-11",
-            props.activeTab === "waiting"
-              ? "border-(--desk-line) bg-(--desk-surface) text-(--desk-info)"
-              : "border-transparent text-(--desk-ink-2) hover:text-(--desk-ink)",
-          )}
-        >
-          Черга{" "}
-          <span className="text-(--desk-ink-3) text-xs tabular-nums">{props.waiting.length}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={props.activeTab === "closed"}
-          onClick={() => props.onTabChange("closed")}
-          className={cn(
-            "flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-[11px] border px-2 font-medium text-sm transition-colors pointer-coarse:h-11",
-            props.activeTab === "closed"
-              ? "border-(--desk-line) bg-(--desk-surface) text-(--desk-info)"
-              : "border-transparent text-(--desk-ink-2) hover:text-(--desk-ink)",
-          )}
-        >
-          Закриті <span className="text-(--desk-ink-3) text-xs tabular-nums">{closedCount}</span>
-        </button>
+        {(
+          [
+            ["waiting", "Черга", props.waiting.length],
+            ["work", "Праця", workCount],
+            ["closed", "Закриті", closedCount],
+          ] as const
+        ).map(([tab, label, count]) => (
+          <button
+            key={tab}
+            type="button"
+            role="tab"
+            aria-selected={props.activeTab === tab}
+            onClick={() => props.onTabChange(tab)}
+            className={cn(
+              "flex h-8 cursor-pointer items-center justify-center gap-1 rounded-[11px] border px-1.5 font-medium text-sm transition-colors pointer-coarse:h-11",
+              props.activeTab === tab
+                ? "border-(--desk-line) bg-(--desk-surface) text-(--desk-info)"
+                : "border-transparent text-(--desk-ink-2) hover:text-(--desk-ink)",
+            )}
+          >
+            <span className="truncate">{label}</span>
+            <span className="text-(--desk-ink-3) text-xs tabular-nums">{count}</span>
+          </button>
+        ))}
       </div>
 
       <div
@@ -625,7 +630,48 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
             : { transform: "translate3d(0, 0, 0)", transition: "transform 160ms cubic-bezier(.22,1,.36,1)" }
         }
       >
-      {props.activeTab === "closed" ? (
+      {props.activeTab === "work" ? (
+        workCount > 0 ? (
+          <div className="flex flex-col gap-1">
+            {answers.length > 0 ? (
+              <>
+                <p className="px-3 pt-1 pb-0.5 font-medium text-(--desk-ink-3) text-xs">
+                  Відповіді без картки
+                </p>
+                {answers.map((work) => (
+                  <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
+                ))}
+              </>
+            ) : null}
+            {working.length > 0 ? (
+              <>
+                {answers.length > 0 || later.length > 0 ? (
+                  <p className="px-3 pt-1 pb-0.5 font-medium text-(--desk-ink-3) text-xs">
+                    У роботі
+                  </p>
+                ) : null}
+                {working.map((work) => (
+                  <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
+                ))}
+              </>
+            ) : null}
+            {later.length > 0 ? (
+              <>
+                <p className="px-3 pt-2 pb-0.5 font-medium text-(--desk-ink-3) text-xs">
+                  Повернуться пізніше
+                </p>
+                {later.map((work) => (
+                  <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
+                ))}
+              </>
+            ) : null}
+          </div>
+        ) : (
+          <p className="px-2.5 py-6 text-center text-(--desk-ink-3) text-(length:--desk-text-ui)">
+            Зараз немає тредів у роботі.
+          </p>
+        )
+      ) : props.activeTab === "closed" ? (
         props.closed.length > 0 ? (
           <ClosedGroups
             groups={closedGroups}
@@ -680,21 +726,6 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
               now={now}
               showPlaces={false}
             />
-          </DeskFold>
-          <DeskFold title="Відповіді без картки" count={answers.length}>
-            {answers.map((work) => (
-              <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
-            ))}
-          </DeskFold>
-          <DeskFold title="У роботі" count={working.length}>
-            {working.map((work) => (
-              <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
-            ))}
-          </DeskFold>
-          <DeskFold title="Повернуться пізніше" count={later.length}>
-            {later.map((work) => (
-              <DeskWorkRow key={work.key} work={work} now={now} onOpen={props.onOpenWork} />
-            ))}
           </DeskFold>
         </>
       )}

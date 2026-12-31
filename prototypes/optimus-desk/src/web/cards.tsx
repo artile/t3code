@@ -18,6 +18,7 @@ import {
   DeskKbd,
   DeskModelIcon,
   DeskProjectIcon,
+  type DeskSidebarTab,
   DeskSnoozeMenu,
   deskBucketGroupKey,
   deskGroupKey,
@@ -879,7 +880,7 @@ export function Cards(props: { readonly visible: boolean }) {
   const inSight = useStore(visibleStore) && visible;
   const [listOpen, setListOpen] = useState(false);
   const [snoozeOpenForKey, setSnoozeOpenForKey] = useState<string | null>(null);
-  const [sidebarTab, setSidebarTab] = useState<"waiting" | "closed">("waiting");
+  const [sidebarTab, setSidebarTab] = useState<DeskSidebarTab>("waiting");
   const [viewingClosedKey, setViewingClosedKey] = useState<string | null>(null);
   const [swipe, setSwipe] = useState<{
     readonly key: string | null;
@@ -1252,7 +1253,7 @@ export function Cards(props: { readonly visible: boolean }) {
     after();
   };
 
-  const handleTabChange = (tab: "waiting" | "closed") => {
+  const handleTabChange = (tab: DeskSidebarTab) => {
     setSidebarTab(tab);
     if (tab === "waiting") {
       setViewingClosedKey(null);

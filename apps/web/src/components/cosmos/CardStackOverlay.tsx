@@ -26,6 +26,7 @@ import {
   type DeskOutgoingMessage,
   DeskPill,
   DeskProjectIcon,
+  type DeskSidebarTab,
   type DeskSlashCatalog,
   type DeskView,
   type DeskWork,
@@ -485,7 +486,7 @@ export function CardStackOverlay() {
   const decisionDrafts = useAtomValue(decisionDraftsAtom);
   const cardImages = useAtomValue(cardImagesAtom);
   const [pickedCardKeys, setPickedCardKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [stackTab, setStackTab] = useState<"waiting" | "closed">("waiting");
+  const [stackTab, setStackTab] = useState<DeskSidebarTab>("waiting");
   const [revisionCounts, setRevisionCounts] = useState<Readonly<Record<string, number>>>({});
   const optimusText = useAtomValue(optimusTextAtom);
   const failedMessages = useAtomValue(failedMessagesAtom);
@@ -1360,7 +1361,8 @@ export function CardStackOverlay() {
       ? []
       : waiting.filter((item) => stackGroupKey(item) === stackGroupKey(shown));
   const isStacked = !shownIsAside && !shownIsClosed && visibleWaiting.length > 1;
-  const activeTab = shownIsClosed ? "closed" : stackTab;
+  const activeTab: DeskSidebarTab =
+    stackTab === "work" ? "work" : shownIsClosed ? "closed" : stackTab;
   const allWaitingCollapsed =
     !composing && activeTab === "waiting" && waiting.length > 0 && visibleWaiting.length === 0;
   const allClosedCollapsed =
@@ -1397,8 +1399,9 @@ export function CardStackOverlay() {
   );
   const deskWorkAll = [...deskWorking, ...deskLater];
 
-  const handleSidebarTabChange = (tab: "waiting" | "closed") => {
+  const handleSidebarTabChange = (tab: DeskSidebarTab) => {
     setStackTab(tab);
+    if (tab === "work") return;
     if (tab === "waiting") {
       if (shownIsClosed) showStackKey(visibleWaiting[0]?.key ?? null, "open");
       return;
