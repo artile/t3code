@@ -1493,4 +1493,66 @@ describe("remote card close synchronization", () => {
       }),
     ).toBe(81);
   });
+
+  it("produces 0 cards and 0 plain answers for a quiet t3_finish_turn(to: none) run, and only 1 real card for to: user", () => {
+    const finishedNone = shell(
+      "coop-mr-654",
+      {
+        status: "completed",
+        latestRunQuiet: true,
+        latestRunRequestedAt: DateTime.makeUnsafe("2026-12-28T11:40:00.000Z"),
+        latestUserAuthoredMessageAt: DateTime.makeUnsafe("2026-12-28T11:40:00.000Z"),
+        waitingCards: [],
+        latestVisibleMessage: {
+          id: "m-654",
+          role: "assistant",
+          text: "Я запустив окремого воркера на SEO-фікси.",
+          updatedAt: DateTime.makeUnsafe("2026-12-28T11:42:00.000Z"),
+        },
+      },
+      {
+        latestRun: {
+          runId: "run-654",
+          status: "completed",
+          completedAt: "2026-12-28T11:42:00.000Z",
+        },
+        lastVisitedAt: "2026-12-28T11:00:00.000Z",
+      },
+    );
+    const finishedUser = shell(
+      "coop-mr-user",
+      {
+        status: "completed",
+        latestRunQuiet: false,
+        latestRunStartedAt: DateTime.makeUnsafe("2026-12-28T11:45:00.000Z"),
+        waitingCards: [
+          {
+            id: "real-card-html",
+            kind: "result",
+            title: "Готово",
+            createdAt: "2026-12-28T11:46:00.000Z",
+          },
+        ],
+        latestVisibleMessage: {
+          id: "m-user",
+          role: "assistant",
+          text: "Trailing summary after card",
+          updatedAt: DateTime.makeUnsafe("2026-12-28T11:46:05.000Z"),
+        },
+      },
+      {
+        hasActionableProposedPlan: true,
+        latestRun: {
+          runId: "run-user",
+          status: "completed",
+          completedAt: "2026-12-28T11:46:05.000Z",
+        },
+      },
+    );
+
+    const stack = buildCardStack([finishedNone, finishedUser], NONE, NONE, NOW);
+    expect(stack.waiting.map((item) => item.key)).toEqual(["local:coop-mr-user:real-card-html"]);
+    expect(stack.aside).toEqual([]);
+    expect(stack.answers).toEqual([]);
+  });
 });

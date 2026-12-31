@@ -37,6 +37,7 @@ import {
 import { makeActions } from "./actions.ts";
 import {
   deskCard,
+  hasRequest,
   listMachines,
   pruneConfirmedKeys,
   putShells,
@@ -402,6 +403,66 @@ NodeTest.describe("optimus-desk bridge actions card-signature and sync parity", 
       NodeAssert.equal(missingRes.reason, "refused");
 
       // Clean up local state
+      putShells(machine as never, makeSnapshot([]), true);
+      pruneConfirmedKeys();
+    },
+  );
+
+  NodeTest.it(
+    "renders userOnly secret_request with no confirm options and refuses chat replies that would cancel it",
+    async () => {
+      const secretId = "turn-item:secret-request:coop-mr:booking-client-json-1";
+      const baseSnap = makeSnapshot([]);
+      const snap: OrchestrationV2ShellSnapshot = {
+        ...baseSnap,
+        threads: baseSnap.threads.map((thread) => ({
+          ...thread,
+          status: "running",
+          activeRunId: "run-655" as never,
+          pendingRuntimeRequest: {
+            id: secretId as never,
+            kind: "user_input",
+            createdAt: DateTime.makeUnsafe("2026-12-30T10:05:00.000Z"),
+            blocking: true,
+            userOnly: true,
+          },
+          pendingDecision: {
+            id: `req:${secretId}`,
+            channel: "Secret",
+            trigger: "Вставте Google client JSON.",
+            details: ["Відкрий тред (⌘I), щоб безпечно ввести секрет."],
+            question: "Ввести секрет у треді (⌘I): Google client JSON",
+            options: [],
+            createdAt: "2026-12-30T10:05:00.000Z",
+          },
+        })),
+      };
+      const { host, machine, reach, dispatched } = makeFakeHost(snap);
+      const actions = makeActions({
+        hosts: new Map([[ENV_ID, host]]),
+        reach,
+        optimus: { environmentId: ENV_ID, threadId: ThreadId.make("other-optimus") },
+        refresh: () => {},
+        onChange: () => {},
+        optimusThread: () => snap.threads[0],
+      });
+
+      const stack = readStack();
+      NodeAssert.equal(stack.waiting.length, 1);
+      const item = stack.waiting[0]!;
+      NodeAssert.equal(hasRequest(item), false);
+      const card = deskCard(item, "local", undefined);
+      NodeAssert.deepEqual(card.plain?.questions, []);
+
+      const result = await actions.answer({
+        requestId: "44444444-4444-4444-8444-444444444444",
+        key: item.key,
+        text: "✓ Підтвердити і продовжити",
+      });
+      NodeAssert.equal(result.ok, false);
+      NodeAssert.equal(result.ok === false && result.reason, "refused");
+      NodeAssert.equal(dispatched.length, 0);
+
       putShells(machine as never, makeSnapshot([]), true);
       pruneConfirmedKeys();
     },

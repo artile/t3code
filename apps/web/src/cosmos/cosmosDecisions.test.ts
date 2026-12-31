@@ -213,6 +213,158 @@ describe("buildDecisionInbox", () => {
     ]);
     expect(hydrated.proposal).toContain("VHR hourly lead email from web-app code");
   });
+
+  it("never synthesizes a confirm card or leaks prior-run assistant text for userOnly secret_request", () => {
+    const nowMs = Date.parse("2026-12-31T12:46:00Z");
+    const secretId = "turn-item:secret-request:coop-mr:booking-client-json-1";
+    const shell = {
+      environmentId: "env" as EnvironmentId,
+      id: "coop-mr" as ThreadId,
+      title: "coop MR",
+      updatedAt: "2026-12-31T12:45:44Z",
+      archivedAt: null,
+      deletedAt: null,
+      hasActionableProposedPlan: false,
+      source: {
+        status: "running",
+        activeRunId: "run-655",
+        latestRunStartedAt: "2026-12-31T12:44:23Z",
+        pendingRuntimeRequest: {
+          id: secretId,
+          kind: "user_input",
+          createdAt: "2026-12-31T12:44:33Z",
+          blocking: true,
+          userOnly: true,
+        },
+        latestVisibleMessage: {
+          id: "m-654",
+          role: "assistant",
+          text: "Я запустив окремого воркера на SEO-фікси.",
+          updatedAt: "2026-12-31T12:42:13Z",
+        },
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const inbox = buildDecisionInbox([shell], new Set(), new Set(), new Set(), nowMs);
+    expect(inbox.decisions).toHaveLength(1);
+    const card = inbox.decisions[0]!;
+    expect(card.question).toBe("Ввести секрет у треді (⌘I)");
+    expect(card.question).not.toBe("Підтвердити запит агента?");
+    expect(card.options).toEqual([]);
+    expect(card.trigger).not.toContain("SEO-фікси");
+
+    const hydrated = hydrateDecisionFromProjection(card, {
+      runs: [{ id: "run-654", turnFinish: { source: "finish_turn", recipient: "none" } }],
+      messages: [
+        {
+          id: "m-654",
+          runId: "run-654",
+          role: "assistant",
+          text: "Я запустив окремого воркера на SEO-фікси.",
+        },
+      ],
+      plans: [],
+      turnItems: [
+        {
+          id: secretId,
+          type: "secret_request",
+          label: "Google client JSON (Desktop app)",
+          reason: "Вставте повний вміст JSON для календаря.",
+        },
+      ],
+    } as unknown as Parameters<typeof hydrateDecisionFromProjection>[1]);
+    expect(hydrated.question).toBe("Ввести секрет у треді (⌘I): Google client JSON (Desktop app)");
+    expect(hydrated.trigger).toBe("Вставте повний вміст JSON для календаря.");
+    expect(hydrated.options).toEqual([]);
+  });
+
+  it("suppresses fallback plan decisions after quiet finish_turn or when latest run showed a card, while keeping legacy runtime-request fallback", () => {
+    const nowMs = Date.parse("2026-12-31T13:00:00Z");
+    const base = {
+      environmentId: "env" as EnvironmentId,
+      updatedAt: "2026-12-31T12:50:00Z",
+      archivedAt: null,
+      deletedAt: null,
+    };
+    const finishedNone = {
+      ...base,
+      id: "t-none" as ThreadId,
+      title: "Finished none",
+      hasActionableProposedPlan: true,
+      source: {
+        status: "completed",
+        activeRunId: null,
+        latestRunQuiet: true,
+        latestRunCompletedAt: "2026-12-31T12:50:00Z",
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: {
+          id: "m-none",
+          role: "assistant",
+          text: "Запустив воркера і чекаю.",
+          updatedAt: "2026-12-31T12:50:00Z",
+        },
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const finishedUserCard = {
+      ...base,
+      id: "t-user-card" as ThreadId,
+      title: "Finished with card",
+      hasActionableProposedPlan: true,
+      source: {
+        status: "completed",
+        activeRunId: null,
+        latestRunQuiet: false,
+        latestRunStartedAt: "2026-12-31T12:49:00Z",
+        latestRunCompletedAt: "2026-12-31T12:50:00Z",
+        pendingRuntimeRequest: null,
+        waitingCards: [
+          {
+            id: "c1-html",
+            kind: "result",
+            title: "Готово",
+            createdAt: "2026-12-31T12:49:50Z",
+          },
+        ],
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const legacyAsk = {
+      ...base,
+      id: "t-legacy" as ThreadId,
+      title: "Legacy approval",
+      hasActionableProposedPlan: false,
+      source: {
+        status: "waiting",
+        activeRunId: "run-legacy",
+        latestRunStartedAt: "2026-12-31T12:48:00Z",
+        pendingRuntimeRequest: {
+          id: "req-legacy-1",
+          kind: "command",
+          createdAt: "2026-12-31T12:49:00Z",
+        },
+        latestVisibleMessage: {
+          id: "m-legacy",
+          role: "assistant",
+          text: "Можна запускати міграцію?",
+          updatedAt: "2026-12-31T12:48:50Z",
+        },
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const inbox = buildDecisionInbox(
+      [finishedNone, finishedUserCard, legacyAsk],
+      new Set(),
+      new Set(),
+      new Set(),
+      nowMs,
+    );
+    expect(inbox.decisions.map((item) => item.threadId)).toEqual(["t-legacy"]);
+    expect(inbox.decisions[0]).toMatchObject({
+      question: "Підтвердити запит агента?",
+      trigger: "Можна запускати міграцію?",
+    });
+  });
 });
 
 describe("formatWaitingAge", () => {

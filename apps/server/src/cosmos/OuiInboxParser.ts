@@ -925,3 +925,53 @@ export function buildDecisionFromApprovalRequest(input: {
     createdAt: input.createdAt,
   };
 }
+
+/**
+ * Extracts a thread-only secret prompt from a waiting `secret_request` turn item.
+ * Never offers chat-reply confirmation options: replying in chat cancels the secret request.
+ */
+export function buildDecisionFromSecretRequest(input: {
+  readonly requestId: string;
+  readonly label: string;
+  readonly reason?: string | undefined;
+  readonly fallbackTitle: string;
+  readonly createdAt: string;
+}): CosmosDecisionPrompt {
+  const label = oneLine(input.label);
+  const reason = (input.reason ?? "").trim();
+  return {
+    id: `req:${input.requestId}`,
+    channel: "Secret",
+    trigger: truncateText(reason || label || input.fallbackTitle, 600),
+    details: ["Відкрий тред (⌘I), щоб безпечно ввести секрет. Не надсилай його у чат."],
+    question: label ? `Ввести секрет у треді (⌘I): ${label}` : "Ввести секрет у треді (⌘I)",
+    options: [],
+    createdAt: input.createdAt,
+  };
+}
+
+/**
+ * Extracts a thread-only link prompt from a waiting `link_request` turn item.
+ */
+export function buildDecisionFromLinkRequest(input: {
+  readonly requestId: string;
+  readonly url?: string | undefined;
+  readonly hint?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly fallbackTitle: string;
+  readonly createdAt: string;
+}): CosmosDecisionPrompt {
+  const target = oneLine(input.url ?? input.hint ?? "");
+  const reason = (input.reason ?? "").trim();
+  return {
+    id: `req:${input.requestId}`,
+    channel: "Link",
+    trigger: truncateText(reason || target || input.fallbackTitle, 600),
+    details: ["Відкрий тред (⌘I), щоб підтвердити підключення середовища."],
+    question: target
+      ? `Підключити середовище у треді (⌘I): ${target}`
+      : "Підключити середовище у треді (⌘I)",
+    options: [],
+    createdAt: input.createdAt,
+  };
+}

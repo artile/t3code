@@ -41,6 +41,7 @@ import {
   formatDecisionReplyText,
   hydrateDecisionFromProjection,
   isDraftReady,
+  isUserOnlyRuntimeRequest,
   type LiveDecisionItem,
   updateDecisionDraft,
 } from "../../cosmos/cosmosDecisions";
@@ -289,10 +290,13 @@ function decisionOf(item: PlainItem): Omit<LiveDecisionItem, "source" | "decisio
 export function PlainStackItem(props: {
   readonly item: PlainItem;
   readonly slashCatalog?: DeskSlashCatalog | null | undefined;
+  readonly onOpenThread?: (() => void) | undefined;
   readonly onSend: (text: string) => void;
 }) {
   const { item } = props;
   const draft = useAtomValue(decisionDraftsAtom).get(item.key);
+  const userOnlyRequest =
+    item.kind === "decision" && isUserOnlyRuntimeRequest(item.thread, item.decision.decisionId);
   const needsThread = item.kind === "decision" && item.decision.source !== "cosmos";
   const threadState = useEnvironmentThread(
     needsThread ? item.environmentId : null,
@@ -357,8 +361,13 @@ export function PlainStackItem(props: {
   const hasFailed = hasFailedCardAttachments(item.key);
   const chosen = isDraftReady(draft);
   const ready = chosen || hasImages;
-  const canSend = !preparing && !hasFailed && (ready || shown.options.length > 0);
+  const canSend =
+    !userOnlyRequest && !preparing && !hasFailed && (ready || shown.options.length > 0);
   const submit = () => {
+    if (userOnlyRequest) {
+      props.onOpenThread?.();
+      return;
+    }
     if (canSend) {
       props.onSend(
         !chosen && hasImages
@@ -431,76 +440,96 @@ export function PlainStackItem(props: {
       <OuiFilesDisclosure files={shown.files} />
       <div className="border-(--desk-line-subtle) border-t pt-4 first:border-t-0 first:pt-0">
         <h3 className="mb-2 font-medium text-(--desk-ink) text-sm">{shown.question}</h3>
-        <div className="flex flex-col gap-1">
-          {shown.options.map((option, index) => (
-            <OuiOptionRow
-              key={option.id}
-              index={index}
-              option={option}
-              checked={draft?.selectedOptionIds.includes(option.id) ?? false}
-              lit={index === cursor}
-              keyed={cursorMoved && index === cursor}
-              onToggle={() => toggle(option.id)}
-            />
-          ))}
-        </div>
-        <div className="relative mt-3 flex flex-col gap-2">
-          <SlashCommandMenu controller={slashMenu} />
-          <div className="flex items-end gap-1.5">
-            <textarea
-              ref={inputRef}
-              aria-label="Коментар"
-              aria-controls={slashMenu.open ? slashMenu.listboxId : undefined}
-              aria-expanded={slashMenu.open || undefined}
-              placeholder="Коментар"
-              rows={1}
-              value={commentText}
-              onChange={(event) => {
-                onEdit(event.target);
-                setCaret(event.target.selectionStart ?? event.target.value.length);
-              }}
-              onClick={(event) => {
-                setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-              }}
-              onKeyUp={(event) => {
-                setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-              }}
-              onSelect={(event) => {
-                setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-              }}
-              className="min-h-9.5 min-w-0 flex-1 resize-y rounded-(--desk-r-control) border border-(--desk-line-strong) bg-(--desk-surface) px-3 py-2 text-(--desk-ink) text-sm leading-5 transition-colors placeholder:text-(--desk-ink-3) focus:border-(--desk-accent) focus:outline-none pointer-coarse:min-h-11 pointer-coarse:text-base"
-            />
-            {recordingHere ? null : (
-              <>
-                <CardFilePickButton
-                  cardKey={item.key}
-                  environmentId={item.environmentId}
-                  className="size-9.5"
-                />
-                <MicButton
-                  owner={dictationOwner}
-                  label="Надиктувати коментар"
-                  className="size-9.5"
-                  onText={(spoken) => {
-                    const next = appendDictatedText(commentText, spoken);
-                    setText(next);
-                    setCaret(next.length);
-                  }}
-                />
-              </>
-            )}
-            <DeskButton disabled={!canSend} onClick={submit}>
-              <SendIcon />
-              {ready ? "Надіслати" : "Прийняти рекомендоване"}
-            </DeskButton>
-          </div>
-          {recordingHere ? (
-            <div className="flex items-center rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-1">
-              <DictationBar owner={dictationOwner} />
+        {userOnlyRequest ? (
+          props.onOpenThread ? (
+            <div className="mt-3 flex items-center justify-end">
+              <DeskButton onClick={props.onOpenThread}>Відкрити тред (⌘I)</DeskButton>
             </div>
-          ) : null}
-        </div>
-        <CardImageStrip cardKey={item.key} environmentId={item.environmentId} className="mt-3" />
+          ) : null
+        ) : (
+          <>
+            <div className="flex flex-col gap-1">
+              {shown.options.map((option, index) => (
+                <OuiOptionRow
+                  key={option.id}
+                  index={index}
+                  option={option}
+                  checked={draft?.selectedOptionIds.includes(option.id) ?? false}
+                  lit={index === cursor}
+                  keyed={cursorMoved && index === cursor}
+                  onToggle={() => toggle(option.id)}
+                />
+              ))}
+            </div>
+            <div className="relative mt-3 flex flex-col gap-2">
+              <SlashCommandMenu controller={slashMenu} />
+              <div className="flex items-end gap-1.5">
+                <textarea
+                  ref={inputRef}
+                  aria-label="Коментар"
+                  aria-controls={slashMenu.open ? slashMenu.listboxId : undefined}
+                  aria-expanded={slashMenu.open || undefined}
+                  placeholder="Коментар"
+                  rows={1}
+                  value={commentText}
+                  onChange={(event) => {
+                    onEdit(event.target);
+                    setCaret(event.target.selectionStart ?? event.target.value.length);
+                  }}
+                  onClick={(event) => {
+                    setCaret(
+                      event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                    );
+                  }}
+                  onKeyUp={(event) => {
+                    setCaret(
+                      event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                    );
+                  }}
+                  onSelect={(event) => {
+                    setCaret(
+                      event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                    );
+                  }}
+                  className="min-h-9.5 min-w-0 flex-1 resize-y rounded-(--desk-r-control) border border-(--desk-line-strong) bg-(--desk-surface) px-3 py-2 text-(--desk-ink) text-sm leading-5 transition-colors placeholder:text-(--desk-ink-3) focus:border-(--desk-accent) focus:outline-none pointer-coarse:min-h-11 pointer-coarse:text-base"
+                />
+                {recordingHere ? null : (
+                  <>
+                    <CardFilePickButton
+                      cardKey={item.key}
+                      environmentId={item.environmentId}
+                      className="size-9.5"
+                    />
+                    <MicButton
+                      owner={dictationOwner}
+                      label="Надиктувати коментар"
+                      className="size-9.5"
+                      onText={(spoken) => {
+                        const next = appendDictatedText(commentText, spoken);
+                        setText(next);
+                        setCaret(next.length);
+                      }}
+                    />
+                  </>
+                )}
+                <DeskButton disabled={!canSend} onClick={submit}>
+                  <SendIcon />
+                  {ready ? "Надіслати" : "Прийняти рекомендоване"}
+                </DeskButton>
+              </div>
+              {recordingHere ? (
+                <div className="flex items-center rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-1">
+                  <DictationBar owner={dictationOwner} />
+                </div>
+              ) : null}
+            </div>
+            <CardImageStrip
+              cardKey={item.key}
+              environmentId={item.environmentId}
+              className="mt-3"
+            />
+          </>
+        )}
       </div>
     </div>
   );

@@ -26,6 +26,7 @@ import {
   formatDecisionReplyText,
   isThreadSettled,
   isThreadSnoozed,
+  isUserOnlyRuntimeRequest,
   type LiveDecisionItem,
   roleBadgeFor,
 } from "../../../../apps/web/src/cosmos/cosmosDecisions.ts";
@@ -172,10 +173,15 @@ export type CardRequest =
 const decisionOf = (item: StackItem) =>
   item.cardId === null && item.kind === "decision" ? item.decision : null;
 
+export function isUserOnlyRequestCard(item: StackItem): boolean {
+  const decision = decisionOf(item);
+  return decision !== null && isUserOnlyRuntimeRequest(item.thread, decision.decisionId);
+}
+
 /** The request a card asks about: `req:<id>` from the server, a bare id from T3's fallback. */
 export function requestIdOf(item: StackItem): string | null {
   const decision = decisionOf(item);
-  if (decision === null) return null;
+  if (decision === null || isUserOnlyRequestCard(item)) return null;
   if (decision.source === "runtime-request") return decision.decisionId;
   return decision.decisionId.startsWith("req:") ? decision.decisionId.slice(4) : null;
 }
@@ -291,8 +297,9 @@ function readPlain(item: StackItem, request: CardRequest | undefined): DeskCard[
           lines(shown.statusLines.map(statusLine)),
           lines(shown.files.map((file) => `- \`${file}\``)),
         ];
-  const questions =
-    request?.type === "input"
+  const questions = isUserOnlyRequestCard(item)
+    ? []
+    : request?.type === "input"
       ? inputQuestions(request.input)
       : request?.type === "approval"
         ? [approvalQuestion(request.approval)]

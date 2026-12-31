@@ -381,6 +381,53 @@ function isStaleFallback(createdAtIso: string, nowMs: number): boolean {
   return nowMs - createdMs > STALE_FALLBACK_MAX_AGE_MS;
 }
 
+export function isUserOnlyRequestId(id: string | null | undefined): boolean {
+  if (!id) return false;
+  const bare = id.startsWith("req:") ? id.slice(4) : id;
+  return bare.startsWith("turn-item:secret-request:") || bare.startsWith("turn-item:link-request:");
+}
+
+export function isUserOnlyRuntimeRequest(
+  thread: Pick<EnvironmentThreadShell, "source">,
+  decisionId?: string | null,
+): boolean {
+  return (
+    isUserOnlyRequestId(decisionId) ||
+    thread.source?.pendingRuntimeRequest?.userOnly === true ||
+    isUserOnlyRequestId(thread.source?.pendingRuntimeRequest?.id)
+  );
+}
+
+function hasCardCoveringLatestRun(thread: EnvironmentThreadShell): boolean {
+  const src = thread.source;
+  const runAtMs = toEpochMs(src?.latestRunStartedAt) ?? toEpochMs(src?.latestRunCompletedAt);
+  const cards = src?.waitingCards ?? [];
+  if (cards.length > 0) {
+    return (
+      runAtMs === null ||
+      cards.some((card) => {
+        const ms = Date.parse(card.createdAt);
+        return !Number.isNaN(ms) && ms >= runAtMs;
+      })
+    );
+  }
+  const noteAt = src?.pendingNote?.createdAt ?? src?.cosmos?.note?.createdAt;
+  if (noteAt === undefined) return false;
+  const noteMs = Date.parse(noteAt);
+  return runAtMs === null || (!Number.isNaN(noteMs) && noteMs >= runAtMs);
+}
+
+function freshVisibleMessageForFallback(thread: EnvironmentThreadShell): string | null {
+  const src = thread.source;
+  if (src?.latestRunQuiet === true) return null;
+  const visible = src?.latestVisibleMessage;
+  if (visible == null) return null;
+  const runStartMs = toEpochMs(src?.latestRunStartedAt);
+  const visibleMs = toEpochMs(visible.updatedAt);
+  if (runStartMs !== null && visibleMs !== null && visibleMs < runStartMs) return null;
+  return cleanVisibleText(visible.text);
+}
+
 function fallbackWaitingDecision(
   thread: EnvironmentThreadShell,
   nowMs: number,
@@ -392,6 +439,32 @@ function fallbackWaitingDecision(
     if (isStaleFallback(createdAt, nowMs) || userRepliedAfter(thread, createdAt)) {
       return null;
     }
+    if (req.userOnly === true || isUserOnlyRequestId(req.id)) {
+      const isSecret = req.id.startsWith("turn-item:secret-request:");
+      return {
+        key: `${thread.environmentId}:${thread.id}:req:${req.id}`,
+        decisionId: req.id,
+        environmentId: thread.environmentId,
+        threadId: thread.id,
+        threadTitle: thread.title,
+        roleLabel: roleBadgeFor(thread),
+        channel: isSecret ? "Secret" : "Link",
+        author: null,
+        trigger: isSecret
+          ? "Агент чекає секрет. Відкрий тред (⌘I), щоб безпечно ввести його."
+          : "Агент чекає підключення середовища. Відкрий тред (⌘I), щоб відповісти.",
+        details: [],
+        statusLines: [],
+        facts: [],
+        files: [],
+        proposal: null,
+        question: isSecret ? "Ввести секрет у треді (⌘I)" : "Підключити середовище у треді (⌘I)",
+        options: [],
+        createdAt,
+        source: "runtime-request",
+        thread,
+      };
+    }
     return {
       key: `${thread.environmentId}:${thread.id}:req:${req.id}`,
       decisionId: req.id,
@@ -402,7 +475,7 @@ function fallbackWaitingDecision(
       channel: src.cosmos?.chatPost?.channel ?? "T3",
       author: src.cosmos?.chatPost?.author ?? null,
       trigger:
-        cleanVisibleText(src.latestVisibleMessage?.text) ??
+        freshVisibleMessageForFallback(thread) ??
         src.cosmos?.waitingFor ??
         "Агент чекає підтвердження для продовження роботи.",
       details: [],
@@ -431,7 +504,12 @@ function fallbackWaitingDecision(
       thread,
     };
   }
-  if (thread.hasActionableProposedPlan && !isThreadActivelyRunning(thread)) {
+  if (
+    thread.hasActionableProposedPlan &&
+    !isThreadActivelyRunning(thread) &&
+    src?.latestRunQuiet !== true &&
+    !hasCardCoveringLatestRun(thread)
+  ) {
     const createdAt = toIsoString(src?.latestRunCompletedAt, thread.updatedAt);
     if (isStaleFallback(createdAt, nowMs) || userRepliedAfter(thread, createdAt)) {
       return null;
@@ -445,9 +523,7 @@ function fallbackWaitingDecision(
       roleLabel: roleBadgeFor(thread),
       channel: "Plan",
       author: null,
-      trigger:
-        cleanVisibleText(src?.latestVisibleMessage?.text) ??
-        "Агент підготував план і чекає схвалення.",
+      trigger: freshVisibleMessageForFallback(thread) ?? "Агент підготував план і чекає схвалення.",
       details: [],
       statusLines: [],
       facts: [],
@@ -645,13 +721,22 @@ export function hydrateDecisionFromProjection(
 ): LiveDecisionItem {
   if (projection == null || decision.source === "cosmos") return decision;
 
-  const lastAssistantText =
+  const finishedRunIds = new Set(
+    (projection.runs ?? []).filter((run) => run.turnFinish !== undefined).map((run) => run.id),
+  );
+  const assistantTextForRun = (runId?: string | null) =>
     [...projection.messages]
       .reverse()
-      .map((msg) => (msg.role === "assistant" ? cleanVisibleText(msg.text) : null))
+      .map((msg) => {
+        if (msg.role !== "assistant") return null;
+        if (runId !== undefined) return msg.runId === runId ? cleanVisibleText(msg.text) : null;
+        if (msg.runId !== null && finishedRunIds.has(msg.runId)) return null;
+        return cleanVisibleText(msg.text);
+      })
       .find((text): text is string => text !== null) ?? null;
 
   if (decision.source === "proposed-plan") {
+    const lastAssistantText = assistantTextForRun();
     const activePlan =
       [...projection.plans]
         .reverse()
@@ -697,6 +782,43 @@ export function hydrateDecisionFromProjection(
   }
 
   if (decision.source === "runtime-request") {
+    const userOnlyItem = [...projection.turnItems]
+      .reverse()
+      .find(
+        (item) =>
+          (item.type === "secret_request" || item.type === "link_request") &&
+          item.id === decision.decisionId,
+      );
+    if (userOnlyItem?.type === "secret_request") {
+      const label = oneLine(userOnlyItem.label);
+      const reason = userOnlyItem.reason.trim();
+      return {
+        ...decision,
+        channel: "Secret",
+        trigger: truncateOverlayText(reason || label || decision.trigger, 700),
+        details: ["Відкрий тред (⌘I), щоб безпечно ввести секрет. Не надсилай його у чат."],
+        question: label ? `Ввести секрет у треді (⌘I): ${label}` : "Ввести секрет у треді (⌘I)",
+        options: [],
+      };
+    }
+    if (userOnlyItem?.type === "link_request") {
+      const target = oneLine(userOnlyItem.url ?? userOnlyItem.hint ?? "");
+      const reason = (userOnlyItem.reason ?? "").trim();
+      return {
+        ...decision,
+        channel: "Link",
+        trigger: truncateOverlayText(reason || target || decision.trigger, 700),
+        details: ["Відкрий тред (⌘I), щоб підтвердити підключення середовища."],
+        question: target
+          ? `Підключити середовище у треді (⌘I): ${target}`
+          : "Підключити середовище у треді (⌘I)",
+        options: [],
+      };
+    }
+    if (isUserOnlyRuntimeRequest(decision.thread, decision.decisionId)) {
+      return { ...decision, options: [] };
+    }
+
     const reqItem =
       [...projection.turnItems]
         .reverse()
@@ -708,6 +830,7 @@ export function hydrateDecisionFromProjection(
       [...projection.turnItems]
         .reverse()
         .find((item) => item.type === "user_input_request" || item.type === "approval_request");
+    const lastAssistantText = assistantTextForRun(reqItem?.runId);
 
     if (reqItem?.type === "user_input_request") {
       const firstQ = reqItem.questions[0];

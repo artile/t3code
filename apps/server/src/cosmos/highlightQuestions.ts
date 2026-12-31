@@ -48,6 +48,16 @@ const repliedAfter = (thread: Shell, atMs: number) => {
   return wrote > atMs || (completed !== null && wrote > completed);
 };
 
+const isUserOnlyRequestId = (id: string) =>
+  id.startsWith("turn-item:secret-request:") || id.startsWith("turn-item:link-request:");
+
+const hasCardCoveringLatestRun = (thread: Shell) => {
+  const cards = thread.waitingCards ?? [];
+  if (cards.length === 0) return false;
+  const runAt = millis(thread.latestRunStartedAt) ?? millis(thread.latestRunCompletedAt);
+  return runAt === null || cards.some((card) => Date.parse(card.createdAt) >= runAt);
+};
+
 /** The question of a run, a plan or a secret card. It has no page, so only T3 can take its answer. */
 function plainQuestion(thread: Shell, nowMs: number): HighlightQuestion | null {
   const decision = thread.pendingDecision;
@@ -66,19 +76,41 @@ function plainQuestion(thread: Shell, nowMs: number): HighlightQuestion | null {
     };
   }
   const request = thread.pendingRuntimeRequest;
-  const plan = request === null && thread.hasActionableProposedPlan && !isRunning(thread);
+  const plan =
+    request === null &&
+    thread.hasActionableProposedPlan &&
+    !isRunning(thread) &&
+    thread.latestRunQuiet !== true &&
+    !hasCardCoveringLatestRun(thread);
   if (request === null && !plan) return null;
   const askedAt = request?.createdAt ?? thread.latestRunCompletedAt ?? thread.updatedAt;
   const askedMs = DateTime.toEpochMillis(askedAt);
   if (nowMs - askedMs > STALE_REQUEST_MS || repliedAfter(thread, askedMs)) return null;
   const id = request ? `req:${request.id}` : `plan:${thread.latestRunId ?? thread.id}`;
+  if (request !== null && (request.userOnly === true || isUserOnlyRequestId(request.id))) {
+    const isSecret = request.id.startsWith("turn-item:secret-request:");
+    return {
+      id,
+      name: id,
+      urgent: false,
+      question: isSecret ? "Ввести секрет у треді" : "Підключити середовище у треді",
+      shownAt: DateTime.formatIso(askedAt),
+      prompt: { trigger: "", options: [] },
+    };
+  }
+  const visible = thread.latestVisibleMessage;
+  const runStartMs = millis(thread.latestRunStartedAt);
+  const visibleFresh =
+    visible != null &&
+    thread.latestRunQuiet !== true &&
+    (runStartMs === null || millis(visible.updatedAt)! >= runStartMs);
   return {
     id,
     name: id,
     urgent: false,
     question: request ? "Підтвердити запит агента?" : "Схвалити план та перейти до реалізації?",
     shownAt: DateTime.formatIso(askedAt),
-    prompt: { trigger: thread.latestVisibleMessage?.text ?? "", options: [] },
+    prompt: { trigger: visibleFresh ? visible.text : "", options: [] },
   };
 }
 

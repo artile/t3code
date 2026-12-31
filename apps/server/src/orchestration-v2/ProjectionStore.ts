@@ -137,7 +137,9 @@ import {
 } from "../cosmos/frontThread.ts";
 import {
   buildDecisionFromApprovalRequest,
+  buildDecisionFromLinkRequest,
   buildDecisionFromProposedPlan,
+  buildDecisionFromSecretRequest,
   buildDecisionFromUserInputRequest,
   extractOuiInboxFromHtml,
   type ParsedOuiInbox,
@@ -145,7 +147,7 @@ import {
 import * as CardEnrichment from "../cosmos/CardEnrichment.ts";
 import { type ClosingMessage, openPromise, readPromise } from "../cosmos/openPromise.ts";
 import { ANSWER_SIGNATURE, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
-import type { ReaderMessage } from "../cosmos/waitingCards.ts";
+import { currentTurnFinish, type ReaderMessage } from "../cosmos/waitingCards.ts";
 import {
   makeCardProjection,
   type ProjectedCard,
@@ -1970,6 +1972,8 @@ type ShellThreadRow = {
   readonly latest_run_stop_requested: number;
   readonly latest_run_background_wake: number;
   readonly latest_run_quiet_tools_json: string | null;
+  readonly latest_run_turn_finish_recipient: string | null;
+  readonly latest_run_turn_finish_source: string | null;
   readonly latest_run_promise: string | null;
   readonly latest_run_prompt_json: string | null;
   readonly latest_run_permission_denied: number;
@@ -2817,6 +2821,7 @@ export function threadShellFromProjection(
     latestRunQuiet:
       latestRun != null &&
       (isQuietRunForShell(latestRun, projection) ||
+        isSilentTurnFinish(latestRun, projection.messages) ||
         isPromiseRun(latestRun, projection) ||
         isQuietReportRun(latestRun, projection)),
     latestRunPermissionDenied:
@@ -2987,6 +2992,18 @@ export function isQuietRunForShell(
   );
 }
 
+/** Fork: an explicit finish to `"none"` or `"orchestrator"` leaves no user-facing reply. */
+function isSilentTurnFinish(
+  run: OrchestrationV2ThreadProjection["runs"][number],
+  messages: OrchestrationV2ThreadProjection["messages"],
+): boolean {
+  if (run.status !== "completed") return false;
+  const finish = currentTurnFinish(run, messages);
+  return (
+    finish !== undefined && (finish.recipient === "none" || finish.recipient === "orchestrator")
+  );
+}
+
 /** Fork: the run ended with a promise to come back and showed nothing, so it has no result yet. */
 export function isPromiseRun(
   run: OrchestrationV2ThreadProjection["runs"][number],
@@ -3095,6 +3112,7 @@ type ShellThreadState = {
   readonly latestRunStopRequested: boolean;
   readonly latestRunBackgroundWake: boolean;
   readonly latestRunQuiet: boolean;
+  readonly latestRunExplicitlyFinished: boolean;
   readonly latestRunPermissionDenied: boolean;
   readonly activeRunId: RunId | null;
   readonly blockedOnThreadWait: boolean;
@@ -3106,6 +3124,10 @@ type ShellThreadState = {
   readonly lastErrorCode: OrchestrationV2ThreadShell["lastErrorCode"];
   readonly usageLimitResetAt: OrchestrationV2ThreadShell["usageLimitResetAt"];
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
+  readonly waitingUserOnlyItem: Extract<
+    OrchestrationV2TurnItem,
+    { readonly type: "secret_request" | "link_request" }
+  > | null;
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
@@ -13763,6 +13785,47 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ) AS latest_run_stop_requested,
               ${isBackgroundWakeShellRun("presented")} AS latest_run_background_wake,
               ${quietShellRunTools("presented")} AS latest_run_quiet_tools_json,
+              -- Mirrors currentTurnFinish on the completed presented run.
+              CASE WHEN presented.status = 'completed'
+                AND json_type(presented.payload_json, '$.turnFinish') = 'object'
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_messages m
+                  WHERE m.thread_id = t.thread_id AND m.run_id = presented.run_id AND m.role = 'user'
+                    AND m.created_at > json_extract(presented.payload_json, '$.turnFinish.recordedAt')
+                    AND json_extract(m.payload_json, '$.scheduledTaskId') IS NULL
+                    AND (
+                      json_extract(m.payload_json, '$.createdBy') = 'user'
+                      OR (
+                        json_extract(m.payload_json, '$.creationSource') = 'mcp'
+                        AND m.message_id NOT LIKE ${`${QUESTION_ANSWER_MESSAGE}%`}
+                        AND json_extract(m.payload_json, '$.context.guest') IS NULL
+                        AND json_extract(m.payload_json, '$.senderThreadId') IS NULL
+                        AND json_extract(m.payload_json, '$.linkedSender') IS NULL
+                        AND json_extract(m.payload_json, '$.text') LIKE ${`%${ANSWER_SIGNATURE}%`}
+                      )
+                    )
+                )
+              THEN json_extract(presented.payload_json, '$.turnFinish.recipient') END AS latest_run_turn_finish_recipient,
+              CASE WHEN presented.status = 'completed'
+                AND json_type(presented.payload_json, '$.turnFinish') = 'object'
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_messages m
+                  WHERE m.thread_id = t.thread_id AND m.run_id = presented.run_id AND m.role = 'user'
+                    AND m.created_at > json_extract(presented.payload_json, '$.turnFinish.recordedAt')
+                    AND json_extract(m.payload_json, '$.scheduledTaskId') IS NULL
+                    AND (
+                      json_extract(m.payload_json, '$.createdBy') = 'user'
+                      OR (
+                        json_extract(m.payload_json, '$.creationSource') = 'mcp'
+                        AND m.message_id NOT LIKE ${`${QUESTION_ANSWER_MESSAGE}%`}
+                        AND json_extract(m.payload_json, '$.context.guest') IS NULL
+                        AND json_extract(m.payload_json, '$.senderThreadId') IS NULL
+                        AND json_extract(m.payload_json, '$.linkedSender') IS NULL
+                        AND json_extract(m.payload_json, '$.text') LIKE ${`%${ANSWER_SIGNATURE}%`}
+                      )
+                    )
+                )
+              THEN json_extract(presented.payload_json, '$.turnFinish.source') END AS latest_run_turn_finish_source,
               -- The last words of a completed run that showed nothing; isPromiseRun reads them.
               CASE WHEN presented.status = 'completed'
                 AND ${indexedField("$.settledOverride")} IS NOT 'settled'
@@ -14609,16 +14672,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 yield* decodeRuntimeRequestPayload(row.pending_request_payload_json),
               )
             : null;
+        let waitingUserOnlyItem: Extract<
+          OrchestrationV2TurnItem,
+          { readonly type: "secret_request" | "link_request" }
+        > | null = null;
         if (
           (pendingRuntimeRequest === null || pendingRuntimeRequest.kind === "user_input") &&
           waitingCards.length > 0
         ) {
-          const waitingCard = secretRequestAsPendingInput(
+          const newestWaiting =
             waitingCards.toSorted(
               (left, right) =>
                 DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
-            )[0] ?? null,
-          );
+            )[0] ?? null;
+          const waitingCard = secretRequestAsPendingInput(newestWaiting);
           if (
             waitingCard !== null &&
             (pendingRuntimeRequest === null ||
@@ -14626,6 +14693,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 DateTime.toEpochMillis(pendingRuntimeRequest.createdAt))
           ) {
             pendingRuntimeRequest = waitingCard;
+            if (
+              newestWaiting?.type === "secret_request" ||
+              newestWaiting?.type === "link_request"
+            ) {
+              waitingUserOnlyItem = newestWaiting;
+            }
           }
         }
         let terminalFailureItem =
@@ -14648,7 +14721,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : DateTime.makeUnsafe(row.latest_run_completed_at);
         let latestRunStopRequested = row.latest_run_stop_requested === 1;
         let latestRunBackgroundWake = row.latest_run_background_wake === 1;
+        let latestRunExplicitlyFinished =
+          row.latest_run_turn_finish_source === "finish_turn" ||
+          row.latest_run_turn_finish_source === "settle";
         let latestRunQuiet =
+          row.latest_run_turn_finish_recipient === "none" ||
+          row.latest_run_turn_finish_recipient === "orchestrator" ||
           (yield* quietRunFromToolsJson(row.latest_run_quiet_tools_json)) ||
           (row.latest_run_promise !== null &&
             (readPromise(row.latest_run_promise) !== null ||
@@ -14676,6 +14754,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             latestRunId = RunId.make(row.blocking_run_id);
             latestRunStopRequested = row.blocking_run_stop_requested === 1;
             latestRunBackgroundWake = row.blocking_run_background_wake === 1;
+            latestRunExplicitlyFinished = false;
             latestRunQuiet = false;
             latestRunPermissionDenied = false;
             latestRunStatus = "failed";
@@ -14730,6 +14809,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           latestRunStopRequested,
           latestRunBackgroundWake,
           latestRunQuiet,
+          latestRunExplicitlyFinished,
           latestRunPermissionDenied,
           activeRunId: row.active_run_id === null ? null : RunId.make(row.active_run_id),
           blockedOnThreadWait: deriveBlockedOnThreadWait({
@@ -14746,6 +14826,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             row.last_error,
           ),
           pendingRuntimeRequest,
+          waitingUserOnlyItem,
           latestUserMessageAt:
             row.latest_user_message_at === null
               ? null
@@ -15119,14 +15200,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             (state.thread.unsettledAt == null ||
               DateTime.toEpochMillis(state.thread.settledAt) >=
                 DateTime.toEpochMillis(state.thread.unsettledAt)));
-        const latestUserMs = Math.max(
+        const latestUserMs =
           state.latestUserAuthoredMessageAt !== null
             ? DateTime.toEpochMillis(state.latestUserAuthoredMessageAt)
-            : -1,
-          state.latestUserMessageAt !== null
-            ? DateTime.toEpochMillis(state.latestUserMessageAt)
-            : -1,
-        );
+            : -1;
         const repliedAfterMs = (refMs: number | null) => refMs !== null && latestUserMs > refMs;
 
         const threadCards = cardsByThread.get(row.thread_id) ?? [];
@@ -15160,34 +15237,59 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               nowEpochMs - reqCreatedMs <= STALE_FALLBACK_MAX_AGE_MS &&
               !repliedAfterMs(reqCreatedMs)
             ) {
-              const reqCard = pendingRequestItemByKey.get(`${row.thread_id}:${req.id}`);
-              if (reqCard !== undefined) {
-                const reqItem = yield* decodeTurnItemPayload(reqCard.payloadJson).pipe(
-                  Effect.orElseSucceed(() => null),
-                );
-                const createdAtIso = DateTime.formatIso(req.createdAt);
-                if (reqItem?.type === "user_input_request") {
-                  const built = buildDecisionFromUserInputRequest({
+              const createdAtIso = DateTime.formatIso(req.createdAt);
+              if (state.waitingUserOnlyItem?.type === "secret_request") {
+                ouiInbox = {
+                  ...ouiInbox,
+                  pendingDecision: buildDecisionFromSecretRequest({
                     requestId: req.id,
-                    questions: reqItem.questions,
+                    label: state.waitingUserOnlyItem.label,
+                    reason: state.waitingUserOnlyItem.reason,
                     fallbackTitle: state.thread.title,
                     createdAt: createdAtIso,
-                  });
-                  if (built !== null) {
+                  }),
+                };
+              } else if (state.waitingUserOnlyItem?.type === "link_request") {
+                ouiInbox = {
+                  ...ouiInbox,
+                  pendingDecision: buildDecisionFromLinkRequest({
+                    requestId: req.id,
+                    url: state.waitingUserOnlyItem.url,
+                    hint: state.waitingUserOnlyItem.hint,
+                    reason: state.waitingUserOnlyItem.reason,
+                    fallbackTitle: state.thread.title,
+                    createdAt: createdAtIso,
+                  }),
+                };
+              } else {
+                const reqCard = pendingRequestItemByKey.get(`${row.thread_id}:${req.id}`);
+                if (reqCard !== undefined) {
+                  const reqItem = yield* decodeTurnItemPayload(reqCard.payloadJson).pipe(
+                    Effect.orElseSucceed(() => null),
+                  );
+                  if (reqItem?.type === "user_input_request") {
+                    const built = buildDecisionFromUserInputRequest({
+                      requestId: req.id,
+                      questions: reqItem.questions,
+                      fallbackTitle: state.thread.title,
+                      createdAt: createdAtIso,
+                    });
+                    if (built !== null) {
+                      ouiInbox = { ...ouiInbox, pendingDecision: built };
+                    }
+                  } else if (reqItem?.type === "approval_request") {
+                    const built = buildDecisionFromApprovalRequest({
+                      requestId: req.id,
+                      requestKind: reqItem.requestKind,
+                      prompt: reqItem.prompt,
+                      reason: reqItem.reason,
+                      appName: reqItem.appName,
+                      options: reqItem.options,
+                      fallbackTitle: state.thread.title,
+                      createdAt: createdAtIso,
+                    });
                     ouiInbox = { ...ouiInbox, pendingDecision: built };
                   }
-                } else if (reqItem?.type === "approval_request") {
-                  const built = buildDecisionFromApprovalRequest({
-                    requestId: req.id,
-                    requestKind: reqItem.requestKind,
-                    prompt: reqItem.prompt,
-                    reason: reqItem.reason,
-                    appName: reqItem.appName,
-                    options: reqItem.options,
-                    fallbackTitle: state.thread.title,
-                    createdAt: createdAtIso,
-                  });
-                  ouiInbox = { ...ouiInbox, pendingDecision: built };
                 }
               }
             }
@@ -15197,6 +15299,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ouiInbox?.pendingDecision === undefined &&
             state.hasActionableProposedPlan &&
             state.activeRunId === null &&
+            !state.latestRunExplicitlyFinished &&
+            !state.latestRunQuiet &&
             !repliedAfterMs(runAtMs) &&
             (runAtMs === null || nowEpochMs - runAtMs <= STALE_FALLBACK_MAX_AGE_MS)
           ) {

@@ -4,6 +4,8 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
+  PlanId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -1017,6 +1019,397 @@ it.layer(layerTest)("a card shown during a background-task wake run", (it) => {
           },
         });
         assert.strictEqual(yield* store.countClosedUserCards(), 95);
+      }),
+  );
+});
+
+it.layer(layerTest)("explicit t3_finish_turn and user-only secret/link requests", (it) => {
+  it.effect(
+    "keeps t3_finish_turn(to: none) + trailing text quiet with 0 cards and exposes secret_request with options: [] instead of a confirm fallback",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("coop-mr-654");
+        const run654 = RunId.make("run-654");
+        const run655 = RunId.make("run-655");
+        const base = DateTime.makeUnsafe("2026-12-31T12:40:00.000Z");
+        const at = (sec: number) => DateTime.add(base, { seconds: sec });
+        yield* TestClock.setTime(DateTime.toEpochMillis(at(400)));
+
+        yield* store.apply(threadCreatedEvent("t654:created", makeThread(threadId, at(0))));
+        // Seed an older active proposed_plan to prove explicit finish suppresses plan fallback too.
+        yield* store.apply({
+          id: EventId.make("t654:plan"),
+          type: "plan.updated",
+          threadId,
+          runId: run654,
+          occurredAt: at(10),
+          payload: {
+            id: PlanId.make("old-plan"),
+            threadId,
+            runId: run654,
+            nodeId: NodeId.make("node-plan"),
+            kind: "proposed_plan",
+            status: "active",
+            markdown: "# Old plan\n1. Step one",
+          },
+        });
+        yield* store.apply(
+          messageUpdatedEvent(
+            "t654:u1",
+            makeMessage(threadId, MessageId.make("m-u1"), at(20), {
+              role: "user",
+              runId: run654,
+              text: "Run SEO fixes",
+            }),
+          ),
+        );
+        yield* store.apply(
+          runEvent(
+            "t654:r654",
+            "run.created",
+            makeRun(threadId, run654, at(20), {
+              ordinal: 654,
+              userMessageId: MessageId.make("m-u1"),
+              status: "completed",
+              startedAt: at(21),
+              completedAt: at(133),
+            }),
+          ),
+        );
+        yield* store.apply({
+          id: EventId.make("t654:finish-654"),
+          type: "run.turn-finished",
+          threadId,
+          runId: run654,
+          occurredAt: at(125),
+          payload: {
+            runId: run654,
+            turnFinish: {
+              source: "finish_turn",
+              recipient: "none",
+              reason: "waiting_children",
+              note: "Я запустив окремого воркера на SEO-фікси.",
+              cardIds: [],
+              recordedAt: DateTime.formatIso(at(125)),
+            },
+          },
+        });
+        yield* store.apply(
+          messageUpdatedEvent(
+            "t654:a654",
+            makeMessage(threadId, MessageId.make("m-a654"), at(133), {
+              role: "assistant",
+              runId: run654,
+              text: "Я запустив окремого воркера на SEO-фікси, які можна зробити вже зараз.",
+            }),
+          ),
+        );
+
+        const after654 = (yield* store.getShellSnapshot()).threads.find((t) => t.id === threadId);
+        const memoryAfter654 = ProjectionStore.threadShellFromProjection(
+          yield* store.getThreadProjection(threadId),
+        );
+        assert.isTrue(after654?.latestRunQuiet);
+        assert.isTrue(memoryAfter654.latestRunQuiet);
+        assert.deepStrictEqual(after654?.waitingCards, []);
+        assert.isUndefined(after654?.pendingDecision);
+        assert.isUndefined(after654?.pendingNote);
+        assert.deepStrictEqual(yield* store.listOpenUserCardsForThread(threadId), []);
+        assert.deepStrictEqual(yield* store.listUnsyncedCardsForHub(10), []);
+        // Must NOT trigger immediate auto-settlement while children are running.
+        const settlementCandidate = (yield* store.getSettlementCandidates(threadId))[0];
+        assert.isFalse(settlementCandidate?.latestRunQuiet);
+
+        // Next run (ordinal 655) calls request_secret, then an agent steer arrives:
+        // server must surface the real secret label/reason with options: [], never dropping to confirm fallback.
+        yield* store.apply(
+          runEvent(
+            "t654:r655",
+            "run.created",
+            makeRun(threadId, run655, at(263), {
+              ordinal: 655,
+              userMessageId: MessageId.make("m-wake"),
+              status: "running",
+              startedAt: at(264),
+              completedAt: null,
+            }),
+          ),
+        );
+        const secretId = TurnItemId.make("turn-item:secret-request:coop-mr:booking-client-json-1");
+        yield* store.apply(
+          turnItemUpdatedEvent("t654:secret", {
+            id: secretId,
+            threadId,
+            runId: run655,
+            nodeId: NodeId.make("node-655"),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 655000005,
+            status: "waiting",
+            title: "Google client JSON (Desktop app)",
+            startedAt: at(273),
+            completedAt: null,
+            updatedAt: at(273),
+            type: "secret_request",
+            label: "Google client JSON (Desktop app)",
+            reason: "Для календаря бронювання на myremotely.ai вставте повний вміст JSON.",
+            delivery: "file",
+            secretStatus: "pending",
+          }),
+        );
+        yield* store.apply(
+          messageUpdatedEvent(
+            "t654:agent-steer",
+            makeMessage(threadId, MessageId.make("m-agent-steer"), at(286), {
+              role: "user",
+              createdBy: "agent",
+              creationSource: "mcp",
+              runId: run655,
+              text: "[telegram] unrelated chat message",
+            }),
+          ),
+        );
+
+        const during655 = (yield* store.getShellSnapshot()).threads.find((t) => t.id === threadId);
+        assert.isTrue(during655?.pendingRuntimeRequest?.userOnly);
+        assert.deepStrictEqual(during655?.pendingDecision, {
+          id: `req:${secretId}`,
+          channel: "Secret",
+          trigger: "Для календаря бронювання на myremotely.ai вставте повний вміст JSON.",
+          details: ["Відкрий тред (⌘I), щоб безпечно ввести секрет. Не надсилай його у чат."],
+          question: "Ввести секрет у треді (⌘I): Google client JSON (Desktop app)",
+          options: [],
+          createdAt: DateTime.formatIso(at(273)),
+        });
+      }),
+  );
+
+  it.effect(
+    "suppresses user cards for all to: none reasons and to: orchestrator, and suppresses duplicate fallback for to: user",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const base = DateTime.makeUnsafe("2026-12-31T13:00:00.000Z");
+        const at = (sec: number) => DateTime.add(base, { seconds: sec });
+        yield* TestClock.setTime(DateTime.toEpochMillis(at(300)));
+
+        for (const reason of [
+          "waiting_children",
+          "waiting_external",
+          "no_change",
+          "settled",
+        ] as const) {
+          const threadId = ThreadId.make(`none-${reason}`);
+          const runId = RunId.make(`run-none-${reason}`);
+          yield* store.apply(threadCreatedEvent(`${threadId}:c`, makeThread(threadId, at(0))));
+          yield* store.apply(
+            runEvent(
+              `${threadId}:r`,
+              "run.created",
+              makeRun(threadId, runId, at(1), {
+                status: "completed",
+                startedAt: at(1),
+                completedAt: at(10),
+              }),
+            ),
+          );
+          yield* store.apply({
+            id: EventId.make(`${threadId}:f`),
+            type: "run.turn-finished",
+            threadId,
+            runId,
+            occurredAt: at(9),
+            payload: {
+              runId,
+              turnFinish: {
+                source: "finish_turn",
+                recipient: "none",
+                reason,
+                cardIds: [],
+                recordedAt: DateTime.formatIso(at(9)),
+              },
+            },
+          });
+          yield* store.apply(
+            messageUpdatedEvent(
+              `${threadId}:m`,
+              makeMessage(threadId, MessageId.make(`m-${reason}`), at(10), {
+                role: "assistant",
+                runId,
+                text: `Trailing summary for ${reason}`,
+              }),
+            ),
+          );
+          const shell = (yield* store.getShellSnapshot()).threads.find((t) => t.id === threadId);
+          assert.isTrue(shell?.latestRunQuiet);
+          assert.deepStrictEqual(shell?.waitingCards, []);
+          assert.isUndefined(shell?.pendingDecision);
+          assert.deepStrictEqual(yield* store.listOpenUserCardsForThread(threadId), []);
+        }
+
+        // to: "orchestrator" creates a delivered handoff card (never synced or shown to Tao).
+        const orchThread = ThreadId.make("finish-orch");
+        const orchRun = RunId.make("run-orch");
+        yield* store.apply(threadCreatedEvent("orch:c", makeThread(orchThread, at(0))));
+        yield* store.apply(
+          runEvent(
+            "orch:r",
+            "run.created",
+            makeRun(orchThread, orchRun, at(1), {
+              status: "completed",
+              startedAt: at(1),
+              completedAt: at(10),
+            }),
+          ),
+        );
+        yield* store.apply({
+          id: EventId.make("orch:handoff"),
+          type: "card.upserted",
+          threadId: orchThread,
+          runId: orchRun,
+          occurredAt: at(9),
+          payload: {
+            cardId: "handoff-1",
+            sourceKey: "handoff-1",
+            runId: orchRun,
+            recipient: "orchestrator",
+            pageName: "handoff-1",
+            kind: "handoff",
+            title: "done",
+            summary: "Worker report to Optimus",
+            createdAt: DateTime.formatIso(at(9)),
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("orch:handoff-delivered"),
+          type: "card.state-changed",
+          threadId: orchThread,
+          runId: orchRun,
+          occurredAt: at(9),
+          payload: { cardId: "handoff-1", status: "delivered" },
+        });
+        yield* store.apply({
+          id: EventId.make("orch:finish"),
+          type: "run.turn-finished",
+          threadId: orchThread,
+          runId: orchRun,
+          occurredAt: at(9),
+          payload: {
+            runId: orchRun,
+            turnFinish: {
+              source: "finish_turn",
+              recipient: "orchestrator",
+              cardIds: ["handoff-1"],
+              reportSummary: "Worker report to Optimus",
+              recordedAt: DateTime.formatIso(at(9)),
+            },
+          },
+        });
+        yield* store.apply(
+          messageUpdatedEvent(
+            "orch:msg",
+            makeMessage(orchThread, MessageId.make("m-orch"), at(10), {
+              role: "assistant",
+              runId: orchRun,
+              text: "Trailing summary after orchestrator report",
+            }),
+          ),
+        );
+        const orchShell = (yield* store.getShellSnapshot()).threads.find(
+          (t) => t.id === orchThread,
+        );
+        assert.isTrue(orchShell?.latestRunQuiet);
+        assert.deepStrictEqual(orchShell?.waitingCards, []);
+        assert.isUndefined(orchShell?.pendingDecision);
+        assert.deepStrictEqual(yield* store.listOpenUserCardsForThread(orchThread), []);
+        assert.deepStrictEqual(yield* store.listUnsyncedCardsForHub(10), []);
+
+        // to: "user" with a real result card + trailing assistant text + leftover active plan -> ONLY 1 real card.
+        const userThread = ThreadId.make("finish-user");
+        const userRun = RunId.make("run-user");
+        yield* store.apply(threadCreatedEvent("user:c", makeThread(userThread, at(0))));
+        yield* store.apply({
+          id: EventId.make("user:plan"),
+          type: "plan.updated",
+          threadId: userThread,
+          runId: userRun,
+          occurredAt: at(2),
+          payload: {
+            id: PlanId.make("user-plan"),
+            threadId: userThread,
+            runId: userRun,
+            nodeId: NodeId.make("node-uplan"),
+            kind: "proposed_plan",
+            status: "active",
+            markdown: "# Plan\n1. Already shipped",
+          },
+        });
+        yield* store.apply(
+          runEvent(
+            "user:r",
+            "run.created",
+            makeRun(userThread, userRun, at(1), {
+              status: "completed",
+              startedAt: at(1),
+              completedAt: at(10),
+            }),
+          ),
+        );
+        yield* store.apply({
+          id: EventId.make("user:card"),
+          type: "card.upserted",
+          threadId: userThread,
+          runId: userRun,
+          occurredAt: at(9),
+          payload: {
+            cardId: "html_render:finish-user:u1-html",
+            sourceKey: "html_render:finish-user:u1-html",
+            runId: userRun,
+            recipient: "user",
+            pageName: "ship-result",
+            attachmentId: "u1-html",
+            kind: "result",
+            title: "Готово",
+            summary: "Усе зроблено",
+            createdAt: DateTime.formatIso(at(9)),
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("user:finish"),
+          type: "run.turn-finished",
+          threadId: userThread,
+          runId: userRun,
+          occurredAt: at(9),
+          payload: {
+            runId: userRun,
+            turnFinish: {
+              source: "finish_turn",
+              recipient: "user",
+              cardIds: ["html_render:finish-user:u1-html"],
+              recordedAt: DateTime.formatIso(at(9)),
+            },
+          },
+        });
+        yield* store.apply(
+          messageUpdatedEvent(
+            "user:msg",
+            makeMessage(userThread, MessageId.make("m-user"), at(10), {
+              role: "assistant",
+              runId: userRun,
+              text: "Trailing plain assistant text after real card",
+            }),
+          ),
+        );
+        const userShell = (yield* store.getShellSnapshot()).threads.find(
+          (t) => t.id === userThread,
+        );
+        assert.isFalse(userShell?.latestRunQuiet);
+        assert.strictEqual(userShell?.waitingCards?.length, 1);
+        assert.strictEqual(userShell?.waitingCards?.[0]?.id, "u1-html");
+        assert.isUndefined(userShell?.pendingDecision);
       }),
   );
 });

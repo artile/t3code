@@ -1772,6 +1772,7 @@ export function CardStackOverlay() {
                           key={`${shown.key}:${revisionCounts[shown.key] ?? 0}`}
                           item={shown}
                           slashCatalog={plainSlashCatalog}
+                          onOpenThread={() => openThread(shown)}
                           onSend={(text) =>
                             shownClosed !== null
                               ? reviseClosed(shownClosed, text)

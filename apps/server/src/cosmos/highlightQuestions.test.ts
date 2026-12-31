@@ -93,6 +93,20 @@ it.each([
   ["a plan", { hasActionableProposedPlan: true }, ["plan:run"]],
   ["no plan of a running thread", { hasActionableProposedPlan: true, activeRunId: "run" }, []],
   [
+    "no plan after a quiet finish_turn",
+    { hasActionableProposedPlan: true, latestRunQuiet: true },
+    [],
+  ],
+  [
+    "no duplicate plan when latest run already showed a user result card",
+    {
+      hasActionableProposedPlan: true,
+      latestRunStartedAt: at("09:55"),
+      waitingCards: [card("done", "result")],
+    },
+    [],
+  ],
+  [
     "the page before the request behind it",
     {
       waitingCards: [card("a", "decision")],
@@ -103,6 +117,35 @@ it.each([
   ],
 ])("lists %s", (_name, overrides, ids) => {
   expect(highlightQuestions(shell(overrides), NOW).map(({ id }) => id)).toEqual(ids);
+});
+
+it("never wraps a userOnly secret_request in a confirm prompt or leaks prior-run text", () => {
+  const questions = highlightQuestions(
+    shell({
+      status: "running",
+      activeRunId: "run-655",
+      latestRunStartedAt: at("10:04"),
+      latestVisibleMessage: {
+        id: "m-654",
+        role: "assistant",
+        text: "Я запустив окремого воркера на SEO-фікси.",
+        updatedAt: at("10:02"),
+      },
+      pendingRuntimeRequest: {
+        id: "turn-item:secret-request:coop:booking-json",
+        kind: "user_input",
+        createdAt: at("10:05"),
+        blocking: true,
+        userOnly: true,
+      },
+    }),
+    NOW,
+  );
+  expect(questions).toHaveLength(1);
+  expect(questions[0]).toMatchObject({
+    question: "Ввести секрет у треді",
+    prompt: { trigger: "", options: [] },
+  });
 });
 
 it("signs a card with its name, else its id", () => {

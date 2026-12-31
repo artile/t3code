@@ -49,6 +49,7 @@ import {
   canSnoozeCardThread,
   type CardRequest,
   hasRequest,
+  isUserOnlyRequestCard,
   type PlainAnswer,
   plainAnswer,
   readRequest,
@@ -328,6 +329,9 @@ export function makeActions(input: {
         turnOf(item.thread, item.threadId, signedBody, ids, attachments, { answersPage: true }),
       );
     } else {
+      if (isUserOnlyRequestCard(item)) {
+        return refused("Цей запит можна заповнити лише в треді T3 Code.");
+      }
       // Read again: another device may have answered it a moment ago.
       const request = hasRequest(item)
         ? await loadRequest(host, item).catch(() => null)
