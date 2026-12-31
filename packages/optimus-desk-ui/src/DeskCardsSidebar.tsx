@@ -469,6 +469,8 @@ export interface DeskCardsSidebarProps {
   readonly waiting: readonly DeskCard[];
   readonly aside?: readonly DeskCard[] | undefined;
   readonly closed: readonly DeskClosedCard[];
+  /** Authoritative total closed cards count when larger than the capped `closed` preview list. */
+  readonly closedCount?: number | undefined;
   readonly answers?: readonly DeskWork[] | undefined;
   readonly working?: readonly DeskWork[] | undefined;
   readonly later?: readonly DeskWork[] | undefined;
@@ -506,6 +508,7 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
   const waitingGroups = groupDeskItems(props.waiting, deskBucketGroupKey);
   const asideGroups = groupDeskItems(aside, deskBucketGroupKey);
   const closedGroups = groupDeskItems(props.closed, deskGroupKey);
+  const closedCount = props.closedCount ?? props.closed.length;
 
   const content = (
     <>
@@ -541,8 +544,7 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
               : "border-transparent text-(--desk-ink-2) hover:text-(--desk-ink)",
           )}
         >
-          Закриті{" "}
-          <span className="text-(--desk-ink-3) text-xs tabular-nums">{props.closed.length}</span>
+          Закриті <span className="text-(--desk-ink-3) text-xs tabular-nums">{closedCount}</span>
         </button>
       </div>
 

@@ -83,6 +83,7 @@ import {
   changeCard,
   type ClosedCard,
   closedCardsStore,
+  closedOverflowStore,
   closedPhotosOf,
   collapsedGroupsStore,
   deskStateStore,
@@ -829,6 +830,7 @@ export function Cards(props: { readonly visible: boolean }) {
   const asideKeys = useStore(asideStore);
   const seenKeys = useStore(seenStore);
   const closedCards = useStore(closedCardsStore);
+  const closedOverflow = useStore(closedOverflowStore);
   const collapsedGroups = useStore(collapsedGroupsStore.store);
   const front = useStore(frontStore);
   const talkPages = useStore(talkPagesStore);
@@ -873,6 +875,17 @@ export function Cards(props: { readonly visible: boolean }) {
 
   const activeKeys = new Set(listed.map((card) => card.key));
   const closedList = closedCards.filter((card) => !activeKeys.has(card.key));
+  const optimisticClosedPages = (state?.cards ?? []).filter(
+    (card) => card.pageId !== null && left.has(card.key),
+  ).length;
+  const activePlainClosed = closedList.filter((card) => card.pageId === null).length;
+  const closedCount =
+    state?.closedCardCount !== undefined
+      ? Math.max(
+          closedList.length,
+          state.closedCardCount + optimisticClosedPages + activePlainClosed,
+        )
+      : closedList.length + Math.max(0, closedOverflow);
   const closedGroups = groupDeskItems(closedList, deskGroupKey);
   const visibleClosed = visibleDeskGroupItems(closedGroups, "closed", collapsedGroups);
   const allClosedCollapsed = closedList.length > 0 && visibleClosed.length === 0;
@@ -1217,6 +1230,7 @@ export function Cards(props: { readonly visible: boolean }) {
     waiting: uiWaiting,
     aside: uiAside,
     closed: closedList,
+    closedCount,
     working,
     later,
     activeTab: sidebarTab,

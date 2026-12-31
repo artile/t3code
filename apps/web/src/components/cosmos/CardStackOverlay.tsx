@@ -71,10 +71,12 @@ import {
   cardStackAtom,
   type CardStackRequest,
   closeCardStack,
+  closedOverflowCountAtom,
   type ClosedStackItem,
   collapsedGroupId,
   collapsedStackGroupsAtom,
   composingAtom,
+  computeClosedCardsCount,
   currentCardItem,
   expandCollapsedStackGroup,
   expandCollapsedStackScope,
@@ -465,6 +467,8 @@ export function CardStackOverlay() {
   const seen = useAtomValue(seenStackKeysAtom);
   const collapsedGroups = useAtomValue(collapsedStackGroupsAtom);
   const storedClosedRecords = useAtomValue(recentClosedRecordsAtom);
+  const closedOverflowCount = useAtomValue(closedOverflowCountAtom);
+  const serverClosedCardCount = useAtomValue(environmentThreadShells.closedCardCountAtom);
   const reopenedRecords = useAtomValue(reopenedCardRecordsAtom);
   const sessionClosedPlain = useAtomValue(sessionClosedPlainAtom);
   const now = useNowMinute();
@@ -562,6 +566,17 @@ export function CardStackOverlay() {
     threads,
     activeKeys,
   );
+  const closedCount = computeClosedCardsCount({
+    serverClosedCardCount,
+    closedItems,
+    threads,
+    answeredKeys,
+    doneKeys,
+    reopenedRecords,
+    activeKeys,
+    sessionClosedPlain,
+    localOverflowCount: closedOverflowCount,
+  });
   const waitingGroups = groupStackItems(waiting, stackGroupKey);
   const visibleWaiting = visibleGroupItems(waitingGroups, "waiting", collapsedGroups);
   const closedGroups = groupStackItems(closedItems, (entry) => threadGroupKey(entry.item));
@@ -1399,6 +1414,7 @@ export function CardStackOverlay() {
       waiting={deskWaiting}
       aside={deskAside}
       closed={deskClosed}
+      closedCount={closedCount}
       answers={deskAnswers}
       working={deskWorking}
       later={deskLater}

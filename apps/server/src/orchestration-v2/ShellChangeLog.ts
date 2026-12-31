@@ -2,6 +2,7 @@ import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import {
+  eventMayChangeClosedCards,
   isNonShellThreadEvent,
   isSubagentTranscriptEvent,
   toShellApplicationEvent,
@@ -22,6 +23,8 @@ interface ThreadChange {
   readonly subagentSequence: number;
   /** The last event that acknowledges a command; 0 when none. */
   readonly acknowledgedSequence: number;
+  /** The last event that can change closed user card counts; 0 when none. */
+  readonly closedCardsSequence: number;
   /** Its `thread.created` as a subagent; 0 when not seen. */
   readonly subagentCreatedSequence: number;
 }
@@ -62,6 +65,9 @@ export function makeShellChangeLog(maxChanges = MAX_RETAINED_AGGREGATES) {
         "acknowledgesCommand" in toShellApplicationEvent(stored)
           ? sequence
           : (previous?.acknowledgedSequence ?? 0),
+      closedCardsSequence: eventMayChangeClosedCards(event)
+        ? sequence
+        : (previous?.closedCardsSequence ?? 0),
       subagentCreatedSequence:
         event.type === "thread.created" && event.payload.lineage.relationshipToParent === "subagent"
           ? sequence
@@ -147,6 +153,7 @@ export function shellReplayFromChanges(
           sequence,
           event: { threadId: change.threadId },
           ...(change.acknowledgedSequence > afterSequence && { acknowledgesCommand: true }),
+          ...(change.closedCardsSequence > afterSequence && { mayChangeClosedCards: true }),
         },
       ];
     })

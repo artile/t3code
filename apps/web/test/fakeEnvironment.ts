@@ -456,6 +456,7 @@ const threadSubscribers = new Map<string, Queue.Queue<OrchestrationV2ThreadStrea
 let terminalMetadataSubscriber: Queue.Queue<TerminalMetadataStreamEvent> | null = null;
 let shellSubscriber: Queue.Queue<OrchestrationV2ShellStreamItem> | null = null;
 let threads: ReadonlyArray<FakeThread> = [];
+let closedCardCount: number | undefined;
 let dispatched: OrchestrationV2Command[] = [];
 let acceptCommands = false;
 let projects: ReadonlyArray<OrchestrationProjectShell> = [project];
@@ -479,6 +480,7 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     projects,
     threads: threads.filter((thread) => !thread.olderSettled && !thread.deleted).map(shellOf),
     archivedThreads: [],
+    ...(closedCardCount === undefined ? {} : { closedCardCount }),
   },
 });
 const publishSnapshots = () => {
@@ -726,9 +728,12 @@ export function installFakeEnvironment(
     readonly scratchWorkspaceRoot?: string;
     /** Groups the project with its copy on another machine. */
     readonly repositoryIdentity?: OrchestrationProjectShell["repositoryIdentity"];
+    /** Initial authoritative server closed-card count on the shell snapshot. */
+    readonly closedCardCount?: number;
   },
 ): Disposable {
   threads = fixtures;
+  closedCardCount = options?.closedCardCount;
   baseServerConfig = {
     ...makeServerConfig(
       options?.providers ?? [CODEX_PROVIDER],
@@ -774,6 +779,7 @@ export function installFakeEnvironment(
     [Symbol.dispose]: () => {
       globalThis.fetch = realFetch;
       threads = [];
+      closedCardCount = undefined;
       baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
       dispatched = [];
       acceptCommands = false;
@@ -818,7 +824,11 @@ export function fakeThreads(): ReadonlyArray<FakeThread> {
 /** Changes the threads outside a command, like the server's own work, and republishes them. */
 export function replaceFakeThreads(
   change: (current: ReadonlyArray<FakeThread>) => ReadonlyArray<FakeThread>,
+  options?: { readonly closedCardCount?: number },
 ): void {
+  if (options && "closedCardCount" in options) {
+    closedCardCount = options.closedCardCount;
+  }
   replaceThreads(change(threads));
 }
 

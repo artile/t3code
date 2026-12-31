@@ -232,6 +232,7 @@ function buildActiveShellSnapshot(input: {
   readonly projects: ReadonlyArray<OrchestrationProjectShell>;
   readonly threads: OrchestrationV2ThreadShellSnapshot;
   readonly snapshotSequence: number;
+  readonly closedCardCount?: number | undefined;
 }): OrchestrationV2ShellSnapshot {
   return {
     schemaVersion: input.threads.schemaVersion,
@@ -239,6 +240,7 @@ function buildActiveShellSnapshot(input: {
     projects: input.projects,
     threads: input.threads.threads,
     archivedThreads: [],
+    ...(input.closedCardCount === undefined ? {} : { closedCardCount: input.closedCardCount }),
   };
 }
 
@@ -508,7 +510,7 @@ function selectSubscriberThreads(
  * store's index decides which shells to read, so threads the trims drop are never built.
  */
 export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriberShellSnapshot")(
-  function* <E1, E2, E3, E4, E5>(input: {
+  function* <E1, E2, E3, E4, E5, E6 = never>(input: {
     readonly sql: SqlClient.SqlClient;
     readonly listShellIndex: Effect.Effect<ReadonlyArray<ActiveShellIndexEntry>, E1>;
     readonly readThreads: (
@@ -516,6 +518,7 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
     ) => Effect.Effect<Effect.Effect<OrchestrationV2ThreadShellSnapshot, E3>, E2>;
     readonly listProjects: Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, E4>;
     readonly latestSequence: Effect.Effect<number, E5>;
+    readonly countClosedUserCards?: Effect.Effect<number, E6>;
     readonly options: ShellSubscriberOptions;
   }) {
     const trims = input.options.omitIdleSubagents || input.options.omitOlderSettled;
@@ -530,6 +533,9 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
             decodeThreads: yield* input.readThreads(selection?.ids),
             projects: yield* input.listProjects,
             snapshotSequence: yield* input.latestSequence,
+            closedCardCount: input.countClosedUserCards
+              ? yield* input.countClosedUserCards
+              : undefined,
           };
         }),
       )
@@ -538,6 +544,7 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
       projects: read.projects,
       threads: yield* read.decodeThreads,
       snapshotSequence: read.snapshotSequence,
+      closedCardCount: read.closedCardCount,
     });
     const facts = read.facts ?? shellTrimFacts(base.threads);
     return {
@@ -627,7 +634,26 @@ export type ShellApplicationEvent =
       readonly sequence: number;
       readonly event: Pick<OrchestrationV2StoredEvent["event"], "threadId">;
       readonly acknowledgesCommand?: true;
+      readonly mayChangeClosedCards?: true;
     };
+
+export function eventMayChangeClosedCards(event: OrchestrationV2StoredEvent["event"]): boolean {
+  switch (event.type) {
+    case "card.upserted":
+    case "card.state-changed":
+    case "thread.deleted":
+      return true;
+    case "thread.visit-recorded":
+      return event.payload.closedCards !== undefined;
+    case "message.updated":
+      return event.payload.role === "user" && !event.payload.streaming;
+    case "run.created":
+    case "run.updated":
+      return event.payload.status === "rolled_back";
+    default:
+      return false;
+  }
+}
 
 /** Optimistic client updates wait for these receipts, even when the command changed nothing. */
 const ACKNOWLEDGED_THREAD_EVENTS: ReadonlySet<string> = new Set<
@@ -716,6 +742,7 @@ export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellAp
         sequence: stored.sequence,
         event: { threadId: stored.event.threadId },
         ...(ACKNOWLEDGED_THREAD_EVENTS.has(stored.event.type) && { acknowledgesCommand: true }),
+        ...(eventMayChangeClosedCards(stored.event) && { mayChangeClosedCards: true }),
       };
 }
 
@@ -729,10 +756,18 @@ export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
         ? `project:${stored.aggregateId}`
         : `thread:${stored.event.threadId}`;
     const previous = latestByAggregate.get(key);
+    const acknowledgesCommand =
+      previous !== undefined && "acknowledgesCommand" in previous && previous.acknowledgesCommand;
+    const mayChangeClosedCards =
+      previous !== undefined && "mayChangeClosedCards" in previous && previous.mayChangeClosedCards;
     latestByAggregate.set(
       key,
-      previous && "acknowledgesCommand" in previous
-        ? { ...stored, acknowledgesCommand: true }
+      acknowledgesCommand || mayChangeClosedCards
+        ? {
+            ...stored,
+            ...(acknowledgesCommand && { acknowledgesCommand: true }),
+            ...(mayChangeClosedCards && { mayChangeClosedCards: true }),
+          }
         : stored,
     );
   }
@@ -1058,11 +1093,16 @@ export function applyShellStreamWireOptions<E, R>(
                 const acknowledgesCommand =
                   "acknowledgesCommand" in item &&
                   (item as { readonly acknowledgesCommand?: true }).acknowledgesCommand === true;
+                const closedCardCountField =
+                  item.closedCardCount === undefined
+                    ? {}
+                    : { closedCardCount: item.closedCardCount };
                 const fullItem = {
                   kind: "thread.updated" as const,
                   sequence: item.sequence,
                   location: item.location,
                   thread: item.thread,
+                  ...closedCardCountField,
                   ...(compactShell ? { compactShell: true as const } : {}),
                 };
                 if (item.location !== "active") {
@@ -1081,6 +1121,7 @@ export function applyShellStreamWireOptions<E, R>(
                     const patchKeys = Object.keys(patch);
                     if (
                       !acknowledgesCommand &&
+                      item.closedCardCount === undefined &&
                       now - previous.sentAt < UNCHANGED_THREAD_SHELL_RESEND_MS &&
                       (patchKeys.length === 0 ||
                         (patchKeys.length === 1 && patchKeys[0] === "updatedAt"))
@@ -1090,13 +1131,18 @@ export function applyShellStreamWireOptions<E, R>(
                     rememberSentThread(lastSent, item.thread, now);
                     sent.push(
                       patchKeys.length === 0
-                        ? { kind: "cursor" as const, sequence: item.sequence }
+                        ? {
+                            kind: "cursor" as const,
+                            sequence: item.sequence,
+                            ...closedCardCountField,
+                          }
                         : {
                             kind: "thread.patched" as const,
                             sequence: item.sequence,
                             location: item.location,
                             threadId: item.thread.id,
                             patch,
+                            ...closedCardCountField,
                           },
                     );
                     break;
@@ -1166,6 +1212,7 @@ export function skipUnchangedThreadShells<E, R>(
           if (
             previous !== undefined &&
             !("acknowledgesCommand" in item) &&
+            item.closedCardCount === undefined &&
             now - previous.sentAt < UNCHANGED_THREAD_SHELL_RESEND_MS &&
             sameThreadShellIgnoringUpdatedAt(item.thread, previous.thread)
           ) {
@@ -1182,10 +1229,13 @@ export function skipUnchangedThreadShells<E, R>(
 export function shellStreamItemFromThreadShell(input: {
   readonly stored: Extract<ShellApplicationEvent, { readonly event: unknown }>;
   readonly shell: OrchestrationV2ThreadShell | null;
+  readonly closedCardCount?: number | undefined;
 }): Extract<
   OrchestrationV2ShellStreamItem,
   { readonly kind: "thread.updated" | "thread.removed" }
 > & { readonly acknowledgesCommand?: true } {
+  const closedCardCountField =
+    input.closedCardCount === undefined ? {} : { closedCardCount: input.closedCardCount };
   if (input.shell !== null) {
     if (input.shell.archivedAt !== null) {
       return {
@@ -1193,6 +1243,7 @@ export function shellStreamItemFromThreadShell(input: {
         sequence: input.stored.sequence,
         location: "active",
         threadId: input.shell.id,
+        ...closedCardCountField,
       };
     }
     return {
@@ -1200,6 +1251,7 @@ export function shellStreamItemFromThreadShell(input: {
       sequence: input.stored.sequence,
       location: "active",
       thread: input.shell,
+      ...closedCardCountField,
       ...("acknowledgesCommand" in input.stored && { acknowledgesCommand: true }),
     };
   }
@@ -1210,6 +1262,7 @@ export function shellStreamItemFromThreadShell(input: {
     location: "active",
     threadId: input.stored.event.threadId,
     deleted: true,
+    ...closedCardCountField,
   };
 }
 

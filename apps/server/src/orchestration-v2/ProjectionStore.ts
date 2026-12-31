@@ -1088,6 +1088,8 @@ export interface ProjectionStoreV2Shape {
   >;
   /** Threads that are not deleted, archived ones included. */
   readonly countThreads: () => Effect.Effect<number, ProjectionStoreV2Error>;
+  /** User-facing cards currently in a closed/answered/dismissed state across non-deleted threads. */
+  readonly countClosedUserCards: () => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly findWelcomeThreadId: (
     projectId: ProjectId,
   ) => Effect.Effect<ThreadId | null, ProjectionStoreV2Error>;
@@ -16226,6 +16228,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPendingHandoffSnapshot: readOnReader(getPendingHandoffSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
       countThreads: readOnReader(countThreads),
+      countClosedUserCards: readOnReader(() =>
+        cards.countClosedUserCards().pipe(Effect.mapError(shellSnapshotReadError)),
+      ),
       findWelcomeThreadId: readOnReader(findWelcomeThreadId),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),

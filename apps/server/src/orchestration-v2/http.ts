@@ -108,6 +108,7 @@ export const layer = HttpApiBuilder.group(
             }),
           listProjects: projectStore.listShells(),
           latestSequence: applicationEvents.latestApplicationSequence,
+          countClosedUserCards: threadManagement.countClosedUserCards(),
           options,
         });
         const projects = yield* enrichProjectShells(snapshot.projects);

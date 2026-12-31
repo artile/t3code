@@ -3279,6 +3279,7 @@ export const OrchestrationV2ShellSnapshot = Schema.Struct({
   eventLogId: EventLogId,
   projects: Schema.Array(OrchestrationProjectShell),
   olderSettled: Schema.optionalKey(OrchestrationV2OlderSettledThreads),
+  closedCardCount: Schema.optionalKey(NonNegativeInt),
 });
 export type OrchestrationV2ShellSnapshot = typeof OrchestrationV2ShellSnapshot.Type;
 
@@ -3331,6 +3332,7 @@ export const OrchestrationV2ShellStreamItemBase = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("cursor"),
     sequence: NonNegativeInt,
+    closedCardCount: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("snapshot"),
@@ -3365,6 +3367,7 @@ export const OrchestrationV2ShellStreamItemBase = Schema.Union([
     sequence: NonNegativeInt,
     location: Schema.Literals(["active", "archive"]),
     thread: OrchestrationV2ThreadShell,
+    closedCardCount: Schema.optionalKey(NonNegativeInt),
     compactShell: CompactShellMarker,
   }),
   Schema.Struct({
@@ -3373,6 +3376,7 @@ export const OrchestrationV2ShellStreamItemBase = Schema.Union([
     location: Schema.Literals(["active", "archive"]),
     threadId: ThreadId,
     patch: OrchestrationV2ThreadShellPatch,
+    closedCardCount: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("thread.removed"),
@@ -3381,6 +3385,7 @@ export const OrchestrationV2ShellStreamItemBase = Schema.Union([
     threadId: ThreadId,
     /** Absent for an archived thread, and from servers that do not tell the two apart. */
     deleted: Schema.optionalKey(Schema.Literal(true)),
+    closedCardCount: Schema.optionalKey(NonNegativeInt),
   }),
 ]);
 

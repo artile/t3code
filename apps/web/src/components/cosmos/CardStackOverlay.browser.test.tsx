@@ -17,6 +17,7 @@ import { cardImagesAtom } from "~/cosmos/cardImages";
 import {
   cardKey,
   closeCardStack,
+  closedOverflowCountAtom,
   collapsedStackGroupsAtom,
   markStackKeySeen,
   openCardStack,
@@ -87,6 +88,7 @@ function resetCardState() {
   appAtomRegistry.set(dispatchedDecisionKeysAtom, new Set());
   appAtomRegistry.set(doneCardKeysAtom, new Set());
   appAtomRegistry.set(recentClosedRecordsAtom, []);
+  appAtomRegistry.set(closedOverflowCountAtom, 0);
   appAtomRegistry.set(sessionClosedPlainAtom, []);
   appAtomRegistry.set(reopenedCardRecordsAtom, []);
   appAtomRegistry.set(cardImagesAtom, new Map());
@@ -1790,5 +1792,61 @@ describe("CardStackOverlay drag-and-drop file uploads", () => {
       ["file", "spec.pdf", "application/pdf"],
       ["file", "archive.zip", "application/zip"],
     ]);
+  });
+
+  it("shows the real closed count past 80 and increments immediately when closing another card", async () => {
+    resetCardState();
+    const worker: FakeThread = {
+      ...threadWithHistory("thread-closed-over-80", 1),
+      title: "Over-80 Worker",
+      waitingCards: [
+        {
+          id: "card-81-html",
+          name: "card-81",
+          kind: "result",
+          title: "Card 81 to close",
+          createdAt: "2026-12-29T12:00:00.000Z",
+        },
+      ],
+    };
+    const cappedClosedRecords = Array.from({ length: 80 }, (_, index) => ({
+      key: cardKey(ENVIRONMENT_ID, worker.id, `old-closed-${index}-html`),
+      cardId: `old-closed-${index}-html`,
+      environmentId: ENVIRONMENT_ID,
+      threadId: worker.id,
+      label: "Over-80 Worker",
+      summary: `Old closed card ${index + 1}`,
+      kind: "result" as const,
+      createdAt: "2026-12-29T10:00:00.000Z",
+      closedAt: `2026-12-29T11:${String(Math.floor(index / 2)).padStart(2, "0")}:${String((index % 2) * 30).padStart(2, "0")}.000Z`,
+      reason: "dismissed" as const,
+    }));
+    appAtomRegistry.set(recentClosedRecordsAtom, cappedClosedRecords);
+
+    using _env = installFakeEnvironment([worker], {
+      acceptCommands: true,
+      closedCardCount: 125,
+    });
+    await page.viewport(1400, 900);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${worker.id}`);
+
+    openCardStack();
+    const nav = page.getByRole("navigation", { name: "Черга карток" });
+    // Shows true server total (125), not capped at the 80 stored local records.
+    await expect.element(nav.getByRole("tab", { name: /Закриті 125/ })).toBeVisible();
+
+    // Closing card-81 increments immediately to 126 without waiting for reload.
+    await userEvent.click(page.getByRole("button", { name: /Виконано/ }));
+    await expect.element(nav.getByRole("tab", { name: /Закриті 126/ })).toBeVisible();
+
+    // Server shell confirmation keeps the exact count at 126 without double-counting.
+    replaceFakeThreads(
+      (current) =>
+        current.map((thread) =>
+          thread.id === worker.id ? { ...thread, waitingCards: [] } : thread,
+        ),
+      { closedCardCount: 126 },
+    );
+    await expect.element(nav.getByRole("tab", { name: /Закриті 126/ })).toBeVisible();
   });
 });

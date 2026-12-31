@@ -1897,6 +1897,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           }),
         listProjects: projects.listShells(),
         latestSequence: applicationEvents.latestApplicationSequence,
+        countClosedUserCards: threadManagement.countClosedUserCards(),
         options: {
           omitIdleSubagents: input.omitIdleSubagents === true,
           omitOlderSettled: input.omitOlderSettled === true,
@@ -1978,6 +1979,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           shellReads.set(key, read);
         }
       }
+      const closedCardCount = coalesced.some(
+        (stored) => !("aggregateKind" in stored) && stored.mayChangeClosedCards === true,
+      )
+        ? yield* threadManagement.countClosedUserCards().pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
       return yield* Effect.forEach(
         coalesced,
         (stored) =>
@@ -1986,7 +1992,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
               return yield* projectItem(stored);
             }
             const shell = yield* shellReads.get(stored.event)!;
-            return shellStreamItemFromThreadShell({ stored, shell });
+            return shellStreamItemFromThreadShell({
+              stored,
+              shell,
+              closedCardCount: stored.mayChangeClosedCards === true ? closedCardCount : undefined,
+            });
           }),
         { concurrency: 8 },
       );
@@ -2053,23 +2063,34 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           ).pipe(
             Stream.groupedWithin(64, Duration.millis(50)),
             Stream.mapEffect((ids) =>
-              threadManagement.getShellSnapshot({ threadIds: [...new Set(ids)] }).pipe(
-                Effect.map(({ threads, snapshotSequence }): OrchestrationV2ShellStreamItem => ({
-                  kind: "snapshot",
-                  resolvedRepositoryIdentityRoots: [],
-                  snapshot: {
-                    schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
-                    snapshotSequence,
-                    projects: [],
-                    threads: [],
-                    archivedThreads: [],
-                  },
-                  waitingCardUpdates: threads.map(({ id, updatedAt, waitingCards }) => ({
-                    id,
-                    updatedAt,
-                    waitingCards: waitingCards ?? [],
-                  })),
-                })),
+              Effect.all({
+                batch: threadManagement.getShellSnapshot({ threadIds: [...new Set(ids)] }),
+                closedCardCount: threadManagement
+                  .countClosedUserCards()
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+              }).pipe(
+                Effect.map(
+                  ({
+                    batch: { threads, snapshotSequence },
+                    closedCardCount,
+                  }): OrchestrationV2ShellStreamItem => ({
+                    kind: "snapshot",
+                    resolvedRepositoryIdentityRoots: [],
+                    snapshot: {
+                      schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+                      snapshotSequence,
+                      projects: [],
+                      threads: [],
+                      archivedThreads: [],
+                      ...(closedCardCount === undefined ? {} : { closedCardCount }),
+                    },
+                    waitingCardUpdates: threads.map(({ id, updatedAt, waitingCards }) => ({
+                      id,
+                      updatedAt,
+                      waitingCards: waitingCards ?? [],
+                    })),
+                  }),
+                ),
                 Effect.option,
               ),
             ),

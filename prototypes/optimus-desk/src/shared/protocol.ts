@@ -107,6 +107,8 @@ export interface DeskState {
   /** In T3's stack order. */
   readonly cards: readonly DeskCard[];
   readonly work: readonly DeskWork[];
+  /** Authoritative total closed user cards across connected T3 servers, when reported. */
+  readonly closedCardCount?: number | undefined;
 }
 
 export interface ChatPage {

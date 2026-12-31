@@ -539,6 +539,17 @@ export function makeCardProjection(
       yield* sql<CardRow>`SELECT * FROM orchestration_v2_projection_cards WHERE card_id = ${id}`;
     return row && fromRow(row);
   });
+  const countClosedUserCards = Effect.fn("ProjectionStore.countClosedUserCards")(function* () {
+    const [row] = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count
+      FROM orchestration_v2_projection_cards
+      WHERE recipient = 'user'
+        AND kind <> 'handoff'
+        AND status IN ('answered', 'closed', 'dismissed')
+        AND hub_status IS NOT 'removing'
+    `;
+    return row?.count ?? 0;
+  });
 
   const shellCard = Effect.fn("ProjectionStore.shellCard")(function* (payload: string) {
     const card = decodeCard(payload);
@@ -603,6 +614,7 @@ export function makeCardProjection(
     listUnsyncedCardsForHub,
     markCardHubSynced,
     getCardById,
+    countClosedUserCards,
     shellCard,
   };
 }

@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  EventId,
   MessageId,
   RunId,
   ThreadId,
@@ -911,5 +912,111 @@ it.layer(layerTest)("a card shown during a background-task wake run", (it) => {
       );
       assert.strictEqual(shell?.pendingDecision?.id, attachmentId);
     }),
+  );
+
+  it.effect(
+    "counts all closed user cards beyond 80 and updates immediately on close and reopen",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("closed-count-over-80");
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const base = DateTime.makeUnsafe("2026-12-28T22:00:00.000Z");
+        const at = (sec: number) => DateTime.add(base, { seconds: sec });
+        yield* store.apply(threadCreatedEvent(`${threadId}:created`, makeThread(threadId, at(0))));
+
+        const closedIds: string[] = [];
+        for (let i = 1; i <= 95; i++) {
+          const cardId = `closed-card-${i}`;
+          closedIds.push(cardId);
+          yield* store.apply({
+            id: EventId.make(`${threadId}:upsert:${i}`),
+            type: "card.upserted",
+            threadId,
+            occurredAt: at(i),
+            payload: {
+              cardId,
+              sourceKey: `src:${threadId}:${cardId}`,
+              recipient: "user",
+              pageName: `page-${i}`,
+              attachmentId: cardId,
+              kind: "result",
+              title: `Card ${i}`,
+              createdAt: DateTime.formatIso(at(i)),
+            },
+          });
+        }
+        // One open card that stays waiting, plus one orchestrator handoff (must not be counted).
+        yield* store.apply({
+          id: EventId.make(`${threadId}:upsert:open`),
+          type: "card.upserted",
+          threadId,
+          occurredAt: at(200),
+          payload: {
+            cardId: "open-card",
+            sourceKey: `src:${threadId}:open-card`,
+            recipient: "user",
+            pageName: "open-page",
+            attachmentId: "open-card",
+            kind: "decision",
+            title: "Open card",
+            createdAt: DateTime.formatIso(at(200)),
+          },
+        });
+        yield* store.apply({
+          id: EventId.make(`${threadId}:upsert:handoff`),
+          type: "card.upserted",
+          threadId,
+          occurredAt: at(201),
+          payload: {
+            cardId: "handoff-card",
+            sourceKey: `src:${threadId}:handoff-card`,
+            recipient: "orchestrator",
+            pageName: "handoff-page",
+            kind: "handoff",
+            title: "Handoff",
+            createdAt: DateTime.formatIso(at(201)),
+          },
+        });
+
+        // Close all 95 cards via thread visit.
+        yield* store.apply({
+          id: EventId.make(`${threadId}:visit:95`),
+          type: "thread.visit-recorded",
+          threadId,
+          occurredAt: at(300),
+          payload: {
+            lastVisitedAt: at(300),
+            closedCards: closedIds,
+          },
+        });
+        assert.strictEqual(yield* store.countClosedUserCards(), 95);
+
+        // Close the 96th card -> increments immediately to 96.
+        yield* store.apply({
+          id: EventId.make(`${threadId}:visit:96`),
+          type: "thread.visit-recorded",
+          threadId,
+          occurredAt: at(301),
+          payload: {
+            lastVisitedAt: at(301),
+            closedCards: [...closedIds, "open-card"],
+          },
+        });
+        assert.strictEqual(yield* store.countClosedUserCards(), 96);
+
+        // Reopen the 96th card -> decrements immediately back to 95.
+        yield* store.apply({
+          id: EventId.make(`${threadId}:visit:reopen`),
+          type: "thread.visit-recorded",
+          threadId,
+          occurredAt: at(302),
+          payload: {
+            lastVisitedAt: at(302),
+            closedCards: closedIds,
+            reopenedCards: ["open-card"],
+          },
+        });
+        assert.strictEqual(yield* store.countClosedUserCards(), 95);
+      }),
   );
 });

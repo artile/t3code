@@ -27,8 +27,11 @@ import {
   buildCardStack,
   buildClosedStackItems,
   cardJumpIndex,
+  cardKey,
+  closedOverflowCountAtom,
   collapsedGroupId,
   collapsedStackGroupsAtom,
+  computeClosedCardsCount,
   currentCardItem,
   expandCollapsedStackGroup,
   expandCollapsedStackScope,
@@ -508,8 +511,7 @@ describe("findOptimusThread", () => {
     title: string,
     archivedAt: string | null = null,
     pinOrderKey: string | null = null,
-  ) =>
-    ({ ...shell(id, {}), projectId, title, archivedAt, pinOrderKey }) as EnvironmentThreadShell;
+  ) => ({ ...shell(id, {}), projectId, title, archivedAt, pinOrderKey }) as EnvironmentThreadShell;
   const projects = [
     { id: "op", title: "Optimus" },
     { id: "op-box", title: "CosmOS · Optimus" },
@@ -1367,5 +1369,128 @@ describe("remote card close synchronization", () => {
       NOW,
     );
     expect(stack.waiting.map((item) => item.key)).toEqual([doneKey]);
+  });
+
+  it("shows authoritative closed count past 80 and updates immediately on optimistic close/reopen", () => {
+    const t = shell("counter", {
+      waitingCards: [
+        {
+          id: "open-html",
+          name: "open-card",
+          kind: "result",
+          title: "Open card",
+          createdAt: "2026-12-28T11:55:00.000Z",
+        },
+      ],
+    });
+    const openKey = cardKey(t.environmentId, t.id, "open-html");
+    const cappedRecords = Array.from({ length: 80 }, (_, index) => ({
+      key: cardKey(t.environmentId, t.id, `closed-${index}-html`),
+      cardId: `closed-${index}-html`,
+      environmentId: t.environmentId,
+      threadId: t.id,
+      label: "counter",
+      summary: `Closed ${index}`,
+      kind: "result" as const,
+      createdAt: "2026-12-28T10:00:00.000Z",
+      closedAt: `2026-12-28T11:${String(Math.floor(index / 2)).padStart(2, "0")}:${String((index % 2) * 30).padStart(2, "0")}.000Z`,
+      reason: "dismissed" as const,
+    }));
+    const closedItems = buildClosedStackItems(cappedRecords, [], [t], new Set([openKey]));
+    expect(closedItems).toHaveLength(80);
+
+    // Server reports 125 closed cards (>80 capped list): counter shows 125.
+    expect(
+      computeClosedCardsCount({
+        serverClosedCardCount: 125,
+        closedItems,
+        threads: [t],
+        answeredKeys: NONE,
+        doneKeys: NONE,
+        reopenedRecords: [],
+        activeKeys: new Set([openKey]),
+        sessionClosedPlain: [],
+        localOverflowCount: 0,
+      }),
+    ).toBe(125);
+
+    // Optimistic close of open-html increments immediately to 126 before server responds.
+    expect(
+      computeClosedCardsCount({
+        serverClosedCardCount: 125,
+        closedItems,
+        threads: [t],
+        answeredKeys: NONE,
+        doneKeys: new Set([openKey]),
+        reopenedRecords: [],
+        activeKeys: NONE,
+        sessionClosedPlain: [],
+        localOverflowCount: 0,
+      }),
+    ).toBe(126);
+
+    // Once server confirms removal from waitingCards and bumps closedCardCount to 126, no double count.
+    const confirmedThread = shell("counter", { waitingCards: [] });
+    expect(
+      computeClosedCardsCount({
+        serverClosedCardCount: 126,
+        closedItems,
+        threads: [confirmedThread],
+        answeredKeys: NONE,
+        doneKeys: new Set([openKey]),
+        reopenedRecords: [],
+        activeKeys: NONE,
+        sessionClosedPlain: [],
+        localOverflowCount: 0,
+      }),
+    ).toBe(126);
+
+    // Reopening a card decrements immediately to 125 before server responds.
+    expect(
+      computeClosedCardsCount({
+        serverClosedCardCount: 126,
+        closedItems: closedItems.slice(1),
+        threads: [confirmedThread],
+        answeredKeys: NONE,
+        doneKeys: NONE,
+        reopenedRecords: [cappedRecords[0]!],
+        activeKeys: new Set([cappedRecords[0]!.key]),
+        sessionClosedPlain: [],
+        localOverflowCount: 0,
+      }),
+    ).toBe(125);
+
+    // Fallback without server count tracks evicted records past 80 instead of capping at 80.
+    appAtomRegistry.set(recentClosedRecordsAtom, cappedRecords);
+    appAtomRegistry.set(closedOverflowCountAtom, 0);
+    using _cleanup = {
+      [Symbol.dispose]: () => {
+        appAtomRegistry.set(recentClosedRecordsAtom, []);
+        appAtomRegistry.set(closedOverflowCountAtom, 0);
+      },
+    };
+    const nextItem = buildCardStack([t], NONE, NONE, NOW).waiting[0]!;
+    recordClosedCard(nextItem, { reason: "dismissed" });
+    expect(appAtomRegistry.get(recentClosedRecordsAtom)).toHaveLength(80);
+    expect(appAtomRegistry.get(closedOverflowCountAtom)).toBe(1);
+    const afterEvictItems = buildClosedStackItems(
+      appAtomRegistry.get(recentClosedRecordsAtom),
+      [],
+      [t],
+      NONE,
+    );
+    expect(
+      computeClosedCardsCount({
+        serverClosedCardCount: null,
+        closedItems: afterEvictItems,
+        threads: [t],
+        answeredKeys: NONE,
+        doneKeys: NONE,
+        reopenedRecords: [],
+        activeKeys: NONE,
+        sessionClosedPlain: [],
+        localOverflowCount: appAtomRegistry.get(closedOverflowCountAtom),
+      }),
+    ).toBe(81);
   });
 });

@@ -926,6 +926,7 @@ export function selectClosedThreadCards(
 const CARD_MODE_KEY = "t3:oui-card-mode";
 const SEEN_KEY = "t3:oui-cards-seen";
 const CLOSED_KEY = "t3:oui-cards-closed";
+const CLOSED_OVERFLOW_KEY = "t3:oui-cards-closed-overflow";
 const LEGACY_DISMISSED_KEY = "t3:oui-cards-dismissed";
 const REOPENED_KEY = "t3:oui-cards-reopened";
 const COLLAPSED_GROUPS_KEY = "t3:oui-collapsed-groups";
@@ -943,6 +944,12 @@ function store(key: string, value: string) {
   try {
     window.localStorage.setItem(key, value);
   } catch {}
+}
+function readStoredNonNegativeInt(key: string): number {
+  const raw = readStored(key);
+  if (raw === null) return 0;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
 }
 
 export type ClosedCardReason = "answered" | "dismissed";
@@ -1137,6 +1144,20 @@ export const recentClosedRecordsAtom = Atom.make<readonly ClosedCardRecord[]>(
   readInitialClosedRecords(),
 ).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-recent-closed"));
 
+/** Count of closed page cards evicted beyond CLOSED_LIMIT (fallback when server count is absent). */
+export const closedOverflowCountAtom = Atom.make<number>(
+  readStoredNonNegativeInt(CLOSED_OVERFLOW_KEY),
+).pipe(Atom.keepAlive, Atom.withLabel("web-card-stack-closed-overflow"));
+
+function addClosedOverflow(evicted: number) {
+  if (evicted <= 0) return;
+  appAtomRegistry.update(closedOverflowCountAtom, (current) => {
+    const next = current + evicted;
+    store(CLOSED_OVERFLOW_KEY, String(next));
+    return next;
+  });
+}
+
 /** Recently closed non-page cards (permissions, plans, plain alerts) for this session. */
 export const sessionClosedPlainAtom = Atom.make<readonly ClosedStackItem[]>([]).pipe(
   Atom.keepAlive,
@@ -1195,6 +1216,66 @@ export function buildClosedStackItems(
   return [...byKey.values()].toSorted((a, b) => b.closedAt.localeCompare(a.closedAt));
 }
 
+/**
+ * Total closed cards count for the «Закриті» badge. Prefers the server's authoritative count
+ * adjusted for unconfirmed local closes/reopens so the badge never caps at CLOSED_LIMIT and
+ * updates immediately without double-counting when the server confirms.
+ */
+export function computeClosedCardsCount(input: {
+  readonly serverClosedCardCount: number | null;
+  readonly closedItems: readonly ClosedStackItem[];
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly answeredKeys: ReadonlySet<string>;
+  readonly doneKeys: ReadonlySet<string>;
+  readonly reopenedRecords: readonly ClosedCardRecord[];
+  readonly activeKeys: ReadonlySet<string>;
+  readonly sessionClosedPlain: readonly ClosedStackItem[];
+  readonly localOverflowCount: number;
+}): number {
+  if (input.serverClosedCardCount === null) {
+    return input.closedItems.length + Math.max(0, input.localOverflowCount);
+  }
+  const serverOpenPageKeys = new Set<string>();
+  const liveThreads = new Set<string>();
+  for (const thread of input.threads) {
+    if (thread.deletedAt != null) continue;
+    liveThreads.add(threadGroupKey({ environmentId: thread.environmentId, threadId: thread.id }));
+    for (const card of thread.source?.waitingCards ?? []) {
+      serverOpenPageKeys.add(cardKey(thread.environmentId, thread.id, card.id));
+    }
+  }
+  const optimisticClosedKeys = new Set<string>();
+  for (const key of input.doneKeys) {
+    if (serverOpenPageKeys.has(key)) optimisticClosedKeys.add(key);
+  }
+  for (const key of input.answeredKeys) {
+    if (serverOpenPageKeys.has(key)) optimisticClosedKeys.add(key);
+  }
+  const optimisticReopenedKeys = new Set<string>();
+  for (const record of input.reopenedRecords) {
+    if (
+      !serverOpenPageKeys.has(record.key) &&
+      !input.doneKeys.has(record.key) &&
+      !input.answeredKeys.has(record.key) &&
+      liveThreads.has(threadGroupKey(record))
+    ) {
+      optimisticReopenedKeys.add(record.key);
+    }
+  }
+  const plainKeys = new Set<string>();
+  for (const plain of input.sessionClosedPlain) {
+    if (!input.activeKeys.has(plain.item.key) && liveThreads.has(threadGroupKey(plain.item))) {
+      plainKeys.add(plain.item.key);
+    }
+  }
+  const serverAdjusted =
+    Math.max(
+      0,
+      input.serverClosedCardCount + optimisticClosedKeys.size - optimisticReopenedKeys.size,
+    ) + plainKeys.size;
+  return Math.max(input.closedItems.length, serverAdjusted);
+}
+
 /** Merges locally reopened cards back into the stack until the server includes them again. */
 export function withReopenedCards(
   stack: CardStack,
@@ -1244,10 +1325,10 @@ export function recordClosedCard(
   });
   if (record !== null) {
     appAtomRegistry.update(recentClosedRecordsAtom, (current) => {
-      const next = [record, ...current.filter((entry) => entry.key !== record.key)].slice(
-        0,
-        CLOSED_LIMIT,
-      );
+      const deduped = [record, ...current.filter((entry) => entry.key !== record.key)];
+      const evicted = Math.max(0, deduped.length - CLOSED_LIMIT);
+      if (evicted > 0) addClosedOverflow(evicted);
+      const next = deduped.slice(0, CLOSED_LIMIT);
       storeCardRecords(CLOSED_KEY, next);
       return next;
     });
@@ -1307,10 +1388,10 @@ export function recordInlineAnsweredCard(
   };
   forgetReopenedCard(input.key);
   appAtomRegistry.update(recentClosedRecordsAtom, (current) => {
-    const next = [record, ...current.filter((entry) => entry.key !== record.key)].slice(
-      0,
-      CLOSED_LIMIT,
-    );
+    const deduped = [record, ...current.filter((entry) => entry.key !== record.key)];
+    const evicted = Math.max(0, deduped.length - CLOSED_LIMIT);
+    if (evicted > 0) addClosedOverflow(evicted);
+    const next = deduped.slice(0, CLOSED_LIMIT);
     storeCardRecords(CLOSED_KEY, next);
     return next;
   });

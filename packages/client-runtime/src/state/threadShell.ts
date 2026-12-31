@@ -1428,6 +1428,24 @@ export function createEnvironmentThreadShellAtoms(input: {
     );
   });
 
+  const environmentClosedCardCountAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get): number | null => get(input.snapshotAtom(environmentId))?.closedCardCount ?? null,
+    ).pipe(Atom.withLabel(`environment-closed-card-count:${environmentId}`)),
+  );
+  const closedCardCountAtom = Atom.make((get): number | null => {
+    let total = 0;
+    let known = false;
+    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      const count = get(environmentClosedCardCountAtom(environmentId));
+      if (count !== null) {
+        total += count;
+        known = true;
+      }
+    }
+    return known ? total : null;
+  }).pipe(Atom.withLabel("environment-closed-card-count"));
+
   return {
     environmentThreadsAtom,
     environmentThreadIndexAtom,
@@ -1435,6 +1453,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     environmentThreadRefsByProjectAtom,
     threadRefsAtom,
     threadShellsAtom,
+    closedCardCountAtom,
     visibleThreadShellsAtom,
     hiddenThreadKeysAtom,
     anyEnvironmentHidingAtom,

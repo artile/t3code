@@ -534,4 +534,42 @@ describe("decodeShellSnapshotDeferringPullRequests with compact wire", () => {
     expect(withUnknown.missingPatchTarget).toBe(false);
     expect(withUnknown.snapshot.snapshotSequence).toBe(52);
   });
+
+  it("updates closedCardCount from stream deltas and waitingCardUpdates enrichments", () => {
+    const initial = { ...v2ShellSnapshot, snapshotSequence: 10, closedCardCount: 95 };
+    const afterUpdate = applyShellStreamEvent(initial, {
+      kind: "thread.updated",
+      sequence: 11,
+      location: "active",
+      thread: v2ThreadShell,
+      closedCardCount: 96,
+    });
+    expect(afterUpdate.closedCardCount).toBe(96);
+
+    const afterCursor = applyShellStreamEvent(afterUpdate, {
+      kind: "cursor",
+      sequence: 12,
+      closedCardCount: 97,
+    });
+    expect(afterCursor.closedCardCount).toBe(97);
+
+    const afterBatch = applyShellStreamEventsWithStatus(afterCursor, [
+      { kind: "cursor", sequence: 13 },
+      {
+        kind: "thread.removed",
+        sequence: 14,
+        location: "active",
+        threadId: v2ThreadShell.id,
+        closedCardCount: 98,
+      },
+    ]);
+    expect(afterBatch.snapshot.closedCardCount).toBe(98);
+
+    const afterEnrichment = mergeShellSnapshotProjects(
+      afterBatch.snapshot,
+      { ...v2ShellSnapshot, snapshotSequence: 14, threads: [], closedCardCount: 99 },
+      { resolvedRepositoryIdentityRoots: [], waitingCardUpdates: [] },
+    );
+    expect(afterEnrichment.closedCardCount).toBe(99);
+  });
 });

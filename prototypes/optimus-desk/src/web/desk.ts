@@ -99,6 +99,8 @@ export const closedPhotosOf = (key: string): readonly DeskAttachment[] =>
 
 /** Cards closed on this device or seen disappearing from the live stack (latest 30). */
 export const closedCardsStore = createKeptStore<readonly ClosedCard[]>("desk:closed", []);
+/** Closed cards evicted past KEPT_CLOSED (fallback when server count is absent). */
+export const closedOverflowStore = createKeptStore<number>("desk:closed-overflow", 0);
 const KEPT_CLOSED = 30;
 export function recordClosedCard(
   card: DeskCard,
@@ -112,8 +114,8 @@ export function recordClosedCard(
   if (extra?.attachments && extra.attachments.length > 0) {
     closedPhotos.set(card.key, extra.attachments);
   }
-  closedCardsStore.set((items) =>
-    [
+  closedCardsStore.set((items) => {
+    const deduped = [
       {
         key: card.key,
         environmentId: card.environmentId,
@@ -137,8 +139,13 @@ export function recordClosedCard(
         action,
       },
       ...items.filter((other) => other.key !== card.key),
-    ].slice(0, KEPT_CLOSED),
-  );
+    ];
+    const evicted = Math.max(0, deduped.length - KEPT_CLOSED);
+    if (evicted > 0) {
+      closedOverflowStore.set((count) => Math.max(0, count) + evicted);
+    }
+    return deduped.slice(0, KEPT_CLOSED);
+  });
 }
 
 const EDITS_KEY = "desk:card-edits";

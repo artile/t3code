@@ -151,7 +151,15 @@ export function mergeShellSnapshotProjects(
       changed = true;
       return { ...thread, waitingCards: update.waitingCards };
     });
-    return changed ? { ...previous, threads } : previous;
+    const closedCardCount = next.closedCardCount ?? previous.closedCardCount;
+    const closedCardCountChanged = closedCardCount !== previous.closedCardCount;
+    return changed || closedCardCountChanged
+      ? {
+          ...previous,
+          threads,
+          ...(closedCardCount === undefined ? {} : { closedCardCount }),
+        }
+      : previous;
   }
   const isEnrichment = options !== undefined;
   const resolvedRootSet = isEnrichment ? new Set(options.resolvedRepositoryIdentityRoots) : null;
@@ -176,9 +184,16 @@ export function mergeShellSnapshotProjects(
       }
       return project;
     });
-    return projects.every((project, index) => project === previous.projects[index])
+    const closedCardCount = next.closedCardCount ?? previous.closedCardCount;
+    const closedCardCountChanged = closedCardCount !== previous.closedCardCount;
+    return projects.every((project, index) => project === previous.projects[index]) &&
+      !closedCardCountChanged
       ? previous
-      : { ...previous, projects };
+      : {
+          ...previous,
+          projects,
+          ...(closedCardCount === undefined ? {} : { closedCardCount }),
+        };
   }
 
   const previousById = new Map(previous.projects.map((project) => [project.id, project] as const));
@@ -220,11 +235,14 @@ function applyActiveThreadPatch(
   if (existingIndex === -1) return null;
   const existing = snapshot.threads[existingIndex]!;
   const patched = applyShellStreamThreadPatch(existing, event.patch);
+  const closedCardCountField =
+    event.closedCardCount === undefined ? {} : { closedCardCount: event.closedCardCount };
   if (patched === existing) {
-    return { ...snapshot, snapshotSequence: event.sequence };
+    return { ...snapshot, ...closedCardCountField, snapshotSequence: event.sequence };
   }
   return {
     ...snapshot,
+    ...closedCardCountField,
     threads: replaceShellArrayAt(snapshot.threads, existingIndex, patched),
     archivedThreads: removeById(snapshot.archivedThreads, event.threadId),
     snapshotSequence: event.sequence,
@@ -239,7 +257,11 @@ export function applyShellStreamEvent(
 
   switch (event.kind) {
     case "cursor":
-      return { ...snapshot, snapshotSequence: event.sequence };
+      return {
+        ...snapshot,
+        ...(event.closedCardCount === undefined ? {} : { closedCardCount: event.closedCardCount }),
+        snapshotSequence: event.sequence,
+      };
     case "project.updated": {
       // Enrichment is async. A project mutation can land with null
       // repositoryIdentity while an earlier snapshot already resolved it.
@@ -267,14 +289,17 @@ export function applyShellStreamEvent(
         snapshotSequence: event.sequence,
       };
     case "thread.updated": {
+      const closedCardCountField =
+        event.closedCardCount === undefined ? {} : { closedCardCount: event.closedCardCount };
       const existingIndex =
         event.location === "active" ? findIndexById(snapshot.threads, event.thread.id) : -1;
       const existing = existingIndex === -1 ? undefined : snapshot.threads[existingIndex];
       if (existing !== undefined && sameData(existing, event.thread)) {
-        return { ...snapshot, snapshotSequence: event.sequence };
+        return { ...snapshot, ...closedCardCountField, snapshotSequence: event.sequence };
       }
       return {
         ...snapshot,
+        ...closedCardCountField,
         threads:
           event.location === "active"
             ? existingIndex === -1
@@ -292,6 +317,9 @@ export function applyShellStreamEvent(
       if (event.location !== "active") {
         return {
           ...snapshot,
+          ...(event.closedCardCount === undefined
+            ? {}
+            : { closedCardCount: event.closedCardCount }),
           threads: removeById(snapshot.threads, event.threadId),
           archivedThreads: removeById(snapshot.archivedThreads, event.threadId),
           snapshotSequence: event.sequence,
@@ -302,6 +330,7 @@ export function applyShellStreamEvent(
     case "thread.removed":
       return {
         ...snapshot,
+        ...(event.closedCardCount === undefined ? {} : { closedCardCount: event.closedCardCount }),
         threads: removeById(snapshot.threads, event.threadId),
         archivedThreads: removeById(snapshot.archivedThreads, event.threadId),
         snapshotSequence: event.sequence,
@@ -374,12 +403,14 @@ export function applyShellStreamEventsWithStatus(
   const projects = batchRows(snapshot.projects);
   const threads = batchRows(snapshot.threads);
   const archivedThreads = batchRows(snapshot.archivedThreads);
+  let closedCardCount = snapshot.closedCardCount;
   let sequence = snapshot.snapshotSequence;
   let missingPatchTarget = false;
   for (const event of events) {
     if (event.sequence <= sequence) continue;
     switch (event.kind) {
       case "cursor":
+        if (event.closedCardCount !== undefined) closedCardCount = event.closedCardCount;
         break;
       case "project.updated":
         projects.set(retainRepositoryIdentity(projects.get(event.project.id), event.project));
@@ -388,6 +419,7 @@ export function applyShellStreamEventsWithStatus(
         projects.remove(event.projectId);
         break;
       case "thread.updated": {
+        if (event.closedCardCount !== undefined) closedCardCount = event.closedCardCount;
         const id = event.thread.id;
         if (event.location === "active") {
           const previous = threads.get(id);
@@ -401,6 +433,7 @@ export function applyShellStreamEventsWithStatus(
         break;
       }
       case "thread.patched": {
+        if (event.closedCardCount !== undefined) closedCardCount = event.closedCardCount;
         const id = event.threadId;
         if (event.location === "active") {
           const previous = threads.get(id);
@@ -417,6 +450,7 @@ export function applyShellStreamEventsWithStatus(
         break;
       }
       case "thread.removed":
+        if (event.closedCardCount !== undefined) closedCardCount = event.closedCardCount;
         threads.remove(event.threadId);
         archivedThreads.remove(event.threadId);
         break;
@@ -432,6 +466,7 @@ export function applyShellStreamEventsWithStatus(
   return {
     snapshot: {
       ...snapshot,
+      ...(closedCardCount === undefined ? {} : { closedCardCount }),
       snapshotSequence: sequence,
       projects: projects.finish(),
       threads: threads.finish(),

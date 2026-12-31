@@ -103,6 +103,15 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
     const { waiting, aside, working, later } = readStack();
     const snoozed = readSnoozedItems(nowMs);
     const labelOf = (id: string) => hosts.get(id)?.machine.label ?? "";
+    let closedCardTotal = 0;
+    let hasClosedCardCount = false;
+    for (const host of hosts.values()) {
+      const count = host.shells?.closedCardCount;
+      if (count !== undefined) {
+        closedCardTotal += count;
+        hasClosedCardCount = true;
+      }
+    }
     return {
       environments: [...hosts.values()]
         .filter(
@@ -124,6 +133,7 @@ export async function startBridge(config: BridgeConfig): Promise<Bridge> {
         ),
         ...later.map((row) => deskWork(row, "later", labelOf(row.environmentId))),
       ],
+      ...(hasClosedCardCount ? { closedCardCount: closedCardTotal } : {}),
     };
   }
 
