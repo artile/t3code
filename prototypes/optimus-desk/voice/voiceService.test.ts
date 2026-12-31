@@ -558,7 +558,69 @@ echo '{"threadId":"t-test","requestId":"req-1","delivery":"answered"}'
       isConfirmedT3Refusal("No running T3 Code server uses /tmp/t3. Start T3 Code, then retry."),
     ).toBe(true);
     expect(isConfirmedT3Refusal("Could not reach the T3 Code server. socket hang up")).toBe(false);
+    expect(
+      isConfirmedT3Refusal(
+        "Could not reach the T3 Code server at http://127.0.0.1:3773. T3 Code MCP tools/call failed.",
+      ),
+    ).toBe(false);
+    expect(
+      isConfirmedT3Refusal(
+        "Could not reach the T3 Code server at http://127.0.0.1:3773. terminated",
+      ),
+    ).toBe(false);
+    expect(
+      isConfirmedT3Refusal(
+        "Could not reach the T3 Code server at http://127.0.0.1:3773. fetch failed",
+      ),
+    ).toBe(false);
+    expect(
+      isConfirmedT3Refusal(
+        "Could not reach the T3 Code server at http://127.0.0.1:3773. connect ECONNREFUSED",
+      ),
+    ).toBe(true);
     expect(isConfirmedT3Refusal("")).toBe(false);
+
+    // Lost MCP response (exit 1 with "Could not reach ... tools/call failed") must NOT be retried
+    const fakeT3LostMcp = NodePath.join(root, "t3-lost-mcp");
+    const lostMcpLog = NodePath.join(root, "lost-mcp-calls");
+    NodeFS.writeFileSync(
+      fakeT3LostMcp,
+      `#!/bin/sh
+echo x >> "${lostMcpLog}"
+echo "Could not reach the T3 Code server at http://127.0.0.1:3773. T3 Code MCP tools/call failed." >&2
+exit 1
+`,
+      { mode: 0o755 },
+    );
+    const liveLostMcpSender = makeT3SenderLive({ stateDir: root, t3Bin: fakeT3LostMcp });
+    const hLostMcp = setupHarness({
+      elevenImpl: () => ({
+        status: "done",
+        agent_id: "agent_1",
+        transcript: [{ role: "user", message: "Привіт" }],
+        analysis: { transcript_summary: "Короткий підсумок." },
+      }),
+      sendImpl: (threadId, text) =>
+        Effect.service(T3Sender).pipe(
+          Effect.flatMap((s) => s.send(threadId, text)),
+          Effect.provide(liveLostMcpSender),
+        ),
+    });
+    await hLostMcp.runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ActionStore;
+        yield* store.upsertCall("conv_lostmcp", () => ({
+          call: "lostmcp",
+          ended: true,
+          since: Date.now() / 1000,
+          target: "test",
+        }));
+        const svc = yield* VoiceService;
+        yield* svc.summarize("conv_lostmcp");
+      }),
+    );
+    expect(NodeFS.readFileSync(lostMcpLog, "utf8").trim().split("\n")).toHaveLength(1);
+    await hLostMcp.runtime.dispose();
 
     const fakeT3Unexpected = NodePath.join(root, "t3-unexpected");
     const unexpectedLog = NodePath.join(root, "unexpected-calls");

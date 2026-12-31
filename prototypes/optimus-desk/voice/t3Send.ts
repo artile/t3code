@@ -102,10 +102,10 @@ async function readT3SendOutput(
 }
 
 const AMBIGUOUS_SEND_RE =
-  /unexpected\s+\S+\s+result|timed?\s*out|econnreset|socket hang up|epipe|broken pipe|aborted/i;
+  /unexpected\s+\S+\s+result|timed?\s*out|econnreset|socket hang up|epipe|broken pipe|aborted|terminated|fetch failed|tools\/call failed/i;
 
 const CONFIRMED_REFUSAL_RE =
-  /no running t3 code server|could not reach the t3 code server|econnrefused|connection refused|ehostunreach|enetunreach|has no \S+ tool|no t3 code project matches|is waiting for an answer|refused|rejected|busy|locked|rate limit|unavailable|not found|queue is full|cannot send|\b(?:401|403|404|409|429|503)\b/i;
+  /no running t3 code server|econnrefused|connection refused|ehostunreach|enetunreach|has no \S+ tool|no t3 code project matches|is waiting for an answer|refused|rejected|busy|locked|rate limit|unavailable|not found|queue is full|cannot send|\b(?:401|403|404|409|429|503)\b/i;
 
 /**
  * Only retry a failed `t3 thread send` when stderr/stdout confirms the server did not accept the message.
