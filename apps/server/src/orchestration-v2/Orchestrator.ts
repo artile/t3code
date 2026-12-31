@@ -118,6 +118,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { pageCardId } from "./CardProjection.ts";
 import { applyOpenWork } from "@t3tools/shared/openWork";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
@@ -979,6 +980,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "prepared-run.retry":
     case "subagent.stop":
     case "run.interrupt":
+    case "thread.turn-finish.exposed":
+    case "thread.turn-finish.record":
     case "run.turn.finish":
     case "card.upsert":
     case "card.state.change":
@@ -15769,13 +15772,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const dispatchCardCommand = Effect.fn("Orchestrator.dispatchCardCommand")(function* (
     command: Extract<
       OrchestrationV2InternalCommand,
-      { type: "run.turn.finish" | "card.upsert" | "card.state.change" }
+      {
+        type:
+          | "thread.turn-finish.record"
+          | "thread.turn-finish.exposed"
+          | "run.turn.finish"
+          | "card.upsert"
+          | "card.state.change";
+      }
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
     const { threadId, commandId } = command;
     const runId =
-      command.type === "run.turn.finish"
+      "runId" in command
         ? command.runId
         : command.type === "card.upsert"
           ? command.card.runId
@@ -15809,6 +15819,117 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...base,
         type: "card.state-changed",
         payload: { cardId, status, answerText, answeredMessageId, supersededBy },
+      });
+      return;
+    }
+    if (command.type === "thread.turn-finish.exposed") {
+      if (
+        (run?.status === "running" || run?.status === "starting") &&
+        run.activeAttemptId === command.attemptId &&
+        !run.finishToolExposed
+      )
+        yield* emitEvent({
+          ...base,
+          type: "run.updated",
+          payload: { ...run, finishToolExposed: true },
+        });
+      return;
+    }
+    if (command.type === "thread.turn-finish.record") {
+      const { turnFinish, pages, handoff } = command;
+      if (
+        !run ||
+        !run.activeAttemptId ||
+        run.activeAttemptId !== turnFinish.attemptId ||
+        (run.status !== "running" && run.status !== "completed" && run.status !== "waiting") ||
+        (run.turnFinish?.source === "finish_turn" &&
+          run.turnFinish.attemptId === run.activeAttemptId)
+      )
+        return yield* fail("The attempt has ended or already finished.");
+      if (run.status !== "running") {
+        const recent = yield* projectionStore
+          .getThreadRecords(threadId, ["runs"], { latestStartedRunOnly: true })
+          .pipe(mapDispatchError(command));
+        if (recent.runs[0]?.id !== run.id || run.turnFinish)
+          return yield* fail("This run no longer owes a finish.");
+      }
+      if (
+        (turnFinish.recipient === "user") !== Boolean(pages.length) ||
+        (turnFinish.recipient === "orchestrator") !== !!handoff
+      )
+        return yield* fail("Invalid finish recipient.");
+      let ordinal = pages.length ? yield* nextTurnItemOrdinal({ thread }) : 0;
+      let wake = false;
+      for (const page of pages) {
+        const cardId = pageCardId(threadId, page.attachmentId);
+        const card = yield* projectionStore.readPage(threadId, run.id, page, turnFinish.recordedAt);
+        if (!turnFinish.cardIds.includes(cardId)) return yield* fail("Missing finish card.");
+        wake ||= !!page.card?.asks || !!card?.asks;
+        yield* emitEvent({
+          ...base,
+          type: "turn-item.updated",
+          payload: {
+            id: TurnItemId.make(cardId),
+            threadId,
+            runId: run.id,
+            attemptId: run.activeAttemptId,
+            nodeId: run.rootNodeId,
+            providerThreadId: run.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: ordinal++,
+            status: "completed",
+            title: page.title,
+            startedAt: occurredAt,
+            completedAt: occurredAt,
+            updatedAt: occurredAt,
+            type: "dynamic_tool",
+            toolName: `mcp__t3-code__${HTML_RENDER_TOOL_NAME}`,
+            input: { title: page.title },
+            output: { htmlRender: page },
+          },
+        });
+        yield* emitEvent({
+          ...base,
+          type: "card.upserted",
+          payload: {
+            cardId,
+            sourceKey: cardId,
+            recipient: "user",
+            kind: "result",
+            pageName: page.card?.name ?? page.attachmentId,
+            attachmentId: page.attachmentId,
+            title: page.title,
+            createdAt: turnFinish.recordedAt,
+            ...card,
+            runId: run.id,
+            attemptId: run.activeAttemptId,
+          },
+        });
+      }
+      if (wake && thread.snoozedUntil != null)
+        yield* emitEvent({
+          ...base,
+          type: "thread.unsnoozed",
+          payload: { ...thread, snoozedUntil: null, snoozedAt: null, updatedAt: occurredAt },
+        });
+      if (handoff) {
+        yield* emitEvent({
+          ...base,
+          type: "card.upserted",
+          payload: { ...handoff, runId: run.id, attemptId: run.activeAttemptId },
+        });
+        yield* emitEvent({
+          ...base,
+          type: "card.state-changed",
+          payload: { cardId: handoff.cardId, status: "delivered" },
+        });
+      }
+      yield* emitEvent({
+        ...base,
+        type: "run.turn-finished",
+        payload: { runId: run.id, turnFinish },
       });
       return;
     }
@@ -20871,6 +20992,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "queued-run.edit":
         yield* dispatchQueuedRunEdit(command, events, effects);
         break;
+      case "thread.turn-finish.exposed":
+      case "thread.turn-finish.record":
       case "run.turn.finish":
       case "card.upsert":
       case "card.state.change":

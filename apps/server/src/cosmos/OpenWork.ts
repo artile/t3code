@@ -212,6 +212,19 @@ const warn = (what: string) => (cause: Cause.Cause<unknown>) =>
     ? Effect.interrupt
     : Effect.logWarning(`Open work: ${what}; it is tried again`, { cause });
 
+/** The other thread must still be waiting for this worker. A linked ledger is not here. */
+export const owes = Effect.fn("OpenWork.owes")(function* (
+  target: { readonly threadId: string; readonly environmentId?: string },
+  senderId: ThreadId,
+) {
+  if (target.environmentId !== undefined) return;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const { thread } = yield* threads.getThreadRecords(ThreadId.make(target.threadId), []);
+  return thread.openWork?.items.find(
+    (item) => openWorkKey(item) === openWorkKey({ threadId: senderId }),
+  );
+});
+
 export const makeFollower = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -311,18 +324,6 @@ export const makeFollower = Effect.gen(function* () {
       ) AS found
     `.pipe(Effect.map((rows) => rows[0]?.found === 1));
 
-  /** Whether the other thread waits for the sender itself. A linked environment's list is not here. */
-  const owes = Effect.fn("OpenWork.owes")(function* (
-    target: { readonly threadId: string; readonly environmentId?: string },
-    senderId: ThreadId,
-  ) {
-    if (target.environmentId !== undefined) return false;
-    const { thread } = yield* threads.getThreadRecords(ThreadId.make(target.threadId), []);
-    return (thread.openWork?.items ?? []).some(
-      (item) => openWorkKey(item) === openWorkKey({ threadId: senderId }),
-    );
-  });
-
   const ask = Effect.fn("OpenWork.ask")(function* (
     senderId: ThreadId,
     target: { readonly threadId: string; readonly environmentId?: string; readonly title: string },
@@ -339,7 +340,9 @@ export const makeFollower = Effect.gen(function* () {
     const known = thread.openWork?.workers.includes(openWorkKey(target)) === true;
     if (
       input.dueAt === undefined &&
-      ((yield* owes(target, senderId)) ||
+      ((yield* owes(target, senderId).pipe(
+        Effect.provideService(ThreadManagement.ThreadManagementService, threads),
+      )) ||
         (!known && (yield* wroteLately(senderId, target.threadId, input.at))))
     )
       return;
@@ -1430,6 +1433,8 @@ const isSend = (
 ): message is OrchestrationV2ConversationMessage & { readonly senderThreadId: ThreadId } =>
   message.senderThreadId !== undefined &&
   message.senderThreadId !== message.threadId &&
+  // The message can arrive before its tool result. Internal sends have no separate tool row.
+  !(message.id.startsWith("message:mcp:") && message.id.endsWith(":no-report")) &&
   message.notification === undefined &&
   message.delegatedCompletion === undefined;
 

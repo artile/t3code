@@ -353,6 +353,21 @@ it("keeps the report when a run queued behind it ends without assistant text", (
     const progress = delegatedTaskProgress(child);
     assert.equal(progress.state, "result_available");
     assert.equal(subagentResultForRun(child, progress.resultRun!).text, "REPORT-OK");
+    const finished = {
+      ...run,
+      turnFinish: {
+        source: "finish_turn",
+        recipient: "orchestrator",
+        cardIds: [],
+        recordedAt: "2026-07-24T10:00:00.000Z",
+        reportSummary: "Handoff",
+      },
+    } as const;
+    assert.equal(subagentResultForRun(child, finished).text, "Handoff");
+    assert.equal(
+      subagentResultForRun({ ...child, runs: [finished, queued] }, queued).text,
+      "Handoff",
+    );
     // Another task's run, or one that did not complete, keeps its own outcome.
     for (const other of [
       { ...queued, delegatedTaskId: NodeId.make("follow-up") },

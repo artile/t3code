@@ -936,6 +936,7 @@ export interface OlderSettledThreadsListing {
 }
 
 export interface ProjectionStoreV2Shape {
+  readonly readPage: ReturnType<typeof makeCardProjection>["readPage"];
   readonly withCardEvents: ReturnType<typeof makeCardProjection>["withCardEvents"];
   readonly listOpenUserCardsForThread: (
     threadId: ThreadId,
@@ -4005,6 +4006,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               break;
             case "run.turn-finished":
               writes.push(cards.finish(event.threadId, event.payload));
+              if (event.payload.turnFinish.settleAfterSequence !== undefined)
+                writes.push(sql`
+                INSERT OR REPLACE INTO orchestration_v2_turn_finish_settles
+                  (thread_id, run_id, requested_at, requested_sequence)
+                VALUES (${event.threadId},${event.payload.runId},${event.payload.turnFinish.recordedAt},${event.payload.turnFinish.settleAfterSequence})
+              `);
               break;
             case "run.output-submitted": {
               // Only this field changes, so a concurrent lifecycle write is never regressed.
@@ -16132,6 +16139,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         method(...args).pipe(NodeSqliteClient.readOnly);
 
     return {
+      readPage: cards.readPage,
       withCardEvents: cards.withCardEvents,
       getCardById: readOnReader((id: string) =>
         cards.getCardById(id).pipe(Effect.mapError(shellSnapshotReadError)),

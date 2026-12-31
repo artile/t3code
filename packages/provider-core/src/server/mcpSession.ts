@@ -1,5 +1,11 @@
 import type { ResolvedMcpServer, ThreadToolOverrides } from "@t3tools/contracts/agentTools";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  RunId,
+  RunAttemptId,
+} from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
@@ -11,9 +17,13 @@ import * as Effect from "effect/Effect";
  * freeze their toolbox per turn).
  */
 export const MCP_TOOL_EXPOSURE_HEADER = "t3-tool-exposure";
-/** Sent on Codex's direct-only MCP registration so `tools/list` returns only its direct pair. */
+/** Sent on Codex's direct-only MCP registration so `tools/list` returns only its direct tools. */
 export const MCP_DIRECT_TOOLS_HEADER = "t3-direct-tools";
-export const CODEX_DIRECT_ONLY_T3_TOOLS = ["t3_thread_wait", "delegate_task"] as const;
+export const CODEX_DIRECT_ONLY_T3_TOOLS = [
+  "t3_thread_wait",
+  "delegate_task",
+  "t3_finish_turn",
+] as const;
 export const CODEX_DIRECT_ONLY_T3_TOOL_SET: ReadonlySet<string> = new Set(
   CODEX_DIRECT_ONLY_T3_TOOLS,
 );
@@ -59,7 +69,21 @@ export interface McpCommandHost {
   readonly environment: NodeJS.ProcessEnv;
 }
 
+/** Shared only by the issued credential and its provider configuration. */
+export interface FinishToolSession {
+  listed: boolean;
+  attempt?: {
+    readonly runId: RunId;
+    readonly attemptId: RunAttemptId;
+    readonly readOnly: boolean;
+    readonly localFiles: boolean;
+    /** Sends can finish before their provider has published the tool row. */
+    readonly sentTo: Set<string>;
+  };
+}
+
 export interface McpProviderSessionConfig {
+  readonly finishTool?: FinishToolSession;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly subagent?: boolean;

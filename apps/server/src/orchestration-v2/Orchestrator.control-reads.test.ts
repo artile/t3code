@@ -793,8 +793,19 @@ it.effect("writeFinalRunEvents preserves the recorded finish and guard fields", 
       assert.ok(run);
       assert.ok(providerTurn);
       const now = yield* DateTime.now;
+      assert.isUndefined(run.finishToolExposed);
+      yield* orchestrator.dispatch({
+        type: "thread.turn-finish.exposed",
+        threadId,
+        runId: run.id,
+        attemptId: turn.attemptId,
+        commandId: CommandId.make("exposed"),
+      });
+      assert.isTrue(
+        (yield* projections.getThreadRecords(threadId, ["runs"])).runs[0]?.finishToolExposed,
+      );
       const guard = {
-        finishToolExposed: false,
+        finishToolExposed: true,
         guardOriginRunId: RunId.make("origin"),
         guardRetryCount: 1,
       };

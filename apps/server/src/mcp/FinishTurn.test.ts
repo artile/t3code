@@ -1,0 +1,465 @@
+import { expect, it } from "@effect/vitest";
+import {
+  CommandId,
+  EnvironmentId,
+  EventId,
+  NodeId,
+  RunId,
+  RunAttemptId,
+  ThreadId,
+  TurnItemId,
+  ProviderThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as DateTime from "effect/DateTime";
+import * as Stream from "effect/Stream";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import {
+  makeThread,
+  makeRun,
+  makeMessage,
+  makeDynamicToolItem,
+  makeProviderThread,
+  runEvent,
+  threadCreatedEvent,
+  TEST_PROVIDER_DRIVER,
+  TEST_PROVIDER_INSTANCE_ID,
+} from "../../testkit/PersistenceFixtures.ts";
+import * as OpenWork from "../cosmos/OpenWork.ts";
+import * as HtmlRender from "../htmlRender/HtmlRender.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
+import * as McpHttpServer from "./McpHttpServer.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as FinishTurn from "./FinishTurn.ts";
+import { FinishToolkit } from "./toolkits/finish/tools.ts";
+import * as FinishHandlers from "./toolkits/finish/handlers.ts";
+
+const client = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "finish-test", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "finish-test", version: "1" },
+  },
+  getClient: Effect.die("unused"),
+});
+const invoke = (
+  threadId: ThreadId,
+  args: Record<string, unknown>,
+  attemptId = RunAttemptId.make("attempt-" + threadId),
+) =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const result = yield* server.callTool({ name: "t3_finish_turn", arguments: args }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        thread: {
+          threadId,
+          providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+          providerSessionId: threadId,
+          finishTool: { listed: true },
+          finishAttempt: {
+            attemptId,
+            runId: RunId.make("run-" + threadId),
+            readOnly: false,
+            localFiles: true,
+            sentTo: new Set<string>(),
+          },
+        },
+        environmentId: EnvironmentId.make("env-local"),
+        requestNamespace: threadId,
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+        client: undefined,
+      }),
+      Effect.provideService(McpSchema.McpServerClient, client),
+    );
+    const part = result.content[0];
+    if (part?.type !== "text") return yield* Effect.die("Expected text.");
+    return JSON.parse(part.text) as Record<string, unknown>;
+  });
+const calls: Array<ProcessRunner.ProcessRunInput> = [];
+const unavailable = Layer.succeed(ProcessRunner.ProcessRunner, {
+  run: (input) => {
+    calls.push(input);
+    return Effect.fail(
+      new ProcessRunner.ProcessSpawnError({
+        command: input.command,
+        argumentCount: input.args.length,
+        cause: "missing",
+      }),
+    );
+  },
+});
+const base = McpToolkitSupport.makeMcpTestBaseLayer({
+  name: "finish",
+  adapterRegistry: ProviderAdapterRegistry.layerSingle(
+    McpToolkitSupport.makeScriptedProviderAdapter({
+      instanceId: TEST_PROVIDER_INSTANCE_ID,
+      driver: TEST_PROVIDER_DRIVER,
+      model: "gpt-5.4",
+      cwd: process.cwd(),
+      capabilities: CodexProviderCapabilities,
+      turns: [],
+    }),
+  ),
+  shareOrchestratorConfig: true,
+});
+const layer = McpHttpServer.toolkitRegistration(FinishToolkit, FinishHandlers.layer).pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(FinishTurn.layer),
+  Layer.provide(HtmlRender.layer),
+  Layer.provide(unavailable),
+  Layer.provide(OrchestratorMcpService.layer),
+  Layer.provide(McpProviderSessions.layer),
+  Layer.provide(ThreadViewers.layer),
+  Layer.provide(PreviewBrowser.layer),
+  Layer.provide(FetchHttpClient.layer),
+  Layer.provideMerge(base),
+);
+
+const seed = Effect.fn("test.seed")(function* (
+  id: string,
+  options: { readOnly?: boolean; sender?: ThreadId; parent?: ThreadId; idle?: boolean } = {},
+) {
+  const now = yield* DateTime.now;
+  const threadId = ThreadId.make(id);
+  const thread = makeThread(threadId, now, {
+    runtimeMode: options.readOnly ? "approval-required" : "full-access",
+    ...(options.parent
+      ? {
+          lineage: {
+            relationshipToParent: "subagent",
+            parentThreadId: options.parent,
+            rootThreadId: options.parent,
+          },
+        }
+      : {}),
+  });
+  const runId = RunId.make("run-" + id);
+  const attemptId = RunAttemptId.make("attempt-" + id);
+  const run = makeRun(threadId, runId, now, { activeAttemptId: attemptId, status: "running" });
+  const sink = yield* EventSink.EventSinkV2;
+  yield* sink.write({ events: [threadCreatedEvent("thread-" + id, thread)] });
+  if (!options.idle)
+    yield* sink.write({
+      events: [
+        runEvent("start-" + id, "run.created", run),
+        {
+          type: "message.updated",
+          id: EventId.make("input-" + id),
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: makeMessage(threadId, run.userMessageId, now, {
+            role: "user",
+            runId,
+            ...(options.sender
+              ? { senderThreadId: options.sender, creationSource: "mcp", createdBy: "agent" }
+              : {}),
+          }),
+        },
+      ],
+    });
+  return { threadId, runId, attemptId, now, run };
+});
+
+it.layer(layer)("t3_finish_turn", (it) => {
+  it.effect.each([1, 6])("publishes %i run-bound cards once, even without oui", (count) =>
+    Effect.gen(function* () {
+      const { threadId, runId, attemptId } = yield* seed("batch-" + count, { readOnly: true });
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const cards = Array.from({ length: count }, (_, i) => ({
+        title: "Question " + i,
+        kind: "ask",
+        ask: "Choose " + i,
+        options: [{ label: "Continue" }],
+      }));
+      const card = cards[0]!;
+      expect(yield* invoke(threadId, { to: "user", card, settle: true })).toMatchObject({
+        code: "invalid_request",
+      });
+      for (const name of ["gate--hold", "link-approval--peer"])
+        expect(yield* invoke(threadId, { to: "user", card: { ...card, name } })).toMatchObject({
+          code: "invalid_request",
+        });
+      expect(yield* invoke(threadId, { to: "user", htmlPath: "/tmp/card.html" })).toMatchObject({
+        code: "capability_denied",
+      });
+      const input = { to: "user", ...(count === 1 ? { card } : { cards }) };
+      yield* threads.dispatch({
+        type: "thread.snooze",
+        commandId: CommandId.make("sleep-" + threadId),
+        threadId,
+        snoozedUntil: "2099-01-01T00:00:00.000Z",
+      });
+      const result = yield* invoke(threadId, input);
+      expect(result).toMatchObject({ runId, recipient: "user" });
+      expect(result).not.toHaveProperty("htmlRender");
+      expect((yield* threads.getThreadRecords(threadId, [])).thread.snoozedUntil).toBeNull();
+      const sink = yield* EventSink.EventSinkV2;
+      const events = yield* sink
+        .readByCommandId({ commandId: CommandId.make(`finish:${threadId}:${runId}:${attemptId}`) })
+        .pipe(
+          Stream.map(({ event }) => event.type),
+          Stream.runCollect,
+        );
+      expect(events.filter((type) => type === "run.turn-finished")).toHaveLength(1);
+      expect(events.filter((type) => type === "card.upserted")).toHaveLength(count);
+      expect(events.filter((type) => type === "turn-item.updated")).toHaveLength(count);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(
+        calls.every((c) => c.args.includes("--no-local-files") && c.args.includes("--stdin")),
+      ).toBe(true);
+      expect(yield* invoke(threadId, input)).toMatchObject({ code: "invalid_request" });
+      const { turnItems, runs } = yield* threads.getThreadRecords(threadId, ["turnItems", "runs"]);
+      const rows = yield* store.listOpenUserCardsForThread(threadId);
+      expect(rows).toHaveLength(count);
+      expect(turnItems).toHaveLength(count);
+      expect(rows.map((row) => row.cardId)).toEqual(result.cardIds);
+      expect(runs[0]?.turnFinish).toMatchObject({
+        source: "finish_turn",
+        attemptId,
+        cardIds: result.cardIds,
+      });
+      for (const [index, item] of turnItems.entries()) {
+        expect(item).toMatchObject({
+          type: "dynamic_tool",
+          runId,
+          attemptId,
+          toolName: "mcp__t3-code__html_render",
+          status: "completed",
+        });
+        if (item.type !== "dynamic_tool") continue;
+        expect(rows[index]).toMatchObject({
+          runId,
+          attemptId,
+          kind: "decision",
+          revision: 1,
+          attachmentId: htmlRenderFromToolItem(item)?.attachmentId,
+        });
+      }
+    }),
+  );
+  it.effect("a delegated task keeps an automatic report quiet and supplies a wake", () =>
+    Effect.gen(function* () {
+      const { threadId, runId, now } = yield* seed("awaiting", {
+        sender: ThreadId.make("sender"),
+        readOnly: true,
+      });
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("child-active"),
+            threadId,
+            runId,
+            occurredAt: now,
+            type: "subagent.updated",
+            payload: {
+              id: NodeId.make("child-active"),
+              threadId,
+              runId,
+              parentNodeId: NodeId.make("root"),
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: TEST_PROVIDER_DRIVER,
+              providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+              providerThreadId: null,
+              childThreadId: ThreadId.make("delegated"),
+              nativeTaskRef: null,
+              prompt: "Child",
+              title: null,
+              model: null,
+              status: "running",
+              result: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+      expect(
+        yield* invoke(threadId, { to: "user", card: { kind: "result", title: "Half done" } }),
+      ).toMatchObject({ code: "invalid_request", message: expect.stringContaining("Subagents") });
+      expect(yield* invoke(threadId, { to: "none", reason: "waiting_external" })).toMatchObject({
+        recipient: "none",
+        runId,
+      });
+    }),
+  );
+  it.effect("checks reader and wake guards, then persists the request to settle", () =>
+    Effect.gen(function* () {
+      const { threadId, runId, run, now } = yield* seed("quiet");
+      for (const reason of ["no_change", "waiting_external"])
+        expect(yield* invoke(threadId, { to: "none", reason })).toMatchObject({
+          code: "invalid_request",
+        });
+      expect(yield* invoke(threadId, { to: "none", reason: "settled" })).toMatchObject({
+        runId,
+        recipient: "none",
+      });
+      const sql = yield* SqlClient.SqlClient;
+      expect(
+        yield* sql`SELECT run_id FROM orchestration_v2_turn_finish_settles WHERE thread_id=${threadId}`,
+      ).toEqual([{ run_id: runId }]);
+      const sink = yield* EventSink.EventSinkV2;
+      const threads = yield* Orchestrator.OrchestratorV2;
+      const afterSequence = yield* threads.getThreadEventSequence(threadId);
+      yield* sink.write({
+        events: [
+          runEvent("finish-quiet", "run.updated", {
+            ...run,
+            status: "completed",
+            completedAt: now,
+          }),
+        ],
+      });
+      yield* threads
+        .streamStoredEventsFrom({ threadId, afterSequence, eventType: "thread.settled" })
+        .pipe(Stream.runHead);
+      expect((yield* threads.getThreadRecords(threadId, [])).thread.quietRunId).toBe(runId);
+    }),
+  );
+  it.effect("only reports against open work and never asks for a reply to a report", () =>
+    Effect.gen(function* () {
+      const { threadId: boss } = yield* seed("boss", { idle: true });
+      const { threadId, now } = yield* seed("worker", { sender: boss });
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      yield* threads.dispatch({
+        type: "thread.open-work.record",
+        commandId: CommandId.make("ask"),
+        threadId: boss,
+        change: {
+          type: "asked",
+          target: { threadId, title: "worker" },
+          at: DateTime.formatIso(now),
+          askId: "work",
+          ownTurn: true,
+        },
+      });
+      const input = { to: "orchestrator", report: "Finished" };
+      const result = yield* invoke(threadId, input);
+      expect(result).toMatchObject({ delivered: true });
+      const received = yield* threads.getThreadRecords(boss, ["messages"]);
+      expect(received.thread.openWork?.items).toEqual([]);
+      expect(received.messages).toHaveLength(1);
+      const follower = yield* OpenWork.makeFollower;
+      yield* follower.hear({
+        type: "message",
+        threadId: boss,
+        messageId: received.messages[0]!.id,
+      });
+      expect((yield* threads.getThreadRecords(threadId, [])).thread.openWork?.items ?? []).toEqual(
+        [],
+      );
+      const { threadId: other } = yield* seed("unowed", { sender: threadId });
+      expect(yield* invoke(other, input)).toMatchObject({
+        delivered: false,
+        reason: "no_owed_recipient",
+      });
+      const { threadId: sent, runId } = yield* seed("sent", { sender: boss });
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.write({
+        events: [
+          {
+            type: "turn-item.updated",
+            id: EventId.make("sent"),
+            threadId: sent,
+            runId,
+            occurredAt: now,
+            payload: makeDynamicToolItem(sent, TurnItemId.make("sent"), now, {
+              runId,
+              toolName: "mcp__t3-code__t3_thread_send",
+              input: { threadId: boss },
+              output: { threadId: boss },
+            }),
+          },
+        ],
+      });
+      expect(yield* invoke(sent, { ...input, targetThreadId: boss })).toMatchObject({
+        delivered: false,
+        reason: "already_sent",
+      });
+      const { threadId: child } = yield* seed("child", { parent: boss });
+      const delegated = yield* invoke(child, { ...input, targetThreadId: boss });
+      expect(delegated).toMatchObject({ delivered: true });
+      expect(
+        (yield* threads.getThreadRecords(child, ["runs"])).runs[0]?.turnFinish?.reportSummary,
+      ).toBe("Finished");
+      expect((yield* threads.getThreadRecords(boss, ["messages"])).messages).toHaveLength(1);
+      const sql = yield* SqlClient.SqlClient;
+      expect(
+        yield* sql`SELECT status FROM orchestration_v2_projection_cards WHERE recipient='orchestrator'`,
+      ).toEqual(Array.from({ length: 4 }, () => ({ status: "delivered" })));
+    }),
+  );
+  it.effect("only the latest bound attempt can finish after completion", () =>
+    Effect.gen(function* () {
+      const { threadId, run, now } = yield* seed("late", { readOnly: true });
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.write({
+        events: [
+          runEvent("end-late", "run.updated", { ...run, status: "completed", completedAt: now }),
+        ],
+      });
+      const input = { to: "orchestrator", report: "Done" };
+      expect(yield* invoke(threadId, input, RunAttemptId.make("stale"))).toMatchObject({
+        code: "invalid_request",
+      });
+      expect(yield* invoke(threadId, input)).toMatchObject({
+        delivered: false,
+        reason: "no_owed_recipient",
+      });
+    }),
+  );
+  it.effect("rejects native background credentials and read-only sends", () =>
+    Effect.gen(function* () {
+      const { threadId, now } = yield* seed("native", { readOnly: true });
+      const { threadId: targetThreadId } = yield* seed("target", { idle: true });
+      expect(
+        yield* invoke(threadId, { to: "orchestrator", report: "hi", targetThreadId }),
+      ).toMatchObject({ code: "capability_denied" });
+      expect(yield* invoke(threadId, { to: "none", reason: "settled" })).toMatchObject({
+        code: "capability_denied",
+      });
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.write({
+        events: [
+          {
+            type: "provider-thread.updated",
+            threadId,
+            id: EventId.make("native-child"),
+            occurredAt: now,
+            payload: makeProviderThread(threadId, ProviderThreadId.make("native-child"), now, {
+              pendingBackgroundTasks: [{ taskId: "child", kind: "subagent" }],
+            }),
+          },
+        ],
+      });
+      expect(yield* invoke(threadId, { to: "none", reason: "waiting_children" })).toMatchObject({
+        code: "capability_denied",
+      });
+    }),
+  );
+});

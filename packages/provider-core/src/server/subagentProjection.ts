@@ -328,6 +328,9 @@ export function subagentResultForRun(
   },
   run: OrchestrationV2Run,
 ) {
+  if (run.turnFinish?.reportSummary !== undefined) {
+    return { text: run.turnFinish.reportSummary, messageId: null, turnItemId: null };
+  }
   const result = resultOfRun(projection, run);
   if (
     run.status !== "completed" ||
@@ -340,6 +343,8 @@ export function subagentResultForRun(
     { runs: projection.runs ?? [], messages: projection.messages },
     run,
   )) {
+    if (earlier.turnFinish?.reportSummary !== undefined)
+      return { text: earlier.turnFinish.reportSummary, messageId: null, turnItemId: null };
     const report = resultOfRun(projection, earlier);
     if (report.messageId !== null || report.turnItemId !== null) return report;
   }

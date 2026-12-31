@@ -1,5 +1,6 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
+import { openWorkKey } from "@t3tools/shared/openWork";
 import * as Effect from "effect/Effect";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
@@ -229,7 +230,10 @@ const handlers = {
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.sendToThread(scope, input);
+          const attempt = scope.thread?.finishAttempt;
+          const sent = yield* service.sendToThread(scope, input);
+          attempt?.sentTo.add(openWorkKey({ threadId: sent.threadId }));
+          return sent;
         }),
       // The user's rule: messages between threads need no yes, and agents there report all day.
       "open",
@@ -239,6 +243,9 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
+        scope.thread?.finishAttempt?.sentTo.add(
+          openWorkKey({ threadId: sent.threadId, environmentId }),
+        );
         return yield* remote.followUp(scope, environmentId, input, sent);
       }),
   ),

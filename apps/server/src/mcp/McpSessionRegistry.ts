@@ -132,10 +132,12 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       const rawToken = yield* random.randomBytes(32).pipe(Effect.map(tokenFromBytes), Effect.orDie);
       const tokenHash = yield* hashToken(rawToken);
       const browserToolsAvailable = request.browserToolsAvailable ?? true;
+      const finishTool = { listed: false };
       const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
         requestNamespace: providerSessionId,
         thread: {
+          finishTool,
           threadId: ThreadId.make(request.threadId),
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
@@ -158,6 +160,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       });
       return {
         config: {
+          finishTool,
           environmentId,
           threadId: scope.thread.threadId,
           providerSessionId,
@@ -188,7 +191,11 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         }
         const next = new Map(records);
         next.set(tokenHash, { ...record, lastAlive: latestAliveMark(record.lastAlive, alive) });
-        return [record.scope, { records: next }] as const;
+        const { thread } = record.scope;
+        return [
+          { ...record.scope, thread: { ...thread, finishAttempt: thread.finishTool?.attempt } },
+          { records: next },
+        ] as const;
       }),
     );
   });

@@ -17,6 +17,8 @@ export interface QuestionCard {
   readonly quotes?: ReadonlyArray<{ readonly title: string; readonly text: string }> | undefined;
   readonly options: ReadonlyArray<{ readonly label: string; readonly why?: string | undefined }>;
   readonly urgent: boolean;
+  readonly noteTone?: "ok" | "info" | "warn" | "error" | undefined;
+  readonly closes?: readonly string[] | undefined;
   readonly blocker?: boolean | undefined;
   readonly ticketId?: string | undefined;
   /**
@@ -273,7 +275,17 @@ export function renderQuestionCard(card: QuestionCard): {
       : `\n<div class="shot"><img alt="${escapeHtml(oneLine(showHidden(card.image.name)))}" src="data:${card.image.mimeType};base64,${Buffer.from(card.image.bytes).toString("base64")}"></div>`;
   // The parser of OUI pages reads this first `CFG`; it must stand before any text from outside.
   const cfg = {
-    parts: [{ type: "questions", questions: [{ title: question, opts: options }] }],
+    parts: card.noteTone
+      ? [
+          {
+            type: "turn",
+            title,
+            tone: card.noteTone,
+            context: [question, context].filter(Boolean).join("\n"),
+          },
+        ]
+      : [{ type: "questions", questions: [{ title: question, opts: options }] }],
+    ...(card.closes?.length ? { closes: card.closes } : {}),
     reply: card.name,
     ...(card.key === undefined ? {} : { key: card.key }),
     ...(card.urgent ? { urgent: true } : {}),

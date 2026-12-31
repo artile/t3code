@@ -30,7 +30,7 @@ import * as HttpBody from "effect/http/HttpBody";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { AuthSessionId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { AuthSessionId, CommandId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
 import { DeviceToolError } from "@t3tools/contracts/device";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
@@ -135,6 +135,10 @@ import {
 import * as QuestionCards from "../cosmos/QuestionCards.ts";
 import * as CardHandlers from "./toolkits/card/handlers.ts";
 import { CardToolkit } from "./toolkits/card/tools.ts";
+import * as FinishTurn from "./FinishTurn.ts";
+import { FinishToolkit } from "./toolkits/finish/tools.ts";
+import * as FinishHandlers from "./toolkits/finish/handlers.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
@@ -1651,6 +1655,13 @@ export const layerHtmlToolkit = Layer.mergeAll(
   imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
 ).pipe(Layer.provide(HtmlRender.layer));
 
+const layerFinishToolkit = servedToolkitRegistration(FinishToolkit, FinishHandlers.layer).pipe(
+  Layer.provide(FinishTurn.layer),
+  Layer.provide(HtmlRender.layer),
+  Layer.provide(ProcessRunner.layer),
+  Layer.provide(OrchestratorMcpService.layer),
+);
+
 const layerCardToolkit = servedToolkitRegistration(CardToolkit, CardHandlers.layer).pipe(
   Layer.provide(QuestionCards.layer),
   Layer.provide(HtmlRender.layer),
@@ -1802,6 +1813,7 @@ export const layerTools = Layer.mergeAll(
   layerIssuesToolkit,
   layerDeviceToolkit,
   layerHtmlToolkit,
+  layerFinishToolkit,
   layerCardToolkit,
   layerMessageToolkit,
 );
@@ -2012,11 +2024,30 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
 const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
     const exposure = yield* McpToolExposure.McpToolExposure;
+    const threads = Option.getOrUndefined(
+      yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+    );
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
+      const caller = Option.getOrUndefined(scope)?.thread;
+      const providerSessionId = caller?.providerSessionId;
+      // Some adapters only connect after the first prompt. Issuing a token proves nothing about tool support.
+      if (target === "t3_finish_turn" && caller?.finishTool && !caller.finishTool.listed) {
+        caller.finishTool.listed = true;
+        const attempt = caller.finishTool.attempt;
+        if (attempt && threads)
+          yield* threads
+            .dispatch({
+              type: "thread.turn-finish.exposed",
+              threadId: caller.threadId,
+              runId: attempt.runId,
+              attemptId: attempt.attemptId,
+              commandId: CommandId.make(`finish-tool:${attempt.attemptId}`),
+            })
+            .pipe(Effect.ignore({ log: true }));
+      }
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&

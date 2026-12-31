@@ -72,6 +72,9 @@ const fromRow = (row: CardRow) => ({
 
 export type ProjectedCard = ReturnType<typeof fromRow>;
 
+export const pageCardId = (threadId: ThreadId, attachmentId: string) =>
+  `html_render:${threadId}:${attachmentId}`;
+
 export function makeCardProjection(
   sql: SqlClient.SqlClient,
   readInbox: (input: {
@@ -91,7 +94,7 @@ export function makeCardProjection(
     const inbox = parsed ? shownCardOf(parsed) : cardOfToolCall(page, runId !== null);
     if (!inbox || (runId !== null && isReservedCardName(inbox.card?.name ?? ""))) return;
     const shown = waitingCardOf({ attachmentId, title, shownAt: createdAt, inbox });
-    const sourceKey = `html_render:${threadId}:${attachmentId}`;
+    const sourceKey = pageCardId(threadId, attachmentId);
     return {
       cardId: sourceKey,
       sourceKey,
@@ -129,6 +132,12 @@ export function makeCardProjection(
         continue;
       const page = htmlRenderFromToolItem(event.payload);
       if (!page) continue;
+      // An explicit finish owns the card event, including when the log replays one event at a time.
+      if (
+        event.payload.attemptId !== undefined &&
+        event.payload.id === pageCardId(event.threadId, page.attachmentId)
+      )
+        continue;
       const { threadId, occurredAt } = event;
       const { runId } = event.payload;
       const recordedAt = DateTime.formatIso(event.payload.completedAt ?? event.payload.updatedAt);
@@ -214,7 +223,7 @@ export function makeCardProjection(
           superseded_by = CASE WHEN page_name = ${card.pageName} THEN ${card.cardId} END,
           revision = revision + 1, updated_at = ${at}, closed_at = ${at}
         WHERE changes() > 0 AND thread_id = ${threadId} AND status = 'open'
-          AND card_id <> ${card.cardId}
+          AND recipient = ${card.recipient} AND card_id <> ${card.cardId}
           AND (page_name = ${card.pageName}
             ${closes.length === 0 ? sql`` : sql`OR page_name IN (SELECT value FROM json_each(${encodeNames(closes)}))`})
       `,
@@ -433,6 +442,7 @@ export function makeCardProjection(
   });
 
   return {
+    readPage,
     withCardEvents,
     upsert,
     change,

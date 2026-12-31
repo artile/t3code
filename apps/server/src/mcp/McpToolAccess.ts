@@ -218,6 +218,18 @@ export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A
     "open",
   );
 
+// Only a credential bound to the attempt may finish just after its provider ended it.
+export const finishesAsCaller = <P, A, E, R>(handle: (input: P) => Effect.Effect<A, E, R>) =>
+  declare(
+    (input: P) =>
+      requireThreadCaller.pipe(
+        Effect.andThen(refuseReadOnlyClient),
+        Effect.andThen(() => handle(input)),
+      ),
+    undefined,
+    "open",
+  );
+
 export const actsAsCaller = <P, A, E, R>(
   handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
 ) =>
@@ -356,6 +368,16 @@ export const writesThreads = <P, A, E, R>(
     () => writingCaller,
     linked,
   );
+
+/** Apply the same dispatch guard to a local send composed inside another thread-only tool. */
+export const withThreadWrite = <A, E, R>(target: ThreadId, action: Effect.Effect<A, E, R>) =>
+  checkedHandler(
+    writesThreads(
+      (id: ThreadId) => [id],
+      () => action,
+      "open",
+    ),
+  )(target);
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
   new OrchestratorMcpFailure({

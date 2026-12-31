@@ -33,6 +33,7 @@ import {
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
@@ -484,6 +485,7 @@ export const layer: Layer.Layer<
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
   | ProviderAuthService.ProviderAuthService
   | ProjectionStore.ProjectionStoreV2
+  | McpProviderSessions.McpProviderSessions
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
   | RuntimePolicy.RuntimePolicyV2
@@ -508,6 +510,7 @@ export const layer: Layer.Layer<
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const worktreeRestore = yield* ThreadWorktreeRestore;
@@ -3335,8 +3338,26 @@ export const layer: Layer.Layer<
         createdAt: providerThread.createdAt,
         updatedAt: now,
       };
+      const config = yield* mcpSessions.read(threadId);
+      const finishTool =
+        config?.providerInstanceId === run.providerInstanceId ? config.finishTool : undefined;
+      const policy = resolvedRuntimePolicy.sandboxPolicy;
+      const readOnly =
+        resolvedRuntimePolicy.runtimeMode === "approval-required" ||
+        resolvedRuntimePolicy.interactionMode === "plan" ||
+        policy === "read-only" ||
+        (Predicate.hasProperty(policy, "type") && policy.type === "readOnly");
+      if (finishTool)
+        finishTool.attempt = {
+          runId,
+          attemptId: attempt.id,
+          readOnly,
+          sentTo: new Set(),
+          localFiles: !readOnly && resolvedRuntimePolicy.runtimeMode === "full-access",
+        };
       const runningRun: OrchestrationV2Run = {
         ...run,
+        ...(finishTool?.listed ? { finishToolExposed: true } : {}),
         ...(rewoundHandoff === undefined ? {} : { contextHandoffId: rewoundHandoff.id }),
         status: "running",
         startedAt: run.startedAt ?? now,

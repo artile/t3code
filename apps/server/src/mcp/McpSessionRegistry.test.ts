@@ -2,7 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as HttpServer from "effect/http/HttpServer";
@@ -57,6 +57,18 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
       new Set(["preview", "orchestration", "worktree", "pull-requests", "issues"]),
     );
 
+    const session = issued.config.finishTool!;
+    session.attempt = {
+      runId: RunId.make("run"),
+      attemptId: RunAttemptId.make("first"),
+      readOnly: false,
+      localFiles: true,
+      sentTo: new Set(),
+    };
+    const admitted = yield* registry.resolve(token);
+    session.attempt = { ...session.attempt, attemptId: RunAttemptId.make("replacement") };
+    expect(admitted?.thread.finishAttempt?.attemptId).toBe("first");
+    expect((yield* registry.resolve(token))?.thread.finishAttempt?.attemptId).toBe("replacement");
     yield* registry.revokeThread(threadId);
     expect(yield* registry.resolve(token)).toBeUndefined();
 

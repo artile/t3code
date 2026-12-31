@@ -4737,11 +4737,13 @@ const make = Effect.gen(function* () {
 
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
-      const messageId = stableOperationMessageId({
+      const sendId = stableOperationMessageId({
         scope,
         requestKey: key,
         operation: "thread-send",
       });
+      const messageId =
+        input.reportInMinutes === 0 ? MessageId.make(`${sendId}:no-report`) : sendId;
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,

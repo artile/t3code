@@ -264,6 +264,7 @@ export class HtmlRender extends Context.Service<
         readonly height: number;
         readonly localImages: boolean;
         readonly drawnHere?: DrawnHere;
+        readonly recordedByCommand?: boolean;
       },
     ) => Effect.Effect<
       HtmlRenderReference,
@@ -752,6 +753,7 @@ const make = Effect.gen(function* () {
       readonly height: number;
       readonly localImages: boolean;
       readonly drawnHere?: DrawnHere;
+      readonly recordedByCommand?: boolean;
     },
   ) {
     const source = yield* readSource(input);
@@ -825,7 +827,8 @@ const make = Effect.gen(function* () {
               }
             : {}),
         };
-        if (input.drawnHere !== undefined) return Effect.succeed(reference);
+        if (input.drawnHere !== undefined || input.recordedByCommand)
+          return Effect.succeed(reference);
         return mcpSessions
           .recordHtmlRender(
             input.threadId,

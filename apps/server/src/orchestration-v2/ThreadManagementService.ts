@@ -639,6 +639,8 @@ export interface ThreadManagementServiceShape {
   /** Waits for the agent's run and automatic follow-ups before settling or archiving.
    * A new user turn or an unsuccessful ending leaves the thread active. */
   readonly closeAfterRun: (input: {
+    readonly requestedAt?: DateTime.Utc;
+    readonly requestedSequence?: number;
     readonly action: "settle" | "archive";
     readonly projectId: ProjectId;
     readonly threadId: ThreadId;
@@ -2003,8 +2005,9 @@ const make = Effect.gen(function* () {
   const closeAfterRun: ThreadManagementServiceShape["closeAfterRun"] = Effect.fn(
     "orchestrationV2.threadManagement.closeAfterRun",
   )(function* (input) {
-    const requestedAt = yield* DateTime.now;
-    const requestedSequence = yield* orchestrator.getThreadEventSequence(input.threadId);
+    const requestedAt = input.requestedAt ?? (yield* DateTime.now);
+    const requestedSequence =
+      input.requestedSequence ?? (yield* orchestrator.getThreadEventSequence(input.threadId));
     const { run } = yield* waitForThread({ ...input, timeoutMs: AFTER_RUN_WAIT_MS });
     if (run?.status !== "completed") return;
     // Closing now would cancel a restart's rerun of an earlier run's work, which the wait skips.
@@ -3014,30 +3017,32 @@ const make = Effect.gen(function* () {
   });
 });
 
-const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
-  restore: Effect.fn("ThreadWorktreeRestore.restore")(function () {
-    return Effect.void;
+const layerThreadWorktreeRestoreNoop = Layer.suspend(() =>
+  Layer.succeed(ThreadWorktreeRestore, {
+    restore: Effect.fn("ThreadWorktreeRestore.restore")(function () {
+      return Effect.void;
+    }),
+    restoreLeased: Effect.fn("ThreadWorktreeRestore.restoreLeased")(function () {
+      return Effect.void;
+    }),
+    markSetupPending: Effect.fn("ThreadWorktreeRestore.markSetupPending")(function () {
+      return Effect.void;
+    }),
+    pendingSetup: Effect.fn("ThreadWorktreeRestore.pendingSetup")(function () {
+      return Effect.undefined;
+    }),
+    setupDone: Effect.fn("ThreadWorktreeRestore.setupDone")(function () {
+      return Effect.void;
+    }),
+    runSetupOnce: Effect.fn("ThreadWorktreeRestore.runSetupOnce")(function* <A, E, R>(
+      _worktreePath: string,
+      setup: Effect.Effect<A, E, R>,
+      _options: { readonly recreated: boolean },
+    ) {
+      return yield* setup;
+    }),
   }),
-  restoreLeased: Effect.fn("ThreadWorktreeRestore.restoreLeased")(function () {
-    return Effect.void;
-  }),
-  markSetupPending: Effect.fn("ThreadWorktreeRestore.markSetupPending")(function () {
-    return Effect.void;
-  }),
-  pendingSetup: Effect.fn("ThreadWorktreeRestore.pendingSetup")(function () {
-    return Effect.undefined;
-  }),
-  setupDone: Effect.fn("ThreadWorktreeRestore.setupDone")(function () {
-    return Effect.void;
-  }),
-  runSetupOnce: Effect.fn("ThreadWorktreeRestore.runSetupOnce")(function* <A, E, R>(
-    _worktreePath: string,
-    setup: Effect.Effect<A, E, R>,
-    _options: { readonly recreated: boolean },
-  ) {
-    return yield* setup;
-  }),
-});
+);
 
 const layerCommandOutputPassThrough = Layer.mock(CommandOutputHub.CommandOutputHub)({
   withLiveOutput: Effect.succeed,

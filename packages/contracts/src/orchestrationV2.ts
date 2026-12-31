@@ -1013,6 +1013,11 @@ export const OrchestrationV2TurnFinish = Schema.Struct({
   cardIds: Schema.Array(Schema.String),
   targetThreadId: Schema.optional(ThreadId),
   reportSummary: Schema.optional(Schema.String),
+  environmentId: Schema.optional(EnvironmentId),
+  note: Schema.optional(Schema.String),
+  reportStatus: Schema.optional(Schema.Literals(["done", "blocked", "failed", "needs_user"])),
+  data: Schema.optional(Schema.Json),
+  settleAfterSequence: Schema.optional(NonNegativeInt),
   recordedAt: IsoDateTime,
   attemptId: Schema.optional(Schema.String),
   source: Schema.Literals(["finish_turn", "html_render", "submit_output", "settle", "fallback"]),
@@ -2657,6 +2662,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
     Schema.Struct({
       ...base,
       type: Schema.Literal("dynamic_tool"),
+      attemptId: Schema.optional(RunAttemptId),
       toolName: Schema.NullOr(TrimmedNonEmptyString),
       viewedImagePath: Schema.optional(TrimmedNonEmptyString),
       /** Read when the tool finished, so clients reserve the image's space before it loads. */
@@ -4459,6 +4465,19 @@ export const OrchestrationV2Command = Schema.Union([
 ]);
 export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
+const PublishedHtmlPage = Schema.Struct({
+  attachmentId: TrimmedNonEmptyString,
+  title: Schema.String,
+  height: Schema.Number,
+  heights: Schema.optionalKey(Schema.Array(Schema.Tuple([Schema.Number, Schema.Number]))),
+  card: Schema.optionalKey(
+    Schema.Struct({
+      name: Schema.String,
+      asks: Schema.optionalKey(Schema.Literals(["decision", "blocker", "urgent"])),
+    }),
+  ),
+});
+
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
   /** Fork: T3 keeps what a thread waits for from other threads. Internal so no client can clear it. */
@@ -4535,6 +4554,21 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.turn-finish.exposed"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    attemptId: RunAttemptId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.turn-finish.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    ...OrchestrationV2RunTurnFinished.fields,
+    pages: Schema.Array(PublishedHtmlPage).check(Schema.isMaxLength(6)),
+    handoff: Schema.optional(OrchestrationV2CardUpserted),
   }),
   Schema.Struct({
     type: Schema.Literal("run.turn.finish"),
@@ -4818,18 +4852,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     turnItemId: TurnItemId,
     title: TrimmedNonEmptyString,
     /** The page as `html_render` returns it. */
-    htmlRender: Schema.Struct({
-      attachmentId: TrimmedNonEmptyString,
-      title: Schema.String,
-      height: Schema.Number,
-      heights: Schema.optional(Schema.Array(Schema.Tuple([Schema.Number, Schema.Number]))),
-      card: Schema.optional(
-        Schema.Struct({
-          name: Schema.String,
-          asks: Schema.optional(Schema.Literals(["decision", "blocker", "urgent"])),
-        }),
-      ),
-    }),
+    htmlRender: PublishedHtmlPage,
   }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({
