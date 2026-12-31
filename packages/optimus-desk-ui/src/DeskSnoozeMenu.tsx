@@ -373,6 +373,8 @@ export function DeskSnoozeMenu(props: DeskSnoozeMenuProps) {
         return;
       }
       if (event.key === "Tab") {
+        // Return focus to the trigger synchronously so Tab/Shift+Tab continues in DOM order.
+        triggerRef.current?.focus();
         setCustomOpen(false);
         onOpenChange(false);
         return;
