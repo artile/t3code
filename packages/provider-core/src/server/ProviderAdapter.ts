@@ -940,7 +940,7 @@ export interface ProviderAdapterSessionRuntime {
    * release waits for them: they are not work, so a thread can still settle or detach.
    */
   readonly holdsSkillHooks?: Effect.Effect<boolean>;
-  /** A command can still report its exit after its wait expires. Do not pin idle sessions for it. */
+  /** A command can report its exit after its wait expires. Only an explicit idle deadline waits for it. */
   readonly hasRunningDetachedCommand?: Effect.Effect<boolean>;
   /** Root-subscription probe; replacement checks opt in to subagents owned by the live process. */
   readonly hasPendingBackgroundWorkForThread?: (
@@ -970,7 +970,7 @@ export interface ProviderAdapterSessionRuntime {
   /** Whether something outside T3 deleted or replaced the program this process runs. */
   readonly programReplaced?: Effect.Effect<boolean>;
   /**
-   * Called before Force stop closes the session. Set it when the process can outlive its session,
+   * Called before Force stop or configured idle detach. Set it when the process can outlive its session,
    * so that this one ends with it and serves no later session.
    */
   readonly retireProcess?: Effect.Effect<void>;

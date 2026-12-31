@@ -49,6 +49,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
@@ -92,6 +93,7 @@ export {
   resolveSourceControlWriterModelSelection,
 } from "@t3tools/shared/serverSettings";
 
+const isIdleDetachMinutes = Schema.is(ServerSettings.fields.idleDetachMinutes);
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
 const encodeSparseServerSettings = Schema.encodeUnknownEffect(ServerSettings);
 const encodeServerSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(ServerSettings));
@@ -862,6 +864,7 @@ const unreadableSettings = (
   sidebarAutoSettleAfterDays: null,
   sidebarAutoSettleOnMerge: false,
   promptSuggestionsEnabled: false,
+  idleDetachMinutes: 0,
   telemetryTier: "off",
 });
 
@@ -1191,10 +1194,15 @@ const make = Effect.gen(function* () {
     providers: managedProviders,
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
-  // Locks are laid over every settings value that leaves this service, never persisted.
+  const rawMinutes = (yield* HostProcess.Environment).T3_IDLE_DETACH_MINUTES;
+  const minutes = rawMinutes && /^\d+$/.test(rawMinutes) ? Number(rawMinutes) : 0;
+  const idleDetachMinutes = isIdleDetachMinutes(minutes) ? minutes : 0;
+  // Environment overrides and policy locks affect reads only. Policy locks take precedence.
   const toEffective = (settings: ServerSettings) =>
     resolveTextGenerationProvider(
-      managedProviders.applyLimits(managed.applyLocks(settings)),
+      managedProviders.applyLimits(
+        managed.applyLocks(idleDetachMinutes > 0 ? { ...settings, idleDetachMinutes } : settings),
+      ),
       managedProviders.isDriverAllowed,
     );
   const writeSemaphore = yield* Semaphore.make(1);

@@ -35,6 +35,7 @@ import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSe
 import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
@@ -1969,6 +1970,28 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect.each(["0", "3", "1440", "1441", "-1", "1.5", "2min"])(
+    "applies T3_IDLE_DETACH_MINUTES=%s only to effective settings",
+    (value) =>
+      Effect.gen(function* () {
+        const { settingsPath } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const updated = yield* service.updateSettings({ idleDetachMinutes: 7 });
+        const expected = value === "3" || value === "1440" ? Number(value) : 7;
+        assert.equal(updated.idleDetachMinutes, expected);
+        assert.equal((yield* service.getSettings).idleDetachMinutes, expected);
+        assert.equal(
+          (yield* decodeServerSettingsJson(yield* fs.readFileString(settingsPath)))
+            .idleDetachMinutes,
+          7,
+        );
+      }).pipe(
+        Effect.provide(layerServerSettings()),
+        Effect.provideService(HostProcess.Environment, { T3_IDLE_DETACH_MINUTES: value }),
+      ),
+  );
+
   it.effect.each([
     { label: "malformed JSON", broken: '{"defaultAutoPull": tru' },
     { label: "invalid retention", broken: '{"usageHistoryRetentionDays": 0}' },
@@ -1997,6 +2020,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.isFalse(settings.enablePreviewTunnel);
       assert.isFalse(settings.enableAgentBrowserAccess);
       assert.isFalse(settings.promptSuggestionsEnabled);
+      assert.equal(settings.idleDetachMinutes, 0);
       assert.equal(settings.defaultRuntimeMode, "approval-required");
       assert.deepEqual(settings.projectSettingsOverrides, {});
 

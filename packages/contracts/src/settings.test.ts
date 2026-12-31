@@ -38,6 +38,18 @@ const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
+it("leaves idle detach off by default and bounds settings and patches to whole minutes", () => {
+  expect(decodeServerSettings({}).idleDetachMinutes).toBe(0);
+  for (const decode of [decodeServerSettings, decodeServerSettingsPatch]) {
+    for (const idleDetachMinutes of [0, 1, 1440]) {
+      expect(decode({ idleDetachMinutes }).idleDetachMinutes).toBe(idleDetachMinutes);
+    }
+    for (const idleDetachMinutes of [-1, 0.5, 1441]) {
+      expect(() => decode({ idleDetachMinutes })).toThrow();
+    }
+  }
+});
+
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();
