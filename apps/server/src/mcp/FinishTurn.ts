@@ -383,7 +383,7 @@ const record = Effect.fn("FinishTurn.finish")(function* (
                 ? thread.delegatedFrom?.environmentId
                 : input.environmentId,
               reportStatus: input.status ?? "done",
-              data: input.data ?? reported.data,
+              data: input.data === undefined ? reported.data : input.data,
             }
           : {}),
         settleAfterSequence,
