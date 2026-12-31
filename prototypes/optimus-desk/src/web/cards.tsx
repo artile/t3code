@@ -539,12 +539,12 @@ function CardHeaderBar(props: {
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-2 border-(--desk-line-subtle) border-b px-3.5 py-2.5 text-(--desk-ink-2) text-xs",
+        "flex min-w-0 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-2.5 text-(--desk-ink-2) text-sm",
         props.className,
       )}
     >
-      <DeskProjectIcon label={card.label} className="size-4 shrink-0" />
-      <DeskModelIcon model={card.model} className="size-3.5 shrink-0" />
+      <DeskProjectIcon label={card.label} className="size-5 shrink-0" />
+      <DeskModelIcon model={card.model} className="size-4 shrink-0" />
       <DeskEnvIcon label={card.environmentLabel} className="size-3.5 shrink-0 text-(--desk-ink-3)" />
       {href ? (
         <a
@@ -1355,8 +1355,8 @@ export function Cards(props: { readonly visible: boolean }) {
             <div className="my-auto w-full">
               <header className="mx-auto mb-3 hidden w-full max-w-240 items-center gap-2 px-1 md:flex">
                 <h2 className="flex min-w-0 flex-1 items-center gap-2 text-(--desk-ink) text-sm">
-                  <DeskProjectIcon label={shown.label} className="size-4 shrink-0" />
-                  <DeskModelIcon model={shown.model} className="size-3.5 shrink-0" />
+                  <DeskProjectIcon label={shown.label} className="size-5 shrink-0" />
+                  <DeskModelIcon model={shown.model} className="size-4 shrink-0" />
                   <DeskEnvIcon
                     label={shown.environmentLabel}
                     className="size-3.5 shrink-0 text-(--desk-ink-3)"

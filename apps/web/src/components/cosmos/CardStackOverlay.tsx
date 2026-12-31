@@ -1473,9 +1473,9 @@ export function CardStackOverlay() {
             tierOverride={shown.tierOverride}
             placement="bottom-end"
           />
-          <span className="hidden min-w-0 max-w-xs items-center gap-1.5 text-(--desk-ink-2) text-(length:--desk-text-ui) lg:inline-flex xl:max-w-md">
-            <DeskProjectIcon label={shown.label} className="size-4 shrink-0" />
-            <DeskModelIcon model={shown.thread.modelSelection?.model} className="size-3.5 shrink-0" />
+          <span className="hidden min-w-0 max-w-xs items-center gap-2 text-(--desk-ink-2) text-sm lg:inline-flex xl:max-w-md">
+            <DeskProjectIcon label={shown.label} className="size-5 shrink-0" />
+            <DeskModelIcon model={shown.thread.modelSelection?.model} className="size-4 shrink-0" />
             {shownEnvLabel ? (
               <DeskEnvIcon label={shownEnvLabel} className="size-3.5 shrink-0 text-(--desk-ink-3)" />
             ) : null}

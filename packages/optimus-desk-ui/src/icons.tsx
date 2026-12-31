@@ -110,9 +110,9 @@ export function DeskBadge({
     <span
       role="img"
       aria-label={label}
-      className={cn("inline-flex shrink-0 items-center justify-center", className)}
+      className={cn("inline-flex size-4 shrink-0 items-center justify-center", className)}
     >
-      <Icon className="size-3.5" strokeWidth={2.25} aria-hidden="true" />
+      <Icon className="size-full" strokeWidth={2} aria-hidden="true" />
     </span>
   );
 }
