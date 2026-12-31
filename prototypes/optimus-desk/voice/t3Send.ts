@@ -101,6 +101,23 @@ async function readT3SendOutput(
   }
 }
 
+const AMBIGUOUS_SEND_RE =
+  /unexpected\s+\S+\s+result|timed?\s*out|econnreset|socket hang up|epipe|broken pipe|aborted/i;
+
+const CONFIRMED_REFUSAL_RE =
+  /no running t3 code server|could not reach the t3 code server|econnrefused|connection refused|ehostunreach|enetunreach|has no \S+ tool|no t3 code project matches|is waiting for an answer|refused|rejected|busy|locked|rate limit|unavailable|not found|queue is full|cannot send|\b(?:401|403|404|409|429|503)\b/i;
+
+/**
+ * Only retry a failed `t3 thread send` when stderr/stdout confirms the server did not accept the message.
+ * Post-delivery decode failures (`unexpected t3_thread_send result`), mid-flight resets, and unknown errors
+ * must not auto-retry because the message may already be queued.
+ */
+export function isConfirmedT3Refusal(output: string): boolean {
+  if (!output.trim()) return false;
+  if (AMBIGUOUS_SEND_RE.test(output)) return false;
+  return CONFIRMED_REFUSAL_RE.test(output);
+}
+
 export function makeT3SenderLive(options: T3SenderLiveOptions): Layer.Layer<T3Sender> {
   const t3Bin = options.t3Bin ?? "t3";
   const timeoutMs = options.timeoutMs ?? 90_000;
@@ -159,10 +176,11 @@ export function makeT3SenderLive(options: T3SenderLiveOptions): Layer.Layer<T3Se
       }
 
       if (rawOutput.exitCode !== 0) {
+        const detail = cut(rawOutput.stderr || rawOutput.stdout, 300);
         return yield* new T3SendError({
           timedOut: false,
-          retryable: true,
-          message: cut(rawOutput.stderr || rawOutput.stdout, 300),
+          retryable: isConfirmedT3Refusal(detail),
+          message: detail,
         });
       }
 

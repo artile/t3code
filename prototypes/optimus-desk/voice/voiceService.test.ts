@@ -15,7 +15,7 @@ import { BridgeError, T3SendError } from "./errors.ts";
 import { OptimusCli } from "./optimusCli.ts";
 import { ActionStore, makeActionStoreLive } from "./store.ts";
 import { makeT3DbLive } from "./t3Db.ts";
-import { makeT3SenderLive, T3Sender, type T3SendResult } from "./t3Send.ts";
+import { isConfirmedT3Refusal, makeT3SenderLive, T3Sender, type T3SendResult } from "./t3Send.ts";
 import { makeVoiceServiceLive, VoiceService } from "./voiceService.ts";
 
 const P = "orchestration_v2_projection_";
@@ -547,6 +547,103 @@ echo '{"threadId":"t-test","requestId":"req-1","delivery":"answered"}'
     );
     expect(sendWhenUnwritable).toBe(0);
     await hUnwritable.runtime.dispose();
+
+    // Verify unexpected t3_thread_send result (exit 1) is NOT retried by summarize, while confirmed refusal IS retried
+    expect(
+      isConfirmedT3Refusal(
+        "The server sent an unexpected t3_thread_send result. Update the t3 CLI to match the server.",
+      ),
+    ).toBe(false);
+    expect(
+      isConfirmedT3Refusal("No running T3 Code server uses /tmp/t3. Start T3 Code, then retry."),
+    ).toBe(true);
+    expect(isConfirmedT3Refusal("Could not reach the T3 Code server. socket hang up")).toBe(false);
+    expect(isConfirmedT3Refusal("")).toBe(false);
+
+    const fakeT3Unexpected = NodePath.join(root, "t3-unexpected");
+    const unexpectedLog = NodePath.join(root, "unexpected-calls");
+    NodeFS.writeFileSync(
+      fakeT3Unexpected,
+      `#!/bin/sh
+echo x >> "${unexpectedLog}"
+echo "The server sent an unexpected t3_thread_send result. Update the t3 CLI to match the server." >&2
+exit 1
+`,
+      { mode: 0o755 },
+    );
+    const liveUnexpectedSender = makeT3SenderLive({ stateDir: root, t3Bin: fakeT3Unexpected });
+    const hUnexpected = setupHarness({
+      elevenImpl: () => ({
+        status: "done",
+        agent_id: "agent_1",
+        transcript: [{ role: "user", message: "Привіт" }],
+        analysis: { transcript_summary: "Короткий підсумок." },
+      }),
+      sendImpl: (threadId, text) =>
+        Effect.service(T3Sender).pipe(
+          Effect.flatMap((s) => s.send(threadId, text)),
+          Effect.provide(liveUnexpectedSender),
+        ),
+    });
+    await hUnexpected.runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ActionStore;
+        yield* store.upsertCall("conv_unexp", () => ({
+          call: "unexp",
+          ended: true,
+          since: Date.now() / 1000,
+          target: "test",
+        }));
+        const svc = yield* VoiceService;
+        yield* svc.summarize("conv_unexp");
+      }),
+    );
+    expect(NodeFS.readFileSync(unexpectedLog, "utf8").trim().split("\n")).toHaveLength(1);
+    await hUnexpected.runtime.dispose();
+
+    const fakeT3Flaky = NodePath.join(root, "t3-flaky-refusal");
+    const flakyLog = NodePath.join(root, "flaky-calls");
+    NodeFS.writeFileSync(
+      fakeT3Flaky,
+      `#!/bin/sh
+echo x >> "${flakyLog}"
+if [ "$(wc -l < "${flakyLog}")" -eq 1 ]; then
+  echo "No running T3 Code server uses /tmp/t3. Start T3 Code, then retry." >&2
+  exit 1
+fi
+echo '{"messageId":"m-retry-ok"}'
+`,
+      { mode: 0o755 },
+    );
+    const liveFlakySender = makeT3SenderLive({ stateDir: root, t3Bin: fakeT3Flaky });
+    const hFlaky = setupHarness({
+      elevenImpl: () => ({
+        status: "done",
+        agent_id: "agent_1",
+        transcript: [{ role: "user", message: "Привіт" }],
+        analysis: { transcript_summary: "Короткий підсумок." },
+      }),
+      sendImpl: (threadId, text) =>
+        Effect.service(T3Sender).pipe(
+          Effect.flatMap((s) => s.send(threadId, text)),
+          Effect.provide(liveFlakySender),
+        ),
+    });
+    await hFlaky.runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ActionStore;
+        yield* store.upsertCall("conv_flaky", () => ({
+          call: "flaky",
+          ended: true,
+          since: Date.now() / 1000,
+          target: "test",
+        }));
+        const svc = yield* VoiceService;
+        yield* svc.summarize("conv_flaky");
+      }),
+    );
+    expect(NodeFS.readFileSync(flakyLog, "utf8").trim().split("\n")).toHaveLength(2);
+    await hFlaky.runtime.dispose();
   });
 
   test("runtime.dispose interrupts scoped background fibers and store write failures do not corrupt memory", async () => {
