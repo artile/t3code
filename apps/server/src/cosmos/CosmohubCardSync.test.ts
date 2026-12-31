@@ -130,6 +130,8 @@ const setup = Effect.gen(function* () {
   const rows = new Map<string, string>();
   const rejected = new Set<string>();
   const conflicts = new Set<string>();
+  const missing = new Set<string>();
+  const raceClosed = new Map<string, string>();
   let stream!: ReadableStreamDefaultController<Uint8Array>;
   const client = HttpClient.make((request, url) =>
     Effect.sync(() => {
@@ -157,9 +159,24 @@ const setup = Effect.gen(function* () {
         ? "CRD-" + (input.attachment_id === page.id ? "1" : input.attachment_id.split("-")[0])
         : url.pathname.split("/").find((part) => part.startsWith("CRD-"))!;
       if (rejected.has(id)) return respond(new Response(null, { status: 400 }));
+      if (missing.has(id) && request.method !== "PUT")
+        return respond(Response.json({ error: "not_found" }, { status: 404 }));
       if (input.action) {
         actions.push(id + " " + input.action);
+        const raced = raceClosed.get(id);
+        if (raced) {
+          raceClosed.delete(id);
+          rows.set(id, raced);
+          return respond(Response.json({ error: "invalid_transition" }, { status: 409 }));
+        }
         if (conflicts.has(id))
+          return respond(Response.json({ error: "invalid_transition" }, { status: 409 }));
+        const current = rows.get(id) ?? "open";
+        const isClosed = current !== "open" && current !== "aside";
+        if (
+          (input.action === "reopened" && !isClosed) ||
+          (["answered", "dismissed", "superseded", "expired"].includes(input.action) && isClosed)
+        )
           return respond(Response.json({ error: "invalid_transition" }, { status: 409 }));
         if (input.action !== "seen")
           rows.set(id, input.action === "reopened" ? "open" : input.action);
@@ -185,6 +202,8 @@ const setup = Effect.gen(function* () {
     rows,
     rejected,
     conflicts,
+    missing,
+    raceClosed,
     client,
     connect: (available: boolean) => {
       online = available;
@@ -507,4 +526,91 @@ it.effect(
       expect(yield* store.getCardById("1")).toMatchObject({ status: "open", revision: 3 });
       expect(sent).toHaveLength(1);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "converges closed-to-closed transitions, 409 races, and 404 removals without polling loops",
+  () =>
+    Effect.gen(function* () {
+      const { client, add, change, orchestrator, actions, store, missing, raceClosed } =
+        yield* setup;
+      yield* add(1);
+      yield* add(2);
+      yield* add(3);
+      yield* Effect.gen(function* () {
+        const sync = yield* Sync.CosmohubCardSync;
+        const changes = yield* sync.subscribeChanges;
+        yield* sync.start;
+        for (let i = 0; i < 3; i++) yield* PubSub.take(changes);
+
+        // Card 1 answered on hub, then thread deleted -> removing must converge without 409 loop
+        yield* change(1, "answered");
+        yield* TestClock.adjust(1001);
+        yield* PubSub.take(changes);
+        expect(actions).toContain("CRD-1 answered");
+
+        // Card 2 locally answered while hub concurrently transitions to dismissed -> 409 re-read converges
+        raceClosed.set("CRD-2", "dismissed");
+        yield* change(2, "answered");
+        yield* TestClock.adjust(1001);
+        yield* PubSub.take(changes);
+        expect(yield* store.getCardById("2")).toMatchObject({
+          status: "answered",
+          revision: 2,
+          hubSyncedRevision: 2,
+          hubStatus: "dismissed",
+        });
+
+        // Card 3 missing on hub (404) when thread deleted -> removing row is cleaned up
+        missing.add("CRD-3");
+        actions.length = 0;
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          threadId: thread.id,
+          commandId: CommandId.make("del-closed"),
+        });
+        yield* TestClock.adjust("5 minutes");
+        expect(actions).toEqual([]);
+        expect(yield* store.getCardById("1")).toBeUndefined();
+        expect(yield* store.getCardById("2")).toBeUndefined();
+        expect(yield* store.getCardById("3")).toBeUndefined();
+        expect(yield* store.listUnsyncedCardsForHub()).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(testLayer(client)));
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("reopens hub cards when thread.pin clears settled visibility", () =>
+  Effect.gen(function* () {
+    const { client, add, orchestrator, actions, store } = yield* setup;
+    yield* add(1);
+    yield* Effect.gen(function* () {
+      const sync = yield* Sync.CosmohubCardSync;
+      const changes = yield* sync.subscribeChanges;
+      yield* sync.start;
+      yield* PubSub.take(changes);
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        threadId: thread.id,
+        commandId: CommandId.make("pin-settle"),
+      });
+      yield* TestClock.adjust(1001);
+      yield* PubSub.take(changes);
+      const settledRev = (yield* store.getCardById("1"))?.revision;
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        threadId: thread.id,
+        commandId: CommandId.make("pin-settle-again"),
+      });
+      expect((yield* store.getCardById("1"))?.revision).toBe(settledRev);
+      yield* orchestrator.dispatch({
+        type: "thread.pin",
+        threadId: thread.id,
+        commandId: CommandId.make("pin-reopen"),
+      });
+      yield* TestClock.adjust(1001);
+      yield* PubSub.take(changes);
+      expect(actions).toEqual(["CRD-1 dismissed", "CRD-1 reopened"]);
+      expect(yield* store.listUnsyncedCardsForHub()).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(testLayer(client)));
+  }).pipe(Effect.provide(layer)),
 );

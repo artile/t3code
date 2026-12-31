@@ -220,6 +220,8 @@ const make = Effect.gen(function* () {
         Request.bearerToken(request, config.bearer),
       );
       if (response.status === 401 || response.status >= 500) return;
+      if (response.status === 404) return "not_found" as const;
+      if (response.status === 409) return "conflict" as const;
       if (response.status < 200 || response.status >= 300) return "rejected" as const;
       return unpack(yield* response.json) ?? ("rejected" as const);
     },
@@ -243,7 +245,7 @@ const make = Effect.gen(function* () {
             Request.bodyJsonUnsafe({ ...body, surface: "t3" }),
           ),
         );
-        if (!result || result === "rejected" || result.card_id !== id) return false;
+        if (!result || typeof result === "string" || result.card_id !== id) return false;
         if (entries.get(attachmentId) === prev) {
           entries.set(attachmentId, result);
           yield* PubSub.publish(changes, threadId);
@@ -346,18 +348,29 @@ const make = Effect.gen(function* () {
           WHERE card_id=${card.cardId} AND revision=${card.revision} RETURNING card_id`;
         if (!claimed.length) return true;
       }
+      const isClosed = (value: string) =>
+        value !== "open" && value !== "aside" && value !== "reopened";
+      const removeLocal = () =>
+        sql`DELETE FROM orchestration_v2_projection_cards WHERE card_id=${card.cardId}
+          AND revision=${card.revision} AND hub_status='removing'`;
       const remote =
         card.hubStatus === "removing" && card.hubCardId
           ? yield* send(Request.get(`${config.base}/${card.hubCardId}`))
           : yield* send(Request.put(config.base + "/upsert").pipe(Request.bodyJsonUnsafe(payload)));
       if (!remote) return false;
+      if (remote === "not_found" && card.hubStatus === "removing") {
+        yield* removeLocal();
+        return true;
+      }
       if (
-        remote === "rejected" ||
+        typeof remote === "string" ||
         (card.hubStatus === "removing" && card.hubCardId && remote.card_id !== card.hubCardId) ||
         (remote.source_key && remote.source_key !== payload.source_key)
       )
         return "rejected" as const;
       const status = card.status === "closed" ? "dismissed" : card.status;
+      const converged = (remoteStatus: string) =>
+        remoteStatus === status || (isClosed(status) && isClosed(remoteStatus));
       const action =
         status !== "open"
           ? status
@@ -365,23 +378,43 @@ const make = Effect.gen(function* () {
             ? "reopened"
             : undefined;
       let row = remote;
-      if (action && remote.status !== status) {
+      if (action && !converged(remote.status)) {
         const result = yield* send(
           Request.post(`${config.base}/${remote.card_id}/state`).pipe(
             Request.bodyJsonUnsafe({ action, surface: "t3" }),
           ),
         );
         if (!result) return false;
-        if (result === "rejected" || result.card_id !== remote.card_id) return "rejected" as const;
-        row = result;
+        if (result === "not_found" && card.hubStatus === "removing") {
+          yield* removeLocal();
+          return true;
+        }
+        if (result === "conflict") {
+          const refreshed = yield* send(Request.get(`${config.base}/${remote.card_id}`));
+          if (!refreshed) return false;
+          if (refreshed === "not_found" && card.hubStatus === "removing") {
+            yield* removeLocal();
+            return true;
+          }
+          if (
+            typeof refreshed === "string" ||
+            refreshed.card_id !== remote.card_id ||
+            !converged(refreshed.status)
+          )
+            return "rejected" as const;
+          row = refreshed;
+        } else if (typeof result === "string" || result.card_id !== remote.card_id) {
+          return "rejected" as const;
+        } else {
+          row = result;
+        }
       }
       if (card.hubStatus === "removing") {
-        yield* sql`DELETE FROM orchestration_v2_projection_cards WHERE card_id=${card.cardId}
-          AND revision=${card.revision} AND hub_status='removing'`;
+        yield* removeLocal();
       } else
         yield* store.markCardHubSynced(card.cardId, card.revision, {
           id: remote.card_id,
-          status,
+          status: row.status === "reopened" ? "open" : row.status,
           updatedAt: row.updated_at,
         });
       // A backfilled page can already have been answered on the hub before the first sync.
@@ -430,7 +463,7 @@ const make = Effect.gen(function* () {
         (card) =>
           Effect.gen(function* () {
             const row = yield* send(Request.get(`${config.base}/${card.hub_card_id}`));
-            if (row && row !== "rejected") yield* incoming(row, card);
+            if (row && typeof row !== "string") yield* incoming(row, card);
           }),
         { concurrency: 4, discard: true },
       );

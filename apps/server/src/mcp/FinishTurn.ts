@@ -110,7 +110,7 @@ const route = Effect.fn("FinishTurn.route")(function* (
     threadId: targetThreadId,
     message: input.report,
     reportInMinutes: 0,
-    clientRequestId: `finish-${runId}`,
+    clientRequestId: messages.length > 1 ? `finish-${runId}-${messages.length}` : `finish-${runId}`,
   };
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
   const forwarding = yield* PeerForwarding.PeerForwarding;

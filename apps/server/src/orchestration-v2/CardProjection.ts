@@ -221,7 +221,21 @@ export function makeCardProjection(
       UPDATE orchestration_v2_projection_runs
       SET payload_json = json_set(payload_json, '$.turnFinish', ${value})
       WHERE thread_id = ${threadId} AND run_id = ${runId} AND status <> 'rolled_back'
-        ${legacy ? sql`AND coalesce(json_extract(payload_json, '$.turnFinish.source'), 'html_render') = 'html_render'` : sql``}
+        ${
+          legacy
+            ? sql`AND (
+              coalesce(json_extract(payload_json, '$.turnFinish.source'), 'html_render') = 'html_render'
+              OR EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_messages m
+                WHERE m.thread_id = ${threadId} AND m.run_id = ${runId} AND m.role = 'user'
+                  AND json_extract(m.payload_json, '$.createdBy') = 'user'
+                  AND json_extract(m.payload_json, '$.scheduledTaskId') IS NULL
+                  AND json_extract(m.payload_json, '$.idleCompaction') IS NULL
+                  AND m.created_at > json_extract(orchestration_v2_projection_runs.payload_json, '$.turnFinish.recordedAt')
+              )
+            )`
+            : sql``
+        }
     `;
   };
 

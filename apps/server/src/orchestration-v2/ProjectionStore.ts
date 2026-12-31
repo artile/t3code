@@ -3829,19 +3829,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "thread.guest-share-updated": {
               if (event.type === "thread.deleted") {
                 writes.push(...cards.remove(event.threadId, DateTime.formatIso(event.occurredAt)));
-              } else if (
-                event.type === "thread.settled" ||
-                event.type === "thread.unsettled" ||
-                event.type === "thread.archived" ||
-                event.type === "thread.unarchived"
-              ) {
-                writes.push(sql`UPDATE orchestration_v2_projection_cards
-                  SET revision=revision+1, updated_at=${DateTime.formatIso(event.occurredAt)}
-                  WHERE thread_id=${event.threadId} AND status='open' AND recipient='user'`);
               }
               const payloadJson = yield* encodeThreadPayload(event.payload);
               const payload = parseEncodedPayload(payloadJson);
               const settledAt = nullableStringField(payload, "settledAt");
+              if (event.type !== "thread.deleted" && event.type !== "thread.created") {
+                const archivedAt = nullableStringField(payload, "archivedAt");
+                const deletedAt = nullableStringField(payload, "deletedAt");
+                const settledOverride = nullableStringField(payload, "settledOverride");
+                const unsettledAt = nullableStringField(payload, "unsettledAt");
+                const nextVisible =
+                  archivedAt === null &&
+                  deletedAt === null &&
+                  settledOverride !== "settled" &&
+                  (settledOverride === "active" ||
+                    settledAt === null ||
+                    (unsettledAt !== null && unsettledAt > settledAt));
+                writes.push(sql`UPDATE orchestration_v2_projection_cards
+                  SET revision=revision+1, updated_at=${DateTime.formatIso(event.occurredAt)}
+                  WHERE thread_id=${event.threadId} AND status='open' AND recipient='user'
+                    AND EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_threads t
+                      WHERE t.thread_id=${event.threadId}
+                        AND (${nextVisible ? sql`NOT (${visibleCardThread(sql)})` : visibleCardThread(sql)})
+                    )`);
+              }
               if (
                 event.type === "thread.settled" &&
                 event.payload.settledOverride === "settled" &&
