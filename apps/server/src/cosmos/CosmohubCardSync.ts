@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   CardTier,
   findCosmosBinding,
@@ -7,8 +7,6 @@ import {
   type SyncCardState,
 } from "@t3tools/contracts/cosmosConsole";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Clock from "effect/Clock";
-import * as Equal from "effect/Equal";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -18,16 +16,21 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Redacted from "effect/Redacted";
-import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import type { ProjectedCard } from "../orchestration-v2/CardProjection.ts";
 import * as Sse from "effect/encoding/Sse";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Request from "effect/http/HttpClientRequest";
 import { parse } from "smol-toml";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as CardEnrichment from "./CardEnrichment.ts";
+import type { CardThread, Enrich } from "./CardEnrichment.ts";
 import { forkParked } from "../serverActivation.ts";
 import { readCosmosConsole } from "./CosmosConsole.ts";
 import { makeProjectTierResolver } from "./projectTierResolver.ts";
@@ -37,7 +40,15 @@ const RemoteCard = Schema.Struct({
   card_id: Schema.String.check(Schema.isPattern(/^CRD-\d+$/)),
   source_key: Schema.optional(Schema.String),
   tier_override: Schema.optional(Schema.NullOr(Schema.Union([CardTier, Schema.Literal("")]))),
-  status: Schema.Literals(["open", "aside", "answered", "dismissed", "superseded", "expired"]),
+  status: Schema.Literals([
+    "open",
+    "aside",
+    "answered",
+    "dismissed",
+    "superseded",
+    "expired",
+    "reopened",
+  ]),
   seen_at: Schema.optional(Schema.Number),
   updated_at: Schema.optional(Schema.Number),
 });
@@ -89,25 +100,16 @@ const readConfig = Effect.fn("CosmohubCardSync.readConfig")(function* () {
     : null;
 });
 
-interface CardThread {
-  readonly id: ThreadId;
-  readonly title: string;
-  readonly projectId?: string;
-  readonly workspaceRoot?: string | undefined;
-  readonly projectSlug?: string | undefined;
-  readonly client?: string | undefined;
-}
-
-type Enrich = (thread: CardThread, cards: readonly CosmosWaitingCard[]) => CosmosWaitingCard[];
-export const CloseGraceMs = Context.Reference("t3/cosmos/CosmohubCardSync/CloseGraceMs", {
-  defaultValue: () => 2500,
-});
-
 export class CosmohubCardSync extends Context.Service<
   CosmohubCardSync,
   {
     readonly enabled: boolean;
-    readonly forgetThread: (id: ThreadId, closeActive?: boolean) => void;
+    readonly start: Effect.Effect<
+      void,
+      never,
+      Scope.Scope | Orchestrator.OrchestratorV2 | ProjectionStore.ProjectionStoreV2
+    >;
+    readonly forgetThread: (id: ThreadId) => void;
     readonly prepare: Effect.Effect<Enrich>;
     readonly subscribeChanges: Effect.Effect<PubSub.Subscription<ThreadId>, never, Scope.Scope>;
     readonly activeThreads: Effect.Effect<readonly ThreadId[]>;
@@ -118,9 +120,12 @@ export class CosmohubCardSync extends Context.Service<
 
 function metadata(env: string, thread: CardThread, card: CosmosWaitingCard, tier: CardTier) {
   const name = card.name ?? "";
-  const sensitive = isGateCard(name) || /^outbound(?:-failure)?~/.test(name);
+  const sensitive =
+    isGateCard(name.toLowerCase()) ||
+    /^(?:outbound|policygate)/i.test(name) ||
+    /^PolicyGate\b/i.test(card.title);
   return {
-    source_key: `t3:${env}:${thread.id}:${card.id}`,
+    source_key: sourceKey(env, thread.id, card.id),
     source: "t3_page",
     kind: card.kind,
     tier,
@@ -136,10 +141,13 @@ function metadata(env: string, thread: CardThread, card: CosmosWaitingCard, tier
   };
 }
 
-interface Entry {
-  payload: ReturnType<typeof metadata>;
-  remote?: RemoteCard;
-}
+const unpack = (value: unknown) => {
+  const data = Option.getOrUndefined(decodeCard(value));
+  return data && ("card" in data ? data.card : data);
+};
+const statusOf = (status: ProjectedCard["status"]) => (status === "closed" ? "dismissed" : status);
+const sourceKey = (env: string, threadId: ThreadId, attachmentId: string) =>
+  `t3:${env}:${threadId}:${attachmentId}`;
 
 const make = Effect.gen(function* () {
   const config = yield* readConfig();
@@ -147,263 +155,265 @@ const make = Effect.gen(function* () {
   const env = yield* environment.getEnvironmentId;
   const readTiers = yield* makeProjectTierResolver();
   const consoleConfig = Option.getOrUndefined(yield* readCosmosConsole())?.config;
-  const client = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
+  const client = yield* HttpClient.HttpClient;
+  const sql = yield* SqlClient.SqlClient;
   const changes = yield* Effect.acquireRelease(PubSub.sliding<ThreadId>(1024), PubSub.shutdown);
-  const closeGraceMs = yield* CloseGraceMs;
-  const entries = new Map<string, Entry>();
-  const byId = new Map<string, Entry>();
-  const pending = new Set<Entry>();
-  const active = new Map<ThreadId, Set<Entry>>();
-  // A close RPC can arrive just after the local projection drops its page.
-  const recent = new Map<string, Entry>();
-  const evictedForClose = new Set<Entry>();
-  const queuedCloses = new Map<string, Entry>();
-  const pendingClose = new Map<
-    string,
-    { readonly entry: Entry; readonly dueAt: number; readonly attempts: number }
-  >();
-  const closingInFlight = new Set<string>();
-  const closeCancelled = new Set<string>();
-  const MAX_CLOSE_ATTEMPTS = 4;
-  const closeWake = yield* Queue.sliding<void>(1);
-  const enqueueClose = (cardId: string, entry: Entry) => {
-    closeCancelled.delete(cardId);
-    if (!pendingClose.has(cardId)) {
-      queuedCloses.set(cardId, entry);
-      Queue.offerUnsafe(closeWake, undefined);
-    }
-  };
-  const cancelClose = (cardId: string) => {
-    queuedCloses.delete(cardId);
-    pendingClose.delete(cardId);
-    if (closingInFlight.has(cardId)) closeCancelled.add(cardId);
-  };
-  const retain = (id: ThreadId, current?: Set<Entry>, closeActive = true) => {
-    for (const entry of active.get(id) ?? []) {
-      if (current?.has(entry)) continue;
-      pending.delete(entry);
-      entries.delete(entry.payload.source_key);
-      if (entry.remote) {
-        byId.delete(entry.remote.card_id);
-        recent.set(entry.remote.card_id, entry);
-        if (recent.size > 512) recent.delete(recent.keys().next().value!);
-        if (closeActive && (entry.remote.status === "open" || entry.remote.status === "aside")) {
-          enqueueClose(entry.remote.card_id, entry);
-        }
-      } else if (closeActive) {
-        evictedForClose.add(entry);
-        if (evictedForClose.size > 512)
-          evictedForClose.delete(evictedForClose.values().next().value!);
-      }
-    }
-    if (current?.size) active.set(id, current);
-    else active.delete(id);
-  };
-  const wake = yield* Queue.sliding<void>(1);
-
+  // Only hub-owned presentation data lives in memory. Visibility always comes from SQLite.
+  const active = new Map<ThreadId, Map<string, RemoteCard>>();
+  const bind = (source: CardThread) => ({
+    ...source,
+    projectSlug:
+      source.projectSlug ??
+      consoleConfig?.projects?.find((project) => project.t3Thread === source.id)?.slug ??
+      findCosmosBinding(consoleConfig, {
+        id: source.projectId ?? "",
+        workspaceRoot: source.workspaceRoot ?? "",
+      })?.project,
+  });
   const prepare = Effect.fn("CosmohubCardSync.prepare")(function* () {
     const resolve = yield* readTiers;
     const enrich: Enrich = (source, cards) => {
-      const projectSlug =
-        source.projectSlug ??
-        consoleConfig?.projects?.find((project) => project.t3Thread === source.id)?.slug ??
-        findCosmosBinding(consoleConfig, {
-          id: source.projectId ?? "",
-          workspaceRoot: source.workspaceRoot ?? "",
-        })?.project;
-      const thread = { ...source, projectSlug };
-      const tier = resolve(thread);
-      if (!config) return cards.map((card) => ({ ...card, tier }));
-      const current = new Set<Entry>();
-      const visible = cards.flatMap((card): CosmosWaitingCard[] => {
-        const body = metadata(env, thread, card, tier);
-        let entry = entries.get(body.source_key);
-        if (!entry || !Equal.equals(entry.payload, body)) {
-          if (!entry) {
-            entry = { payload: body };
-            entries.set(body.source_key, entry);
-          }
-          entry.payload = body;
-          pending.add(entry);
-          Queue.offerUnsafe(wake, undefined);
-        }
-        evictedForClose.delete(entry);
-        if (entry.remote) cancelClose(entry.remote.card_id);
-        current.add(entry);
-        const remote = entry.remote;
-        if (!remote) return [{ ...card, tier }];
-        if (remote.status !== "open" && remote.status !== "aside") return [];
-        return [
-          {
-            ...card,
-            tier,
-            cardId: remote.card_id,
-            status: remote.status,
-            ...(remote.seen_at ? { seenAt: remote.seen_at } : {}),
-            ...(remote.tier_override ? { tierOverride: remote.tier_override } : {}),
-          },
-        ];
+      const tier = resolve(bind(source));
+      return cards.map((card) => {
+        const remote = active.get(source.id)?.get(card.id);
+        if (!remote) return { ...card, tier };
+        return {
+          ...card,
+          tier,
+          cardId: remote.card_id,
+          status: remote.status === "aside" ? "aside" : "open",
+          ...(remote.seen_at ? { seenAt: remote.seen_at } : {}),
+          ...(remote.tier_override ? { tierOverride: remote.tier_override } : {}),
+        };
       });
-      retain(thread.id, current);
-      return visible;
     };
     return enrich;
   });
-
-  const apply = Effect.fn("CosmohubCardSync.apply")(function* (data: unknown, expected?: Entry) {
-    const value = Option.getOrUndefined(decodeCard(data));
-    if (!value) return false;
-    const row = "card" in value ? value.card : value;
-    const entry =
-      expected ??
-      (row.source_key ? entries.get(row.source_key) : undefined) ??
-      byId.get(row.card_id) ??
-      recent.get(row.card_id);
-    if (!entry || (row.source_key && row.source_key !== entry.payload.source_key)) return false;
-    const prev = entry.remote;
-    if (prev && prev.card_id !== row.card_id) return false;
-    if ((prev?.updated_at ?? 0) > (row.updated_at ?? Infinity)) return true;
-    if (entries.get(entry.payload.source_key) !== entry) {
-      entry.remote = row;
-      if (row.status !== "open" && row.status !== "aside") cancelClose(row.card_id);
-      if (evictedForClose.delete(entry)) {
-        recent.set(row.card_id, entry);
-        if (recent.size > 512) recent.delete(recent.keys().next().value!);
-        if (row.status === "open" || row.status === "aside") enqueueClose(row.card_id, entry);
-      }
-      return true;
+  const remember = Effect.fn("CosmohubCardSync.remember")(function* (
+    card: ProjectedCard,
+    row: RemoteCard,
+  ) {
+    const id = card.attachmentId ?? card.cardId;
+    const entries = active.get(card.threadId) ?? new Map<string, RemoteCard>();
+    const prev = entries.get(id);
+    if ((prev?.updated_at ?? 0) > (row.updated_at ?? Infinity)) return;
+    if (row.status === "open" || row.status === "aside" || row.status === "reopened") {
+      entries.set(id, row);
+      active.set(card.threadId, entries);
+    } else {
+      entries.delete(id);
+      if (!entries.size) active.delete(card.threadId);
     }
-    entry.remote = row;
-    if (row.status !== "open" && row.status !== "aside") cancelClose(row.card_id);
-    recent.delete(row.card_id);
-    byId.set(row.card_id, entry);
     if (
       prev?.status !== row.status ||
       prev?.tier_override !== row.tier_override ||
       prev?.seen_at !== row.seen_at
     )
-      yield* PubSub.publish(changes, entry.payload.thread_id);
-    return true;
+      yield* PubSub.publish(changes, card.threadId);
   });
 
   const send = Effect.fn("CosmohubCardSync.send")(
-    function* (request: Request.HttpClientRequest, entry: Entry) {
-      if (!config) return false;
-      const response = yield* client.execute(Request.bearerToken(request, config.bearer));
-      return yield* apply(yield* response.json, entry);
+    function* (request: Request.HttpClientRequest, transition = false) {
+      if (!config) return;
+      const response = yield* HttpClient.withScope(client).execute(
+        Request.bearerToken(request, config.bearer),
+      );
+      if (transition && response.status === 409) return "conflict" as const;
+      if (response.status < 200 || response.status >= 300) return;
+      return unpack(yield* response.json);
     },
+    Effect.scoped,
     Effect.provideService(HttpClient.TracerPropagationEnabled, false),
     Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
     Effect.timeout("4 seconds"),
-    Effect.orElseSucceed(() => false),
+    Effect.orElseSucceed(() => undefined),
   );
-
-  if (config) {
-    let retryMs = 1000;
-    const flush = Effect.fn("CosmohubCardSync.flush")(function* () {
-      yield* Queue.take(wake);
-      yield* Effect.sleep("100 millis");
-      const batch = [...pending].slice(0, 16);
-      const results = yield* Effect.forEach(
-        batch,
-        (entry) =>
-          Effect.gen(function* () {
-            if (!pending.delete(entry)) return true;
-            const ok = yield* send(
-              Request.put(config.base + "/upsert").pipe(Request.bodyJsonUnsafe(entry.payload)),
-              entry,
-            );
-            if (!ok && entries.get(entry.payload.source_key) === entry) pending.add(entry);
-            return ok;
-          }),
-        { concurrency: 4 },
-      );
-      if (results.some(Boolean)) retryMs = 1000;
-      else {
-        yield* Effect.sleep(retryMs);
-        retryMs = Math.min(60_000, retryMs * 2);
-      }
-      if (pending.size) yield* Queue.offer(wake, undefined);
-    });
-    yield* forkParked(flush().pipe(Effect.forever));
-
-    // Close cards in Cosmohub when they leave T3's waitingCards outside explicit client RPCs
-    // (e.g. settled threads, Telegram/Optimus Desk answers, --closes, or LinkApprovals).
-    // Each card keeps its own deadline so a newly dropped card never piggybacks on an older timer.
-    const flushClosures = Effect.fn("CosmohubCardSync.flushClosures")(function* () {
-      if (queuedCloses.size === 0 && pendingClose.size === 0) {
-        yield* Queue.take(closeWake);
-      }
-      const now = yield* Clock.currentTimeMillis;
-      for (const [cardId, entry] of queuedCloses) {
-        queuedCloses.delete(cardId);
-        if (!pendingClose.has(cardId)) {
-          pendingClose.set(cardId, { entry, dueAt: now + closeGraceMs, attempts: 0 });
-        }
-      }
-      let nextDue = Infinity;
-      const ready: Array<readonly [string, Entry, number]> = [];
-      for (const [cardId, item] of pendingClose) {
-        if (item.dueAt <= now) {
-          ready.push([cardId, item.entry, item.attempts]);
-        } else if (item.dueAt < nextDue) {
-          nextDue = item.dueAt;
-        }
-      }
-      if (ready.length > 0) {
-        yield* Effect.forEach(
-          ready.slice(0, 16),
-          ([cardId, entry, attempts]) =>
-            Effect.gen(function* () {
-              if (!pendingClose.delete(cardId)) return;
-              if (entries.has(entry.payload.source_key)) return;
-              if (entry.remote?.status !== "open" && entry.remote?.status !== "aside") return;
-              closingInFlight.add(cardId);
-              const ok = yield* send(
-                Request.post(`${config.base}/${cardId}/state`).pipe(
-                  Request.bodyJsonUnsafe({ action: "dismissed", surface: "t3" }),
-                ),
-                entry,
-              ).pipe(Effect.ensuring(Effect.sync(() => closingInFlight.delete(cardId))));
-              const cancelled = closeCancelled.delete(cardId);
-              if (
-                !ok &&
-                !cancelled &&
-                attempts + 1 < MAX_CLOSE_ATTEMPTS &&
-                !entries.has(entry.payload.source_key) &&
-                !pendingClose.has(cardId) &&
-                (entry.remote?.status === "open" || entry.remote?.status === "aside")
-              ) {
-                const retryAt =
-                  (yield* Clock.currentTimeMillis) +
-                  Math.min(60_000, Math.max(10, closeGraceMs) * 2 ** attempts);
-                pendingClose.set(cardId, { entry, dueAt: retryAt, attempts: attempts + 1 });
-              }
-            }),
-          { concurrency: 4, discard: true },
+  const post = Effect.fn("CosmohubCardSync.post")(function* (
+    id: string,
+    route: string,
+    body: Record<string, unknown>,
+  ) {
+    if (!config) return false;
+    for (const [threadId, entries] of active) {
+      for (const [attachmentId, prev] of entries) {
+        if (prev.card_id !== id) continue;
+        const result = yield* send(
+          Request.post(`${config.base}/${id}/${route}`).pipe(
+            Request.bodyJsonUnsafe({ ...body, surface: "t3" }),
+          ),
         );
-        return;
+        if (!result || result === "conflict" || result.card_id !== id) return false;
+        if (entries.get(attachmentId) === prev) {
+          entries.set(attachmentId, result);
+          yield* PubSub.publish(changes, threadId);
+        }
+        return true;
       }
-      if (nextDue < Infinity) {
-        const waitMs = Math.max(1, nextDue - now);
-        yield* Effect.race(Effect.sleep(waitMs), Queue.take(closeWake));
-      }
-    });
-    yield* forkParked(flushClosures().pipe(Effect.forever));
+    }
+    return false;
+  });
 
-    // The hub has no replay cursor. Read state after subscribing so events missed while
-    // disconnected are covered, without repeating writes or creating more audit events.
+  const start = Effect.gen(function* () {
+    if (!config) return;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+
+    const incoming = Effect.fn("CosmohubCardSync.incoming")(function* (
+      row: RemoteCard,
+      expected?: { card_id: string; revision: number },
+    ) {
+      const ref =
+        expected ??
+        (yield* sql<{ card_id: string; revision: number }>`
+        SELECT card_id, revision FROM orchestration_v2_projection_cards WHERE hub_card_id=${row.card_id}
+          AND recipient='user' AND kind <> 'handoff' AND revision=hub_synced_revision`)[0];
+      if (!ref) return;
+      const card = yield* store.getCardById(ref.card_id);
+      if (
+        !card ||
+        card.revision !== ref.revision ||
+        card.hubSyncedRevision !== ref.revision ||
+        card.hubCardId !== row.card_id ||
+        card.recipient !== "user" ||
+        card.kind === "handoff" ||
+        (row.source_key &&
+          row.source_key !== sourceKey(env, card.threadId, card.attachmentId ?? card.cardId)) ||
+        (row.updated_at ?? Infinity) < (card.hubUpdatedAt ?? 0) ||
+        (row.status === "open" &&
+          card.status !== "open" &&
+          row.updated_at !== undefined &&
+          row.updated_at === card.hubUpdatedAt)
+      )
+        return;
+      const status = row.status === "reopened" ? "open" : row.status;
+      if (status !== "aside" && status !== "expired" && status !== statusOf(card.status)) {
+        yield* orchestrator.dispatch({
+          type: "card.state.change",
+          threadId: card.threadId,
+          cardId: card.cardId,
+          commandId: CommandId.make(`server:hub:${card.cardId}:${card.revision}:${status}`),
+          hubRevision: card.revision,
+          hubUpdatedAt: row.updated_at,
+          status,
+        });
+      }
+      yield* remember(card, row);
+    });
+
+    const sync = Effect.fn("CosmohubCardSync.sync")(function* (
+      card: ProjectedCard,
+      resolve: Effect.Success<typeof readTiers>,
+    ) {
+      if (card.recipient !== "user" || card.kind === "handoff" || card.status === "delivered")
+        return false;
+      const [source] = yield* sql<{
+        title: string;
+        projectId: string;
+        workspaceRoot: string;
+        projectSlug: string | null;
+        client: string | null;
+      }>`
+        SELECT t.title, t.project_id AS projectId, coalesce(p.workspace_root,json_extract(t.payload_json,'$.worktreePath'),'') AS workspaceRoot,
+          json_extract(t.payload_json,'$.cosmos.project') AS projectSlug, json_extract(t.payload_json,'$.cosmos.client') AS client
+        FROM orchestration_v2_projection_threads t LEFT JOIN projection_projects p ON p.project_id=t.project_id
+        WHERE t.thread_id=${card.threadId}`;
+      if (!source) return false;
+      const thread = bind({
+        ...source,
+        id: card.threadId,
+        projectSlug: source.projectSlug ?? undefined,
+        client: source.client ?? undefined,
+      });
+      const payload = metadata(
+        env,
+        thread,
+        {
+          id: card.attachmentId ?? card.cardId,
+          name: card.pageName,
+          title: card.title,
+          kind: card.kind,
+          createdAt: card.createdAt,
+          ...(card.ticketId ? { ticketId: card.ticketId } : {}),
+        },
+        resolve(thread),
+      );
+      const remote = yield* send(
+        Request.put(config.base + "/upsert").pipe(Request.bodyJsonUnsafe(payload)),
+      );
+      if (
+        !remote ||
+        remote === "conflict" ||
+        (remote.source_key && remote.source_key !== payload.source_key)
+      )
+        return false;
+      const status = card.status === "closed" ? "dismissed" : card.status;
+      const action =
+        status !== "open"
+          ? status
+          : card.hubStatus && card.hubStatus !== "open" && card.hubStatus !== "aside"
+            ? "reopened"
+            : undefined;
+      let row = remote;
+      if (action) {
+        const result = yield* send(
+          Request.post(`${config.base}/${remote.card_id}/state`).pipe(
+            Request.bodyJsonUnsafe({ action, surface: "t3" }),
+          ),
+          true,
+        );
+        if (!result || (result !== "conflict" && result.card_id !== remote.card_id)) return false;
+        row = result === "conflict" ? { ...remote, status } : result;
+      }
+      yield* store.markCardHubSynced(card.cardId, card.revision, {
+        id: remote.card_id,
+        status,
+        updatedAt: row.updated_at,
+      });
+      // A backfilled page can already have been answered on the hub before the first sync.
+      if (!action && row.status !== "open" && row.status !== "aside")
+        yield* incoming(row, { card_id: card.cardId, revision: card.revision });
+      else yield* remember(card, row);
+      return true;
+    });
+
+    const flush = Effect.fn("CosmohubCardSync.flush")(function* () {
+      const batch = yield* store.listUnsyncedCardsForHub(64);
+      if (!batch.length) return "idle";
+      const resolve = yield* readTiers;
+      for (const card of batch) if (!(yield* sync(card, resolve))) return "failed";
+      return "more";
+    });
+    yield* forkParked(
+      Effect.gen(function* () {
+        let retryMs = 1000;
+        while (true) {
+          const result = yield* flush().pipe(Effect.orElseSucceed(() => "failed" as const));
+          if (result !== "more") yield* Effect.sleep(result === "idle" ? 1000 : retryMs);
+          retryMs = result === "failed" ? Math.min(60_000, retryMs * 2) : 1000;
+        }
+      }),
+    );
+
+    // The stream has no replay cursor. Pin each GET to the revision read before the request.
     const reconcile = Effect.fn("CosmohubCardSync.reconcile")(function* () {
+      const cards = yield* sql<{ card_id: string; hub_card_id: string; revision: number }>`
+        SELECT card_id,hub_card_id,revision FROM orchestration_v2_projection_cards
+        WHERE recipient='user' AND kind <> 'handoff' AND status='open'
+          AND hub_synced_revision=revision AND hub_card_id IS NOT NULL`;
       yield* Effect.forEach(
-        [...byId],
-        ([id, entry]) => send(Request.get(`${config.base}/${id}`), entry),
+        cards,
+        (card) =>
+          Effect.gen(function* () {
+            const row = yield* send(Request.get(`${config.base}/${card.hub_card_id}`));
+            if (row && row !== "conflict") yield* incoming(row, card);
+          }),
         { concurrency: 4, discard: true },
       );
     });
     let delay = 1000;
     const listen = Effect.fn("CosmohubCardSync.listen")(
       function* () {
-        const response = yield* HttpClient.withScope(client)
+        const response = yield* HttpClient.withScope(client.pipe(HttpClient.filterStatusOk))
           .execute(
             Request.get(config.base + "/stream").pipe(
               Request.bearerToken(config.bearer),
@@ -411,14 +421,15 @@ const make = Effect.gen(function* () {
             ),
           )
           .pipe(Effect.timeout("5 seconds"));
-        yield* Effect.forkChild(reconcile());
+        yield* Effect.forkChild(reconcile().pipe(Effect.ignore({ log: true })));
         yield* response.stream.pipe(
           Stream.decodeText,
           Stream.pipeThroughChannel(Sse.decode({ maxEventSize: 512 * 1024 })),
           Stream.runForEach((event) => {
             if (event.event === "ready") return Effect.void;
             delay = 1000;
-            return apply(Option.getOrUndefined(decodeEvent(event.data)));
+            const row = unpack(Option.getOrUndefined(decodeEvent(event.data)));
+            return row ? incoming(row) : Effect.void;
           }),
         );
       },
@@ -435,30 +446,25 @@ const make = Effect.gen(function* () {
         }
       }),
     );
-  }
-
-  const post = Effect.fn("CosmohubCardSync.post")(function* (
-    id: string,
-    route: string,
-    body: Readonly<{ readonly action?: string } & Record<string, unknown>>,
-  ) {
-    if (route === "state" && body.action !== "seen") cancelClose(id);
-    const entry = byId.get(id) ?? recent.get(id);
-    if (!config || !entry) return false;
-    return yield* send(
-      Request.post(`${config.base}/${id}/${route}`).pipe(
-        Request.bodyJsonUnsafe({ ...body, surface: "t3" }),
-      ),
-      entry,
-    );
   });
+
   return CosmohubCardSync.of({
     enabled: !!config,
+    start,
     prepare: prepare(),
     subscribeChanges: PubSub.subscribe(changes),
     activeThreads: Effect.sync(() => [...active.keys()]),
-    forgetThread: (id, closeActive = true) => retain(id, undefined, closeActive),
+    forgetThread: (id) => active.delete(id),
     syncCardState: Effect.fn("CosmohubCardSync.syncCardState")(function* ({ cardId, action }) {
+      // The web client sends these after recording the visit or the signed answer.
+      if (action === "answered" || action === "dismissed" || action === "reopened") {
+        if (!config) return false;
+        const expected = action === "reopened" ? "open" : action;
+        const [card] = yield* sql<{ status: ProjectedCard["status"] }>`
+          SELECT status FROM orchestration_v2_projection_cards WHERE hub_card_id = ${cardId}
+          AND recipient = 'user' AND kind <> 'handoff'`.pipe(Effect.orElseSucceed(() => []));
+        return card !== undefined && statusOf(card.status) === expected;
+      }
       return yield* post(cardId, "state", { action });
     }),
     setCardTierOverride: Effect.fn("CosmohubCardSync.setCardTierOverride")(function* ({
@@ -469,4 +475,9 @@ const make = Effect.gen(function* () {
     }),
   });
 });
-export const layer = Layer.effect(CosmohubCardSync, make);
+export const layer = Layer.effect(CardEnrichment.CardEnrichment, CosmohubCardSync).pipe(
+  Layer.provideMerge(Layer.effect(CosmohubCardSync, make)),
+);
+export const worker = Layer.effectDiscard(
+  Effect.flatMap(CosmohubCardSync, (service) => service.start),
+);

@@ -1,14 +1,28 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2CardStateChanged } from "@t3tools/contracts/orchestrationV2";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Serve actual HTTP and SSE frames on loopback.
-import * as NodeHttp from "node:http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as TestClock from "effect/testing/TestClock";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import {
+  makeThread,
+  threadCreatedEvent,
+  TEST_PROVIDER_DRIVER,
+  TEST_PROVIDER_INSTANCE_ID,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as Sync from "./CosmohubCardSync.ts";
 
 const thread = { id: ThreadId.make("thread:1"), title: "coop FP" };
@@ -18,13 +32,24 @@ const page = {
   kind: "blocker",
   ticketId: "FP-12",
   title: "private draft",
-  createdAt: "2026-12-29T12:00:00Z",
+  createdAt: "2026-12-29T12:00:00.000Z",
 } as const;
-
-const testLayer = (url?: string) =>
+const layer = McpToolkitSupport.makeMcpTestBaseLayer({
+  name: "hub",
+  adapterRegistry: ProviderAdapterRegistry.layerSingle(
+    McpToolkitSupport.makeScriptedProviderAdapter({
+      instanceId: TEST_PROVIDER_INSTANCE_ID,
+      driver: TEST_PROVIDER_DRIVER,
+      model: "gpt-5.4",
+      cwd: process.cwd(),
+      capabilities: CodexProviderCapabilities,
+      turns: [],
+    }),
+  ),
+});
+const testLayer = (client: HttpClient.HttpClient, enabled = true) =>
   Sync.layer.pipe(
-    Layer.provide(NodeServices.layer),
-    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(EnvironmentId.make("env")),
@@ -37,203 +62,296 @@ const testLayer = (url?: string) =>
           COSMOHUB_CONFIG: "/missing/hub.toml",
           T3CODE_PROJECTS_TOML: "/missing/projects.toml",
           T3CODE_COSMOS_CONSOLE: "/missing/console.toml",
-          ...(url ? { COSMOHUB_URL: url, COSMOHUB_TOKEN: "test" } : {}),
+          ...(enabled ? { COSMOHUB_URL: "https://hub.test", COSMOHUB_TOKEN: "test" } : {}),
         }),
       ),
     ),
   );
 
-it.live("keeps local priority without config and on a refused connection", () =>
-  Effect.forEach(
-    [undefined, "http://127.0.0.1:1"],
-    (url) =>
-      Effect.gen(function* () {
-        const sync = yield* Sync.CosmohubCardSync;
-        const enrich = yield* sync.prepare;
-        expect(enrich(thread, [page])).toEqual([{ ...page, tier: "client" }]);
-        expect(yield* sync.syncCardState({ cardId: "CRD-1", action: "seen" })).toBe(false);
-      }).pipe(Effect.provide(testLayer(url))),
-    { discard: true },
+const setup = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const threadId = thread.id;
+  yield* sink.write({
+    events: [
+      threadCreatedEvent(
+        "thread",
+        makeThread(threadId, yield* DateTime.now, { title: thread.title }),
+      ),
+    ],
+  });
+  const add = (id: number, name = "page-" + id, internal = false) =>
+    orchestrator.dispatch({
+      type: "card.upsert",
+      threadId,
+      commandId: CommandId.make("add-" + id),
+      card: {
+        cardId: String(id),
+        sourceKey: "source-" + id,
+        recipient: internal ? "orchestrator" : "user",
+        kind: internal ? "handoff" : "result",
+        pageName: name,
+        attachmentId: id === 1 ? page.id : `${id}-html`,
+        title: page.title,
+        summary: "private payload",
+        createdAt: DateTime.formatIso(
+          DateTime.add(DateTime.makeUnsafe(page.createdAt), { seconds: id }),
+        ),
+      },
+    });
+  let seq = 0;
+  const change = (
+    id: number,
+    status: OrchestrationV2CardStateChanged["status"],
+    hubRevision?: number,
+  ) =>
+    orchestrator.dispatch({
+      type: "card.state.change",
+      threadId,
+      commandId: CommandId.make("change-" + ++seq),
+      cardId: String(id),
+      status,
+      hubRevision,
+    });
+  let online = true;
+  const sent: string[] = [];
+  const actions: string[] = [];
+  const rows = new Map<string, string>();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const client = HttpClient.make((request, url) =>
+    Effect.sync(() => {
+      expect(request.headers.authorization).toBe("Bearer test");
+      const respond = (response: Response) => HttpClientResponse.fromWeb(request, response);
+      if (url.pathname.endsWith("/stream"))
+        return respond(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                stream = controller;
+              },
+            }),
+            { headers: { "Content-Type": "text/event-stream" } },
+          ),
+        );
+      const body =
+        request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+      if (body) sent.push(body);
+      if (!online) return respond(new Response(null, { status: 503 }));
+      const input = body
+        ? (JSON.parse(body) as { attachment_id?: string; action?: string; tier_override?: string })
+        : {};
+      const id = input.attachment_id
+        ? "CRD-" + (input.attachment_id === page.id ? "1" : input.attachment_id.split("-")[0])
+        : url.pathname.split("/").find((part) => part.startsWith("CRD-"))!;
+      if (input.action) {
+        actions.push(id + " " + input.action);
+        if (input.action === "superseded")
+          return respond(Response.json({ error: "invalid_transition" }, { status: 409 }));
+        if (input.action !== "seen")
+          rows.set(id, input.action === "reopened" ? "open" : input.action);
+      }
+      return respond(
+        Response.json({
+          card_id: id,
+          status: rows.get(id) ?? "open",
+          updated_at: sent.length,
+          tier_override: input.tier_override ?? "product",
+          seen_at: 1,
+        }),
+      );
+    }),
+  );
+  return {
+    store,
+    orchestrator,
+    add,
+    change,
+    sent,
+    actions,
+    rows,
+    client,
+    connect: (available: boolean) => {
+      online = available;
+    },
+    emit: (status: string, updated_at: number) => {
+      rows.set("CRD-1", status);
+      stream.enqueue(
+        new TextEncoder().encode(
+          "event: card_state\ndata: " +
+            JSON.stringify({ card_id: "CRD-1", status, updated_at }) +
+            "\n\n",
+        ),
+      );
+    },
+  };
+});
+
+it.effect("keeps local priority without configuration", () =>
+  Effect.gen(function* () {
+    const sync = yield* Sync.CosmohubCardSync;
+    expect((yield* sync.prepare)(thread, [page])).toEqual([{ ...page, tier: "client" }]);
+    expect(yield* sync.syncCardState({ cardId: "CRD-1", action: "seen" })).toBe(false);
+  }).pipe(
+    Effect.provide(
+      testLayer(
+        HttpClient.make(() => Effect.die("unexpected request")),
+        false,
+      ).pipe(Layer.provide(layer)),
+    ),
   ),
 );
 
-it.live("upserts only metadata once, follows SSE and syncs local state and priority", () =>
-  Effect.gen(function* () {
-    const sent: string[] = [];
-    let row = {
-      card_id: "CRD-7",
-      source_key: "t3:env:thread:1:a-html",
-      tier_override: "product",
-      status: "aside",
-      seen_at: 1,
-    };
-    const stream = Promise.withResolvers<NodeHttp.ServerResponse>();
-    const url = yield* Effect.acquireRelease(
-      Effect.promise(async () => {
-        const server = NodeHttp.createServer((req, res) => {
-          if (req.headers.authorization !== "Bearer test") {
-            res.writeHead(401).end();
-            return;
-          }
-          if (req.url === "/api/v1/cards/stream") {
-            res.writeHead(200, { "Content-Type": "text/event-stream" });
-            res.flushHeaders();
-            stream.resolve(res);
-            return;
-          }
-          if (req.method === "GET" && req.url === "/api/v1/cards/CRD-7") {
-            res.end(JSON.stringify({ card: row, events: [] }));
-            return;
-          }
-          let body = "";
-          req.on("data", (chunk) => (body += chunk));
-          req.on("end", () => {
-            sent.push(req.method + " " + req.url + " " + body);
-            if (req.url?.endsWith("/tier")) row = { ...row, tier_override: "" };
-            if (req.url?.endsWith("/state")) row = { ...row, status: "open" };
-            res.end(JSON.stringify(row));
-          });
-        });
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-        const address = server.address();
-        return {
-          server,
-          url: "http://127.0.0.1:" + (typeof address === "object" && address?.port),
-        };
-      }),
-      ({ server }) =>
-        Effect.sync(() => {
-          server.close();
-          server.closeAllConnections();
-        }),
-    );
-    yield* Effect.gen(function* () {
-      const sync = yield* Sync.CosmohubCardSync;
-      const changes = yield* sync.subscribeChanges;
-      const enrich = yield* sync.prepare;
-      const cards = () => enrich(thread, [page]);
-      cards();
-      cards();
-      expect(yield* PubSub.take(changes)).toBe(thread.id);
-      expect(cards()).toMatchObject([
-        { cardId: "CRD-7", status: "aside", tierOverride: "product", seenAt: 1 },
-      ]);
-      expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain("PUT /api/v1/cards/upsert");
-      expect(sent[0]).toContain('"source_key":"t3:env:thread:1:a-html"');
-      expect(sent[0]).not.toContain("private draft");
-      const sse = yield* Effect.promise(() => stream.promise);
-      row = { ...row, status: "answered" };
-      sse.write("event: card_state\ndata: " + JSON.stringify(row) + "\n\n");
-      yield* PubSub.take(changes);
-      expect(cards()).toEqual([]);
-      expect(yield* sync.syncCardState({ cardId: "CRD-7", action: "reopened" })).toBe(true);
-      expect(cards()).toMatchObject([{ status: "open" }]);
-      expect(yield* sync.setCardTierOverride({ cardId: "CRD-7", tierOverride: null })).toBe(true);
-      expect(cards()[0]?.tierOverride).toBeUndefined();
-      expect(sent[1]).toContain('POST /api/v1/cards/CRD-7/state {"action":"reopened"');
-      expect(sent[2]).toContain('POST /api/v1/cards/CRD-7/tier {"tier_override":""');
-      yield* PubSub.take(changes);
-      yield* PubSub.take(changes);
-      sse.end();
-      row = { ...row, status: "dismissed" };
-      yield* PubSub.take(changes);
-      expect(cards()).toEqual([]);
-      expect(sent).toHaveLength(3);
-      sync.forgetThread(thread.id);
-      expect(yield* sync.activeThreads).toEqual([]);
-      expect(yield* sync.syncCardState({ cardId: "CRD-7", action: "reopened" })).toBe(true);
-    }).pipe(Effect.provide(testLayer(url.url)));
-  }).pipe(Effect.scoped),
-);
-
-it.live(
-  "auto-dismisses open remote cards when a thread is forgotten, except departed handoffs",
+it.effect(
+  "keeps turns independent through ten minutes of 503s and drains every revision in creation order",
   () =>
     Effect.gen(function* () {
-      const sent: string[] = [];
-      let dismissFailuresRemaining = 1;
-      const dismissed = Promise.withResolvers<void>();
-      const url = yield* Effect.acquireRelease(
-        Effect.promise(async () => {
-          const server = NodeHttp.createServer((req, res) => {
-            if (req.url === "/api/v1/cards/stream") {
-              res.writeHead(200, { "Content-Type": "text/event-stream" });
-              res.flushHeaders();
-              return;
-            }
-            let body = "";
-            req.on("data", (chunk) => (body += chunk));
-            req.on("end", () => {
-              sent.push(req.method + " " + req.url + " " + body);
-              if (req.url === "/api/v1/cards/upsert") {
-                const parsed = JSON.parse(body) as { source_key: string };
-                const cardId = parsed.source_key.endsWith(":a-html") ? "CRD-10" : "CRD-11";
-                res.end(
-                  JSON.stringify({
-                    card_id: cardId,
-                    source_key: parsed.source_key,
-                    status: "open",
-                    updated_at: 1,
-                  }),
-                );
-                return;
-              }
-              if (req.url === "/api/v1/cards/CRD-10/state" && body.includes('"dismissed"')) {
-                if (dismissFailuresRemaining > 0) {
-                  dismissFailuresRemaining -= 1;
-                  res.writeHead(503).end("retry");
-                  return;
-                }
-                dismissed.resolve();
-              }
-              res.end(
-                JSON.stringify({
-                  card_id: "CRD-10",
-                  status: body.includes('"dismissed"') ? "dismissed" : "open",
-                  updated_at: body.includes('"dismissed"') ? 3 : 2,
-                }),
-              );
-            });
-          });
-          await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-          const address = server.address();
-          return {
-            server,
-            url: "http://127.0.0.1:" + (typeof address === "object" && address?.port),
-          };
-        }),
-        ({ server }) =>
-          Effect.sync(() => {
-            server.close();
-            server.closeAllConnections();
-          }),
-      );
-      const thread2 = { id: ThreadId.make("thread:2"), title: "departed" };
-      const page2 = { ...page, id: "b-html" } as const;
+      const { client, connect, add, change, orchestrator, store, sent, actions } = yield* setup;
+      for (const id of [4, 2, 1, 3]) yield* add(id);
+      connect(false);
       yield* Effect.gen(function* () {
         const sync = yield* Sync.CosmohubCardSync;
         const changes = yield* sync.subscribeChanges;
-        const enrich = yield* sync.prepare;
-        enrich(thread, [page]);
-        enrich(thread2, [page2]);
-        yield* PubSub.take(changes);
-        yield* PubSub.take(changes);
-
-        // Departed thread forgets locally without dismissing in Cosmohub.
-        sync.forgetThread(thread2.id, false);
-        // Settled/closed thread auto-dismisses its open remote card after grace; `seen` must not cancel it.
-        sync.forgetThread(thread.id, true);
-        expect(yield* sync.syncCardState({ cardId: "CRD-10", action: "seen" })).toBe(true);
-        yield* Effect.promise(() => dismissed.promise);
+        yield* sync.start;
+        yield* TestClock.adjust("5 minutes");
+        expect(sent.length).toBeGreaterThan(5);
+        const threadId = thread.id;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make("run"),
+          messageId: MessageId.make("run"),
+          text: "Run",
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "start_immediately" },
+          attachments: [],
+        });
+        yield* worker.drain();
+        expect((yield* store.getThreadRecords(threadId, ["runs"])).runs[0]?.status).toBe("running");
+        yield* change(1, "answered");
+        yield* change(2, "superseded");
+        yield* change(3, "closed");
+        yield* change(4, "dismissed");
+        yield* TestClock.adjust("5 minutes");
+        const pending = yield* store.listUnsyncedCardsForHub();
+        expect(pending.map((card) => card.cardId)).toEqual(["1", "2", "3", "4"]);
+        expect(pending.every((card) => card.hubSyncedRevision === 0 && card.revision === 2)).toBe(
+          true,
+        );
+        expect(sent.length).toBeLessThan(20);
+        sent.length = 0;
+        connect(true);
+        yield* TestClock.adjust("60 seconds");
+        for (let i = 0; i < 4; i++) yield* PubSub.take(changes);
+        expect(actions).toEqual([
+          "CRD-1 answered",
+          "CRD-2 superseded",
+          "CRD-3 dismissed",
+          "CRD-4 dismissed",
+        ]);
         expect(
-          sent.some(
-            (entry) =>
-              entry.includes("POST /api/v1/cards/CRD-10/state") &&
-              entry.includes('"action":"dismissed"'),
-          ),
-        ).toBe(true);
-        expect(sent.some((entry) => entry.includes("CRD-11/state"))).toBe(false);
-      }).pipe(Effect.provide(testLayer(url.url)), Effect.provideService(Sync.CloseGraceMs, 30));
-    }).pipe(Effect.scoped),
+          sent
+            .filter((body) => body.includes("attachment_id"))
+            .map((body) => JSON.parse(body).attachment_id),
+        ).toEqual(["a-html", "2-html", "3-html", "4-html"]);
+        expect(yield* store.listUnsyncedCardsForHub()).toHaveLength(0);
+        expect(yield* sync.syncCardState({ cardId: "CRD-3", action: "dismissed" })).toBe(true);
+        expect(yield* sync.syncCardState({ cardId: "CRD-3", action: "reopened" })).toBe(false);
+        yield* change(3, "open");
+        yield* TestClock.adjust(1001);
+        yield* PubSub.take(changes);
+        expect(actions.at(-1)).toBe("CRD-3 reopened");
+        expect(yield* store.getCardById("3")).toMatchObject({ revision: 3, hubSyncedRevision: 3 });
+      }).pipe(Effect.scoped, Effect.provide(testLayer(client)));
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "isolates handoffs and PolicyGate, accepts external state changes and rejects stale revisions",
+  () =>
+    Effect.gen(function* () {
+      const { client, add, change, store, sent, emit } = yield* setup;
+      yield* add(1, page.name);
+      yield* add(2, "outbound-failure~7");
+      yield* add(3, "private handoff", true);
+      yield* Effect.gen(function* () {
+        const sync = yield* Sync.CosmohubCardSync;
+        const changes = yield* sync.subscribeChanges;
+        yield* sync.start;
+        yield* PubSub.take(changes);
+        yield* PubSub.take(changes);
+        expect(sent).toHaveLength(2);
+        expect(sent.join("")).not.toContain("private");
+        expect(JSON.parse(sent[0]!)).toMatchObject({
+          attachment_id: page.id,
+          source_key: "t3:env:thread:1:a-html",
+          created_at: Date.parse(page.createdAt) + 1000,
+          title: "PolicyGate",
+          thread_title: "",
+        });
+        expect((yield* sync.prepare)(thread, [page])).toMatchObject([
+          { cardId: "CRD-1", tierOverride: "product", seenAt: 1 },
+        ]);
+        expect(yield* sync.setCardTierOverride({ cardId: "CRD-1", tierOverride: null })).toBe(true);
+        yield* PubSub.take(changes);
+        expect((yield* sync.prepare)(thread, [page])[0]?.tierOverride).toBeUndefined();
+        emit("aside", 4);
+        yield* PubSub.take(changes);
+        expect((yield* sync.prepare)(thread, [page])[0]?.status).toBe("aside");
+        expect((yield* store.getCardById("1"))?.revision).toBe(1);
+        emit("dismissed", 5);
+        yield* PubSub.take(changes);
+        yield* change(1, "open", 1);
+        yield* TestClock.adjust("1 minute");
+        expect(yield* store.getCardById("1")).toMatchObject({
+          status: "dismissed",
+          revision: 2,
+          hubSyncedRevision: 2,
+        });
+        expect(sent).toHaveLength(3);
+        expect(yield* store.listUnsyncedCardsForHub()).toEqual([]);
+        emit("open", 4);
+        emit("reopened", 6);
+        yield* PubSub.take(changes);
+        expect(yield* store.getCardById("1")).toMatchObject({
+          status: "open",
+          revision: 3,
+          hubUpdatedAt: 6,
+          hubSyncedRevision: 3,
+        });
+        emit("answered", 7);
+        yield* PubSub.take(changes);
+        expect(yield* store.getCardById("1")).toMatchObject({
+          status: "answered",
+          revision: 4,
+          hubSyncedRevision: 4,
+        });
+      }).pipe(Effect.scoped, Effect.provide(testLayer(client)));
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "reconciles an answer missed during restart without re-upserting or reopening the page",
+  () =>
+    Effect.gen(function* () {
+      const { client, add, store, sent, rows } = yield* setup;
+      yield* add(1);
+      const run = Effect.gen(function* () {
+        const sync = yield* Sync.CosmohubCardSync;
+        const changes = yield* sync.subscribeChanges;
+        yield* sync.start;
+        yield* PubSub.take(changes);
+      }).pipe(Effect.scoped, Effect.provide(testLayer(client)));
+      yield* run;
+      rows.set("CRD-1", "answered");
+      yield* run;
+      expect(yield* store.getCardById("1")).toMatchObject({
+        status: "answered",
+        revision: 2,
+        hubSyncedRevision: 2,
+      });
+      expect(sent).toHaveLength(1);
+    }).pipe(Effect.provide(layer)),
 );

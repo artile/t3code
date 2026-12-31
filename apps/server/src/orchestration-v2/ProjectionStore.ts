@@ -142,7 +142,7 @@ import {
   extractOuiInboxFromHtml,
   type ParsedOuiInbox,
 } from "../cosmos/OuiInboxParser.ts";
-import * as CosmohubCardSync from "../cosmos/CosmohubCardSync.ts";
+import * as CardEnrichment from "../cosmos/CardEnrichment.ts";
 import { type ClosingMessage, openPromise, readPromise } from "../cosmos/openPromise.ts";
 import { ANSWER_SIGNATURE, QUESTION_ANSWER_MESSAGE } from "@t3tools/shared/cardSignature";
 import type { ReaderMessage } from "../cosmos/waitingCards.ts";
@@ -947,6 +947,7 @@ export interface ProjectionStoreV2Shape {
   readonly markCardHubSynced: (
     cardId: string,
     revision: number,
+    remote?: { id: string; status: string; updatedAt?: number | undefined },
   ) => Effect.Effect<void, ProjectionStoreV2Error>;
   readonly getCardById: (
     id: string,
@@ -3354,7 +3355,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
     const cardSync = Option.getOrUndefined(
-      yield* Effect.serviceOption(CosmohubCardSync.CosmohubCardSync),
+      yield* Effect.serviceOption(CardEnrichment.CardEnrichment),
     );
     const optionalServerConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
     const optionalFileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
@@ -15242,8 +15243,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       if (cardSync && (rows.hasPageFiles || rows.cardRows.length > 0)) {
         const active = shells.filter((shell) => {
           if (shell.waitingCards?.length && shell.handoff?.state !== "departed") return true;
-          if (cardSync.enabled)
-            cardSync.forgetThread(shell.id, shell.handoff?.state !== "departed");
+          cardSync.forgetThread(shell.id);
           return false;
         });
         if (active.length) {
@@ -16152,9 +16152,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listUnsyncedCardsForHub: readOnReader((limit?: number) =>
         cards.listUnsyncedCardsForHub(limit).pipe(Effect.mapError(shellSnapshotReadError)),
       ),
-      markCardHubSynced: (id, revision) =>
+      markCardHubSynced: (id, revision, remote) =>
         cards
-          .markCardHubSynced(id, revision)
+          .markCardHubSynced(id, revision, remote)
           .pipe(
             Effect.mapError(
               (cause) => new ProjectionStoreApplyEventError({ eventType: "hub sync", cause }),

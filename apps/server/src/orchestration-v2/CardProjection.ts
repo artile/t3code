@@ -53,6 +53,9 @@ interface CardRow {
   readonly answered_message_id: string | null;
   readonly revision: number;
   readonly hub_synced_revision: number;
+  readonly hub_card_id: string | null;
+  readonly hub_status: string | null;
+  readonly hub_updated_at: number | null;
   readonly updated_at: string;
   readonly closed_at: string | null;
 }
@@ -66,6 +69,9 @@ const fromRow = (row: CardRow) => ({
   answeredMessageId: row.answered_message_id,
   revision: row.revision,
   hubSyncedRevision: row.hub_synced_revision,
+  hubCardId: row.hub_card_id,
+  hubStatus: row.hub_status,
+  hubUpdatedAt: row.hub_updated_at,
   updatedAt: row.updated_at,
   closedAt: row.closed_at,
 });
@@ -234,8 +240,15 @@ export function makeCardProjection(
     UPDATE orchestration_v2_projection_cards SET status = ${card.status},
       answer_text = ${card.answerText ?? null}, answered_message_id = ${card.answeredMessageId ?? null},
       superseded_by = ${card.supersededBy ?? null}, updated_at = ${at},
+      ${
+        card.hubRevision === undefined
+          ? sql``
+          : sql`hub_synced_revision = revision + 1,
+        hub_status = ${card.status}, hub_updated_at = coalesce(${card.hubUpdatedAt ?? null},hub_updated_at),`
+      }
       closed_at = ${card.status === "open" ? null : at}, revision = revision + 1
     WHERE thread_id = ${threadId} AND card_id = ${card.cardId}
+      ${card.hubRevision === undefined ? sql`` : sql`AND revision = ${card.hubRevision} AND hub_synced_revision = revision`}
       ${card.status === "answered" && card.answeredMessageId !== undefined ? sql`AND status = 'open' AND created_at <= ${at}` : sql``}
   `;
 
@@ -375,15 +388,19 @@ export function makeCardProjection(
     limit = 100,
   ) {
     return (yield* sql<CardRow>`SELECT * FROM orchestration_v2_projection_cards
-      WHERE hub_synced_revision < revision ORDER BY hub_synced_revision, revision, rowid LIMIT ${limit}`).map(
-      fromRow,
-    );
+      WHERE recipient = 'user' AND kind <> 'handoff' AND hub_synced_revision < revision
+      ORDER BY created_at ASC, rowid LIMIT ${limit}`).map(fromRow);
   });
   const markCardHubSynced = Effect.fn("ProjectionStore.markCardHubSynced")(function* (
     cardId: string,
     revision: number,
+    remote?: { id: string; status: string; updatedAt?: number | undefined },
   ) {
-    yield* sql`UPDATE orchestration_v2_projection_cards SET hub_synced_revision = ${revision}
+    yield* sql`UPDATE orchestration_v2_projection_cards SET
+      hub_card_id = coalesce(${remote?.id ?? null}, hub_card_id),
+      hub_status = coalesce(${remote?.status ?? null}, hub_status),
+      hub_updated_at = coalesce(${remote?.updatedAt ?? null}, hub_updated_at),
+      hub_synced_revision = ${revision}
       WHERE card_id = ${cardId} AND hub_synced_revision < ${revision} AND revision >= ${revision}`;
   });
   const getCardById = Effect.fn("ProjectionStore.getCardById")(function* (id: string) {

@@ -980,6 +980,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "prepared-run.retry":
     case "subagent.stop":
     case "run.interrupt":
+    case "thread.turn-finish.correct":
     case "thread.turn-finish.exposed":
     case "thread.turn-finish.record":
     case "run.turn.finish":
@@ -9414,6 +9415,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: {
       readonly preserveQueueHold: boolean;
+      readonly guardOriginRunId?: RunId;
       readonly askingProviderThreadId?: ProviderThreadId | undefined;
       /** The run that asked the question this message answers. */
       readonly answeredRunId?: RunId | undefined;
@@ -10059,7 +10061,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: schemaProblem,
       });
     }
-    const output = outputSchema === undefined ? {} : { outputSchema };
+    const guardOriginRunId =
+      options?.guardOriginRunId ??
+      (command.restartContinuationOfRunId === undefined
+        ? undefined
+        : taskSourceRun?.guardOriginRunId);
+    const runFields = {
+      ...(outputSchema === undefined ? {} : { outputSchema }),
+      ...(guardOriginRunId === undefined
+        ? {}
+        : {
+            guardOriginRunId,
+            guardRetryCount:
+              options?.guardOriginRunId === undefined ? (taskSourceRun?.guardRetryCount ?? 1) : 1,
+          }),
+    };
     if (
       (freshContext || command.outputSchema !== undefined || answersCutRun) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
@@ -10708,7 +10724,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
-        ...output,
+        ...runFields,
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
@@ -11157,7 +11173,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...wakeWorkStartedAt(projection, command),
         ...(freshContext ? { freshContext: true } : {}),
-        ...output,
+        ...runFields,
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
@@ -12044,7 +12060,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...wakeWorkStartedAt(projection, command),
-      ...output,
+      ...runFields,
     };
     const attempt: OrchestrationV2RunAttempt = {
       id: attemptId,
@@ -15814,11 +15830,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .pipe(mapDispatchError(command));
       if (card?.threadId !== threadId)
         return yield* fail("The card does not belong to this thread.");
-      const { cardId, status, answerText, answeredMessageId, supersededBy } = command;
+      const {
+        cardId,
+        status,
+        answerText,
+        answeredMessageId,
+        supersededBy,
+        hubRevision,
+        hubUpdatedAt,
+      } = command;
+      if (
+        hubRevision !== undefined &&
+        (card.revision !== hubRevision ||
+          card.hubSyncedRevision !== hubRevision ||
+          (hubUpdatedAt !== undefined &&
+            card.hubUpdatedAt !== null &&
+            hubUpdatedAt < card.hubUpdatedAt) ||
+          card.recipient !== "user" ||
+          card.kind === "handoff" ||
+          card.status === status)
+      )
+        return;
       yield* emitEvent({
         ...base,
         type: "card.state-changed",
-        payload: { cardId, status, answerText, answeredMessageId, supersededBy },
+        payload: {
+          cardId,
+          status,
+          answerText,
+          answeredMessageId,
+          supersededBy,
+          hubRevision,
+          hubUpdatedAt,
+        },
       });
       return;
     }
@@ -15837,16 +15881,51 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (command.type === "thread.turn-finish.record") {
       const { turnFinish, pages, handoff } = command;
+      const fallback = command.fallback;
       if (
         !run ||
         !run.activeAttemptId ||
         run.activeAttemptId !== turnFinish.attemptId ||
-        (run.status !== "running" && run.status !== "completed" && run.status !== "waiting") ||
+        (turnFinish.source === "fallback") !== !!fallback ||
+        (fallback
+          ? run.completedAt === null || run.turnFinish !== undefined
+          : run.status !== "running" && run.status !== "completed" && run.status !== "waiting") ||
         (run.turnFinish?.source === "finish_turn" &&
           run.turnFinish.attemptId === run.activeAttemptId)
       )
         return yield* fail("The attempt has ended or already finished.");
-      if (run.status !== "running") {
+      if (fallback) {
+        // Publishing the attachment can outlast a Stop, a late finish or a new message.
+        const { runs: current, turnItems } = yield* projectionStore
+          .getThreadRecords(threadId, ["runs", "turnItems"], {
+            latestRunLimit: 1,
+            runStatuses: ["queued"],
+            turnItemTypes: ["run_interrupt_request"],
+            turnItemRunId: fallback.correctionRunId,
+          })
+          .pipe(mapDispatchError(command));
+        const correction = current[0];
+        if (
+          current.length !== 1 ||
+          correction?.id !== fallback.correctionRunId ||
+          !correction.guardOriginRunId ||
+          !correction.guardRetryCount ||
+          correction.turnFinish ||
+          (correction.status === "rolled_back" ? correction.guardOriginRunId : correction.id) !==
+            run.id ||
+          thread.openWork?.items.length ||
+          thread.handoff ||
+          thread.settledOverride === "settled" ||
+          turnItems.some(
+            (item) =>
+              item.type === "run_interrupt_request" &&
+              item.status !== "cancelled" &&
+              !item.stoppedBy &&
+              item.message === RUN_STOPPED_BY_USER_REASON,
+          )
+        )
+          return yield* fail("The correction no longer needs a fallback.");
+      } else if (run.status !== "running") {
         const recent = yield* projectionStore
           .getThreadRecords(threadId, ["runs"], { latestStartedRunOnly: true })
           .pipe(mapDispatchError(command));
@@ -15862,7 +15941,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       let wake = false;
       for (const page of pages) {
         const cardId = pageCardId(threadId, page.attachmentId);
-        const card = yield* projectionStore.readPage(threadId, run.id, page, turnFinish.recordedAt);
+        const card = fallback
+          ? undefined
+          : yield* projectionStore.readPage(threadId, run.id, page, turnFinish.recordedAt);
         if (!turnFinish.cardIds.includes(cardId)) return yield* fail("Missing finish card.");
         wake ||= !!page.card?.asks || !!card?.asks;
         yield* emitEvent({
@@ -15902,6 +15983,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             attachmentId: page.attachmentId,
             title: page.title,
             createdAt: turnFinish.recordedAt,
+            ...(fallback ? { tone: "warn", summary: fallback.body } : {}),
             ...card,
             runId: run.id,
             attemptId: run.activeAttemptId,
@@ -20992,6 +21074,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "queued-run.edit":
         yield* dispatchQueuedRunEdit(command, events, effects);
         break;
+      case "thread.turn-finish.correct": {
+        const { threadId, originRunId, commandId, text } = command;
+        const { runs, thread } = yield* projectionStore
+          .getThreadRecords(threadId, ["runs"], {
+            latestRunLimit: 1,
+            runStatuses: ["queued"],
+          })
+          .pipe(mapDispatchError(command));
+        const origin = runs[0];
+        if (
+          runs.length !== 1 ||
+          origin?.id !== originRunId ||
+          origin.status !== "completed" ||
+          origin.turnFinish ||
+          !origin.finishToolExposed ||
+          origin.guardRetryCount ||
+          thread.archivedAt ||
+          thread.deletedAt ||
+          thread.handoff ||
+          thread.openWork?.items.length ||
+          (yield* stopReachedRun(command, threadId, originRunId))
+        )
+          break;
+        cancelUnsettledEffects = yield* dispatchMessage(
+          {
+            type: "message.dispatch",
+            commandId,
+            threadId,
+            text,
+            messageId: MessageId.make(`message:turn-finish:${originRunId}`),
+            notification: {
+              source: { kind: "system" },
+              sourceRunId: originRunId,
+              outcome: "unknown",
+              summary: "Finish the previous turn",
+            },
+            createdBy: "agent",
+            creationSource: "server",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+          },
+          events,
+          effects,
+          { preserveQueueHold: true, guardOriginRunId: originRunId },
+        );
+        break;
+      }
       case "thread.turn-finish.exposed":
       case "thread.turn-finish.record":
       case "run.turn.finish":
@@ -21256,6 +21385,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.visit" ||
           command.type === "thread.open-work.record" ||
           command.type === "thread.front-error.fallback" ||
+          command.type === "thread.turn-finish.correct" ||
+          (command.type === "card.state.change" && command.hubRevision !== undefined) ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           // Stopping an unlinked or already-stopped watch, or repeating an active watch, changes nothing.

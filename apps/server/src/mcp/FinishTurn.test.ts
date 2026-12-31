@@ -32,6 +32,8 @@ import {
   TEST_PROVIDER_DRIVER,
   TEST_PROVIDER_INSTANCE_ID,
 } from "../../testkit/PersistenceFixtures.ts";
+import * as Guard from "../cosmos/TurnFinishGuard.ts";
+import * as TestClock from "effect/testing/TestClock";
 import * as OpenWork from "../cosmos/OpenWork.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -66,6 +68,7 @@ const invoke = (
   threadId: ThreadId,
   args: Record<string, unknown>,
   attemptId = RunAttemptId.make("attempt-" + threadId),
+  runId = RunId.make("run-" + threadId),
 ) =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
@@ -78,7 +81,7 @@ const invoke = (
           finishTool: { listed: true },
           finishAttempt: {
             attemptId,
-            runId: RunId.make("run-" + threadId),
+            runId,
             readOnly: false,
             localFiles: true,
             sentTo: new Set<string>(),
@@ -126,9 +129,9 @@ const base = McpToolkitSupport.makeMcpTestBaseLayer({
 const layer = McpHttpServer.toolkitRegistration(FinishToolkit, FinishHandlers.layer).pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(FinishTurn.layer),
-  Layer.provide(HtmlRender.layer),
+  Layer.provideMerge(HtmlRender.layer),
   Layer.provide(unavailable),
-  Layer.provide(OrchestratorMcpService.layer),
+  Layer.provideMerge(OrchestratorMcpService.layer),
   Layer.provide(McpProviderSessions.layer),
   Layer.provide(ThreadViewers.layer),
   Layer.provide(PreviewBrowser.layer),
@@ -341,6 +344,85 @@ it.layer(layer)("t3_finish_turn", (it) => {
       expect((yield* threads.getThreadRecords(threadId, [])).thread.quietRunId).toBe(runId);
     }),
   );
+  it.effect("a worker report never becomes another request or a report back to the worker", () =>
+    Effect.gen(function* () {
+      const { threadId: sender, run, now } = yield* seed("sender-A");
+      const { threadId: worker } = yield* seed("worker-B", { idle: true });
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const sink = yield* EventSink.EventSinkV2;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const sent = yield* service.sendToThread(
+        {
+          thread: {
+            threadId: sender,
+            providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+            providerSessionId: sender,
+          },
+          environmentId: EnvironmentId.make("env-local"),
+          requestNamespace: sender,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+          client: undefined,
+        },
+        { threadId: worker, message: "Do the task", clientRequestId: "give-work" },
+      );
+      const follower = yield* OpenWork.makeFollower;
+      yield* follower.hear({ type: "message", threadId: worker, messageId: sent.messageId });
+      expect(yield* OpenWork.owes({ threadId: sender }, worker)).toBeDefined();
+      const workerRun = (yield* threads.getThreadRecords(worker, ["runs"])).runs[0]!;
+      yield* sink.write({
+        events: [
+          runEvent("done-a", "run.updated", { ...run, status: "completed", completedAt: now }),
+          runEvent("work-b", "run.updated", {
+            ...workerRun,
+            status: "running",
+            startedAt: now,
+            finishToolExposed: true,
+          }),
+        ],
+      });
+      const input = { to: "orchestrator", report: "Done" };
+      expect(yield* invoke(worker, input, workerRun.activeAttemptId!, workerRun.id)).toMatchObject({
+        delivered: true,
+      });
+      const received = yield* threads.getThreadRecords(sender, ["messages", "runs"]);
+      const report = received.messages.find((message) => message.senderThreadId === worker)!;
+      expect(report.senderThreadId).toBe(worker);
+      yield* follower.hear({ type: "message", threadId: sender, messageId: report.id });
+      expect(yield* OpenWork.owes({ threadId: worker }, sender)).toBeUndefined();
+      const reply = received.runs.find((candidate) => candidate.id === report.runId)!;
+      yield* sink.write({
+        events: [
+          runEvent("done-b", "run.updated", {
+            ...workerRun,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+            finishToolExposed: true,
+          }),
+          runEvent("received-a", "run.updated", {
+            ...reply,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+            finishToolExposed: true,
+          }),
+        ],
+      });
+      yield* TestClock.adjust(1501).pipe(Effect.provide(Guard.layer));
+      expect((yield* threads.getThreadRecords(sender, ["runs"])).runs).toHaveLength(2);
+      expect(
+        yield* invoke(
+          sender,
+          { ...input, targetThreadId: worker },
+          reply.activeAttemptId!,
+          reply.id,
+        ),
+      ).toMatchObject({ delivered: false, reason: "no_owed_recipient" });
+      yield* TestClock.adjust(1501).pipe(Effect.provide(Guard.layer));
+      expect((yield* threads.getThreadRecords(worker, ["runs"])).runs).toHaveLength(1);
+    }),
+  );
   it.effect("only reports against open work and never asks for a reply to a report", () =>
     Effect.gen(function* () {
       const { threadId: boss } = yield* seed("boss", { idle: true });
@@ -410,7 +492,7 @@ it.layer(layer)("t3_finish_turn", (it) => {
       expect((yield* threads.getThreadRecords(boss, ["messages"])).messages).toHaveLength(1);
       const sql = yield* SqlClient.SqlClient;
       expect(
-        yield* sql`SELECT status FROM orchestration_v2_projection_cards WHERE recipient='orchestrator'`,
+        yield* sql`SELECT status FROM orchestration_v2_projection_cards WHERE recipient='orchestrator' AND thread_id IN (${threadId},${other},${sent},${child})`,
       ).toEqual(Array.from({ length: 4 }, () => ({ status: "delivered" })));
     }),
   );

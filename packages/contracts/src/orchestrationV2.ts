@@ -1066,6 +1066,8 @@ export const OrchestrationV2CardUpserted = Schema.Struct({
 export type OrchestrationV2CardUpserted = typeof OrchestrationV2CardUpserted.Type;
 
 export const OrchestrationV2CardStateChanged = Schema.Struct({
+  hubRevision: Schema.optional(PositiveInt),
+  hubUpdatedAt: Schema.optional(Schema.Number),
   cardId: TrimmedNonEmptyString,
   status: Schema.Literals(["open", "answered", "closed", "superseded", "dismissed", "delivered"]),
   supersededBy: Schema.optional(Schema.String),
@@ -4563,11 +4565,19 @@ const OrchestrationV2InternalCommand = Schema.Union([
     attemptId: RunAttemptId,
   }),
   Schema.Struct({
+    type: Schema.Literal("thread.turn-finish.correct"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    originRunId: RunId,
+    text: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread.turn-finish.record"),
     commandId: CommandId,
     threadId: ThreadId,
     ...OrchestrationV2RunTurnFinished.fields,
     pages: Schema.Array(PublishedHtmlPage).check(Schema.isMaxLength(6)),
+    fallback: Schema.optional(Schema.Struct({ correctionRunId: RunId, body: Schema.String })),
     handoff: Schema.optional(OrchestrationV2CardUpserted),
   }),
   Schema.Struct({

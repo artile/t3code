@@ -53,17 +53,19 @@ const route = Effect.fn("FinishTurn.route")(function* (
   input: Report,
   runId: RunId,
   readOnly: boolean,
+  originRunId: RunId = runId,
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const {
     thread: { threadId },
   } = yield* McpInvocationContext.requireThreadScope(scope, "t3_finish_turn");
+  const runIds = originRunId === runId ? [runId] : [originRunId, runId];
   const { messages, turnItems } = yield* threads
     .getThreadRecords(threadId, ["messages", "turnItems"], {
-      messageRunIds: [runId],
+      messageRunIds: runIds,
       messageRoles: ["user"],
-      turnItemRunIds: [runId],
+      turnItemRunIds: runIds,
       turnItemTypes: ["dynamic_tool"],
       turnItemStatuses: ["completed"],
     })
@@ -95,7 +97,13 @@ const route = Effect.fn("FinishTurn.route")(function* (
     });
   if (sent) return { targetThreadId, delivered: false, reason: "already_sent" };
   const debt = yield* OpenWork.owes(target, threadId).pipe(Effect.mapError(unavailable));
-  if (!debt && !input.targetThreadId) return { delivered: false, reason: "no_owed_recipient" };
+  const repliesToReport =
+    !environmentId &&
+    messages.some(
+      (message) => message.senderThreadId === targetThreadId && message.id.endsWith(":no-report"),
+    );
+  if (!debt && (!input.targetThreadId || repliesToReport))
+    return { delivered: false, reason: "no_owed_recipient" };
   if (readOnly) return yield* denied("Read-only turns cannot send to another thread.");
   const request = {
     threadId: targetThreadId,
@@ -203,7 +211,7 @@ const record = Effect.fn("FinishTurn.finish")(function* (
   const children = subagents.length > 0 || (caller.runningSubagentCount ?? 0) > 0;
   const reader = Effect.map(
     threads.getThreadRecords(threadId, ["messages"], {
-      messageRunIds: [runId],
+      messageRunIds: run.guardOriginRunId ? [run.guardOriginRunId, runId] : [runId],
       messageRoles: ["user"],
     }),
     ({ messages }) => messages.some(isReadersMessage),
@@ -249,7 +257,7 @@ const record = Effect.fn("FinishTurn.finish")(function* (
             delivered: true,
             targetThreadId: thread.lineage.parentThreadId ?? thread.delegatedFrom?.threadId,
           }
-        : yield* route(input, runId, readOnly)
+        : yield* route(input, runId, readOnly, run.guardOriginRunId)
       : undefined;
   const recordedAt = DateTime.formatIso(yield* DateTime.now);
   const attemptId = run.activeAttemptId;

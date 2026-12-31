@@ -88,6 +88,7 @@ const makeSweep = Effect.gen(function* () {
     const failed = latestExecutedRun(runs);
     if (
       failed?.status !== "failed" ||
+      failed.guardOriginRunId !== undefined ||
       failed.completedAt === null ||
       nowMs - DateTime.toEpochMillis(failed.completedAt) > MAX_FAILURE_AGE_MS ||
       thread.archivedAt !== null ||
