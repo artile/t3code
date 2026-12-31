@@ -104,7 +104,7 @@ function OptionRow(props: {
       disabled={props.disabled}
       onClick={props.onToggle}
       className={cn(
-        "flex min-h-9.5 w-full cursor-pointer items-start gap-2.5 rounded-[12px] border px-2.5 py-2 text-left transition-colors disabled:cursor-default pointer-coarse:min-h-11 pointer-coarse:items-center",
+        "flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-[10px] border px-2.5 py-1.5 text-left transition-colors disabled:cursor-default",
         checked
           ? "border-(--desk-selected-line) bg-(--desk-selected)"
           : "border-transparent hover:bg-(--desk-subtle)",
@@ -376,10 +376,10 @@ export function PlainCard(props: PlainCardProps) {
       ref={boxRef}
       tabIndex={-1}
       data-oui-plain
-      className="flex flex-col gap-4 p-1 focus:outline-none md:p-2"
+      className="flex flex-col gap-3 focus:outline-none"
     >
-      <div className="rounded-[16px] border border-(--desk-line-subtle) bg-(--desk-subtle)/65 p-4">
-        <h3 className="mb-2 font-medium text-(--desk-ink) text-base leading-snug tracking-[-0.01em]">
+      <div className="flex flex-col gap-1.5">
+        <h3 className="font-semibold text-(--desk-ink) text-base leading-snug tracking-[-0.01em]">
           {card.title}
         </h3>
         {body ? (
@@ -393,9 +393,15 @@ export function PlainCard(props: PlainCardProps) {
       {questions.map((question) => {
         const { options, text } = picks[question.id] ?? EMPTY;
         return (
-          <section key={question.id} className="border-(--desk-line-subtle) border-t pt-4">
-            <h4 className="mb-2 px-0.5 font-medium text-(--desk-ink) text-sm">{question.text}</h4>
-            <div role={question.multiple ? "group" : "radiogroup"} aria-label={question.text}>
+          <section key={question.id} className="border-(--desk-line-subtle) border-t pt-3">
+            <h4 className="mb-1.5 px-0.5 font-medium text-(--desk-ink-2) text-xs uppercase tracking-wide">
+              {question.text}
+            </h4>
+            <div
+              role={question.multiple ? "group" : "radiogroup"}
+              aria-label={question.text}
+              className="flex flex-col gap-0.5"
+            >
               {question.options.map((option, index) => (
                 <OptionRow
                   key={option.id}

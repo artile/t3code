@@ -409,10 +409,10 @@ export function PlainStackItem(props: {
       tabIndex={-1}
       data-oui-plain
       onKeyDown={onKeyDown}
-      className="flex flex-col gap-4 focus:outline-none"
+      className="flex flex-col gap-3 focus:outline-none"
     >
       {isPlan ? null : (
-        <div className="rounded-2xl border border-(--desk-line-subtle) bg-(--desk-subtle)/70 p-4 text-(--desk-ink) text-sm leading-relaxed">
+        <div className="flex flex-col gap-1.5 text-(--desk-ink) text-sm leading-relaxed">
           {shown.author ? (
             <div className="mb-1 font-medium text-(--desk-ink-3) text-xs">{shown.author}</div>
           ) : null}
@@ -438,8 +438,10 @@ export function PlainStackItem(props: {
       ) : null}
       <OuiStatusBlock lines={shown.statusLines} />
       <OuiFilesDisclosure files={shown.files} />
-      <div className="border-(--desk-line-subtle) border-t pt-4 first:border-t-0 first:pt-0">
-        <h3 className="mb-2 font-medium text-(--desk-ink) text-sm">{shown.question}</h3>
+      <div className="border-(--desk-line-subtle) border-t pt-3 first:border-t-0 first:pt-0">
+        <h3 className="mb-1.5 font-medium text-(--desk-ink-2) text-xs uppercase tracking-wide">
+          {shown.question}
+        </h3>
         {userOnlyRequest ? (
           props.onOpenThread ? (
             <div className="mt-3 flex items-center justify-end">
@@ -448,7 +450,7 @@ export function PlainStackItem(props: {
           ) : null
         ) : (
           <>
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-0.5">
               {shown.options.map((option, index) => (
                 <OuiOptionRow
                   key={option.id}

@@ -341,7 +341,7 @@ function ClosedCardView(props: {
             }}
           />
         ) : card.plain ? (
-          <div className="p-3.5">
+          <div className="p-4">
             <PlainCard
               card={toUiCard(deskCardShape)}
               front={props.visible}
@@ -1517,7 +1517,7 @@ export function Cards(props: { readonly visible: boolean }) {
                     style={swipeCardStyle(swipeDx, swipeExit)}
                   >
                     <CardHeaderBar card={shown} failed={failed !== undefined} className="md:hidden" />
-                    <div className="p-3">
+                    <div className="p-4">
                       <PlainCard
                         card={toUiCard(shown)}
                         front={visible}
@@ -1528,9 +1528,9 @@ export function Cards(props: { readonly visible: boolean }) {
                         onSend={(text, picks) => answer(shown, text, picks)}
                         onDone={finish}
                       />
-                      <div className="mt-2 flex justify-end px-1 md:hidden">
-                        <CardFooterMeta card={shown} now={now} />
-                      </div>
+                    </div>
+                    <div className="flex min-h-12 items-center justify-end border-(--desk-line-subtle) border-t px-3.5 py-2 md:hidden">
+                      <CardFooterMeta card={shown} now={now} />
                     </div>
                   </div>
                 </div>
