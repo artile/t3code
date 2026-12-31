@@ -25,12 +25,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as Predicate from "effect/Predicate";
 import * as OpenWork from "../cosmos/OpenWork.ts";
 import { waitingQuestionCards } from "../cosmos/highlightQuestions.ts";
-import {
-  currentTurnFinish,
-  isReadersMessage,
-  STEER_ITEM_TYPES,
-  steeredAfterFinish,
-} from "../cosmos/waitingCards.ts";
+import { currentTurnFinish, finishInputs, isReadersMessage } from "../cosmos/waitingCards.ts";
 import { pageCardId } from "../orchestration-v2/CardProjection.ts";
 import { pullRequestWatchWillWake } from "../orchestration-v2/pullRequestWatch.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -60,6 +55,8 @@ const route = Effect.fn("FinishTurn.route")(function* (
   runId: RunId,
   readOnly: boolean,
   originRunId: RunId = runId,
+  /** The finish this one follows, and how many messages it answered. */
+  previous: { readonly at: string | undefined; readonly answered: number },
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -91,6 +88,9 @@ const route = Effect.fn("FinishTurn.route")(function* (
     turnItems.some((item) => {
       if (item.type !== "dynamic_tool" || resolveT3McpToolId(item.toolName) !== "t3_thread_send")
         return false;
+      // What it sent before its last finish answers an earlier message.
+      if (previous.at && item.startedAt && DateTime.formatIso(item.startedAt) <= previous.at)
+        return false;
       const output = compactDynamicToolOutput(item.output, item.toolName);
       const sentEnvironment = Predicate.hasProperty(item.input, "environmentId")
         ? item.input.environmentId
@@ -115,7 +115,7 @@ const route = Effect.fn("FinishTurn.route")(function* (
     threadId: targetThreadId,
     message: input.report,
     reportInMinutes: 0,
-    clientRequestId: messages.length > 1 ? `finish-${runId}-${messages.length}` : `finish-${runId}`,
+    clientRequestId: previous.answered ? `finish-${runId}-${previous.answered}` : `finish-${runId}`,
   };
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
   const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -155,6 +155,7 @@ interface Settlement {
 const record = Effect.fn("FinishTurn.finish")(function* (
   input: FinishInput,
   schedule: (row: Settlement) => Effect.Effect<void>,
+  unschedule: (threadId: ThreadId) => Effect.Effect<void>,
 ) {
   const { caller, threads, scope, limits } = yield* readCaller();
   const { thread: credential } = yield* McpInvocationContext.requireThreadScope(
@@ -203,25 +204,25 @@ const record = Effect.fn("FinishTurn.finish")(function* (
   )
     return yield* invalid("No current attempt owes a finish.");
   const runId = run.id;
-  const { messages, turnItems } = yield* threads
-    .getThreadRecords(threadId, ["messages", "turnItems"], {
+  const { messages } = yield* threads
+    .getThreadRecords(threadId, ["messages"], {
       messageRunIds: run.guardOriginRunId ? [run.guardOriginRunId, runId] : [runId],
       messageRoles: ["user"],
-      turnItemRunId: runId,
-      turnItemTypes: run.turnFinish ? STEER_ITEM_TYPES : [],
     })
     .pipe(Effect.mapError(unavailable));
   const finish = currentTurnFinish(run, messages);
-  if (
-    finish &&
-    (caller.activeRunId === null ||
-      (finish.source === "finish_turn" &&
-        finish.attemptId === run.activeAttemptId &&
-        !steeredAfterFinish(run, messages, turnItems)))
-  )
+  const inputs = finishInputs(run, messages);
+  const explicit = finish?.source === "finish_turn" && finish.attemptId === run.activeAttemptId;
+  if (finish && (caller.activeRunId === null || explicit) && !(explicit && inputs.open.length))
     return yield* invalid("This attempt already finished.");
   const settle = input.settle === true || (input.to === "none" && input.reason === "settled");
-  if (settle && input.to === "user") return yield* invalid("Settling would hide your card.");
+  // The reader has this turn's card, and only other agents wrote since.
+  const shown =
+    explicit && finish.recipient === "user" && !inputs.open.some(isReadersMessage)
+      ? finish
+      : undefined;
+  if (settle && (input.to === "user" || shown))
+    return yield* invalid("Settling would hide your card.");
   const readOnly =
     bound.readOnly ||
     limits.runtimeMode === "approval-required" ||
@@ -231,8 +232,6 @@ const record = Effect.fn("FinishTurn.finish")(function* (
     return yield* invalid("A question still waits for the reader.");
   const children = subagents.length > 0 || (caller.runningSubagentCount ?? 0) > 0;
   const reader = messages.some(isReadersMessage);
-  // The reader has this turn's card, and only other agents wrote since.
-  const shown = finish?.source === "finish_turn" && finish.recipient === "user";
   if (input.to === "none") {
     if (input.reason === "no_change" && reader && !shown)
       return yield* invalid("A reader message needs an answer.");
@@ -274,21 +273,20 @@ const record = Effect.fn("FinishTurn.finish")(function* (
             delivered: true,
             targetThreadId: thread.lineage.parentThreadId ?? thread.delegatedFrom?.threadId,
           }
-        : yield* route(input, runId, readOnly, run.guardOriginRunId)
+        : yield* route(input, runId, readOnly, run.guardOriginRunId, {
+            at: explicit ? (finish.repeatedAt ?? finish.recordedAt) : undefined,
+            answered: inputs.answered,
+          })
       : undefined;
-  // A quiet record would hide the card from the reader. A child's report is that record.
-  if (shown && input.to !== "user" && !settle && !(routing && isDelegatedAppThread(thread)))
-    return {
-      runId,
-      recipient: input.to,
-      cardIds: [],
-      ...(routing ? { delivered: routing.delivered, reason: routing.reason } : {}),
-    };
-  const recordedAt = DateTime.formatIso(yield* DateTime.now);
+  const now = yield* DateTime.now;
+  const recordedAt = DateTime.formatIso(now);
+  const answeredMessageIds = inputs.answeredAt(now);
   const attemptId = run.activeAttemptId;
   const id = `finish:${threadId}:${runId}:${attemptId}:${SecureRandom.uuidV4Unsafe()}`;
+  // A quiet record would hide the card from the reader. A child's report is that record.
+  const kept = input.to !== "user" && !isDelegatedAppThread(thread) ? shown : undefined;
   const handoff: OrchestrationV2CardUpserted | undefined =
-    input.to === "orchestrator"
+    input.to === "orchestrator" && !kept
       ? {
           cardId: id,
           sourceKey: id,
@@ -302,32 +300,37 @@ const record = Effect.fn("FinishTurn.finish")(function* (
         }
       : undefined;
   const cardIds = handoff ? [id] : pages.map((page) => pageCardId(threadId, page.attachmentId));
-  const turnFinish: OrchestrationV2TurnFinish = {
-    source: "finish_turn",
-    recipient: input.to,
-    recordedAt,
-    attemptId,
-    cardIds,
-    ...(input.to === "none" ? { reason: input.reason, note: input.note } : {}),
-    ...(input.to === "orchestrator"
-      ? {
-          targetThreadId: routing?.targetThreadId,
-          reportSummary: input.report,
-          environmentId: isDelegatedAppThread(thread)
-            ? thread.delegatedFrom?.environmentId
-            : input.environmentId,
-          reportStatus: input.status ?? "done",
-          data: input.data,
-        }
-      : {}),
-    ...(settle
-      ? {
-          settleAfterSequence: yield* threads
-            .getThreadEventSequence(threadId)
-            .pipe(Effect.mapError(unavailable)),
-        }
-      : {}),
-  };
+  const turnFinish: OrchestrationV2TurnFinish = kept
+    ? { ...kept, answeredMessageIds, repeatedAt: recordedAt }
+    : {
+        source: "finish_turn",
+        answeredMessageIds,
+        recipient: input.to,
+        recordedAt,
+        attemptId,
+        cardIds,
+        ...(input.to === "none" ? { reason: input.reason, note: input.note } : {}),
+        ...(input.to === "orchestrator"
+          ? {
+              targetThreadId: routing?.targetThreadId,
+              reportSummary: input.report,
+              environmentId: isDelegatedAppThread(thread)
+                ? thread.delegatedFrom?.environmentId
+                : input.environmentId,
+              reportStatus: input.status ?? "done",
+              data: input.data,
+            }
+          : {}),
+        ...(settle
+          ? {
+              settleAfterSequence: yield* threads
+                .getThreadEventSequence(threadId)
+                .pipe(Effect.mapError(unavailable)),
+            }
+          : {}),
+      };
+  // The turn went on after it asked to settle.
+  if (run.turnFinish?.settleAfterSequence !== undefined) yield* unschedule(threadId);
   yield* threads
     .dispatch({
       type: "thread.turn-finish.record",
@@ -339,6 +342,7 @@ const record = Effect.fn("FinishTurn.finish")(function* (
       handoff,
     })
     .pipe(Effect.mapError(dispatchFailure));
+  bound.sentTo.clear();
   if (turnFinish.settleAfterSequence !== undefined)
     yield* schedule({
       thread_id: threadId,
@@ -395,6 +399,10 @@ export const layer = Layer.effect(
           FiberMap.run(pending, row.thread_id),
         );
     });
+    const unschedule = Effect.fn("FinishTurn.unsettle")(function* (threadId: ThreadId) {
+      yield* sql`DELETE FROM orchestration_v2_turn_finish_settles WHERE thread_id=${threadId}`;
+      yield* FiberMap.remove(pending, threadId);
+    }, Effect.orDie);
     yield* forkParked(
       Effect.gen(function* () {
         const rows =
@@ -411,7 +419,7 @@ export const layer = Layer.effect(
           scope.thread
             ? locks.withLock(
                 scope.thread.threadId,
-                record(input, schedule).pipe(Effect.provide(services)),
+                record(input, schedule, unschedule).pipe(Effect.provide(services)),
               )
             : Effect.fail(denied("A thread credential is required.")),
         ),

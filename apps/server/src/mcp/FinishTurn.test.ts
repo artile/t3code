@@ -31,7 +31,6 @@ import {
   makeMessage,
   messageUpdatedEvent,
   makeDynamicToolItem,
-  makeTurnItem,
   makeProviderThread,
   runEvent,
   threadCreatedEvent,
@@ -267,73 +266,85 @@ it.layer(makeLayer(unavailable))("t3_finish_turn", (it) => {
       expect(runs.some((row) => row.guardOriginRunId === runId)).toBe(!again);
     }),
   );
-  // The second message was stored before the finish and reached the agent after it.
-  it.effect.each(["after", "before"] as const)(
-    "an agent's message stored %s the finish allows one more, and a quiet one keeps the card",
+  // A message can be stored while the agent writes its finish, and reach it only after.
+  it.effect.each(["after", "just before"] as const)(
+    "an agent's message stored %s a finish allows one more, and a quiet one keeps the card",
     (stored) =>
       Effect.gen(function* () {
-        const { threadId, runId, now } = yield* seed("agent-steer-" + stored);
+        const { threadId, runId } = yield* seed("agent-steer-" + stored.replace(" ", "-"));
         const sink = yield* EventSink.EventSinkV2;
         const store = yield* ProjectionStore.ProjectionStoreV2;
         const recorded = Effect.map(
           store.getThreadRecords(threadId, ["runs"]),
           ({ runs }) => runs.find((row) => row.id === runId)?.turnFinish,
         );
-        const steer = Effect.fn("test.agentSteer")(function* (id: string, ordinal: number) {
-          const messageId = MessageId.make(id + threadId);
-          const at = stored === "after" ? yield* DateTime.now : now;
+        const steer = Effect.fn("test.agentSteer")(function* (name: string) {
           yield* sink.write({
             events: [
               messageUpdatedEvent(
-                id + threadId,
-                makeMessage(threadId, messageId, at, {
+                name + threadId,
+                makeMessage(threadId, MessageId.make(name + threadId), yield* DateTime.now, {
                   runId,
                   role: "user",
                   createdBy: "agent",
                   creationSource: "mcp",
                 }),
               ),
-              ...[
-                makeDynamicToolItem(threadId, TurnItemId.make(id + "finish" + threadId), at, {
-                  runId,
-                  ordinal: ordinal - 1,
-                  toolName: "mcp__t3-code__t3_finish_turn",
-                }),
-                makeTurnItem(threadId, TurnItemId.make(id + "item" + threadId), at, {
-                  type: "user_message",
-                  createdBy: "agent",
-                  creationSource: "mcp",
-                  runId,
-                  ordinal,
-                  messageId,
-                  inputIntent: "steer",
-                  text: "From another agent",
-                  attachments: [],
-                }),
-              ].map((payload) => ({
-                type: "turn-item.updated" as const,
-                id: EventId.make("event-" + payload.id),
-                threadId,
-                runId,
-                occurredAt: at,
-                payload,
-              })),
             ],
           });
+          yield* TestClock.adjust(1);
         });
         const card = (title: string) => ({ to: "user", card: { kind: "result", title } });
         const quiet = { to: "none", reason: "no_change" };
-        yield* TestClock.adjust(1);
+        const refused = { code: "invalid_request", message: "This attempt already finished." };
+        yield* TestClock.adjust("2 minutes");
+        if (stored === "just before") yield* steer("one-");
         const first = yield* invoke(threadId, card("First"));
-        expect(yield* invoke(threadId, card("Again"))).toMatchObject({ code: "invalid_request" });
-        yield* TestClock.adjust(1);
-        yield* steer("one-", 10);
+        if (stored === "after") {
+          expect(yield* invoke(threadId, card("Again"))).toMatchObject(refused);
+          yield* TestClock.adjust(1);
+          yield* steer("one-");
+        }
+        expect(yield* invoke(threadId, { to: "none", reason: "settled" })).toMatchObject({
+          message: "Settling would hide your card.",
+        });
         expect(yield* invoke(threadId, quiet)).toMatchObject({ recipient: "none" });
         expect(yield* recorded).toMatchObject({ recipient: "user", cardIds: first.cardIds });
+        expect(yield* invoke(threadId, card("Again"))).toMatchObject(refused);
+        yield* steer("two-");
         const second = yield* invoke(threadId, card("Second"));
         expect(second).toMatchObject({ recipient: "user" });
         expect(yield* recorded).toMatchObject({ cardIds: second.cardIds });
+        expect(yield* invoke(threadId, quiet)).toMatchObject(refused);
       }),
+  );
+  it.effect("a finish after an agent's message withdraws the settle before it", () =>
+    Effect.gen(function* () {
+      const { threadId, runId } = yield* seed("steer-settle", { sender: ThreadId.make("asker") });
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const settles = sql`SELECT 1 FROM orchestration_v2_turn_finish_settles WHERE thread_id=${threadId}`;
+      yield* TestClock.adjust("2 minutes");
+      yield* invoke(threadId, { to: "none", reason: "settled" });
+      expect(yield* settles).toHaveLength(1);
+      yield* TestClock.adjust(1);
+      yield* sink.write({
+        events: [
+          messageUpdatedEvent(
+            "more-" + threadId,
+            makeMessage(threadId, MessageId.make("more-" + threadId), yield* DateTime.now, {
+              runId,
+              role: "user",
+              createdBy: "agent",
+              creationSource: "mcp",
+            }),
+          ),
+        ],
+      });
+      const card = { kind: "result", title: "Late result" };
+      expect(yield* invoke(threadId, { to: "user", card })).toMatchObject({ recipient: "user" });
+      expect(yield* settles).toHaveLength(0);
+    }),
   );
   it.effect.each([1, 6])("publishes %i run-bound cards once, even without oui", (count) =>
     Effect.gen(function* () {

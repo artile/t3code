@@ -1020,6 +1020,10 @@ export const OrchestrationV2TurnFinish = Schema.Struct({
   settleAfterSequence: Schema.optional(NonNegativeInt),
   recordedAt: IsoDateTime,
   attemptId: Schema.optional(Schema.String),
+  /** The messages of the run that this finish answers. Any other one lets the agent finish again. */
+  answeredMessageIds: Schema.optional(Schema.Array(MessageId)),
+  /** When the agent last finished, if later than `recordedAt`: a quiet finish keeps a shown card. */
+  repeatedAt: Schema.optional(IsoDateTime),
   source: Schema.Literals(["finish_turn", "html_render", "submit_output", "settle", "fallback"]),
 });
 export type OrchestrationV2TurnFinish = typeof OrchestrationV2TurnFinish.Type;

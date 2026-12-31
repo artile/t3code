@@ -7,7 +7,6 @@ import * as DateTime from "effect/DateTime";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ConversationMessage,
-  OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   answeredPageNames,
@@ -18,7 +17,6 @@ import {
 import { isQuestion } from "@t3tools/shared/cardAlerts";
 import { extractTicketId } from "@t3tools/shared/cardPriority";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
-import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 
 import type { OuiCard, ParsedOuiInbox } from "./OuiInboxParser.ts";
 import { isGateCard } from "./questionCard.ts";
@@ -113,48 +111,45 @@ export function currentTurnFinish(
     : undefined;
 }
 
-/** The items that `steeredAfterFinish` reads. */
-export const STEER_ITEM_TYPES = ["dynamic_tool", "user_message", "notification"] as const;
+/** A message this new may reach the agent only after the finish it is writing. */
+const UNREAD_MS = 60_000;
 
 /**
- * Whether the run got more input after its finish, from anyone. The agent then owes another finish,
- * while the first one stands for the reader. A message can be stored before the finish and reach the
- * agent after it, so the order of the items decides, not only the time.
+ * What the run was told and what its last finish answers. Any later message, from anyone, lets the
+ * agent finish once more. A server cannot see when each provider reads a message, so a finish leaves
+ * out the newest ones. It always takes one, so an agent cannot finish more often than it was told.
  */
-export function steeredAfterFinish(
+export function finishInputs(
   run: OrchestrationV2Run,
   messages: readonly OrchestrationV2ConversationMessage[],
-  turnItems: readonly OrchestrationV2TurnItem[],
 ) {
   const finish = run.turnFinish;
-  if (!finish) return false;
-  if (
-    messages.some(
-      (message) =>
-        message.runId === run.id &&
-        message.role === "user" &&
-        DateTime.formatIso(message.createdAt) > finish.recordedAt,
-    )
-  )
-    return true;
-  const items = turnItems.filter((item) => item.runId === run.id);
-  const finishedAt = Math.max(
-    ...items.flatMap((item) =>
-      item.type === "dynamic_tool" &&
-      resolveT3McpToolId(item.toolName) === "t3_finish_turn" &&
-      item.startedAt !== null &&
-      DateTime.formatIso(item.startedAt) <= finish.recordedAt
-        ? [item.ordinal]
-        : [],
-    ),
+  const inputs = messages
+    .filter((message) => message.runId === run.id && message.role === "user")
+    .toSorted((a, b) => DateTime.Order(a.createdAt, b.createdAt));
+  const answered = new Set<string>(
+    finish?.answeredMessageIds ??
+      inputs
+        .filter((message) => finish && DateTime.formatIso(message.createdAt) <= finish.recordedAt)
+        .map((message) => message.id),
   );
-  return (
-    Number.isFinite(finishedAt) &&
-    items.some(
-      (item) =>
-        (item.type === "user_message" || item.type === "notification") && item.ordinal > finishedAt,
-    )
-  );
+  const open = inputs.filter((message) => !answered.has(message.id));
+  return {
+    answered: inputs.length - open.length,
+    open,
+    /** The messages that a finish at `now` answers. */
+    answeredAt: (now: DateTime.Utc) => {
+      const unread = DateTime.subtract(now, { milliseconds: UNREAD_MS });
+      return inputs
+        .filter(
+          (message) =>
+            answered.has(message.id) ||
+            message === open[0] ||
+            DateTime.isLessThan(message.createdAt, unread),
+        )
+        .map((message) => message.id);
+    },
+  };
 }
 
 export interface ReaderMessage {

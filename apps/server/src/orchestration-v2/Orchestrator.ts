@@ -143,12 +143,7 @@ import {
 import { outputRequestProblem, wasCutOwingOutput } from "./runOutput.ts";
 import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { waitingQuestionCards } from "../cosmos/highlightQuestions.ts";
-import {
-  currentTurnFinish,
-  signedPageNames,
-  STEER_ITEM_TYPES,
-  steeredAfterFinish,
-} from "../cosmos/waitingCards.ts";
+import { currentTurnFinish, finishInputs, signedPageNames } from "../cosmos/waitingCards.ts";
 import { readLocalFrontThreadId } from "../cosmos/FrontThreadPin.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -15888,17 +15883,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.turn-finish.record") {
       const { turnFinish, pages, handoff } = command;
       const fallback = command.fallback;
-      const steer = run?.turnFinish
-        ? yield* projectionStore
-            .getThreadRecords(threadId, ["messages", "turnItems"], {
+      const inputs = run?.turnFinish
+        ? (yield* projectionStore
+            .getThreadRecords(threadId, ["messages"], {
               messageRunIds: [run.id],
               messageRoles: ["user"],
-              turnItemRunId: run.id,
-              turnItemTypes: STEER_ITEM_TYPES,
             })
-            .pipe(mapDispatchError(command))
-        : undefined;
-      const finish = run && steer && currentTurnFinish(run, steer.messages);
+            .pipe(mapDispatchError(command))).messages
+        : [];
+      const finish = run && currentTurnFinish(run, inputs);
+      const explicit =
+        finish?.source === "finish_turn" && finish.attemptId === run?.activeAttemptId;
+      const again = !!run && explicit && finishInputs(run, inputs).open.length > 0;
+      // A quiet finish after a card keeps that card's record.
+      const kept =
+        again && !pages.length && finish.recipient === "user" && turnFinish.recipient === "user";
       if (
         !run ||
         !run.activeAttemptId ||
@@ -15907,9 +15906,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (fallback
           ? run.completedAt === null || finish !== undefined
           : run.status !== "running" && run.status !== "completed" && run.status !== "waiting") ||
-        (finish?.source === "finish_turn" &&
-          finish.attemptId === run.activeAttemptId &&
-          !(steer && steeredAfterFinish(run, steer.messages, steer.turnItems)))
+        (explicit && !again)
       )
         return yield* fail("The attempt has ended or already finished.");
       if (fallback) {
@@ -15953,11 +15950,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const recent = yield* projectionStore
           .getThreadRecords(threadId, ["runs"], { latestStartedRunOnly: true })
           .pipe(mapDispatchError(command));
-        if (recent.runs[0]?.id !== run.id || finish)
+        if (recent.runs[0]?.id !== run.id || (finish && !again))
           return yield* fail("This run no longer owes a finish.");
       }
       if (
-        (turnFinish.recipient === "user") !== Boolean(pages.length) ||
+        (!kept && (turnFinish.recipient === "user") !== Boolean(pages.length)) ||
         (turnFinish.recipient === "orchestrator") !== !!handoff
       )
         return yield* fail("Invalid finish recipient.");
