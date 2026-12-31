@@ -119,6 +119,29 @@ export interface DeskEnvironment {
   readonly problem: string | null;
 }
 
+export interface DeskDemoClosedCard {
+  readonly key: string;
+  readonly environmentId: string;
+  readonly environmentLabel: string;
+  readonly threadId: string;
+  readonly threadTitle: string;
+  readonly label?: string | undefined;
+  readonly model?: string | undefined;
+  readonly projectIcon?: DeskProjectIconSpec | undefined;
+  readonly title: string;
+  readonly kind: CardKind;
+  readonly cardId?: string;
+  readonly ticketId?: string;
+  readonly tier?: CardTier;
+  readonly bucket?: number;
+  readonly createdAt?: string | undefined;
+  readonly pageId?: string | null | undefined;
+  readonly sentText?: string | undefined;
+  readonly closedAt: string;
+  readonly action: "answered" | "done" | "seen" | "closed";
+  readonly canReopen?: boolean | undefined;
+}
+
 /** Whole state each time: small, and a lost event cannot leave the page wrong. */
 export interface DeskState {
   readonly environments: readonly DeskEnvironment[];
@@ -127,6 +150,8 @@ export interface DeskState {
   readonly work: readonly DeskWork[];
   /** Authoritative total closed user cards across connected T3 servers, when reported. */
   readonly closedCardCount?: number | undefined;
+  /** Demo-only closed cards seeded by fakeBridge for proto preview. */
+  readonly demoClosed?: readonly DeskDemoClosedCard[] | undefined;
 }
 
 export interface ChatPage {

@@ -73,17 +73,17 @@ export interface ClosedCard extends Partial<
   readonly environmentLabel: string;
   readonly threadId: string;
   readonly threadTitle: string;
-  readonly label?: string;
+  readonly label?: string | undefined;
   readonly title: string;
   readonly kind: DeskCard["kind"];
-  readonly createdAt?: string;
-  readonly pageId?: string | null;
-  readonly plain?: DeskCard["plain"];
-  readonly sentText?: string;
-  readonly drafts?: Drafts;
+  readonly createdAt?: string | undefined;
+  readonly pageId?: string | null | undefined;
+  readonly plain?: DeskCard["plain"] | undefined;
+  readonly sentText?: string | undefined;
+  readonly drafts?: Drafts | undefined;
   readonly closedAt: string;
   readonly action: "answered" | "done" | "seen" | "closed";
-  readonly canReopen?: boolean;
+  readonly canReopen?: boolean | undefined;
 }
 
 /** Recovers the page attachment ID from ClosedCard.pageId or legacy `env:thread:pageId` keys. */
@@ -347,6 +347,13 @@ const stream = listen("/api/events", (data) => {
   const event = JSON.parse(data) as DeskEvent;
   if (event.type === "state") {
     const prev = deskStateStore.get();
+    if (
+      event.state.demoClosed &&
+      event.state.demoClosed.length > 0 &&
+      closedCardsStore.get().length === 0
+    ) {
+      closedCardsStore.set(event.state.demoClosed);
+    }
     if (prev !== null) {
       const nextKeys = new Set(event.state.cards.map((card) => card.key));
       const existingClosed = new Set(closedCardsStore.get().map((item) => item.key));

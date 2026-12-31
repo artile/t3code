@@ -21,10 +21,13 @@ import {
   userItem,
 } from "../../test/fakeEnvironment";
 
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
+
 export interface WorldProject {
   readonly id: ProjectId;
   readonly title: string;
   readonly workspaceRoot: string;
+  readonly projectIcon?: ProjectIconOverride | null;
 }
 
 export interface WorldData {
@@ -38,15 +41,28 @@ export interface WorldData {
   readonly rejectCommands?: string;
 }
 
-const cosmosProject = (slug: string): WorldProject => ({
+const cosmosProject = (slug: string, projectIcon?: ProjectIconOverride): WorldProject => ({
   id: ProjectId.make(`project-${slug}`),
   title: slug,
   workspaceRoot: `/root/TAO/Projects/${slug}`,
+  ...(projectIcon === undefined ? {} : { projectIcon }),
 });
 
-export const MYREMOTELY = cosmosProject("myremotely");
-export const FRIDMAN = cosmosProject("fridman-properties");
-export const VHR = cosmosProject("vhr");
+export const MYREMOTELY = cosmosProject("myremotely", {
+  kind: "lucide",
+  name: "sparkles",
+  color: "sky",
+});
+export const FRIDMAN = cosmosProject("fridman-properties", {
+  kind: "lucide",
+  name: "key-round",
+  color: "blue",
+});
+export const VHR = cosmosProject("vhr", {
+  kind: "lucide",
+  name: "home",
+  color: "violet",
+});
 
 export const COSMOS_CONSOLE: CosmosConsoleConfig = {
   hqUrl: "https://cosmos.warmdevs.com/hq",
@@ -619,4 +635,8 @@ export const NORMAL_THREADS: ReadonlyArray<ThreadSeed> = [
   { slug: "t3-release", title: "Nightly release notes", turns: 1, settled: true },
 ];
 
-export const MAIN_PROJECT = { title: "t3code", workspaceRoot: "/root/TAO/Tools/t3code" };
+export const MAIN_PROJECT = {
+  title: "t3code",
+  workspaceRoot: "/root/TAO/Tools/t3code",
+  projectIcon: { kind: "lucide", name: "terminal", color: "emerald" } as const,
+};

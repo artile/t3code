@@ -712,10 +712,14 @@ export function installFakeEnvironment(
     readonly acceptCommands?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
     /** Renames or moves the render project. */
-    readonly project?: Partial<Pick<OrchestrationProjectShell, "title" | "workspaceRoot">>;
+    readonly project?: Partial<
+      Pick<OrchestrationProjectShell, "title" | "workspaceRoot" | "projectIcon">
+    >;
     readonly extraProjects?: ReadonlyArray<
       Pick<OrchestrationProjectShell, "id" | "title"> &
-        Partial<Pick<OrchestrationProjectShell, "repositoryIdentity" | "workspaceRoot">>
+        Partial<
+          Pick<OrchestrationProjectShell, "repositoryIdentity" | "workspaceRoot" | "projectIcon">
+        >
     >;
     /** Applies accepted commands in memory, so the app sees their effect. */
     readonly applyCommand?: FakeCommandApplier;

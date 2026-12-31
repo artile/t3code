@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon, ClockIcon } from "./hugeicons.tsx";
+import { ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, ClockIcon } from "./hugeicons.tsx";
 import { Fragment, type ReactNode, type TouchEvent, useRef, useState } from "react";
 
 import { cn } from "./cn.ts";
@@ -20,6 +20,8 @@ import {
   DeskKindPill,
   DeskModelIcon,
   DeskProjectIcon,
+  DeskWaitingIcon,
+  DeskWorkingIcon,
   NOT_SENT,
 } from "./icons.tsx";
 import { DeskButton } from "./primitives.tsx";
@@ -99,9 +101,36 @@ export function DeskWorkRow(props: {
 }) {
   const { work, now, onOpen, renderProjectIcon } = props;
   const running = work.state === "running";
+  const waiting = work.state === "waiting";
+  const answered = work.state === "answered";
   const href = onOpen ? null : workThreadHref(work);
-  const timing = work.timingText ?? ageOf(work.since, now);
+  const rawTiming = work.timingText ?? ageOf(work.since, now);
+  const compactTiming =
+    running || waiting ? rawTiming.replace(/^(?:працює|чекає)\s+/i, "") : rawTiming;
   const title = work.threadTitle?.trim() || work.label;
+  const statusSrLabel = running
+    ? "Працює"
+    : waiting
+      ? "Чекає"
+      : answered
+        ? "Готово"
+        : "Повернеться пізніше";
+  const statusClassName = work.stalled
+    ? "text-(--desk-warn) font-medium"
+    : running
+      ? "text-(--desk-info) font-medium"
+      : answered
+        ? "text-(--desk-ok) font-medium"
+        : "text-(--desk-ink-3)";
+  const statusIcon = running ? (
+    <DeskWorkingIcon className="size-3.5 shrink-0 -translate-y-[0.5px]" />
+  ) : waiting ? (
+    <DeskWaitingIcon className="size-3.5 shrink-0 -translate-y-[0.5px]" />
+  ) : answered ? (
+    <CircleCheckIcon className="size-3.5 shrink-0 -translate-y-[0.5px]" />
+  ) : (
+    <ClockIcon className="size-3.5 shrink-0 -translate-y-[0.5px]" />
+  );
   const projectIconNode = renderProjectIcon ? (
     renderProjectIcon(
       {
@@ -122,38 +151,47 @@ export function DeskWorkRow(props: {
   const body = (
     <>
       {projectIconNode}
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span
-          className={cn(
-            "line-clamp-2 font-medium text-[15px] leading-5 tracking-[-0.01em] md:text-sm",
-            running ? "text-(--desk-ink)" : "text-(--desk-ink-2)",
-          )}
-        >
-          {title}
-        </span>
-        {work.environmentLabel ? (
-          <span className="flex items-center gap-1.5 text-(--desk-ink-3) text-xs leading-4">
-            <DeskEnvIcon label={work.environmentLabel} className="size-3.5 shrink-0" />
-            <span className="truncate">{work.environmentLabel}</span>
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="flex min-w-0 items-start gap-2">
+          <span
+            className={cn(
+              "line-clamp-2 min-w-0 flex-1 font-medium text-[15px] leading-5 tracking-[-0.01em] md:text-[13px] md:leading-[1.35]",
+              running || answered ? "text-(--desk-ink)" : "text-(--desk-ink-2)",
+            )}
+          >
+            {title}
           </span>
-        ) : null}
-      </span>
-      <span className="flex shrink-0 flex-col items-end gap-1 self-stretch">
-        <span
-          className={cn(
-            "inline-flex items-center gap-1.5 text-(--desk-ink-3) text-xs leading-5 tabular-nums",
-            work.stalled && "text-(--desk-warn)",
-          )}
-        >
-          {running ? <span className="size-2 shrink-0 rounded-full bg-(--desk-info)" /> : null}
-          <span>{timing}</span>
+          <span
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1 pt-0.5 text-xs leading-4 tabular-nums",
+              statusClassName,
+            )}
+          >
+            {statusIcon}
+            <span className="sr-only">{statusSrLabel}</span>
+            <span>{answered ? "Готово" : compactTiming}</span>
+          </span>
         </span>
-        <DeskModelIcon model={work.model} className="size-4 shrink-0" />
+        <span className="flex min-w-0 items-center justify-between gap-2 text-(--desk-ink-3) text-xs leading-4">
+          <span className="flex min-w-0 items-center gap-1.5">
+            {work.environmentLabel ? (
+              <>
+                <DeskEnvIcon label={work.environmentLabel} className="size-3.5 shrink-0" />
+                <span className="truncate">{work.environmentLabel}</span>
+              </>
+            ) : work.text ? (
+              <span className="truncate">{work.text}</span>
+            ) : (
+              <span className="truncate">{work.label}</span>
+            )}
+          </span>
+          <DeskModelIcon model={work.model} className="size-4 shrink-0" />
+        </span>
       </span>
     </>
   );
   const cls =
-    "flex min-h-13 w-full cursor-pointer items-start gap-2.5 rounded-[14px] px-3 py-2.5 text-left transition-colors hover:bg-(--desk-subtle)";
+    "flex min-h-13 w-full cursor-pointer items-start gap-2.5 rounded-[12px] px-2.5 py-2 text-left transition-colors hover:bg-(--desk-subtle) max-md:rounded-[14px] max-md:px-3 max-md:py-2.5";
   if (onOpen) {
     return (
       <button type="button" onClick={() => onOpen(work)} className={cls}>
@@ -253,10 +291,12 @@ export function DeskStackRow(props: {
               />
             )}
             <DeskModelIcon model={card.model} className="size-4 shrink-0" />
-            <DeskEnvIcon
-              label={card.environmentLabel}
-              className="size-3.5 shrink-0 text-(--desk-ink-3)"
-            />
+            {card.environmentLabel ? (
+              <DeskEnvIcon
+                label={card.environmentLabel}
+                className="size-3.5 shrink-0 text-(--desk-ink-3)"
+              />
+            ) : null}
             <span
               className={cn(
                 "min-w-0 flex-1 truncate font-medium text-[15px] leading-5 tracking-[-0.01em] md:text-sm",
