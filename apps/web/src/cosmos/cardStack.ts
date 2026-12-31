@@ -206,6 +206,7 @@ export interface WorkingThread {
   readonly threadId: ThreadId;
   readonly label: string;
   readonly threadTitle?: string | undefined;
+  readonly model?: string | undefined;
   /** What the agent said it works on, or what it waits for. */
   readonly text: string | null;
   readonly timing: WorkTiming;
@@ -352,6 +353,7 @@ function readWork(
       threadId: thread.id,
       label,
       threadTitle: thread.title,
+      ...(thread.modelSelection?.model === undefined ? {} : { model: thread.modelSelection.model }),
       running: status === "working" || status === "preparing",
     };
     if (row.running) {

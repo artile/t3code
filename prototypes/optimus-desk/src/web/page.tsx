@@ -88,6 +88,7 @@ export function PageFrame(props: {
   readonly onAnswer?: ((text: string) => string | undefined) | undefined;
   readonly onPicked?: (picked: boolean) => void;
   readonly onCanComment?: (can: boolean) => void;
+  readonly onReady?: (ready: boolean) => void;
   readonly commentRef?: RefObject<((text: string) => void) | null>;
   readonly imageIds?: readonly string[] | undefined;
   readonly onAddImages?: ((files: readonly File[]) => void) | undefined;
@@ -127,6 +128,7 @@ export function PageFrame(props: {
   const again = () => {
     setTries((count) => count + 1);
     setState("loading");
+    props.onReady?.(false);
     props.onCanComment?.(false);
   };
   const [lastOnline, setLastOnline] = useState(online);
@@ -216,11 +218,12 @@ export function PageFrame(props: {
     if (size !== undefined) {
       // The page measured itself before its frame had a size.
       if ((data as { params: { width?: unknown } }).params.width === 0) return;
-      setState("ready");
       if (props.keys) onPageSize(frame);
       followHeight(size.height, frame.clientWidth, (next) => {
         if (!frame.isConnected) return;
         setHeight(next);
+        setState("ready");
+        props.onReady?.(true);
         rememberHeight(heightKey(scope, frame.clientWidth), next);
       });
       return;
@@ -361,7 +364,7 @@ export function PageFrame(props: {
         }}
         className={cn(
           "block size-full rounded-xl border-0",
-          shown ? "transition-opacity delay-50 duration-0" : "opacity-0",
+          shown ? "opacity-100" : "opacity-0",
         )}
         style={{ colorScheme: theme.appearance }}
       />

@@ -85,39 +85,39 @@ export function DeskWorkRow(props: {
   const title = work.threadTitle?.trim() || work.label;
   const body = (
     <>
-      <span
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          running ? "bg-(--desk-info)" : "border border-(--desk-ink-3)",
-        )}
-      />
-      <DeskProjectIcon label={work.label} className="size-4 shrink-0" />
-      {work.environmentLabel ? (
-        <DeskEnvIcon
-          label={work.environmentLabel}
-          className="size-3.5 shrink-0 text-(--desk-ink-3)"
-        />
-      ) : null}
-      <span
-        className={cn(
-          "min-w-0 flex-1 truncate",
-          running ? "font-medium text-(--desk-ink)" : "text-(--desk-ink-2)",
-        )}
-      >
-        {title}
+      <DeskProjectIcon label={work.label} className="mt-0.5 size-5.5 shrink-0" />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span
+          className={cn(
+            "line-clamp-2 text-[15px] leading-5 font-medium tracking-[-0.01em]",
+            running ? "text-(--desk-ink)" : "text-(--desk-ink-2)",
+          )}
+        >
+          {title}
+        </span>
+        {work.environmentLabel ? (
+          <span className="flex items-center gap-1.5 text-(--desk-ink-3) text-xs leading-4">
+            <DeskEnvIcon label={work.environmentLabel} className="size-3.5 shrink-0" />
+            <span className="truncate">{work.environmentLabel}</span>
+          </span>
+        ) : null}
       </span>
-      <span
-        className={cn(
-          "shrink-0 text-(--desk-ink-3) text-2xs tabular-nums",
-          work.stalled && "text-(--desk-warn)",
-        )}
-      >
-        {timing}
+      <span className="flex shrink-0 flex-col items-end gap-1 self-stretch">
+        <span
+          className={cn(
+            "inline-flex items-center gap-1.5 text-(--desk-ink-3) text-xs leading-5 tabular-nums",
+            work.stalled && "text-(--desk-warn)",
+          )}
+        >
+          {running ? <span className="size-1.5 shrink-0 rounded-full bg-(--desk-info)" /> : null}
+          <span>{timing}</span>
+        </span>
+        <DeskModelIcon model={work.model} className="size-4 shrink-0" />
       </span>
     </>
   );
   const cls =
-    "flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-(--desk-ink-2) text-xs transition-colors hover:bg-(--desk-subtle) pointer-coarse:min-h-11";
+    "flex min-h-13 w-full cursor-pointer items-start gap-3 rounded-[14px] px-2.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle)";
   if (onOpen) {
     return (
       <button type="button" onClick={() => onOpen(work)} className={cls}>

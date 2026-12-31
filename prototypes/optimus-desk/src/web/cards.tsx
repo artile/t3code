@@ -697,8 +697,19 @@ function CardPageBox(props: {
   const outbound = useStore(outboundDecisionsStore) && isOutboundDecisionCard(card);
   const commentRef = useRef<((text: string) => void) | null>(null);
   const [canComment, setCanComment] = useState(false);
+  const [pageReady, setPageReady] = useState(false);
+  const [showPending, setShowPending] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const { photos } = useScopePhotos(card.key);
+
+  useEffect(() => {
+    if (pageReady || !isShown) {
+      setShowPending(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowPending(true), 350);
+    return () => window.clearTimeout(timer);
+  }, [pageReady, isShown]);
 
   const addFiles = (files: readonly File[]) => {
     void addPhotosToScope(card.key, files, { environmentId: card.environmentId });
@@ -715,7 +726,10 @@ function CardPageBox(props: {
       className={cn(
         "mx-auto w-full max-w-240",
         isShown
-          ? "desk-card-deck"
+          ? cn(
+              "desk-card-deck transition-opacity duration-150",
+              pageReady || showPending ? "opacity-100" : "opacity-0",
+            )
           : "invisible absolute inset-x-2 top-0 h-0 overflow-hidden md:inset-x-6",
       )}
     >
@@ -784,6 +798,7 @@ function CardPageBox(props: {
           }}
           onPicked={props.onPicked}
           onCanComment={setCanComment}
+          onReady={setPageReady}
           commentRef={commentRef}
         />
         {isShown && !closed && photos.length > 0 ? (
@@ -815,7 +830,7 @@ function CardPageBox(props: {
             }}
           />
         ) : isShown ? (
-          <div className="flex justify-end px-4 pt-0.5 pb-3 md:hidden">
+          <div className="flex min-h-12 items-center justify-end border-(--desk-line-subtle) border-t px-3.5 py-2 md:hidden">
             <CardFooterMeta card={card} now={props.now} />
           </div>
         ) : null}

@@ -381,6 +381,7 @@ export const deskWork = (
   environmentLabel,
   label: thread.label,
   ...(thread.threadTitle === undefined ? {} : { threadTitle: thread.threadTitle }),
+  ...(thread.model === undefined ? {} : { model: thread.model }),
   text: thread.text,
   since: workSinceOf(thread.timing),
   state,
