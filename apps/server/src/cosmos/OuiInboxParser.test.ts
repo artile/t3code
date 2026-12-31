@@ -349,4 +349,30 @@ describe("extractOuiInboxFromHtml", () => {
       options: [{ label: "Зробити зараз", why: "Безпечно" }, { label: "Відкласти" }],
     });
   });
+
+  it("ignores .oui-q templates inside <script> tags and preserves multi-question static DOM as text", () => {
+    const scriptTemplate = `<script>const tpl = '<div class="oui-q" data-title="x"><h5>' + mdi(q.title) + '</h5><label><span class="l">A</span></label></div>';</script>`;
+    const nonQuestionTurn = wrapCfg(
+      { parts: [{ type: "turn", verdict: "Готово", questions: [] }], reply: "done.oui" },
+      scriptTemplate,
+    );
+    const parsedNonQ = extractOuiInboxFromHtml({
+      html: nonQuestionTurn,
+      attachmentId: "att-turn-no-q",
+      fallbackTitle: "Done",
+      createdAt: "2026-12-30T00:00:00Z",
+    });
+    expect(parsedNonQ?.card?.asks).toBe(false);
+    expect(parsedNonQ?.pendingDecision).toBeUndefined();
+
+    const multiBody =
+      `<div class="oui-q"><h5>Питання 1</h5><label><span class="l">А</span></label></div>` +
+      `<div class="oui-q"><h5>Питання 2</h5><label><span class="l">Б</span></label></div>`;
+    const multiHtml = wrapCfg({ parts: [{ type: "questions" }], reply: "multi.oui" }, multiBody);
+    const page = readQuestionPage(multiHtml, "Multi");
+    expect(page.answer).toBe("text");
+    expect(page.options).toEqual([]);
+    expect(page.context).toContain("1. Питання 1");
+    expect(page.context).toContain("2. Питання 2");
+  });
 });

@@ -304,7 +304,21 @@ describe("optimus-desk Web Push (RFC 8291 + RFC 8292)", () => {
         ]);
         assert.equal(sent.length, 1);
 
-        // Environment going offline and coming back must NOT re-notify existing open cards
+        // Optional environment omitted from environments[] while offline must NOT re-notify on reconnect
+        stub.emitState({
+          environments: [],
+          cards: [],
+        });
+        stub.emitState({
+          environments: [{ id: "env-1", label: "Mac", online: true, problem: null }],
+          cards: [
+            makeCard("c-open", "Already open"),
+            { ...makeCard("c-snoozed", "Snoozed card"), status: "open" },
+          ],
+        });
+        assert.equal(sent.length, 1);
+
+        // Explicit online: false offline/reconnect must also NOT re-notify existing open cards
         stub.emitState({
           environments: [{ id: "env-1", label: "Mac", online: false, problem: "offline" }],
           cards: [],

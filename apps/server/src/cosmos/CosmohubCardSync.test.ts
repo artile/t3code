@@ -178,8 +178,16 @@ it.live(
                 );
                 return;
               }
-              if (req.url === "/api/v1/cards/CRD-10/state") dismissed.resolve();
-              res.end(JSON.stringify({ card_id: "CRD-10", status: "dismissed", updated_at: 2 }));
+              if (req.url === "/api/v1/cards/CRD-10/state" && body.includes('"dismissed"')) {
+                dismissed.resolve();
+              }
+              res.end(
+                JSON.stringify({
+                  card_id: "CRD-10",
+                  status: body.includes('"dismissed"') ? "dismissed" : "open",
+                  updated_at: body.includes('"dismissed"') ? 3 : 2,
+                }),
+              );
             });
           });
           await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -208,8 +216,9 @@ it.live(
 
         // Departed thread forgets locally without dismissing in Cosmohub.
         sync.forgetThread(thread2.id, false);
-        // Settled/closed thread auto-dismisses its open remote card after grace.
+        // Settled/closed thread auto-dismisses its open remote card after grace; `seen` must not cancel it.
         sync.forgetThread(thread.id, true);
+        expect(yield* sync.syncCardState({ cardId: "CRD-10", action: "seen" })).toBe(true);
         yield* Effect.promise(() => dismissed.promise);
         expect(
           sent.some(
@@ -219,6 +228,6 @@ it.live(
           ),
         ).toBe(true);
         expect(sent.some((entry) => entry.includes("CRD-11/state"))).toBe(false);
-      }).pipe(Effect.provide(testLayer(url.url)), Effect.provideService(Sync.CloseGraceMs, 10));
+      }).pipe(Effect.provide(testLayer(url.url)), Effect.provideService(Sync.CloseGraceMs, 30));
     }).pipe(Effect.scoped),
 );

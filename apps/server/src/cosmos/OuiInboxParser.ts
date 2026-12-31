@@ -345,53 +345,75 @@ function parseStaticDomStatusLines(html: string): ReadonlyArray<CosmosStatusLine
   return lines;
 }
 
-function extractFirstDivInner(html: string, openMatch: RegExpExecArray): string {
+const NON_DOM_MARKUP =
+  /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<template\b[^>]*>[\s\S]*?<\/template\s*>/gi;
+
+function extractDivBlock(
+  html: string,
+  openMatch: RegExpExecArray,
+): { readonly inner: string; readonly end: number } {
   const start = openMatch.index + openMatch[0].length;
-  const tagRegex = /<\/?div(?=[\s>])/gi;
+  if (openMatch[0].endsWith("/>")) return { inner: "", end: start };
+  const tagRegex = /<\/?div\b[^>]*>/gi;
   tagRegex.lastIndex = start;
   let depth = 1;
   let m: RegExpExecArray | null;
   while ((m = tagRegex.exec(html)) !== null) {
-    if (m[0].startsWith("</")) {
+    const tag = m[0];
+    if (tag.startsWith("</")) {
       depth -= 1;
-      if (depth === 0) return html.slice(start, m.index);
-    } else {
+      if (depth === 0) return { inner: html.slice(start, m.index), end: m.index + tag.length };
+    } else if (!tag.endsWith("/>")) {
       depth += 1;
     }
   }
-  return html.slice(start);
+  return { inner: html.slice(start), end: html.length };
 }
 
-export function parseStaticDomQuestions(html: string): {
+export interface StaticDomQuestion {
   readonly question: string;
   readonly options: ReadonlyArray<CosmosDecisionOption>;
-} | null {
-  const openMatch = /<div\b[^>]*\bclass="[^"]*\boui-q\b[^"]*"[^>]*>/i.exec(html);
-  if (!openMatch) return null;
-  const block = extractFirstDivInner(html, openMatch);
-  const titleMatch = /<h5[^>]*>([\s\S]*?)<\/h5>/i.exec(block);
-  const dataTitleMatch = /\bdata-title="([^"]*)"/i.exec(openMatch[0]);
-  const question = stripTags(titleMatch?.[1] ?? dataTitleMatch?.[1] ?? "");
-  if (question.length === 0) return null;
-  const options: CosmosDecisionOption[] = [];
-  const labelRegex = /<label[^>]*>([\s\S]*?)<\/label>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = labelRegex.exec(block)) !== null) {
-    const fullTag = m[0];
-    const inner = m[1] ?? "";
-    const optLabel = stripTags(/<span\s+class="l"[^>]*>([\s\S]*?)<\/span>/i.exec(inner)?.[1] ?? "");
-    const why = stripTags(/<small[^>]*>([\s\S]*?)<\/small>/i.exec(inner)?.[1] ?? "");
-    const recommended =
-      inner.includes('class="rec"') || /\bclass="[^"]*\brecd\b[^"]*"/i.test(fullTag);
-    if (optLabel.length === 0) continue;
-    options.push({
-      id: `opt-${options.length + 1}`,
-      label: optLabel,
-      ...(why.length > 0 ? { why } : {}),
-      ...(recommended ? { recommended: true } : {}),
-    });
+}
+
+export function parseAllStaticDomQuestions(html: string): StaticDomQuestion[] {
+  const dom = html.replace(NON_DOM_MARKUP, "");
+  const openRegex = /<div\b[^>]*\bclass\s*=\s*"(?:[^"]*\s)?oui-q(?:\s[^"]*)?"[^>]*>/gi;
+  const results: StaticDomQuestion[] = [];
+  let openMatch: RegExpExecArray | null;
+  while ((openMatch = openRegex.exec(dom)) !== null) {
+    const { inner: block, end } = extractDivBlock(dom, openMatch);
+    openRegex.lastIndex = end;
+    const titleMatch = /<h5[^>]*>([\s\S]*?)<\/h5>/i.exec(block);
+    const dataTitleMatch = /\bdata-title="([^"]*)"/i.exec(openMatch[0]);
+    const question = stripTags(titleMatch?.[1] ?? dataTitleMatch?.[1] ?? "");
+    if (question.length === 0) continue;
+    const options: CosmosDecisionOption[] = [];
+    const labelRegex = /<label[^>]*>([\s\S]*?)<\/label>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = labelRegex.exec(block)) !== null) {
+      const fullTag = m[0];
+      const inner = m[1] ?? "";
+      const optLabel = stripTags(
+        /<span\s+class="l"[^>]*>([\s\S]*?)<\/span>/i.exec(inner)?.[1] ?? "",
+      );
+      const why = stripTags(/<small[^>]*>([\s\S]*?)<\/small>/i.exec(inner)?.[1] ?? "");
+      const recommended =
+        inner.includes('class="rec"') || /\bclass="[^"]*\brecd\b[^"]*"/i.test(fullTag);
+      if (optLabel.length === 0) continue;
+      options.push({
+        id: `opt-${options.length + 1}`,
+        label: optLabel,
+        ...(why.length > 0 ? { why } : {}),
+        ...(recommended ? { recommended: true } : {}),
+      });
+    }
+    if (options.length > 0) results.push({ question, options });
   }
-  return options.length > 0 ? { question, options } : null;
+  return results;
+}
+
+export function parseStaticDomQuestions(html: string): StaticDomQuestion | null {
+  return parseAllStaticDomQuestions(html)[0] ?? null;
 }
 
 function questionOptionsOf(q: OuiCfgQuestion): ReadonlyArray<OuiCfgQuestionOption> {
@@ -514,7 +536,7 @@ function extractOuiInboxFromHtmlInner(input: {
       const firstQ = turnPart.questions[0]!;
       questionText = asSingleLine(firstQ.title);
       options = mapQuestionOptions(questionOptionsOf(firstQ));
-    } else if (questionsPart === null) {
+    } else if (turnPart.questions === undefined && questionsPart === null) {
       const staticQ = parseStaticDomQuestions(input.html);
       if (staticQ !== null) {
         questionText = staticQ.question;

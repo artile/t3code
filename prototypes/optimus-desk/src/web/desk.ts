@@ -403,5 +403,7 @@ onlineStore.subscribe(() => {
   }
 });
 
-export const isMachineOff = (state: DeskState, card: Pick<DeskCard, "environmentId">) =>
-  state.environments.some((it) => it.id === card.environmentId && !it.online);
+export const isMachineOff = (state: DeskState, card: Pick<DeskCard, "environmentId">) => {
+  const env = state.environments.find((it) => it.id === card.environmentId);
+  return env === undefined || !env.online;
+};

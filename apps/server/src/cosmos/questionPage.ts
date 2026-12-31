@@ -1,7 +1,7 @@
 import { decodeHtmlAttribute } from "../project/ProjectFaviconResolver.ts";
 import {
   extractOuiInboxFromHtml,
-  parseStaticDomQuestions,
+  parseAllStaticDomQuestions,
   readOuiQuestion,
 } from "./OuiInboxParser.ts";
 
@@ -158,33 +158,32 @@ export function readQuestionPage(html: string, shown: string): QuestionText {
           ? part.items
           : [];
     return list.flatMap((q) => {
-      const rawOpts = q.opts !== undefined && q.opts.length > 0 ? q.opts : (q.opt ?? []);
-      const options: QuestionOption[] = rawOpts.flatMap(({ label, why }) =>
-        label?.trim() ? [{ label: label.trim(), ...(why?.trim() ? { why: why.trim() } : {}) }] : [],
-      );
-      return q.title?.trim() || options.length > 0
-        ? [{ title: q.title?.trim() || shown, options }]
-        : [];
+      const rawOpts =
+        Array.isArray(q.opts) && q.opts.length > 0 ? q.opts : Array.isArray(q.opt) ? q.opt : [];
+      const options: QuestionOption[] = rawOpts.flatMap((opt) => {
+        if (typeof opt !== "object" || opt === null) return [];
+        const label = typeof opt.label === "string" ? opt.label.trim() : "";
+        const why = typeof opt.why === "string" ? opt.why.trim() : "";
+        return label ? [{ label, ...(why ? { why } : {}) }] : [];
+      });
+      const title = typeof q.title === "string" ? q.title.trim() : "";
+      return title || options.length > 0 ? [{ title: title || shown, options }] : [];
     });
   });
-  const staticQuestion =
+  const staticQuestions =
     cfgQuestions.length === 0 && parts.some((p) => p.type === "questions" || p.type === "turn")
-      ? parseStaticDomQuestions(html)
-      : null;
+      ? parseAllStaticDomQuestions(html)
+      : [];
   const questions =
     cfgQuestions.length > 0
       ? cfgQuestions
-      : staticQuestion !== null
-        ? [
-            {
-              title: staticQuestion.question,
-              options: staticQuestion.options.map(({ label, why }) => ({
-                label,
-                ...(why ? { why } : {}),
-              })),
-            },
-          ]
-        : [];
+      : staticQuestions.map((q) => ({
+          title: q.question,
+          options: q.options.map(({ label, why }) => ({
+            label,
+            ...(why ? { why } : {}),
+          })),
+        }));
   const single =
     questions.length === 1 && !parts.some(({ type }) => type === "tradeoff" || type === "decision")
       ? questions[0]!

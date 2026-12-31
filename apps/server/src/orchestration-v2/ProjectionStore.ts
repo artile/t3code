@@ -14827,7 +14827,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           : [],
       );
       const userAuthoredSubagentIds = threadRows
-        .filter((row) => row.latest_user_authored_message_at !== null)
+        .filter(
+          (row) =>
+            row.latest_user_authored_message_at !== null && row.payload_json.includes('"subagent"'),
+        )
         .map((row) => row.thread_id);
       const visibleLineage =
         userAuthoredSubagentIds.length === 0

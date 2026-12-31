@@ -400,14 +400,14 @@ export function openPush(stateDir: string, bridge?: Bridge, options?: OpenPushOp
     ? bridge.subscribe((event) => {
         if (event.type !== "state") return;
         const currentCards = event.state.cards;
-        const offlineEnvs = new Set(
-          event.state.environments.filter((env) => !env.online).map((env) => env.id),
+        const onlineEnvs = new Set(
+          event.state.environments.filter((env) => env.online).map((env) => env.id),
         );
         const newlyArrived = currentCards.filter(
           (card) => card.status !== "aside" && !seenKeys.has(card.key),
         );
         for (const [key, envId] of seenKeys) {
-          if (!offlineEnvs.has(envId)) seenKeys.delete(key);
+          if (onlineEnvs.has(envId)) seenKeys.delete(key);
         }
         for (const card of currentCards) {
           if (card.status !== "aside") seenKeys.set(card.key, card.environmentId);

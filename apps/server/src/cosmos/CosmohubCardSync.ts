@@ -7,6 +7,7 @@ import {
   type SyncCardState,
 } from "@t3tools/contracts/cosmosConsole";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Equal from "effect/Equal";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -155,8 +156,20 @@ const make = Effect.gen(function* () {
   const active = new Map<ThreadId, Set<Entry>>();
   // A close RPC can arrive just after the local projection drops its page.
   const recent = new Map<string, Entry>();
-  const pendingClose = new Map<string, Entry>();
+  const evictedForClose = new Set<Entry>();
+  const queuedCloses = new Map<string, Entry>();
+  const pendingClose = new Map<string, { readonly entry: Entry; readonly dueAt: number }>();
   const closeWake = yield* Queue.sliding<void>(1);
+  const enqueueClose = (cardId: string, entry: Entry) => {
+    if (!pendingClose.has(cardId)) {
+      queuedCloses.set(cardId, entry);
+      Queue.offerUnsafe(closeWake, undefined);
+    }
+  };
+  const cancelClose = (cardId: string) => {
+    queuedCloses.delete(cardId);
+    pendingClose.delete(cardId);
+  };
   const retain = (id: ThreadId, current?: Set<Entry>, closeActive = true) => {
     for (const entry of active.get(id) ?? []) {
       if (current?.has(entry)) continue;
@@ -167,9 +180,12 @@ const make = Effect.gen(function* () {
         recent.set(entry.remote.card_id, entry);
         if (recent.size > 512) recent.delete(recent.keys().next().value!);
         if (closeActive && (entry.remote.status === "open" || entry.remote.status === "aside")) {
-          pendingClose.set(entry.remote.card_id, entry);
-          Queue.offerUnsafe(closeWake, undefined);
+          enqueueClose(entry.remote.card_id, entry);
         }
+      } else if (closeActive) {
+        evictedForClose.add(entry);
+        if (evictedForClose.size > 512)
+          evictedForClose.delete(evictedForClose.values().next().value!);
       }
     }
     if (current?.size) active.set(id, current);
@@ -203,7 +219,8 @@ const make = Effect.gen(function* () {
           pending.add(entry);
           Queue.offerUnsafe(wake, undefined);
         }
-        if (entry.remote) pendingClose.delete(entry.remote.card_id);
+        evictedForClose.delete(entry);
+        if (entry.remote) cancelClose(entry.remote.card_id);
         current.add(entry);
         const remote = entry.remote;
         if (!remote) return [{ ...card, tier }];
@@ -235,9 +252,17 @@ const make = Effect.gen(function* () {
     const prev = entry.remote;
     if (prev && prev.card_id !== row.card_id) return false;
     if ((prev?.updated_at ?? 0) > (row.updated_at ?? Infinity)) return true;
-    if (entries.get(entry.payload.source_key) !== entry) return true;
+    if (entries.get(entry.payload.source_key) !== entry) {
+      if (evictedForClose.delete(entry)) {
+        entry.remote = row;
+        recent.set(row.card_id, entry);
+        if (recent.size > 512) recent.delete(recent.keys().next().value!);
+        if (row.status === "open" || row.status === "aside") enqueueClose(row.card_id, entry);
+      }
+      return true;
+    }
     entry.remote = row;
-    if (row.status !== "open" && row.status !== "aside") pendingClose.delete(row.card_id);
+    if (row.status !== "open" && row.status !== "aside") cancelClose(row.card_id);
     recent.delete(row.card_id);
     byId.set(row.card_id, entry);
     if (
@@ -292,27 +317,50 @@ const make = Effect.gen(function* () {
 
     // Close cards in Cosmohub when they leave T3's waitingCards outside explicit client RPCs
     // (e.g. settled threads, Telegram/Optimus Desk answers, --closes, or LinkApprovals).
+    // Each card keeps its own deadline so a newly dropped card never piggybacks on an older timer.
     const flushClosures = Effect.fn("CosmohubCardSync.flushClosures")(function* () {
-      yield* Queue.take(closeWake);
-      if (closeGraceMs > 0) yield* Effect.sleep(closeGraceMs);
-      const batch = [...pendingClose].slice(0, 16);
-      yield* Effect.forEach(
-        batch,
-        ([cardId, entry]) =>
-          Effect.gen(function* () {
-            if (!pendingClose.delete(cardId)) return;
-            if (entries.has(entry.payload.source_key)) return;
-            if (entry.remote?.status !== "open" && entry.remote?.status !== "aside") return;
-            yield* send(
-              Request.post(`${config.base}/${cardId}/state`).pipe(
-                Request.bodyJsonUnsafe({ action: "dismissed", surface: "t3" }),
-              ),
-              entry,
-            );
-          }),
-        { concurrency: 4, discard: true },
-      );
-      if (pendingClose.size) yield* Queue.offer(closeWake, undefined);
+      if (queuedCloses.size === 0 && pendingClose.size === 0) {
+        yield* Queue.take(closeWake);
+      }
+      const now = yield* Clock.currentTimeMillis;
+      for (const [cardId, entry] of queuedCloses) {
+        queuedCloses.delete(cardId);
+        if (!pendingClose.has(cardId)) {
+          pendingClose.set(cardId, { entry, dueAt: now + closeGraceMs });
+        }
+      }
+      let nextDue = Infinity;
+      const ready: Array<readonly [string, Entry]> = [];
+      for (const [cardId, item] of pendingClose) {
+        if (item.dueAt <= now) {
+          ready.push([cardId, item.entry]);
+        } else if (item.dueAt < nextDue) {
+          nextDue = item.dueAt;
+        }
+      }
+      if (ready.length > 0) {
+        yield* Effect.forEach(
+          ready.slice(0, 16),
+          ([cardId, entry]) =>
+            Effect.gen(function* () {
+              if (!pendingClose.delete(cardId)) return;
+              if (entries.has(entry.payload.source_key)) return;
+              if (entry.remote?.status !== "open" && entry.remote?.status !== "aside") return;
+              yield* send(
+                Request.post(`${config.base}/${cardId}/state`).pipe(
+                  Request.bodyJsonUnsafe({ action: "dismissed", surface: "t3" }),
+                ),
+                entry,
+              );
+            }),
+          { concurrency: 4, discard: true },
+        );
+        return;
+      }
+      if (nextDue < Infinity) {
+        const waitMs = Math.max(1, nextDue - now);
+        yield* Effect.race(Effect.sleep(waitMs), Queue.take(closeWake));
+      }
     });
     yield* forkParked(flushClosures().pipe(Effect.forever));
 
@@ -365,9 +413,9 @@ const make = Effect.gen(function* () {
   const post = Effect.fn("CosmohubCardSync.post")(function* (
     id: string,
     route: string,
-    body: object,
+    body: Readonly<{ readonly action?: string } & Record<string, unknown>>,
   ) {
-    pendingClose.delete(id);
+    if (route === "state" && body.action !== "seen") cancelClose(id);
     const entry = byId.get(id) ?? recent.get(id);
     if (!config || !entry) return false;
     return yield* send(
