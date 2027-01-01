@@ -1,0 +1,378 @@
+package com.warmdevs.optimusdesk
+
+import android.content.ContentResolver
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+data class StagedShareFile(
+    val name: String,
+    val mimeType: String,
+    val file: File,
+    val sizeBytes: Long,
+)
+
+data class StagedShare(
+    val token: String,
+    val createdAtMs: Long,
+    val title: String,
+    val text: String,
+    val files: List<StagedShareFile>,
+    val droppedCount: Int,
+    val droppedTooLarge: Int,
+    val droppedTooMany: Int,
+    val droppedEmpty: Int,
+    val dir: File,
+)
+
+/**
+ * Stages Android ACTION_SEND / ACTION_SEND_MULTIPLE payloads in app-private cache so they can be
+ * delivered cleanly into Optimus Desk's existing IndexedDB share consumer (`optimus-desk-share`).
+ * Only accepts `content://` URIs (never `file://`) to prevent local file exfiltration.
+ */
+class NativeShareStore(
+    cacheDir: File,
+) {
+    private val rootDir = File(cacheDir, "native-shares")
+    private val entries = ConcurrentHashMap<String, StagedShare>()
+
+    fun stageFromIntent(intent: Intent, contentResolver: ContentResolver): String? {
+        pruneExpired()
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
+
+        val title = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()?.take(1000).orEmpty()
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()?.take(16_000).orEmpty()
+
+        val incomingUris = collectContentUris(intent)
+        if (title.isEmpty() && text.isEmpty() && incomingUris.isEmpty()) return null
+
+        val token = UUID.randomUUID().toString().lowercase(Locale.ROOT)
+        val shareDir = File(rootDir, token).apply { mkdirs() }
+
+        val stagedFiles = mutableListOf<StagedShareFile>()
+        var droppedEmpty = 0
+        var droppedTooLarge = 0
+        var droppedTooMany = 0
+        var totalBytes = 0L
+
+        for (uri in incomingUris) {
+            if (stagedFiles.size >= MAX_SHARED_FILES) {
+                droppedTooMany += 1
+                continue
+            }
+            val staged = copyContentUri(uri, contentResolver, shareDir, stagedFiles.size, totalBytes)
+            when (staged) {
+                is CopyResult.Ok -> {
+                    stagedFiles += staged.file
+                    totalBytes += staged.file.sizeBytes
+                }
+                CopyResult.Empty -> droppedEmpty += 1
+                CopyResult.TooLarge -> droppedTooLarge += 1
+            }
+        }
+
+        val droppedCount = droppedEmpty + droppedTooLarge + droppedTooMany
+        if (title.isEmpty() && text.isEmpty() && stagedFiles.isEmpty() && droppedCount == 0) {
+            shareDir.deleteRecursively()
+            return null
+        }
+
+        val record = StagedShare(
+            token = token,
+            createdAtMs = System.currentTimeMillis(),
+            title = title,
+            text = text,
+            files = stagedFiles,
+            droppedCount = droppedCount,
+            droppedTooLarge = droppedTooLarge,
+            droppedTooMany = droppedTooMany,
+            droppedEmpty = droppedEmpty,
+            dir = shareDir,
+        )
+        entries[token] = record
+        return token
+    }
+
+    fun readMetadataJson(token: String): ByteArray? {
+        pruneExpired()
+        val share = entries[token] ?: return null
+        val filesJson = JSONArray()
+        share.files.forEachIndexed { index, file ->
+            filesJson.put(
+                JSONObject()
+                    .put("index", index)
+                    .put("name", file.name)
+                    .put("type", file.mimeType)
+                    .put("size", file.sizeBytes),
+            )
+        }
+        val payload = JSONObject()
+            .put("token", share.token)
+            .put("createdAt", share.createdAtMs)
+            .put("title", share.title)
+            .put("text", share.text)
+            .put("url", "")
+            .put("files", filesJson)
+            .put("droppedCount", share.droppedCount)
+            .put("droppedTooLarge", share.droppedTooLarge)
+            .put("droppedTooMany", share.droppedTooMany)
+            .put("droppedEmpty", share.droppedEmpty)
+        return payload.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    fun openFileStream(token: String, index: Int): Pair<String, InputStream>? {
+        pruneExpired()
+        val share = entries[token] ?: return null
+        val staged = share.files.getOrNull(index) ?: return null
+        if (!staged.file.isFile) return null
+        return staged.mimeType to FileInputStream(staged.file)
+    }
+
+    fun release(token: String) {
+        val removed = entries.remove(token)
+        removed?.dir?.deleteRecursively()
+    }
+
+    fun clearAll() {
+        entries.clear()
+        rootDir.deleteRecursively()
+    }
+
+    private fun pruneExpired() {
+        val now = System.currentTimeMillis()
+        val expiredTokens = entries.values
+            .filter { now - it.createdAtMs > SHARE_TTL_MS }
+            .map { it.token }
+        for (token in expiredTokens) {
+            release(token)
+        }
+    }
+
+    private fun collectContentUris(intent: Intent): List<Uri> {
+        val unique = LinkedHashSet<Uri>()
+        if (intent.action == Intent.ACTION_SEND) {
+            val streamUri = getParcelableExtraCompat(intent, Intent.EXTRA_STREAM)
+            if (streamUri != null && streamUri.scheme.equals("content", ignoreCase = true)) {
+                unique += streamUri
+            }
+        } else if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            val streamUris = getParcelableArrayListExtraCompat(intent, Intent.EXTRA_STREAM)
+            for (uri in streamUris) {
+                if (uri.scheme.equals("content", ignoreCase = true)) {
+                    unique += uri
+                }
+            }
+        }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                val uri = clip.getItemAt(i)?.uri
+                if (uri != null && uri.scheme.equals("content", ignoreCase = true)) {
+                    unique += uri
+                }
+            }
+        }
+        return unique.toList()
+    }
+
+    private sealed interface CopyResult {
+        data class Ok(val file: StagedShareFile) : CopyResult
+        data object Empty : CopyResult
+        data object TooLarge : CopyResult
+    }
+
+    private fun copyContentUri(
+        uri: Uri,
+        contentResolver: ContentResolver,
+        shareDir: File,
+        index: Int,
+        currentTotalBytes: Long,
+    ): CopyResult {
+        val mime = contentResolver.getType(uri)
+            ?.substringBefore(';')
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+            ?.takeIf { it.isNotEmpty() }
+            ?: "application/octet-stream"
+
+        val displayName = resolveDisplayName(uri, contentResolver) ?: defaultName(mime, index)
+        val outFile = File(shareDir, "file-$index.bin")
+
+        val copiedBytes = try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    var written = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        written += read
+                        if (written > MAX_SHARED_FILE_BYTES || currentTotalBytes + written > MAX_TOTAL_SHARED_BYTES) {
+                            return CopyResult.TooLarge.also { outFile.delete() }
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    written
+                }
+            } ?: return CopyResult.Empty
+        } catch (_: Exception) {
+            outFile.delete()
+            return CopyResult.Empty
+        }
+
+        if (copiedBytes <= 0L) {
+            outFile.delete()
+            return CopyResult.Empty
+        }
+
+        return CopyResult.Ok(
+            StagedShareFile(
+                name = sanitizeShareName(displayName, index),
+                mimeType = mime,
+                file = outFile,
+                sizeBytes = copiedBytes,
+            ),
+        )
+    }
+
+    private fun resolveDisplayName(uri: Uri, contentResolver: ContentResolver): String? {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() } else null
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun sanitizeShareName(raw: String, index: Int): String {
+        val clean = raw
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\p{Cntrl}\"]"), "")
+            .trim()
+            .take(120)
+        return clean.ifEmpty { "shared-${index + 1}.bin" }
+    }
+
+    private fun defaultName(mime: String, index: Int): String {
+        val ext = when (mime) {
+            "image/png" -> "png"
+            "image/jpeg" -> "jpg"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "application/pdf" -> "pdf"
+            "text/plain" -> "txt"
+            else -> "bin"
+        }
+        return "shared-${index + 1}.$ext"
+    }
+
+    private fun getParcelableExtraCompat(intent: Intent, key: String): Uri? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(key, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(key)
+        }
+    }
+
+    private fun getParcelableArrayListExtraCompat(intent: Intent, key: String): List<Uri> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(key, Uri::class.java).orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra<Uri>(key).orEmpty()
+        }
+    }
+
+    companion object {
+        const val MAX_SHARED_FILES = 6
+        const val MAX_SHARED_FILE_BYTES = 50L * 1024L * 1024L
+        const val MAX_TOTAL_SHARED_BYTES = 100L * 1024L * 1024L
+        const val SHARE_TTL_MS = 15L * 60L * 1000L
+
+        private val TOKEN_REGEX = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+        /**
+         * Builds a static, injection-safe JS script that fetches a staged share from the origin-pinned
+         * native interceptor, writes it into Optimus Desk's IndexedDB `optimus-desk-share`, and opens `#chat?share=...`.
+         */
+        fun buildDeliveryScript(token: String): String? {
+            if (!TOKEN_REGEX.matches(token)) return null
+            return """
+                (async function() {
+                  if (window.location.origin !== '${OriginPolicy.APP_ORIGIN}') return;
+                  var token = '$token';
+                  try {
+                    var metaRes = await fetch('/api/_native/share/' + token, { cache: 'no-store' });
+                    if (!metaRes.ok) return;
+                    var meta = await metaRes.json();
+                    var files = [];
+                    var metaFiles = Array.isArray(meta.files) ? meta.files : [];
+                    for (var i = 0; i < metaFiles.length; i++) {
+                      var f = metaFiles[i];
+                      var fileRes = await fetch('/api/_native/share/' + token + '/file/' + f.index, { cache: 'no-store' });
+                      if (!fileRes.ok) continue;
+                      var blob = await fileRes.blob();
+                      if (blob && blob.size > 0) {
+                        files.push({ name: f.name, type: f.type, blob: blob });
+                      }
+                    }
+                    var db = await new Promise(function(resolve, reject) {
+                      var req = indexedDB.open('optimus-desk-share', 1);
+                      req.onupgradeneeded = function() {
+                        var d = req.result;
+                        if (!d.objectStoreNames.contains('shares')) {
+                          d.createObjectStore('shares', { keyPath: 'token' });
+                        }
+                      };
+                      req.onsuccess = function() { resolve(req.result); };
+                      req.onerror = function() { reject(req.error); };
+                    });
+                    try {
+                      await new Promise(function(resolve, reject) {
+                        var tx = db.transaction('shares', 'readwrite');
+                        tx.objectStore('shares').put({
+                          token: meta.token,
+                          createdAt: Date.now(),
+                          title: meta.title || '',
+                          text: meta.text || '',
+                          url: meta.url || '',
+                          files: files,
+                          droppedCount: meta.droppedCount || 0,
+                          droppedTooLarge: meta.droppedTooLarge || 0,
+                          droppedTooMany: meta.droppedTooMany || 0,
+                          droppedEmpty: meta.droppedEmpty || 0
+                        });
+                        tx.oncomplete = function() { resolve(); };
+                        tx.onerror = function() { reject(tx.error); };
+                      });
+                    } finally {
+                      db.close();
+                    }
+                    window.location.hash = '#chat?share=' + encodeURIComponent(token);
+                  } catch (_err) {
+                    // Ignore transient delivery errors; user can still attach manually.
+                  }
+                })();
+            """.trimIndent()
+        }
+    }
+}

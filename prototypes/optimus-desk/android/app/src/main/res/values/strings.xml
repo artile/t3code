@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Optimus Desk</string>
+    <string name="offline_title">Немає зв\'язку з Optimus</string>
+    <string name="offline_subtitle">Перевір інтернет і спробуй оновити сторінку.</string>
+    <string name="action_retry">Оновити</string>
+    <string name="permission_photos_title">Доступ до скріншотів</string>
+    <string name="permission_photos_message">Щоб прикріплювати останній скріншот в 1 тап, увімкни «Дозволити все» для фото в налаштуваннях Optimus Desk.</string>
+    <string name="permission_photos_settings">Налаштування</string>
+    <string name="permission_cancel">Скасувати</string>
+    <string name="external_link_error">Не вдалося відкрити посилання.</string>
+    <string name="file_picker_error">Не вдалося відкрити вибір файлів.</string>
+</resources>
