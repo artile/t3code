@@ -212,32 +212,50 @@ class OriginPolicyTest {
         )
         assertEquals(NativeShareRoute.FilePart(token, 3), file)
 
-        val ack = OriginPolicy.parseNativeShareRequest(
-            requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/ack",
+        val written = OriginPolicy.parseNativeShareRequest(
+            requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/written?attempt=1",
             method = "POST",
             isForMainFrame = false,
             topLevelUrl = "https://optimus.warmdevs.com/#chat",
             headers = headers,
         )
-        assertEquals(NativeShareRoute.Ack(token), ack)
+        assertEquals(NativeShareRoute.Written(token, 1L), written)
+
+        val ack = OriginPolicy.parseNativeShareRequest(
+            requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/ack?attempt=42",
+            method = "POST",
+            isForMainFrame = false,
+            topLevelUrl = "https://optimus.warmdevs.com/#chat",
+            headers = headers,
+        )
+        assertEquals(NativeShareRoute.Ack(token, 42L), ack)
 
         val defer = OriginPolicy.parseNativeShareRequest(
-            requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/defer",
+            requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/defer?attempt=7",
             method = "POST",
             isForMainFrame = false,
             topLevelUrl = "https://optimus.warmdevs.com/#chat",
             headers = headers,
         )
-        assertEquals(NativeShareRoute.Defer(token), defer)
+        assertEquals(NativeShareRoute.Defer(token, 7L), defer)
+
+        val recheck = OriginPolicy.parseNativeShareRequest(
+            requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/recheck?attempt=9",
+            method = "POST",
+            isForMainFrame = false,
+            topLevelUrl = "https://optimus.warmdevs.com/#chat",
+            headers = headers,
+        )
+        assertEquals(NativeShareRoute.Recheck(token, 9L), recheck)
 
         val fail = OriginPolicy.parseNativeShareRequest(
-            requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/fail",
+            requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/fail?attempt=3",
             method = "POST",
             isForMainFrame = false,
             topLevelUrl = "https://optimus.warmdevs.com/#chat",
             headers = headers,
         )
-        assertEquals(NativeShareRoute.Fail(token), fail)
+        assertEquals(NativeShareRoute.Fail(token, 3L), fail)
 
         assertNull(
             OriginPolicy.parseNativeShareRequest(

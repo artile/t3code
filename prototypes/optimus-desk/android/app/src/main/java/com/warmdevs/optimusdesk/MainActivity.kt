@@ -47,6 +47,7 @@ import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 
@@ -76,9 +77,13 @@ class MainActivity : AppCompatActivity() {
     private var mainFrameHttpError: Boolean = false
 
     private val pendingShareQueue = ConcurrentLinkedDeque<String>()
+    private val verifyOnlyShareTokens = Collections.synchronizedSet(mutableSetOf<String>())
     private val shareDeliveryInFlight = AtomicBoolean(false)
+    private val shareAttemptSeq = AtomicLong(0L)
     @Volatile
     private var inFlightShareToken: String? = null
+    @Volatile
+    private var inFlightShareAttemptId: Long = 0L
     private var shareDeliveryTimeoutRunnable: Runnable? = null
 
     private val activeFilePathCallback = AtomicReference<ValueCallback<Array<Uri>>?>(null)
@@ -743,23 +748,33 @@ class MainActivity : AppCompatActivity() {
                     stream,
                 )
             }
-            is NativeShareRoute.Ack -> {
-                shareStore.release(route.token)
+            is NativeShareRoute.Written -> {
                 mainHandler.post {
-                    onShareDeliveryCompleted(route.token)
+                    onShareDeliveryWritten(route.token, route.attemptId)
+                }
+                emptyResponse(204, "No Content")
+            }
+            is NativeShareRoute.Ack -> {
+                mainHandler.post {
+                    onShareDeliveryCompleted(route.token, route.attemptId)
                 }
                 emptyResponse(204, "No Content")
             }
             is NativeShareRoute.Defer -> {
                 mainHandler.post {
-                    onShareDeliveryDeferred(route.token)
+                    onShareDeliveryDeferred(route.token, route.attemptId, markVerifyOnly = false)
+                }
+                emptyResponse(204, "No Content")
+            }
+            is NativeShareRoute.Recheck -> {
+                mainHandler.post {
+                    onShareDeliveryDeferred(route.token, route.attemptId, markVerifyOnly = true)
                 }
                 emptyResponse(204, "No Content")
             }
             is NativeShareRoute.Fail -> {
-                shareStore.release(route.token)
                 mainHandler.post {
-                    onShareDeliveryCompleted(route.token)
+                    onShareDeliveryCompleted(route.token, route.attemptId)
                 }
                 emptyResponse(204, "No Content")
             }
@@ -819,8 +834,11 @@ class MainActivity : AppCompatActivity() {
                 shareDeliveryInFlight.set(false)
                 return@evaluateJavascript
             }
-            val script = NativeShareStore.buildDeliveryScript(token)
+            val attemptId = shareAttemptSeq.incrementAndGet()
+            val verifyOnly = verifyOnlyShareTokens.contains(token)
+            val script = NativeShareStore.buildDeliveryScript(token, attemptId, verifyOnly)
             if (script == null) {
+                verifyOnlyShareTokens -= token
                 shareStore.release(token)
                 shareDeliveryInFlight.set(false)
                 deliverNextPendingShare()
@@ -828,9 +846,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             inFlightShareToken = token
+            inFlightShareAttemptId = attemptId
             val timeout = Runnable {
-                if (inFlightShareToken == token) {
-                    onShareDeliveryDeferred(token)
+                if (inFlightShareToken == token && inFlightShareAttemptId == attemptId) {
+                    onShareDeliveryDeferred(
+                        deferredToken = token,
+                        attemptId = attemptId,
+                        markVerifyOnly = verifyOnlyShareTokens.contains(token),
+                    )
                 }
             }
             shareDeliveryTimeoutRunnable = timeout
@@ -839,26 +862,44 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requeueInFlightShareOnNavigation() {
-        val token = inFlightShareToken ?: return
-        inFlightShareToken = null
-        shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-        shareDeliveryTimeoutRunnable = null
-        shareDeliveryInFlight.set(false)
-        if (shareStore.hasActive(token)) {
+    private fun enqueueShareAtFront(token: String) {
+        if (!shareStore.hasActive(token)) {
+            verifyOnlyShareTokens -= token
+            return
+        }
+        if (!pendingShareQueue.contains(token)) {
             pendingShareQueue.addFirst(token)
         }
     }
 
-    private fun onShareDeliveryDeferred(deferredToken: String) {
-        if (inFlightShareToken != null && inFlightShareToken != deferredToken) return
+    private fun requeueInFlightShareOnNavigation() {
+        val token = inFlightShareToken ?: return
         inFlightShareToken = null
+        inFlightShareAttemptId = 0L
         shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         shareDeliveryTimeoutRunnable = null
         shareDeliveryInFlight.set(false)
-        if (shareStore.hasActive(deferredToken)) {
-            pendingShareQueue.addFirst(deferredToken)
+        enqueueShareAtFront(token)
+    }
+
+    private fun onShareDeliveryWritten(writtenToken: String, attemptId: Long?) {
+        if (inFlightShareToken != writtenToken || attemptId == null || inFlightShareAttemptId != attemptId) return
+        verifyOnlyShareTokens += writtenToken
+    }
+
+    private fun onShareDeliveryDeferred(deferredToken: String, attemptId: Long?, markVerifyOnly: Boolean) {
+        if (inFlightShareToken != deferredToken || attemptId == null || inFlightShareAttemptId != attemptId) return
+        inFlightShareToken = null
+        inFlightShareAttemptId = 0L
+        shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        shareDeliveryTimeoutRunnable = null
+        shareDeliveryInFlight.set(false)
+        if (markVerifyOnly) {
+            verifyOnlyShareTokens += deferredToken
+        } else {
+            verifyOnlyShareTokens -= deferredToken
         }
+        enqueueShareAtFront(deferredToken)
         if (!isFinishing && !isDestroyed && OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)) {
             // Re-verify live shell state without stranding MediaStore screenshot reads if the page is healthy.
             verifyLiveAppShellAndNotify(deliverShares = false)
@@ -867,12 +908,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun onShareDeliveryCompleted(completedToken: String) {
-        if (inFlightShareToken != null && inFlightShareToken != completedToken) return
+    private fun onShareDeliveryCompleted(completedToken: String, attemptId: Long?) {
+        if (inFlightShareToken != completedToken || attemptId == null || inFlightShareAttemptId != attemptId) return
         inFlightShareToken = null
+        inFlightShareAttemptId = 0L
         shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         shareDeliveryTimeoutRunnable = null
         shareDeliveryInFlight.set(false)
+        verifyOnlyShareTokens -= completedToken
+        shareStore.release(completedToken)
         if (!isFinishing && !isDestroyed && pendingShareQueue.isNotEmpty()) {
             mainHandler.postDelayed({ deliverNextPendingShare() }, SHARE_QUEUE_NEXT_DELAY_MS)
         }
@@ -956,7 +1000,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PHOTO_PROMPTED_ONCE = "photo_permission_prompted_once"
         private const val EXTRA_SHARE_HANDLED = "com.warmdevs.optimusdesk.EXTRA_SHARE_HANDLED"
         private const val POPUP_CLEANUP_DELAY_MS = 5_000L
-        private const val SHARE_DELIVERY_TIMEOUT_MS = 60_000L
+        private const val SHARE_DELIVERY_TIMEOUT_MS = 40_000L
         private const val SHARE_QUEUE_NEXT_DELAY_MS = 150L
     }
 }
