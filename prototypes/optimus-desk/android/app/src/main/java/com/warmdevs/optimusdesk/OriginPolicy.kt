@@ -12,6 +12,7 @@ enum class ExternalUrlAction {
 sealed interface NativeShareRoute {
     data class Metadata(val token: String) : NativeShareRoute
     data class FilePart(val token: String, val index: Int) : NativeShareRoute
+    data class Ack(val token: String) : NativeShareRoute
 }
 
 /**
@@ -54,6 +55,8 @@ object OriginPolicy {
         Regex("^/api/_native/share/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")
     private val SHARE_FILE_REGEX =
         Regex("^/api/_native/share/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/file/([0-5])$")
+    private val SHARE_ACK_REGEX =
+        Regex("^/api/_native/share/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/ack$")
     private val WV_TOKEN_REGEX = Regex(";\\s*wv(?=\\s*[;)])")
 
     fun parseStrictHttpsUri(rawUrl: String?): URI? {
@@ -122,31 +125,37 @@ object OriginPolicy {
     }
 
     /**
-     * Verifies a WebView subresource request is a legitimate same-origin GET from the main
-     * https://optimus.warmdevs.com app shell (blocks sandboxed card iframes, cross-origin scripts,
-     * login pages, and top-level navigations).
+     * Verifies a WebView subresource request is a legitimate same-origin fetch from the main
+     * https://optimus.warmdevs.com app shell. Requires at least one positive origin/fetch-site
+     * proof header (never passes when all three headers are absent) so opaque-origin sandboxed
+     * card iframes and cross-origin scripts cannot invoke native endpoints.
      */
     fun isAllowedNativeApiRequest(
         requestUrl: String?,
         method: String?,
+        expectedMethod: String = "GET",
         isForMainFrame: Boolean,
         topLevelUrl: String?,
         headers: Map<String, String>?,
     ): Boolean {
         if (isForMainFrame) return false
-        if (!method.equals("GET", ignoreCase = true)) return false
+        if (!method.equals(expectedMethod, ignoreCase = true)) return false
         if (!isAppOrigin(requestUrl)) return false
         if (!isAuthenticatedAppPage(topLevelUrl)) return false
 
         val secFetchSite = headerValue(headers, "Sec-Fetch-Site")
+        val originHeader = headerValue(headers, "Origin")
+        val refererHeader = headerValue(headers, "Referer")
+
+        if (secFetchSite == null && originHeader == null && refererHeader == null) {
+            return false
+        }
         if (secFetchSite != null && !secFetchSite.equals("same-origin", ignoreCase = true)) {
             return false
         }
-        val originHeader = headerValue(headers, "Origin")
         if (originHeader != null && !isAppOrigin(originHeader)) {
             return false
         }
-        val refererHeader = headerValue(headers, "Referer")
         if (refererHeader != null && !isAuthenticatedAppPage(refererHeader)) {
             return false
         }
@@ -160,7 +169,15 @@ object OriginPolicy {
         topLevelUrl: String?,
         headers: Map<String, String>?,
     ): Boolean {
-        if (!isAllowedNativeApiRequest(requestUrl, method, isForMainFrame, topLevelUrl, headers)) {
+        if (!isAllowedNativeApiRequest(
+                requestUrl = requestUrl,
+                method = method,
+                expectedMethod = "GET",
+                isForMainFrame = isForMainFrame,
+                topLevelUrl = topLevelUrl,
+                headers = headers,
+            )
+        ) {
             return false
         }
         val uri = parseStrictHttpsUri(requestUrl) ?: return false
@@ -174,11 +191,35 @@ object OriginPolicy {
         topLevelUrl: String?,
         headers: Map<String, String>?,
     ): NativeShareRoute? {
-        if (!isAllowedNativeApiRequest(requestUrl, method, isForMainFrame, topLevelUrl, headers)) {
-            return null
-        }
         val uri = parseStrictHttpsUri(requestUrl) ?: return null
         val path = uri.rawPath ?: return null
+
+        SHARE_ACK_REGEX.matchEntire(path)?.let { match ->
+            if (!isAllowedNativeApiRequest(
+                    requestUrl = requestUrl,
+                    method = method,
+                    expectedMethod = "POST",
+                    isForMainFrame = isForMainFrame,
+                    topLevelUrl = topLevelUrl,
+                    headers = headers,
+                )
+            ) {
+                return null
+            }
+            return NativeShareRoute.Ack(match.groupValues[1])
+        }
+
+        if (!isAllowedNativeApiRequest(
+                requestUrl = requestUrl,
+                method = method,
+                expectedMethod = "GET",
+                isForMainFrame = isForMainFrame,
+                topLevelUrl = topLevelUrl,
+                headers = headers,
+            )
+        ) {
+            return null
+        }
         SHARE_METADATA_REGEX.matchEntire(path)?.let { match ->
             return NativeShareRoute.Metadata(match.groupValues[1])
         }

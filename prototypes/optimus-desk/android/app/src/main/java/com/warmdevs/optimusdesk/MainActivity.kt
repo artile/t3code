@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.provider.Settings
 import android.view.View
@@ -40,11 +42,10 @@ import androidx.core.view.updatePadding
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.URLEncoder
-import java.util.concurrent.CountDownLatch
+import java.util.Collections
+import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
@@ -59,8 +60,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var screenshotRepository: MediaStoreScreenshotRepository
     private lateinit var shareStore: NativeShareStore
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val shareExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val cleanupScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+    private val activePopupWebViews = Collections.synchronizedSet(mutableSetOf<WebView>())
 
     @Volatile
     private var currentTopLevelUrl: String? = null
@@ -69,14 +71,17 @@ class MainActivity : AppCompatActivity() {
     private var isAppShellReady: Boolean = false
 
     @Volatile
-    private var pendingShareToken: String? = null
+    private var mainFrameHttpError: Boolean = false
+
+    private val pendingShareQueue = ConcurrentLinkedDeque<String>()
+    private val shareDeliveryInFlight = AtomicBoolean(false)
+    @Volatile
+    private var inFlightShareToken: String? = null
+    private var shareDeliveryTimeoutRunnable: Runnable? = null
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingWebAudioRequest: PermissionRequest? = null
-
-    private val photoPermissionLock = Any()
-    private var pendingPhotoPermissionLatch: CountDownLatch? = null
-    private var settingsDialogShownForCurrentTap = AtomicBoolean(false)
+    private val photoPermissionPromptInFlight = AtomicBoolean(false)
 
     private val filePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -91,14 +96,28 @@ class MainActivity : AppCompatActivity() {
         }
 
         val data = result.data!!
-        val uris = mutableListOf<Uri>()
-        val clip = data.clipData
+        val uris = LinkedHashSet<Uri>()
+        val clip = try {
+            data.clipData
+        } catch (_: Exception) {
+            null
+        }
         if (clip != null) {
             for (i in 0 until clip.itemCount) {
-                clip.getItemAt(i)?.uri?.let { uris += it }
+                val uri = try {
+                    clip.getItemAt(i)?.uri
+                } catch (_: Exception) {
+                    null
+                }
+                if (uri != null && isReadableContentUri(uri)) {
+                    uris += uri
+                }
             }
         } else {
-            data.data?.let { uris += it }
+            val uri = data.data
+            if (uri != null && isReadableContentUri(uri)) {
+                uris += uri
+            }
         }
         callback.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
     }
@@ -116,13 +135,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val photoPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
+    private val photoPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
     ) {
-        synchronized(photoPermissionLock) {
-            pendingPhotoPermissionLatch?.countDown()
-            pendingPhotoPermissionLatch = null
-        }
+        photoPermissionPromptInFlight.set(false)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -141,6 +157,7 @@ class MainActivity : AppCompatActivity() {
 
         screenshotRepository = MediaStoreScreenshotRepository(contentResolver)
         shareStore = NativeShareStore(cacheDir)
+        shareExecutor.execute { shareStore.cleanOrphanedOnStartup() }
 
         setupWindowInsets()
         setupWebView()
@@ -156,13 +173,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        handleIncomingShareIntent(intent)
-
-        if (savedInstanceState != null) {
+        if (savedInstanceState == null) {
+            handleIncomingShareIntent(intent)
+            webView.loadUrl(OriginPolicy.APP_URL)
+        } else {
             webView.restoreState(savedInstanceState)
             currentTopLevelUrl = webView.url
-        } else {
-            webView.loadUrl(OriginPolicy.APP_URL)
+            if (OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)) {
+                verifyLiveAppShellAndNotify()
+            }
         }
     }
 
@@ -183,10 +202,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        synchronized(photoPermissionLock) {
-            pendingPhotoPermissionLatch?.countDown()
-            pendingPhotoPermissionLatch = null
+        mainHandler.removeCallbacksAndMessages(null)
+        shareDeliveryTimeoutRunnable = null
+
+        val popups = synchronized(activePopupWebViews) {
+            val copy = activePopupWebViews.toList()
+            activePopupWebViews.clear()
+            copy
         }
+        for (popup in popups) {
+            popup.stopLoading()
+            popup.destroy()
+        }
+
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         pendingWebAudioRequest?.deny()
@@ -194,7 +222,6 @@ class MainActivity : AppCompatActivity() {
 
         CookieManager.getInstance().flush()
         shareExecutor.shutdownNow()
-        cleanupScheduler.shutdownNow()
         shareStore.clearAll()
 
         webView.stopLoading()
@@ -272,13 +299,17 @@ class MainActivity : AppCompatActivity() {
                 if (OriginPolicy.shouldStayInWebView(url, currentTopLevelUrl)) {
                     return false
                 }
-                openExternalUrl(url)
+                if (request.isForMainFrame && request.hasGesture()) {
+                    openExternalUrl(url)
+                }
                 return true
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 currentTopLevelUrl = url
                 isAppShellReady = false
+                mainFrameHttpError = false
+                requeueInFlightShareOnNavigation()
                 offlineContainer.visibility = View.GONE
                 webView.visibility = View.VISIBLE
                 super.onPageStarted(view, url, favicon)
@@ -294,14 +325,26 @@ class MainActivity : AppCompatActivity() {
                 super.doUpdateVisitedHistory(view, url, isReload)
             }
 
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse,
+            ) {
+                if (request.isForMainFrame && errorResponse.statusCode >= 400) {
+                    mainFrameHttpError = true
+                    isAppShellReady = false
+                }
+                super.onReceivedHttpError(view, request, errorResponse)
+            }
+
             override fun onPageFinished(view: WebView, url: String?) {
                 currentTopLevelUrl = url
-                isAppShellReady = OriginPolicy.isAuthenticatedAppPage(url)
                 loadingBar.visibility = View.GONE
                 CookieManager.getInstance().flush()
-                if (isAppShellReady) {
-                    maybePromptPhotoPermissionOnce()
-                    deliverPendingShareIfReady()
+                if (!mainFrameHttpError && OriginPolicy.isAuthenticatedAppPage(url)) {
+                    verifyLiveAppShellAndNotify()
+                } else {
+                    isAppShellReady = false
                 }
                 super.onPageFinished(view, url)
             }
@@ -312,6 +355,7 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError,
             ) {
                 if (request.isForMainFrame && error.errorCode != ERROR_UNSUPPORTED_SCHEME) {
+                    isAppShellReady = false
                     loadingBar.visibility = View.GONE
                     webView.visibility = View.INVISIBLE
                     offlineContainer.visibility = View.VISIBLE
@@ -323,6 +367,7 @@ class MainActivity : AppCompatActivity() {
                 view: WebView,
                 request: WebResourceRequest,
             ): WebResourceResponse? {
+                if (!isAppShellReady) return null
                 val requestUrl = request.url?.toString() ?: return null
                 val method = request.method
                 val headers = request.requestHeaders
@@ -397,7 +442,6 @@ class MainActivity : AppCompatActivity() {
                     true
                 } catch (_: ActivityNotFoundException) {
                     this@MainActivity.filePathCallback = null
-                    filePathCallback.onReceiveValue(null)
                     Toast.makeText(this@MainActivity, R.string.file_picker_error, Toast.LENGTH_SHORT).show()
                     false
                 }
@@ -440,13 +484,19 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 if (!isUserGesture || resultMsg == null) return false
                 val tempWebView = WebView(view.context)
+                activePopupWebViews += tempWebView
                 val destroyed = AtomicBoolean(false)
+                lateinit var cleanupRunnable: Runnable
                 val destroyOnce = {
                     if (destroyed.compareAndSet(false, true)) {
+                        mainHandler.removeCallbacks(cleanupRunnable)
+                        activePopupWebViews -= tempWebView
                         tempWebView.stopLoading()
                         tempWebView.destroy()
                     }
                 }
+                cleanupRunnable = Runnable { destroyOnce() }
+
                 tempWebView.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         popupView: WebView,
@@ -464,7 +514,7 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
                 }
-                tempWebView.postDelayed(destroyOnce, 5_000L)
+                mainHandler.postDelayed(cleanupRunnable, POPUP_CLEANUP_DELAY_MS)
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: run {
                     destroyOnce()
                     return false
@@ -476,7 +526,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requiredPhotoPermission(): String {
+    /**
+     * Confirms the loaded document is the real authenticated Optimus Desk shell (not a cached SW
+     * offline 503 page or an auth-denied lockout screen) before prompting permissions or delivering shares.
+     */
+    private fun verifyLiveAppShellAndNotify() {
+        val checkScript =
+            "(function(){return window.location.origin==='${OriginPolicy.APP_ORIGIN}'&&document.getElementById('root')!==null&&document.documentElement.dataset.authDenied!=='1';})()"
+        webView.evaluateJavascript(checkScript) { raw ->
+            if (isFinishing || isDestroyed) return@evaluateJavascript
+            val ready = raw?.trim() == "true" && OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)
+            isAppShellReady = ready
+            if (ready) {
+                maybePromptPhotoPermissionOnce()
+                deliverNextPendingShare()
+            }
+        }
+    }
+
+    private fun requiredFullPhotoPermission(): String {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_IMAGES
         } else {
@@ -484,13 +552,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun photoPermissionsToRequest(): Array<String> {
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+            )
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
     private fun hasFullPhotoPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(this, requiredPhotoPermission()) ==
+        return ContextCompat.checkSelfPermission(this, requiredFullPhotoPermission()) ==
             PackageManager.PERMISSION_GRANTED
     }
 
-    private fun hasPartialPhotoPermission(): Boolean {
+    private fun hasPartialOnlyPhotoPermission(): Boolean {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            !hasFullPhotoPermission() &&
             ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
@@ -501,63 +583,30 @@ class MainActivity : AppCompatActivity() {
         if (hasFullPhotoPermission()) return
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         if (prefs.getBoolean(KEY_PHOTO_PROMPTED_ONCE, false)) return
+        if (!photoPermissionPromptInFlight.compareAndSet(false, true)) return
         prefs.edit().putBoolean(KEY_PHOTO_PROMPTED_ONCE, true).apply()
-        photoPermissionLauncher.launch(requiredPhotoPermission())
+        photoPermissionsLauncher.launch(photoPermissionsToRequest())
     }
 
-    private fun requestPhotoPermissionAndAwait(): Boolean {
-        if (hasFullPhotoPermission()) return true
+    private fun triggerPhotoPermissionUiFromTap() {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || hasFullPhotoPermission()) return@runOnUiThread
+            if (!photoPermissionPromptInFlight.compareAndSet(false, true)) return@runOnUiThread
 
-        val permission = requiredPhotoPermission()
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val alreadyPrompted = prefs.getBoolean(KEY_PHOTO_PROMPTED_ONCE, false)
+            val fullPermission = requiredFullPhotoPermission()
+            val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            val alreadyPrompted = prefs.getBoolean(KEY_PHOTO_PROMPTED_ONCE, false)
+            val partialOnly = hasPartialOnlyPhotoPermission()
+            val canRequestAgain = !alreadyPrompted || partialOnly || shouldShowRequestPermissionRationale(fullPermission)
 
-        val latch: CountDownLatch
-        var shouldLaunchPrompt = false
-        synchronized(photoPermissionLock) {
-            val existing = pendingPhotoPermissionLatch
-            if (existing != null) {
-                latch = existing
+            if (!canRequestAgain) {
+                photoPermissionPromptInFlight.set(false)
+                showOpenSettingsDialog()
             } else {
-                latch = CountDownLatch(1)
-                pendingPhotoPermissionLatch = latch
-                shouldLaunchPrompt = true
+                prefs.edit().putBoolean(KEY_PHOTO_PROMPTED_ONCE, true).apply()
+                photoPermissionsLauncher.launch(photoPermissionsToRequest())
             }
         }
-
-        if (shouldLaunchPrompt) {
-            settingsDialogShownForCurrentTap.set(false)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) {
-                    synchronized(photoPermissionLock) {
-                        pendingPhotoPermissionLatch?.countDown()
-                        pendingPhotoPermissionLatch = null
-                    }
-                    return@runOnUiThread
-                }
-                val canAskAgain = !alreadyPrompted || shouldShowRequestPermissionRationale(permission)
-                if (!canAskAgain && !hasPartialPhotoPermission()) {
-                    synchronized(photoPermissionLock) {
-                        pendingPhotoPermissionLatch?.countDown()
-                        pendingPhotoPermissionLatch = null
-                    }
-                    if (settingsDialogShownForCurrentTap.compareAndSet(false, true)) {
-                        showOpenSettingsDialog()
-                    }
-                } else {
-                    prefs.edit().putBoolean(KEY_PHOTO_PROMPTED_ONCE, true).apply()
-                    photoPermissionLauncher.launch(permission)
-                }
-            }
-        }
-
-        try {
-            // Stay safely below optimus-desk-ui's 8_000 ms screenshot fetch timeout.
-            latch.await(PERMISSION_WAIT_MS, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-        return hasFullPhotoPermission() || hasPartialPhotoPermission()
     }
 
     private fun showOpenSettingsDialog() {
@@ -580,15 +629,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleLatestScreenshotRequest(): WebResourceResponse {
-        val grantedFull = hasFullPhotoPermission()
-        val hasAccess = if (grantedFull) true else requestPhotoPermissionAndAwait()
-
-        if (!hasAccess) {
+        if (!hasFullPhotoPermission()) {
+            val partialOnly = hasPartialOnlyPhotoPermission()
+            triggerPhotoPermissionUiFromTap()
             // Never return 401/403 here: optimus.warmdevs.com treats 401/403 as session logout/revocation.
+            val msg = if (partialOnly) {
+                "Обрано частковий доступ до фото. Обери «Дозволити все» і натисни ще раз."
+            } else {
+                "Надай доступ до фото (оберіть «Дозволити все») і натисни кнопку скріншота ще раз."
+            }
             return jsonResponse(
                 statusCode = 428,
                 reasonPhrase = "Precondition Required",
-                message = "Надай доступ до фото, щоб прикріплювати останній скріншот в 1 тап.",
+                message = msg,
             )
         }
 
@@ -598,7 +651,7 @@ class MainActivity : AppCompatActivity() {
             return jsonResponse(
                 statusCode = 428,
                 reasonPhrase = "Precondition Required",
-                message = "Немає доступу до скріншотів. Увімкни «Дозволити все» у налаштуваннях фото.",
+                message = "Немає повного доступу до скріншотів. Увімкни «Дозволити все» у налаштуваннях фото.",
             )
         } catch (_: Exception) {
             return jsonResponse(
@@ -609,13 +662,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (latest == null) {
-            if (!hasFullPhotoPermission() && hasPartialPhotoPermission()) {
-                return jsonResponse(
-                    statusCode = 428,
-                    reasonPhrase = "Precondition Required",
-                    message = "Обрано частковий доступ до фото. Увімкни «Дозволити все», щоб бачити нові скріншоти в 1 тап.",
-                )
-            }
             return WebResourceResponse(
                 "application/octet-stream",
                 null,
@@ -649,11 +695,6 @@ class MainActivity : AppCompatActivity() {
             is NativeShareRoute.Metadata -> {
                 val jsonBytes = shareStore.readMetadataJson(route.token)
                     ?: return emptyResponse(404, "Not Found")
-                cleanupScheduler.schedule(
-                    { shareStore.release(route.token) },
-                    SHARE_CONSUMED_CLEANUP_SEC,
-                    TimeUnit.SECONDS,
-                )
                 WebResourceResponse(
                     "application/json",
                     "utf-8",
@@ -675,6 +716,13 @@ class MainActivity : AppCompatActivity() {
                     stream,
                 )
             }
+            is NativeShareRoute.Ack -> {
+                shareStore.release(route.token)
+                mainHandler.post {
+                    onShareDeliveryFinished(route.token)
+                }
+                emptyResponse(204, "No Content")
+            }
         }
     }
 
@@ -682,25 +730,78 @@ class MainActivity : AppCompatActivity() {
         if (intent == null) return
         val action = intent.action
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        if (intent.getBooleanExtra(EXTRA_SHARE_HANDLED, false)) return
+        intent.putExtra(EXTRA_SHARE_HANDLED, true)
 
         val copy = Intent(intent)
         shareExecutor.execute {
             val token = shareStore.stageFromIntent(copy, contentResolver) ?: return@execute
-            pendingShareToken = token
-            runOnUiThread {
+            pendingShareQueue.add(token)
+            mainHandler.post {
                 if (!isFinishing && !isDestroyed) {
-                    deliverPendingShareIfReady()
+                    deliverNextPendingShare()
                 }
             }
         }
     }
 
-    private fun deliverPendingShareIfReady() {
-        val token = pendingShareToken ?: return
+    private fun deliverNextPendingShare() {
         if (!isAppShellReady || !OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)) return
-        val script = NativeShareStore.buildDeliveryScript(token) ?: return
-        pendingShareToken = null
+        if (pendingShareQueue.isEmpty()) return
+        if (!shareDeliveryInFlight.compareAndSet(false, true)) return
+
+        val token = pendingShareQueue.pollFirst()
+        if (token == null) {
+            shareDeliveryInFlight.set(false)
+            return
+        }
+        val script = NativeShareStore.buildDeliveryScript(token)
+        if (script == null) {
+            shareStore.release(token)
+            shareDeliveryInFlight.set(false)
+            deliverNextPendingShare()
+            return
+        }
+
+        inFlightShareToken = token
+        val timeout = Runnable {
+            if (inFlightShareToken == token) {
+                shareStore.release(token)
+                onShareDeliveryFinished(token)
+            }
+        }
+        shareDeliveryTimeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, SHARE_DELIVERY_TIMEOUT_MS)
         webView.evaluateJavascript(script, null)
+    }
+
+    private fun requeueInFlightShareOnNavigation() {
+        val token = inFlightShareToken ?: return
+        inFlightShareToken = null
+        shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        shareDeliveryTimeoutRunnable = null
+        shareDeliveryInFlight.set(false)
+        pendingShareQueue.addFirst(token)
+    }
+
+    private fun onShareDeliveryFinished(completedToken: String) {
+        if (inFlightShareToken != null && inFlightShareToken != completedToken) return
+        inFlightShareToken = null
+        shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        shareDeliveryTimeoutRunnable = null
+        shareDeliveryInFlight.set(false)
+        if (!isFinishing && !isDestroyed && pendingShareQueue.isNotEmpty()) {
+            mainHandler.postDelayed({ deliverNextPendingShare() }, SHARE_QUEUE_NEXT_DELAY_MS)
+        }
+    }
+
+    private fun isReadableContentUri(uri: Uri): Boolean {
+        if (!uri.scheme.equals("content", ignoreCase = true)) return false
+        return try {
+            contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun openExternalUrl(rawUrl: String) {
@@ -770,7 +871,9 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val PREFS_NAME = "optimus_desk_prefs"
         private const val KEY_PHOTO_PROMPTED_ONCE = "photo_permission_prompted_once"
-        private const val PERMISSION_WAIT_MS = 6_000L
-        private const val SHARE_CONSUMED_CLEANUP_SEC = 60L
+        private const val EXTRA_SHARE_HANDLED = "com.warmdevs.optimusdesk.EXTRA_SHARE_HANDLED"
+        private const val POPUP_CLEANUP_DELAY_MS = 5_000L
+        private const val SHARE_DELIVERY_TIMEOUT_MS = 30_000L
+        private const val SHARE_QUEUE_NEXT_DELAY_MS = 150L
     }
 }

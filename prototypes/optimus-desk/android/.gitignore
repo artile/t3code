@@ -4,6 +4,7 @@ app/build/
 local.properties
 *.jks
 *.keystore
+*.keypass
 *.apk
 *.aab
 *.idsig

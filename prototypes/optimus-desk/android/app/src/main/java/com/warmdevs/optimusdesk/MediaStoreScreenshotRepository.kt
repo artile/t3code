@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.provider.MediaStore
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.time.Instant
 
 data class LoadedScreenshot(
@@ -55,6 +57,10 @@ class MediaStoreScreenshotRepository(
 
         val selectionParts = mutableListOf<String>()
         val selectionArgs = mutableListOf<String>()
+        selectionParts += "${MediaStore.Images.Media.SIZE} > 0"
+        selectionParts += "${MediaStore.Images.Media.SIZE} <= ?"
+        selectionArgs += ScreenshotSelector.MAX_SCREENSHOT_BYTES.toString()
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             selectionParts += "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
             selectionArgs += "%Screenshots%"
@@ -104,9 +110,10 @@ class MediaStoreScreenshotRepository(
             }
 
             var scanned = 0
+            var validMatched = 0
             while (cursor.moveToNext() && scanned < MAX_SCAN_ROWS) {
                 scanned += 1
-                results += ScreenshotCandidate(
+                val candidate = ScreenshotCandidate(
                     id = cursor.getLong(idCol),
                     displayName = if (nameCol >= 0) cursor.getString(nameCol) else null,
                     mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null,
@@ -119,6 +126,15 @@ class MediaStoreScreenshotRepository(
                     isPending = pendingCol >= 0 && cursor.getInt(pendingCol) != 0,
                     isTrashed = trashedCol >= 0 && cursor.getInt(trashedCol) != 0,
                 )
+                if (ScreenshotSelector.isScreenshotPath(candidate.relativePath, candidate.dataPath) &&
+                    !ScreenshotSelector.isHiddenOrPendingName(candidate.displayName)
+                ) {
+                    results += candidate
+                    validMatched += 1
+                    if (scanned >= MIN_SCAN_FOR_ORDERING && validMatched >= MAX_VALID_CANDIDATES) {
+                        break
+                    }
+                }
             }
         }
         return results
@@ -162,26 +178,71 @@ class MediaStoreScreenshotRepository(
     private fun transcodeToJpeg(rawBytes: ByteArray): ByteArray? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        if (bounds.outWidth > MAX_TRANSCODE_EDGE || bounds.outHeight > MAX_TRANSCODE_EDGE) return null
+        val srcW = bounds.outWidth
+        val srcH = bounds.outHeight
+        if (srcW <= 0 || srcH <= 0) return null
+        if (srcW > MAX_SOURCE_EDGE || srcH > MAX_SOURCE_EDGE) return null
+        if (srcW.toLong() * srcH.toLong() > MAX_SOURCE_PIXELS) return null
 
-        val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+        var sampleSize = 1
+        while (
+            (srcW / sampleSize) > MAX_DECODED_EDGE ||
+            (srcH / sampleSize) > MAX_DECODED_EDGE ||
+            (srcW.toLong() / sampleSize) * (srcH.toLong() / sampleSize) > MAX_DECODED_PIXELS
+        ) {
+            sampleSize *= 2
+        }
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions) ?: return null
         return try {
-            val out = ByteArrayOutputStream()
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) return null
-            val encoded = out.toByteArray()
-            if (encoded.isEmpty() || encoded.size.toLong() > ScreenshotSelector.MAX_SCREENSHOT_BYTES) {
-                null
-            } else {
-                encoded
+            val out = BoundedByteArrayOutputStream(ScreenshotSelector.MAX_SCREENSHOT_BYTES)
+            val ok = try {
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            } catch (_: LimitExceededException) {
+                false
             }
+            if (!ok || out.size() == 0) null else out.toByteArray()
         } finally {
             bitmap.recycle()
         }
     }
 
+    private class LimitExceededException : IOException("Output exceeded byte limit")
+
+    private class BoundedByteArrayOutputStream(
+        private val maxBytes: Long,
+    ) : OutputStream() {
+        private val delegate = ByteArrayOutputStream()
+        private var written = 0L
+
+        override fun write(b: Int) {
+            if (written + 1 > maxBytes) throw LimitExceededException()
+            delegate.write(b)
+            written += 1
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len <= 0) return
+            if (written + len > maxBytes) throw LimitExceededException()
+            delegate.write(b, off, len)
+            written += len
+        }
+
+        fun size(): Int = delegate.size()
+        fun toByteArray(): ByteArray = delegate.toByteArray()
+    }
+
     companion object {
-        private const val MAX_SCAN_ROWS = 25
-        private const val MAX_TRANSCODE_EDGE = 8192
+        private const val MAX_SCAN_ROWS = 200
+        private const val MIN_SCAN_FOR_ORDERING = 50
+        private const val MAX_VALID_CANDIDATES = 10
+        private const val MAX_SOURCE_EDGE = 8192
+        private const val MAX_SOURCE_PIXELS = 36_000_000L
+        private const val MAX_DECODED_EDGE = 2048
+        private const val MAX_DECODED_PIXELS = 4_200_000L
     }
 }

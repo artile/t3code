@@ -46,13 +46,31 @@ class NativeShareStore(
     private val rootDir = File(cacheDir, "native-shares")
     private val entries = ConcurrentHashMap<String, StagedShare>()
 
+    /** Deletes leftover share directories from prior crashed/killed sessions. */
+    fun cleanOrphanedOnStartup() {
+        val activeTokens = entries.keys.toSet()
+        rootDir.listFiles()?.forEach { child ->
+            if (child.name !in activeTokens) {
+                child.deleteRecursively()
+            }
+        }
+    }
+
     fun stageFromIntent(intent: Intent, contentResolver: ContentResolver): String? {
         pruneExpired()
         val action = intent.action
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
 
-        val title = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()?.take(1000).orEmpty()
-        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()?.take(16_000).orEmpty()
+        val title = try {
+            intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()?.take(1000).orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        val text = try {
+            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()?.take(16_000).orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
 
         val incomingUris = collectContentUris(intent)
         if (title.isEmpty() && text.isEmpty() && incomingUris.isEmpty()) return null
@@ -136,7 +154,11 @@ class NativeShareStore(
         val share = entries[token] ?: return null
         val staged = share.files.getOrNull(index) ?: return null
         if (!staged.file.isFile) return null
-        return staged.mimeType to FileInputStream(staged.file)
+        return try {
+            staged.mimeType to FileInputStream(staged.file)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun release(token: String) {
@@ -161,23 +183,35 @@ class NativeShareStore(
 
     private fun collectContentUris(intent: Intent): List<Uri> {
         val unique = LinkedHashSet<Uri>()
-        if (intent.action == Intent.ACTION_SEND) {
-            val streamUri = getParcelableExtraCompat(intent, Intent.EXTRA_STREAM)
-            if (streamUri != null && streamUri.scheme.equals("content", ignoreCase = true)) {
-                unique += streamUri
-            }
-        } else if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
-            val streamUris = getParcelableArrayListExtraCompat(intent, Intent.EXTRA_STREAM)
-            for (uri in streamUris) {
-                if (uri.scheme.equals("content", ignoreCase = true)) {
-                    unique += uri
+        try {
+            if (intent.action == Intent.ACTION_SEND) {
+                val streamUri = getParcelableExtraCompat(intent, Intent.EXTRA_STREAM)
+                if (streamUri != null && streamUri.scheme.equals("content", ignoreCase = true)) {
+                    unique += streamUri
+                }
+            } else if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+                val streamUris = getParcelableArrayListExtraCompat(intent, Intent.EXTRA_STREAM)
+                for (uri in streamUris) {
+                    if (uri.scheme.equals("content", ignoreCase = true)) {
+                        unique += uri
+                    }
                 }
             }
+        } catch (_: Exception) {
+            // Ignore malformed parcelable extras from third-party apps.
         }
-        val clip = intent.clipData
+        val clip = try {
+            intent.clipData
+        } catch (_: Exception) {
+            null
+        }
         if (clip != null) {
             for (i in 0 until clip.itemCount) {
-                val uri = clip.getItemAt(i)?.uri
+                val uri = try {
+                    clip.getItemAt(i)?.uri
+                } catch (_: Exception) {
+                    null
+                }
                 if (uri != null && uri.scheme.equals("content", ignoreCase = true)) {
                     unique += uri
                 }
@@ -199,12 +233,15 @@ class NativeShareStore(
         index: Int,
         currentTotalBytes: Long,
     ): CopyResult {
-        val mime = contentResolver.getType(uri)
-            ?.substringBefore(';')
-            ?.trim()
-            ?.lowercase(Locale.ROOT)
-            ?.takeIf { it.isNotEmpty() }
-            ?: "application/octet-stream"
+        val mime = try {
+            contentResolver.getType(uri)
+                ?.substringBefore(';')
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        } ?: "application/octet-stream"
 
         val displayName = resolveDisplayName(uri, contentResolver) ?: defaultName(mime, index)
         val outFile = File(shareDir, "file-$index.bin")
@@ -312,28 +349,64 @@ class NativeShareStore(
 
         /**
          * Builds a static, injection-safe JS script that fetches a staged share from the origin-pinned
-         * native interceptor, writes it into Optimus Desk's IndexedDB `optimus-desk-share`, and opens `#chat?share=...`.
+         * native interceptor, writes it into Optimus Desk's IndexedDB `optimus-desk-share`, accounts for
+         * any failed file reads, signals `#chat?share_error=1` on failure, and explicitly acknowledges
+         * delivery via `POST /api/_native/share/<token>/ack` only after IndexedDB commits.
          */
         fun buildDeliveryScript(token: String): String? {
             if (!TOKEN_REGEX.matches(token)) return null
             return """
                 (async function() {
-                  if (window.location.origin !== '${OriginPolicy.APP_ORIGIN}') return;
+                  if (
+                    window.location.origin !== '${OriginPolicy.APP_ORIGIN}' ||
+                    document.documentElement.dataset.authDenied === '1' ||
+                    !document.getElementById('root')
+                  ) {
+                    return;
+                  }
                   var token = '$token';
+                  var ack = function() {
+                    return fetch('/api/_native/share/' + token + '/ack', {
+                      method: 'POST',
+                      cache: 'no-store'
+                    }).catch(function() {});
+                  };
+                  var fail = async function() {
+                    await ack();
+                    window.location.hash = '#chat?share_error=1';
+                  };
                   try {
                     var metaRes = await fetch('/api/_native/share/' + token, { cache: 'no-store' });
-                    if (!metaRes.ok) return;
+                    if (!metaRes.ok) {
+                      await fail();
+                      return;
+                    }
                     var meta = await metaRes.json();
                     var files = [];
                     var metaFiles = Array.isArray(meta.files) ? meta.files : [];
+                    var failedFiles = 0;
                     for (var i = 0; i < metaFiles.length; i++) {
                       var f = metaFiles[i];
-                      var fileRes = await fetch('/api/_native/share/' + token + '/file/' + f.index, { cache: 'no-store' });
-                      if (!fileRes.ok) continue;
-                      var blob = await fileRes.blob();
-                      if (blob && blob.size > 0) {
-                        files.push({ name: f.name, type: f.type, blob: blob });
+                      try {
+                        var fileRes = await fetch('/api/_native/share/' + token + '/file/' + f.index, { cache: 'no-store' });
+                        if (!fileRes.ok) {
+                          failedFiles += 1;
+                          continue;
+                        }
+                        var blob = await fileRes.blob();
+                        if (blob && blob.size > 0) {
+                          files.push({ name: f.name, type: f.type, blob: blob });
+                        } else {
+                          failedFiles += 1;
+                        }
+                      } catch (_readErr) {
+                        failedFiles += 1;
                       }
+                    }
+                    var hasText = Boolean((meta.title || '').trim() || (meta.text || '').trim() || (meta.url || '').trim());
+                    if (!hasText && files.length === 0 && failedFiles > 0) {
+                      await fail();
+                      return;
                     }
                     var db = await new Promise(function(resolve, reject) {
                       var req = indexedDB.open('optimus-desk-share', 1);
@@ -356,7 +429,7 @@ class NativeShareStore(
                           text: meta.text || '',
                           url: meta.url || '',
                           files: files,
-                          droppedCount: meta.droppedCount || 0,
+                          droppedCount: (meta.droppedCount || 0) + failedFiles,
                           droppedTooLarge: meta.droppedTooLarge || 0,
                           droppedTooMany: meta.droppedTooMany || 0,
                           droppedEmpty: meta.droppedEmpty || 0
@@ -367,9 +440,10 @@ class NativeShareStore(
                     } finally {
                       db.close();
                     }
+                    await ack();
                     window.location.hash = '#chat?share=' + encodeURIComponent(token);
                   } catch (_err) {
-                    // Ignore transient delivery errors; user can still attach manually.
+                    await fail();
                   }
                 })();
             """.trimIndent()

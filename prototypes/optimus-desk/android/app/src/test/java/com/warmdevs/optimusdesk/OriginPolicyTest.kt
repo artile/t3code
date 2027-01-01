@@ -105,6 +105,26 @@ class OriginPolicyTest {
             ),
         )
 
+        // Rejects requests when all three origin/fetch-site proof headers are absent
+        assertFalse(
+            OriginPolicy.isLatestScreenshotRequest(
+                requestUrl = "https://optimus.warmdevs.com/api/screenshots/latest",
+                method = "GET",
+                isForMainFrame = false,
+                topLevelUrl = "https://optimus.warmdevs.com/#cards",
+                headers = emptyMap(),
+            ),
+        )
+        assertFalse(
+            OriginPolicy.isLatestScreenshotRequest(
+                requestUrl = "https://optimus.warmdevs.com/api/screenshots/latest",
+                method = "GET",
+                isForMainFrame = false,
+                topLevelUrl = "https://optimus.warmdevs.com/#cards",
+                headers = null,
+            ),
+        )
+
         // Blocks sandboxed card iframe (Origin: null, Sec-Fetch-Site: cross-site)
         assertFalse(
             OriginPolicy.isLatestScreenshotRequest(
@@ -191,6 +211,25 @@ class OriginPolicyTest {
             headers = headers,
         )
         assertEquals(NativeShareRoute.FilePart(token, 3), file)
+
+        val ack = OriginPolicy.parseNativeShareRequest(
+            requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/ack",
+            method = "POST",
+            isForMainFrame = false,
+            topLevelUrl = "https://optimus.warmdevs.com/#chat",
+            headers = headers,
+        )
+        assertEquals(NativeShareRoute.Ack(token), ack)
+
+        assertNull(
+            OriginPolicy.parseNativeShareRequest(
+                requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/ack",
+                method = "GET",
+                isForMainFrame = false,
+                topLevelUrl = "https://optimus.warmdevs.com/#chat",
+                headers = headers,
+            ),
+        )
 
         assertNull(
             OriginPolicy.parseNativeShareRequest(

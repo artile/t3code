@@ -15,21 +15,22 @@ if [ ! -f "$KEYSTORE_PATH" ] || [ ! -s "$KEYPASS_FILE" ]; then
   exit 1
 fi
 
-KEYPASS="$(tr -d '\r\n' < "$KEYPASS_FILE")"
-
 docker volume create "$GRADLE_CACHE_VOL" >/dev/null
 
 docker run --rm \
   -v "$SCRIPT_DIR:/work" \
   -v "$KEYSTORE_PATH:/run/secrets/optimus-desk.jks:ro" \
+  -v "$KEYPASS_FILE:/run/secrets/optimus-desk.keypass:ro" \
   -v "$GRADLE_CACHE_VOL:/root/.gradle" \
   -w /work \
   -e OPTIMUS_KEYSTORE_PATH=/run/secrets/optimus-desk.jks \
-  -e OPTIMUS_KEYSTORE_PASSWORD="$KEYPASS" \
   -e OPTIMUS_KEY_ALIAS=optimus-desk \
-  -e OPTIMUS_KEY_PASSWORD="$KEYPASS" \
   "$SDK_IMAGE" \
   bash -euo pipefail -c "
+    KEYPASS=\"\$(tr -d '\r\n' < /run/secrets/optimus-desk.keypass)\"
+    export OPTIMUS_KEYSTORE_PASSWORD=\"\$KEYPASS\"
+    export OPTIMUS_KEY_PASSWORD=\"\$KEYPASS\"
+
     GRADLE_DIST_DIR=/root/.gradle/dists/gradle-${GRADLE_VERSION}
     if [ ! -x \"\$GRADLE_DIST_DIR/bin/gradle\" ]; then
       mkdir -p /root/.gradle/dists
