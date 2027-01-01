@@ -642,16 +642,14 @@ function DeskComposer(props: {
                 }
                 className="pointer-coarse:size-10"
               />
-              {!supportsLatestScreenshot ? (
-                <PastePhotoButton
-                  scope={photoScope}
-                  environmentId={environmentId}
-                  className="pointer-coarse:size-10"
-                  onPasted={() => {
-                    if (deskStore.get()) fieldRef.current?.focus({ preventScroll: true });
-                  }}
-                />
-              ) : null}
+              <PastePhotoButton
+                scope={photoScope}
+                environmentId={environmentId}
+                className="pointer-coarse:size-10"
+                onPasted={() => {
+                  if (deskStore.get()) fieldRef.current?.focus({ preventScroll: true });
+                }}
+              />
               {supportsFiles ? (
                 <PhotoPickButton
                   scope={photoScope}

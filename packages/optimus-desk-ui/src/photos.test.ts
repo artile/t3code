@@ -125,27 +125,105 @@ describe("clipboard attachment helpers", () => {
   });
 });
 
+const VALID_1X1_PNG_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const VALID_1X1_PNG = Uint8Array.from(atob(VALID_1X1_PNG_B64), (ch) => ch.charCodeAt(0));
+
+function stubBrowserImageDecoder() {
+  const blobsByUrl = new Map<string, Blob>();
+  let urlSeq = 0;
+  const origFileReader = globalThis.FileReader;
+  const origImage = globalThis.Image;
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+
+  class FakeFileReader {
+    result: string | null = null;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    readAsDataURL(blob: Blob) {
+      void blob.arrayBuffer().then((buf) => {
+        let binary = "";
+        for (const byte of new Uint8Array(buf)) binary += String.fromCharCode(byte);
+        this.result = `data:${blob.type || "image/png"};base64,${btoa(binary)}`;
+        this.onload?.();
+      });
+    }
+  }
+
+  class FakeImage {
+    naturalWidth = 0;
+    naturalHeight = 0;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(url: string) {
+      const blob = blobsByUrl.get(url);
+      if (!blob) {
+        queueMicrotask(() => this.onerror?.());
+        return;
+      }
+      void blob.arrayBuffer().then((buf) => {
+        const bytes = new Uint8Array(buf);
+        // Require a real PNG signature + IHDR chunk + valid dimensions + IEND chunk.
+        const isPngSig =
+          bytes.length >= 33 &&
+          bytes[0] === 0x89 &&
+          bytes[1] === 0x50 &&
+          bytes[2] === 0x4e &&
+          bytes[3] === 0x47 &&
+          bytes[12] === 0x49 &&
+          bytes[13] === 0x48 &&
+          bytes[14] === 0x44 &&
+          bytes[15] === 0x52;
+        const hasIend =
+          bytes.length >= 12 &&
+          bytes[bytes.length - 8] === 0x49 &&
+          bytes[bytes.length - 7] === 0x45 &&
+          bytes[bytes.length - 6] === 0x4e &&
+          bytes[bytes.length - 5] === 0x44;
+        if (!isPngSig || !hasIend) {
+          this.onerror?.();
+          return;
+        }
+        const view = new DataView(buf);
+        this.naturalWidth = view.getUint32(16, false);
+        this.naturalHeight = view.getUint32(20, false);
+        this.onload?.();
+      });
+    }
+  }
+
+  vi.stubGlobal("FileReader", FakeFileReader);
+  vi.stubGlobal("Image", FakeImage);
+  URL.createObjectURL = (blob: Blob | MediaSource) => {
+    urlSeq += 1;
+    const url = `blob:test-${urlSeq}`;
+    if (blob instanceof Blob) blobsByUrl.set(url, blob);
+    return url;
+  };
+  URL.revokeObjectURL = (url: string) => {
+    blobsByUrl.delete(url);
+  };
+
+  return () => {
+    vi.stubGlobal("FileReader", origFileReader);
+    vi.stubGlobal("Image", origImage);
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+    blobsByUrl.clear();
+  };
+}
+
 describe("latest screenshot 1-tap helpers", () => {
   it("prevents duplicate attachment of the same screenshot id until removed or cleared", async () => {
     const scope = "test:latest-screenshot-dup";
     clearScopePhotos(scope);
-    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-    const origFileReader = globalThis.FileReader;
-    class FakeFileReader {
-      result: string | null = null;
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      readAsDataURL() {
-        this.result = "data:image/png;base64,iVBORw0KGgo=";
-        queueMicrotask(() => this.onload?.());
-      }
-    }
-    vi.stubGlobal("FileReader", FakeFileReader);
+    const restore = stubBrowserImageDecoder();
     try {
       const loader = async () => ({
         status: "ok" as const,
         id: "shot-1",
-        file: new File([pngBytes], "Screenshot_1.png", { type: "image/png" }),
+        file: new File([VALID_1X1_PNG], "Screenshot_1.png", { type: "image/png" }),
       });
 
       expect(await attachLatestScreenshotToScope(scope, { loader })).toEqual({ status: "ok" });
@@ -163,7 +241,7 @@ describe("latest screenshot 1-tap helpers", () => {
       expect(await attachLatestScreenshotToScope(scope, { loader })).toEqual({ status: "ok" });
       expect(readScopePhotos(scope)).toHaveLength(1);
     } finally {
-      vi.stubGlobal("FileReader", origFileReader);
+      restore();
       clearScopePhotos(scope);
     }
   });
@@ -183,7 +261,7 @@ describe("latest screenshot 1-tap helpers", () => {
     resolveFetch({
       status: "ok",
       id: "shot-late",
-      file: new File([new Uint8Array([137, 80, 78, 71])], "late.png", { type: "image/png" }),
+      file: new File([VALID_1X1_PNG], "late.png", { type: "image/png" }),
     });
 
     expect(await attachPromise).toEqual({ status: "cancelled" });
@@ -191,7 +269,7 @@ describe("latest screenshot 1-tap helpers", () => {
     expect(readScopePhotos(scope)).toEqual([]);
   });
 
-  it("parses 200 image headers, 204 empty, and 401 unauthorized in httpDeskLatestScreenshotLoader", async () => {
+  it("parses 200 image headers, 204 empty, and 401/403/invalid responses in httpDeskLatestScreenshotLoader", async () => {
     const origFetch = globalThis.fetch;
     const onUnauthorized = vi.fn();
     try {
@@ -206,7 +284,7 @@ describe("latest screenshot 1-tap helpers", () => {
         "fetch",
         vi.fn(
           async () =>
-            new Response(new Uint8Array([137, 80, 78, 71]), {
+            new Response(VALID_1X1_PNG, {
               status: 200,
               headers: {
                 "content-type": "image/png",
@@ -262,7 +340,7 @@ describe("latest screenshot 1-tap helpers", () => {
         "fetch",
         vi.fn(
           async () =>
-            new Response(new Uint8Array([137, 80, 78, 71]), {
+            new Response(VALID_1X1_PNG, {
               status: 200,
               headers: { "content-type": "image/png" },
             }),
@@ -285,28 +363,46 @@ describe("latest screenshot 1-tap helpers", () => {
     }
   });
 
-  it("deduplicates concurrent taps for the same id, reports full drafts as rejected, and never falls back to file upload", async () => {
+  it("deduplicates concurrent taps, rejects undecodable small/large images without file upload, and reports full drafts as rejected", async () => {
     const scope = "test:latest-screenshot-concurrent";
     clearScopePhotos(scope);
-    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-    const origFileReader = globalThis.FileReader;
+    const restore = stubBrowserImageDecoder();
     const uploaderSpy = vi.fn();
-    class FakeFileReader {
-      result: string | null = null;
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      readAsDataURL() {
-        this.result = "data:image/png;base64,iVBORw0KGgo=";
-        queueMicrotask(() => this.onload?.());
-      }
-    }
-    vi.stubGlobal("FileReader", FakeFileReader);
     setDeskFileUploader(uploaderSpy);
     try {
+      // Corrupt 8-byte PNG signature (< 1.5 MB fast path) must fail decode without mutating draft or calling uploader.
+      const corruptSmall = await attachLatestScreenshotToScope(scope, {
+        loader: async () => ({
+          status: "ok",
+          id: "corrupt-small",
+          file: new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "bad-small.png", {
+            type: "image/png",
+          }),
+        }),
+      });
+      expect(corruptSmall.status).toBe("error");
+      expect(readScopePhotos(scope)).toEqual([]);
+      expect(uploaderSpy).not.toHaveBeenCalled();
+
+      // Corrupt 1.6 MB PNG (> 1.5 MB, <= 4 MB fallback path) must also fail decode without mutating draft or calling uploader.
+      const bigBadBytes = new Uint8Array(1_600_000);
+      bigBadBytes.set([137, 80, 78, 71, 13, 10, 26, 10], 0);
+      const corruptLarge = await attachLatestScreenshotToScope(scope, {
+        loader: async () => ({
+          status: "ok",
+          id: "corrupt-large",
+          file: new File([bigBadBytes], "bad-large.png", { type: "image/png" }),
+        }),
+      });
+      expect(corruptLarge.status).toBe("error");
+      expect(readScopePhotos(scope)).toEqual([]);
+      expect(uploaderSpy).not.toHaveBeenCalled();
+
+      // Concurrent taps for the same valid PNG id yield 1 ok and 1 duplicate.
       const sameLoader = async () => ({
         status: "ok" as const,
         id: "concurrent-shot",
-        file: new File([pngBytes], "shot.png", { type: "image/png" }),
+        file: new File([VALID_1X1_PNG], "shot.png", { type: "image/png" }),
       });
 
       const [first, second] = await Promise.all([
@@ -315,6 +411,7 @@ describe("latest screenshot 1-tap helpers", () => {
       ]);
       expect([first.status, second.status].sort()).toEqual(["duplicate", "ok"]);
       expect(readScopePhotos(scope)).toHaveLength(1);
+      expect(uploaderSpy).not.toHaveBeenCalled();
 
       // Non-image payload returned by a broken loader never triggers file upload.
       const htmlAttach = await attachLatestScreenshotToScope(scope, {
@@ -331,7 +428,7 @@ describe("latest screenshot 1-tap helpers", () => {
       clearScopePhotos(scope);
       const filler = Array.from(
         { length: MAX_PHOTOS },
-        (_, i) => new File([pngBytes], `f-${i}.png`, { type: "image/png" }),
+        (_, i) => new File([VALID_1X1_PNG], `f-${i}.png`, { type: "image/png" }),
       );
       await addPhotosToScope(scope, filler);
       expect(readScopePhotos(scope)).toHaveLength(MAX_PHOTOS);
@@ -340,14 +437,14 @@ describe("latest screenshot 1-tap helpers", () => {
         loader: async () => ({
           status: "ok",
           id: "over-limit",
-          file: new File([pngBytes], "over.png", { type: "image/png" }),
+          file: new File([VALID_1X1_PNG], "over.png", { type: "image/png" }),
         }),
       });
       expect(fullRes.status).toBe("rejected");
       expect(readScopePhotos(scope)).toHaveLength(MAX_PHOTOS);
     } finally {
       setDeskFileUploader(null);
-      vi.stubGlobal("FileReader", origFileReader);
+      restore();
       clearScopePhotos(scope);
     }
   });

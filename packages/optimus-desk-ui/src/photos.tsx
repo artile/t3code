@@ -752,6 +752,7 @@ async function normalizeImage(
   file: File,
   options?: {
     readonly fallbackToFileOnDecodeFailure?: boolean;
+    readonly requireDecode?: boolean;
     readonly silentError?: boolean;
   },
 ): Promise<ImagePhotoDraft | "fallback-file" | null> {
@@ -765,33 +766,48 @@ async function normalizeImage(
     return null;
   }
 
-  if (rawType === "image/gif" && file.size <= MAX_IMAGE_BYTES) {
-    return {
-      type: "image",
-      id: crypto.randomUUID(),
-      name: file.name || "photo.gif",
-      mimeType: "image/gif",
-      sizeBytes: file.size,
-      dataUrl: await readAsDataUrl(file),
-    };
-  }
+  const directDraft = async (): Promise<ImagePhotoDraft | null> => {
+    if (rawType === "image/gif" && file.size <= MAX_IMAGE_BYTES) {
+      return {
+        type: "image",
+        id: crypto.randomUUID(),
+        name: file.name || "photo.gif",
+        mimeType: "image/gif",
+        sizeBytes: file.size,
+        dataUrl: await readAsDataUrl(file),
+      };
+    }
+    if (DIRECT_MIMES.has(rawType as DeskImageMimeType) && file.size <= COMPRESS_ABOVE_BYTES) {
+      return {
+        type: "image",
+        id: crypto.randomUUID(),
+        name: file.name || `photo.${rawType.split("/")[1]}`,
+        mimeType: rawType as DeskImageMimeType,
+        sizeBytes: file.size,
+        dataUrl: await readAsDataUrl(file),
+      };
+    }
+    return null;
+  };
 
-  if (DIRECT_MIMES.has(rawType as DeskImageMimeType) && file.size <= COMPRESS_ABOVE_BYTES) {
-    return {
-      type: "image",
-      id: crypto.randomUUID(),
-      name: file.name || `photo.${rawType.split("/")[1]}`,
-      mimeType: rawType as DeskImageMimeType,
-      sizeBytes: file.size,
-      dataUrl: await readAsDataUrl(file),
-    };
+  if (!options?.requireDecode) {
+    const fast = await directDraft();
+    if (fast !== null) return fast;
   }
 
   let loaded: Awaited<ReturnType<typeof loadBitmap>>;
   try {
     loaded = await loadBitmap(file);
+    if (loaded.width <= 0 || loaded.height <= 0) {
+      loaded.close();
+      throw new Error("Image has zero dimensions");
+    }
   } catch {
-    if (DIRECT_MIMES.has(rawType as DeskImageMimeType) && file.size <= MAX_IMAGE_BYTES) {
+    if (
+      !options?.requireDecode &&
+      DIRECT_MIMES.has(rawType as DeskImageMimeType) &&
+      file.size <= MAX_IMAGE_BYTES
+    ) {
       return {
         type: "image",
         id: crypto.randomUUID(),
@@ -811,13 +827,15 @@ async function normalizeImage(
   }
 
   try {
+    const verifiedDirect = await directDraft();
+    if (verifiedDirect !== null) return verifiedDirect;
     const scale = Math.min(1, MAX_EDGE / Math.max(loaded.width, loaded.height, 1));
     const w = Math.max(1, Math.round(loaded.width * scale));
     const h = Math.max(1, Math.round(loaded.height * scale));
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
     if (!ctx) {
-      say("Не вдалося стиснути фото.", { tone: "error" });
+      if (!options?.silentError) say("Не вдалося стиснути фото.", { tone: "error" });
       return null;
     }
 
@@ -973,6 +991,7 @@ async function addPhotosToScopeInternal(
       if (isRasterImageFile(file)) {
         const photo = await normalizeImage(file, {
           fallbackToFileOnDecodeFailure: allowFileFallback && uploader !== null,
+          requireDecode: !allowFileFallback,
           silentError: options?.silentDecodeError === true,
         });
         if ((scopeEpoch.get(scope) ?? 0) !== epoch) {
