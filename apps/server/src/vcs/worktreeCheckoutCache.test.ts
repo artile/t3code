@@ -44,7 +44,7 @@ const sh = (cwd: string, args: ReadonlyArray<string>) =>
     cwd,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    env: { ...process.env, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: "1" },
   }).replace(/\r?\n$/u, "");
 
 const setup = Effect.gen(function* () {
@@ -88,7 +88,7 @@ const setup = Effect.gen(function* () {
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(HostProcess.Environment, {
         ...process.env,
-        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
         GIT_CONFIG_NOSYSTEM: "1",
       }),
     );
