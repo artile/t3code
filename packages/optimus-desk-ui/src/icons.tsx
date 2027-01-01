@@ -387,7 +387,7 @@ const CLAUDE_LOGO_PATH =
 
 type DeskModelVendor = "anthropic" | "openai" | "google" | "deepseek";
 
-function resolveDeskModelVendor(model: string | undefined): DeskModelVendor | null {
+export function resolveDeskModelVendor(model: string | undefined): DeskModelVendor | null {
   if (!model) return null;
   const s = model.toLowerCase();
   if (

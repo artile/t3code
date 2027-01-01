@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { orderEmptyQueueWork } from "./DeskEmptyQueue.tsx";
+import { orderEmptyQueueWork, resolveEmptyQueueRowSubtitle } from "./DeskEmptyQueue.tsx";
 import type { DeskWork } from "./types.ts";
 
 function makeWork(key: string, state: DeskWork["state"]): DeskWork {
@@ -27,5 +27,38 @@ describe("orderEmptyQueueWork", () => {
     ]);
 
     expect(ordered.map((item) => item.key)).toEqual(["w-run-1", "w-run-2", "w-wait-1", "w-wait-2"]);
+  });
+});
+
+describe("resolveEmptyQueueRowSubtitle", () => {
+  it("omits duplicate subtitle when label matches the thread title", () => {
+    expect(resolveEmptyQueueRowSubtitle("Optimus", ["Optimus"])).toBeNull();
+    expect(
+      resolveEmptyQueueRowSubtitle("Optimus Desk PWA: більший full-screen", [
+        "  optimus desk pwa:   більший full-screen ",
+      ]),
+    ).toBeNull();
+  });
+
+  it("keeps distinct role or project metadata", () => {
+    expect(resolveEmptyQueueRowSubtitle("MR-3498: fallback onNoAnswer", ["MyRemotely"])).toBe(
+      "MyRemotely",
+    );
+  });
+
+  it("falls back to the next distinct candidate for paused cards", () => {
+    expect(
+      resolveEmptyQueueRowSubtitle("MR-2160 Оплата підписки", [
+        "MR-2160 Оплата підписки",
+        "MyRemotely",
+      ]),
+    ).toBe("MyRemotely");
+    expect(
+      resolveEmptyQueueRowSubtitle("Злити оплату підписки?", [
+        "MR-2160 Оплата підписки",
+        "MyRemotely",
+      ]),
+    ).toBe("MR-2160 Оплата підписки");
+    expect(resolveEmptyQueueRowSubtitle("Optimus", ["Optimus", "Optimus"])).toBeNull();
   });
 });

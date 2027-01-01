@@ -13,6 +13,7 @@ import {
   DeskWaitingIcon,
   DeskWorkingIcon,
   OptimusHeadIcon,
+  resolveDeskModelVendor,
 } from "./icons.tsx";
 import { DeskButton } from "./primitives.tsx";
 import { formatDeskSnoozeShort } from "./snooze.ts";
@@ -31,6 +32,26 @@ export function orderEmptyQueueWork(work: readonly DeskWork[]): readonly DeskWor
     else other.push(item);
   }
   return [...running, ...other];
+}
+
+function normalizeRowText(value: string): string {
+  return value.trim().replace(/\s+/gu, " ").toLocaleLowerCase();
+}
+
+/** Picks the first non-empty secondary label that adds information beyond the row's primary title. */
+export function resolveEmptyQueueRowSubtitle(
+  title: string,
+  candidates: readonly (string | null | undefined)[],
+): string | null {
+  const normalizedTitle = normalizeRowText(title);
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+    if (normalizeRowText(trimmed) === normalizedTitle) continue;
+    return trimmed;
+  }
+  return null;
 }
 
 export interface DeskEmptyQueueProps {
@@ -77,7 +98,10 @@ function AutobotMissionRow(props: {
   const rawTiming = work.timingText ?? ageOf(work.since, now);
   const compactTiming =
     running || waiting ? rawTiming.replace(/^(?:працює|чекає)\s+/i, "") : rawTiming;
-  const title = work.threadTitle?.trim() || work.label;
+  const title = work.threadTitle?.trim() || work.label.trim();
+  const subtitle = resolveEmptyQueueRowSubtitle(title, [work.label]);
+  const hasModelIcon = resolveDeskModelVendor(work.model) !== null;
+  const hasMetaRow = subtitle !== null || Boolean(work.environmentLabel) || hasModelIcon;
   const statusSrLabel = running ? "Працює" : waiting ? "Чекає" : "Готово";
   const statusClassName = work.stalled
     ? "text-(--desk-warn)"
@@ -113,16 +137,20 @@ function AutobotMissionRow(props: {
         <span className="truncate font-medium text-(--desk-ink) text-[14px] leading-tight">
           {title}
         </span>
-        <span className="flex min-w-0 items-center gap-1.5 text-(--desk-ink-3) text-xs">
-          <span className="truncate">{work.label}</span>
-          {work.environmentLabel ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <DeskEnvIcon label={work.environmentLabel} className="size-3 shrink-0" />
-            </>
-          ) : null}
-          <DeskModelIcon model={work.model} className="size-3.5 shrink-0" />
-        </span>
+        {hasMetaRow ? (
+          <span className="flex min-w-0 items-center gap-1.5 text-(--desk-ink-3) text-xs">
+            {subtitle !== null ? <span className="truncate">{subtitle}</span> : null}
+            {work.environmentLabel ? (
+              <>
+                {subtitle !== null ? <span aria-hidden="true">·</span> : null}
+                <DeskEnvIcon label={work.environmentLabel} className="size-3 shrink-0" />
+              </>
+            ) : null}
+            {hasModelIcon ? (
+              <DeskModelIcon model={work.model} className="size-3.5 shrink-0" />
+            ) : null}
+          </span>
+        ) : null}
       </span>
       <span
         className={cn(
@@ -150,7 +178,7 @@ function AutobotMissionRow(props: {
         href={href}
         target="_top"
         rel="noreferrer"
-        aria-label={`${work.label} · ${title}`}
+        aria-label={subtitle !== null ? `${subtitle} · ${title}` : title}
         className={rowClassName}
       >
         {content}
@@ -167,8 +195,8 @@ function PausedCardRow(props: {
   readonly renderProjectIcon?: DeskRenderProjectIcon | undefined;
 }) {
   const { card, now, onOpen, renderProjectIcon } = props;
-  const title = card.summary ?? card.title;
-  const subLabel = card.threadTitle || card.label;
+  const title = (card.summary ?? card.title).trim() || card.threadTitle.trim() || card.label.trim();
+  const subtitle = resolveEmptyQueueRowSubtitle(title, [card.threadTitle, card.label]);
   const wakeLabel = card.snoozedUntil ? formatDeskSnoozeShort(card.snoozedUntil, now) : null;
 
   return (
@@ -193,7 +221,7 @@ function PausedCardRow(props: {
         </span>
         <span className="flex min-w-0 items-center gap-1.5 text-(--desk-ink-3) text-xs">
           <DeskBadge {...DESK_KIND[card.kind]} className="size-3.5" />
-          <span className="truncate">{subLabel}</span>
+          {subtitle !== null ? <span className="truncate">{subtitle}</span> : null}
           <DeskModelIcon model={card.model} className="size-3.5 shrink-0" />
         </span>
       </span>
@@ -232,7 +260,6 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
   const [workOpen, setWorkOpen] = useState(false);
   const [asideOpen, setAsideOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const scrollOverheadRef = useRef(0);
   const [scrollFloorHeight, setScrollFloorHeight] = useState<number | null>(null);
   const hasScrollFloor = scrollFloorHeight !== null;
   const baseId = useId();
@@ -247,7 +274,6 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
     const scroller = root?.closest<HTMLElement>("[data-card-scroller]");
     if (!root || !scroller || scroller.scrollTop <= 0) return;
     const overhead = scroller.scrollHeight - root.offsetHeight;
-    scrollOverheadRef.current = overhead;
     const minHeight = Math.ceil(scroller.scrollTop + scroller.clientHeight - overhead);
     setScrollFloorHeight((prev) => (prev !== null && prev >= minHeight ? prev : minHeight));
   };
@@ -258,12 +284,15 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
     const scroller = rootRef.current?.closest<HTMLElement>("[data-card-scroller]");
     if (!scroller) return;
     const onScroll = () => {
+      const root = rootRef.current;
+      if (!root) return;
       const top = scroller.scrollTop;
       if (top <= 0) {
         setScrollFloorHeight(null);
         return;
       }
-      const needed = Math.ceil(top + scroller.clientHeight - scrollOverheadRef.current);
+      const overhead = scroller.scrollHeight - root.offsetHeight;
+      const needed = Math.ceil(top + scroller.clientHeight - overhead);
       setScrollFloorHeight((prev) => (prev !== null && needed < prev ? needed : prev));
     };
     const onResize = () => setScrollFloorHeight(null);
