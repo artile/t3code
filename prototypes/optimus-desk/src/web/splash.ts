@@ -12,7 +12,7 @@ import {
 export const SPLASH_ELEMENT_ID = "optimus-splash";
 export const SPLASH_LOGO_ID = "optimus-splash-logo";
 export const SPLASH_CANVAS_CLASS = "optimus-splash-canvas";
-export const SPLASH_MIN_HOLD_MS = 220;
+export const SPLASH_MIN_HOLD_MS = 0;
 export const SPLASH_CONTENT_WAIT_MS = 650;
 export const SPLASH_FAILSAFE_MS = 1600;
 export const SPLASH_EXIT_MS = SPLASH_BASE_DURATION_MS;
@@ -487,7 +487,7 @@ export function createSplashController(options: SplashControllerOptions = {}): S
       cancelTimer(contentWaitHandle);
       contentWaitHandle = null;
     }
-    const holdRemaining = Math.max(0, minHoldMs - now());
+    const holdRemaining = minHoldMs <= 0 ? 0 : Math.max(0, minHoldMs - now());
     if (holdRemaining <= 0) {
       startExit();
     } else if (holdHandle === null) {

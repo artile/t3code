@@ -147,7 +147,7 @@ NodeTest.describe("optimus-desk isolated splash proto curve (1:1 X zero-fade-out
   );
 
   NodeTest.it("keeps scrim fade bounded and generates dense WAAPI timelines", () => {
-    NodeAssert.equal(SPLASH_BASE_DURATION_MS, 528);
+    NodeAssert.equal(SPLASH_BASE_DURATION_MS, 160);
     NodeAssert.equal(SPLASH_FLY_IN_DURATION_MS, 460);
     NodeAssert.equal(sampleScrimOpacity(0), 1);
     NodeAssert.equal(sampleScrimOpacity(0.54), 1);

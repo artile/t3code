@@ -37,6 +37,7 @@ interface ScheduledTask {
 
 function createHarness(options?: {
   readonly nowMs?: number;
+  readonly minHoldMs?: number;
   readonly reducedMotion?: boolean;
   readonly missingSplash?: boolean;
   readonly canvasUnavailable?: boolean;
@@ -82,6 +83,7 @@ function createHarness(options?: {
   const controller = createSplashController({
     doc,
     now: () => nowMs,
+    ...(options?.minHoldMs === undefined ? {} : { minHoldMs: options.minHoldMs }),
     prefersReducedMotion: () => options?.reducedMotion === true,
     createPortalRenderer: (): SplashPortalRenderer | null => {
       if (options?.canvasUnavailable) return null;
@@ -163,7 +165,7 @@ function createHarness(options?: {
 
 NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
   NodeTest.it(
-    "holds for minHoldMs, paints t=0 synchronously, drives 528ms Canvas 2D exit, and flips isDone at t=1",
+    "exits immediately with minHoldMs=0, paints t=0 synchronously, drives 160ms Canvas 2D exit, and flips isDone at t=1",
     () => {
       const h = createHarness({ nowMs: 40 });
       const notifications: boolean[] = [];
@@ -171,6 +173,8 @@ NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
         notifications.push(h.controller.isDone());
       });
 
+      NodeAssert.equal(SPLASH_MIN_HOLD_MS, 0);
+      NodeAssert.equal(SPLASH_EXIT_MS, 160);
       NodeAssert.equal(h.controller.isDone(), false);
       h.controller.arm();
       NodeAssert.equal(h.controller.phase(), "armed");
@@ -180,21 +184,17 @@ NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
         h.activeTimers().map((t) => t.delay),
         [SPLASH_FAILSAFE_MS],
       );
-
-      h.controller.ready();
-      h.controller.ready(); // idempotent
-      h.flushNextFrame();
-      h.flushNextFrame();
-      NodeAssert.equal(h.controller.phase(), "armed");
-      NodeAssert.equal(h.splash.dataset.state, undefined);
-
-      // Remaining hold time: 220 - 40 = 180ms.
       // Canvas renderer is pre-warmed during arm() so startExit() does not stall allocating it.
       NodeAssert.equal(h.rendererCreated(), 1);
       NodeAssert.deepEqual(h.drawnProgress, [0]);
 
-      h.setNow(SPLASH_MIN_HOLD_MS);
-      h.runTimerByDelay(SPLASH_MIN_HOLD_MS - 40);
+      h.controller.ready();
+      h.controller.ready(); // idempotent
+      h.flushNextFrame();
+      NodeAssert.equal(h.controller.phase(), "armed");
+      h.flushNextFrame();
+
+      // Zero artificial hold: transitions straight into the 160ms Canvas 2D portal exit.
       NodeAssert.equal(h.controller.phase(), "exiting");
       NodeAssert.equal(h.controller.isDone(), false);
       NodeAssert.equal(h.splash.dataset.canvas, "on");
@@ -204,15 +204,15 @@ NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
       NodeAssert.deepEqual(h.drawnProgress, [0]);
       NodeAssert.equal(h.isRemoved(), false);
 
-      // Mid-exit frame at +264ms (t = 0.5).
-      h.setNow(SPLASH_MIN_HOLD_MS + SPLASH_EXIT_MS / 2);
+      // Mid-exit frame at +80ms (t = 0.5).
+      h.setNow(40 + SPLASH_EXIT_MS / 2);
       NodeAssert.equal(h.flushNextFrame(), true);
       NodeAssert.equal(h.controller.phase(), "exiting");
       NodeAssert.equal(h.drawnProgress.at(-1), 0.5);
       NodeAssert.equal(h.isRemoved(), false);
 
-      // Completion frame at +528ms (t = 1).
-      h.setNow(SPLASH_MIN_HOLD_MS + SPLASH_EXIT_MS);
+      // Completion frame at +160ms (t = 1).
+      h.setNow(40 + SPLASH_EXIT_MS);
       NodeAssert.equal(h.flushNextFrame(), true);
       NodeAssert.equal(h.drawnProgress.at(-1), 1);
       NodeAssert.equal(h.controller.phase(), "done");
@@ -226,21 +226,24 @@ NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
     },
   );
 
-  NodeTest.it(
-    "exits immediately after two painted frames once navigation already passed minHoldMs",
-    () => {
-      const h = createHarness({ nowMs: 360 });
-      h.controller.arm();
-      h.controller.ready();
-      h.flushNextFrame();
-      h.flushNextFrame();
+  NodeTest.it("honors an explicit minHoldMs override before starting the portal exit", () => {
+    const h = createHarness({ nowMs: 40, minHoldMs: 220 });
+    h.controller.arm();
+    h.controller.ready();
+    h.flushNextFrame();
+    h.flushNextFrame();
 
-      NodeAssert.equal(h.controller.phase(), "exiting");
-      NodeAssert.equal(h.splash.dataset.canvas, "on");
-      NodeAssert.equal(h.splash.dataset.state, "exiting");
-      NodeAssert.deepEqual(h.drawnProgress, [0]);
-    },
-  );
+    NodeAssert.equal(h.controller.phase(), "armed");
+    NodeAssert.equal(h.splash.dataset.state, undefined);
+
+    // Remaining hold time: 220 - 40 = 180ms.
+    h.setNow(220);
+    h.runTimerByDelay(180);
+    NodeAssert.equal(h.controller.phase(), "exiting");
+    NodeAssert.equal(h.splash.dataset.canvas, "on");
+    NodeAssert.equal(h.splash.dataset.state, "exiting");
+    NodeAssert.deepEqual(h.drawnProgress, [0]);
+  });
 
   NodeTest.it("triggers exit on failsafe timeout and cleans up even if rAF suspends", () => {
     const h = createHarness({ nowMs: 10 });
@@ -263,7 +266,7 @@ NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
   NodeTest.it(
     "skips minHoldMs and canvas portal in prefers-reduced-motion mode, finishing on fade animationend",
     () => {
-      const h = createHarness({ nowMs: 10, reducedMotion: true });
+      const h = createHarness({ nowMs: 10, minHoldMs: 220, reducedMotion: true });
       h.controller.arm();
       h.controller.ready();
       h.flushFrames();
@@ -328,11 +331,12 @@ NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
   );
 
   NodeTest.it(
-    "index.html matches v2 curve geometry (0px handoff, zero fade-out, 528ms, PAGE_CSP compliance)",
+    "index.html matches v2 curve geometry (0px handoff, zero fade-out, 160ms, PAGE_CSP compliance)",
     () => {
       const html = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "index.html"), "utf8");
+      NodeAssert.equal(SPLASH_MIN_HOLD_MS, 0);
       NodeAssert.equal(SPLASH_EXIT_MS, SPLASH_BASE_DURATION_MS);
-      NodeAssert.equal(SPLASH_EXIT_MS, 528);
+      NodeAssert.equal(SPLASH_EXIT_MS, 160);
       NodeAssert.equal(sampleMarkOpacity(0.5), 1);
       NodeAssert.equal(sampleMarkOpacity(1), 1);
 
@@ -393,7 +397,7 @@ NodeTest.describe("optimus-desk v2 Canvas 2D splash controller", () => {
       NodeAssert.equal(h.controller.phase(), "armed");
       NodeAssert.ok(h.activeTimers().some((t) => t.delay === SPLASH_CONTENT_WAIT_MS));
 
-      // Releasing content composites one frame then starts the 528ms exit immediately.
+      // Releasing content composites one frame then starts the 160ms exit immediately.
       release();
       NodeAssert.equal(h.controller.phase(), "armed");
       h.flushNextFrame();

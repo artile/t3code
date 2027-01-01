@@ -1,18 +1,9 @@
 /**
- * Frame-by-frame X Android launch & portal splash geometry (audited from native 45fps recording).
- *
- * Key invariants verified against real X frames F34..F80:
- * 1. Phase 1 (fly-in, 460ms): icon rises from bottom dock to exact viewport center and arrives at
- *    scale = 1.000 with zero size jump into the loading hold or Phase 2 pre-dip.
- * 2. Phase 2 (exit, 528ms): C-infinity smooth pre-dip (1.000 -> ~0.76) followed by monotonic
- *    super-exponential zoom-through.
- * 3. ZERO fade-out of the white emblem: markOpacity is strictly 1.0 across the entire animation.
- *    The solid #FFFFFF crest + #000000 outer veil clear the viewport physically as the camera
- *    glides smoothly along the vertical symmetry axis (x = 50) through the transparent forehead
- *    diamond cutout until all four viewport corners lie strictly inside the transparent portal.
+ * X-style portal splash geometry: 160ms exit (3x faster than native 528ms), zero mark fade-out
+ * (markOpacity === 1), smooth glide through the forehead diamond until all corners clear.
  */
 
-export const SPLASH_BASE_DURATION_MS = 528;
+export const SPLASH_BASE_DURATION_MS = 160;
 export const SPLASH_FLY_IN_DURATION_MS = 460;
 export const SPLASH_REDUCED_DURATION_MS = 180;
 export const SPLASH_DIP_END_T = 0.515;
@@ -200,13 +191,7 @@ const SP0 = Math.pow(softplus(-CURVE_ZOOM_U0 / CURVE_ZOOM_W), CURVE_ZOOM_P);
 const SP1_SPAN = Math.pow(softplus((1 - CURVE_ZOOM_U0) / CURVE_ZOOM_W), CURVE_ZOOM_P) - SP0;
 const DIP1 = -CURVE_DIP_D * (1 - Math.exp(-CURVE_DIP_A));
 
-/**
- * Single analytic C-infinity curve fitted to native X frames F56..F80:
- * - Starts at exact 1.0000 with zero initial slope (q > 1)
- * - Smoothly pulls back to ~0.75..0.76 around t ≈ 0.50 (pre-dip)
- * - Reverses smoothly with zero velocity discontinuity into monotonic super-exponential zoom
- * - Hits exact finalScale at t = 1.0
- */
+/** C-infinity scale curve: 1.00 -> ~0.76 pre-dip around t=0.50, then monotonic zoom to finalScale. */
 export function sampleSmoothScale(t: number, finalScale: number): number {
   const u = clamp01(t);
   if (u === 0) return 1;

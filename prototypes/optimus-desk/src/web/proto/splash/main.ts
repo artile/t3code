@@ -200,7 +200,7 @@ function mount() {
       ticket: "MR-2184",
       age: "14 хв",
       title: "Увімкнути відкладену гідратацію карток під час splash",
-      body: "Пауза фонових iframe і favicon canvas на 528 мс прибирає фризи на холодному старті Android Chrome.",
+      body: `Пауза фонових iframe і favicon canvas на ${SPLASH_BASE_DURATION_MS} мс прибирає фризи на холодному старті Android Chrome.`,
       primary: "Підтвердити",
       secondary: "Пізніше",
     },
