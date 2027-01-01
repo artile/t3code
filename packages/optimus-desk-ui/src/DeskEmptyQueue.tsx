@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "./cn.ts";
 import { workThreadHref } from "./deeplink.ts";
@@ -95,7 +95,7 @@ function AutobotMissionRow(props: {
   );
 
   const rowClassName =
-    "flex min-h-14 w-full cursor-pointer items-center gap-3 border-(--desk-line-subtle) border-t px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)";
+    "-outline-offset-2 flex min-h-14 w-full cursor-pointer items-center gap-3 border-(--desk-line-subtle) border-t px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)";
 
   const content = (
     <>
@@ -175,7 +175,7 @@ function PausedCardRow(props: {
     <button
       type="button"
       onClick={() => onOpen(card)}
-      className="flex min-h-14 w-full cursor-pointer items-center gap-3 border-(--desk-line-subtle) border-t px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)"
+      className="-outline-offset-2 flex min-h-14 w-full cursor-pointer items-center gap-3 border-(--desk-line-subtle) border-t px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)"
     >
       {renderPlainProjectIcon(
         {
@@ -231,11 +231,49 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
   const { aside, now, offline = false, onOpenAsideCard, onOpenOptimus } = props;
   const [workOpen, setWorkOpen] = useState(false);
   const [asideOpen, setAsideOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const scrollOverheadRef = useRef(0);
+  const [scrollFloorHeight, setScrollFloorHeight] = useState<number | null>(null);
+  const hasScrollFloor = scrollFloorHeight !== null;
   const baseId = useId();
   const workTriggerId = `${baseId}-work-trigger`;
   const workPanelId = `${baseId}-work-panel`;
   const asideTriggerId = `${baseId}-aside-trigger`;
   const asidePanelId = `${baseId}-aside-panel`;
+
+  // Hold enough height beneath a scrolled-down collapse so the browser does not clamp scrollTop upward.
+  const preserveScrollFloor = () => {
+    const root = rootRef.current;
+    const scroller = root?.closest<HTMLElement>("[data-card-scroller]");
+    if (!root || !scroller || scroller.scrollTop <= 0) return;
+    const overhead = scroller.scrollHeight - root.offsetHeight;
+    scrollOverheadRef.current = overhead;
+    const minHeight = Math.ceil(scroller.scrollTop + scroller.clientHeight - overhead);
+    setScrollFloorHeight((prev) => (prev !== null && prev >= minHeight ? prev : minHeight));
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external scroller to release collapse floor on scroll-up
+  useEffect(() => {
+    if (!hasScrollFloor) return;
+    const scroller = rootRef.current?.closest<HTMLElement>("[data-card-scroller]");
+    if (!scroller) return;
+    const onScroll = () => {
+      const top = scroller.scrollTop;
+      if (top <= 0) {
+        setScrollFloorHeight(null);
+        return;
+      }
+      const needed = Math.ceil(top + scroller.clientHeight - scrollOverheadRef.current);
+      setScrollFloorHeight((prev) => (prev !== null && needed < prev ? needed : prev));
+    };
+    const onResize = () => setScrollFloorHeight(null);
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [hasScrollFloor]);
 
   const orderedWork = orderEmptyQueueWork(props.working);
   const hasAsideToggle = aside.length > 0 && onOpenAsideCard !== undefined;
@@ -243,7 +281,9 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
 
   return (
     <div
+      ref={rootRef}
       data-desk-empty-queue
+      style={scrollFloorHeight === null ? undefined : { minHeight: scrollFloorHeight }}
       className={cn(
         "desk-empty-queue mx-auto flex w-full max-w-[388px] shrink-0 flex-col items-center gap-5 px-3 pb-6",
         props.className,
@@ -272,8 +312,11 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
               type="button"
               aria-expanded={workOpen}
               aria-controls={workPanelId}
-              onClick={() => setWorkOpen((was) => !was)}
-              className="flex min-h-13 w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)"
+              onClick={() => {
+                if (workOpen) preserveScrollFloor();
+                setWorkOpen((was) => !was);
+              }}
+              className="-outline-offset-2 flex min-h-13 w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)"
             >
               <DeskWorkingIcon className="size-4 shrink-0 text-(--desk-info)" />
               <span className="shrink-0 whitespace-nowrap font-medium text-(--desk-ink) text-[14px]">
@@ -333,8 +376,11 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
               type="button"
               aria-expanded={asideOpen}
               aria-controls={asidePanelId}
-              onClick={() => setAsideOpen((was) => !was)}
-              className="flex min-h-13 w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)"
+              onClick={() => {
+                if (asideOpen) preserveScrollFloor();
+                setAsideOpen((was) => !was);
+              }}
+              className="-outline-offset-2 flex min-h-13 w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)"
             >
               <ClockIcon className="size-4 shrink-0 text-(--desk-ink-3)" />
               <span className="shrink-0 whitespace-nowrap font-medium text-(--desk-ink) text-[14px]">
