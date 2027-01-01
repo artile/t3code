@@ -13,6 +13,8 @@ sealed interface NativeShareRoute {
     data class Metadata(val token: String) : NativeShareRoute
     data class FilePart(val token: String, val index: Int) : NativeShareRoute
     data class Ack(val token: String) : NativeShareRoute
+    data class Defer(val token: String) : NativeShareRoute
+    data class Fail(val token: String) : NativeShareRoute
 }
 
 /**
@@ -57,6 +59,10 @@ object OriginPolicy {
         Regex("^/api/_native/share/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/file/([0-5])$")
     private val SHARE_ACK_REGEX =
         Regex("^/api/_native/share/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/ack$")
+    private val SHARE_DEFER_REGEX =
+        Regex("^/api/_native/share/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/defer$")
+    private val SHARE_FAIL_REGEX =
+        Regex("^/api/_native/share/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/fail$")
     private val WV_TOKEN_REGEX = Regex(";\\s*wv(?=\\s*[;)])")
 
     fun parseStrictHttpsUri(rawUrl: String?): URI? {
@@ -207,6 +213,36 @@ object OriginPolicy {
                 return null
             }
             return NativeShareRoute.Ack(match.groupValues[1])
+        }
+
+        SHARE_DEFER_REGEX.matchEntire(path)?.let { match ->
+            if (!isAllowedNativeApiRequest(
+                    requestUrl = requestUrl,
+                    method = method,
+                    expectedMethod = "POST",
+                    isForMainFrame = isForMainFrame,
+                    topLevelUrl = topLevelUrl,
+                    headers = headers,
+                )
+            ) {
+                return null
+            }
+            return NativeShareRoute.Defer(match.groupValues[1])
+        }
+
+        SHARE_FAIL_REGEX.matchEntire(path)?.let { match ->
+            if (!isAllowedNativeApiRequest(
+                    requestUrl = requestUrl,
+                    method = method,
+                    expectedMethod = "POST",
+                    isForMainFrame = isForMainFrame,
+                    topLevelUrl = topLevelUrl,
+                    headers = headers,
+                )
+            ) {
+                return null
+            }
+            return NativeShareRoute.Fail(match.groupValues[1])
         }
 
         if (!isAllowedNativeApiRequest(

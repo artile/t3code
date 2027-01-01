@@ -140,6 +140,39 @@ class ScreenshotSelectorTest {
     }
 
     @Test
+    fun `mergeAndRankCandidates finds newest dateAdded screenshot even when absent from dateModified top batch`() {
+        val modifiedTop = (1L..50L).map { id ->
+            ScreenshotCandidate(
+                id = id,
+                displayName = "Screenshot_$id.png",
+                mimeType = "image/png",
+                sizeBytes = 100_000,
+                relativePath = "Pictures/Screenshots/",
+                dataPath = null,
+                dateAddedSec = 1_700_000_000 + id,
+                dateModifiedSec = 1_700_000_100 + id,
+                dateTakenMs = (1_700_000_100 + id) * 1000L,
+            )
+        }
+        val newlyAddedWithOldModified = ScreenshotCandidate(
+            id = 51L,
+            displayName = "Screenshot_synced.png",
+            mimeType = "image/png",
+            sizeBytes = 120_000,
+            relativePath = "Pictures/Screenshots/",
+            dataPath = null,
+            dateAddedSec = 1_700_000_999,
+            dateModifiedSec = 1_700_000_010,
+            dateTakenMs = 1_700_000_010_000L,
+        )
+        val addedTop = listOf(newlyAddedWithOldModified) + modifiedTop.take(9)
+
+        val ranked = ScreenshotSelector.mergeAndRankCandidates(modifiedTop, addedTop)
+        assertEquals(51L, ranked.first().id)
+        assertEquals(51, ranked.size)
+    }
+
+    @Test
     fun `detects png jpeg gif and webp magic bytes and rejects arbitrary text`() {
         assertEquals(
             "image/png",

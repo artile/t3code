@@ -221,6 +221,34 @@ class OriginPolicyTest {
         )
         assertEquals(NativeShareRoute.Ack(token), ack)
 
+        val defer = OriginPolicy.parseNativeShareRequest(
+            requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/defer",
+            method = "POST",
+            isForMainFrame = false,
+            topLevelUrl = "https://optimus.warmdevs.com/#chat",
+            headers = headers,
+        )
+        assertEquals(NativeShareRoute.Defer(token), defer)
+
+        val fail = OriginPolicy.parseNativeShareRequest(
+            requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/fail",
+            method = "POST",
+            isForMainFrame = false,
+            topLevelUrl = "https://optimus.warmdevs.com/#chat",
+            headers = headers,
+        )
+        assertEquals(NativeShareRoute.Fail(token), fail)
+
+        assertNull(
+            OriginPolicy.parseNativeShareRequest(
+                requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/defer",
+                method = "GET",
+                isForMainFrame = false,
+                topLevelUrl = "https://optimus.warmdevs.com/#chat",
+                headers = headers,
+            ),
+        )
+
         assertNull(
             OriginPolicy.parseNativeShareRequest(
                 requestUrl = "https://optimus.warmdevs.com/api/_native/share/$token/ack",

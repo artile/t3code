@@ -161,6 +161,11 @@ class NativeShareStore(
         }
     }
 
+    fun hasActive(token: String): Boolean {
+        pruneExpired()
+        return entries.containsKey(token)
+    }
+
     fun release(token: String) {
         val removed = entries.remove(token)
         removed?.dir?.deleteRecursively()
@@ -349,31 +354,70 @@ class NativeShareStore(
 
         /**
          * Builds a static, injection-safe JS script that fetches a staged share from the origin-pinned
-         * native interceptor, writes it into Optimus Desk's IndexedDB `optimus-desk-share`, accounts for
-         * any failed file reads, signals `#chat?share_error=1` on failure, and explicitly acknowledges
-         * delivery via `POST /api/_native/share/<token>/ack` only after IndexedDB commits.
+         * native interceptor, writes it into Optimus Desk's IndexedDB `optimus-desk-share`, opens
+         * `#chat?share=<token>`, waits until the chat view consumes and deletes the IndexedDB record,
+         * and only then acknowledges delivery via `POST /api/_native/share/<token>/ack`.
+         *
+         * Separates `defer` (authDenied/shell unavailable: keep files until TTL), `fail` (permanent
+         * failure: show `#chat?share_error=1`), and `ack` (consumed by chat: safe to delete & advance).
          */
         fun buildDeliveryScript(token: String): String? {
             if (!TOKEN_REGEX.matches(token)) return null
             return """
                 (async function() {
-                  if (
-                    window.location.origin !== '${OriginPolicy.APP_ORIGIN}' ||
-                    document.documentElement.dataset.authDenied === '1' ||
-                    !document.getElementById('root')
-                  ) {
-                    return;
-                  }
                   var token = '$token';
-                  var ack = function() {
-                    return fetch('/api/_native/share/' + token + '/ack', {
+                  var postControl = function(action) {
+                    return fetch('/api/_native/share/' + token + '/' + action, {
                       method: 'POST',
                       cache: 'no-store'
                     }).catch(function() {});
                   };
+                  var isShellLive = function() {
+                    return (
+                      window.location.origin === '${OriginPolicy.APP_ORIGIN}' &&
+                      document.documentElement.dataset.authDenied !== '1' &&
+                      document.getElementById('root') !== null
+                    );
+                  };
+                  if (!isShellLive()) {
+                    await postControl('defer');
+                    return;
+                  }
                   var fail = async function() {
-                    await ack();
-                    window.location.hash = '#chat?share_error=1';
+                    await postControl('fail');
+                    if (isShellLive()) {
+                      window.location.hash = '#chat?share_error=1';
+                    }
+                  };
+                  var openDb = function() {
+                    return new Promise(function(resolve, reject) {
+                      var req = indexedDB.open('optimus-desk-share', 1);
+                      req.onupgradeneeded = function() {
+                        var d = req.result;
+                        if (!d.objectStoreNames.contains('shares')) {
+                          d.createObjectStore('shares', { keyPath: 'token' });
+                        }
+                      };
+                      req.onsuccess = function() { resolve(req.result); };
+                      req.onerror = function() { reject(req.error); };
+                      req.onblocked = function() { reject(new Error('idb blocked')); };
+                    });
+                  };
+                  var isRecordStillPending = async function() {
+                    var db = await openDb();
+                    try {
+                      return await new Promise(function(resolve, reject) {
+                        var tx = db.transaction('shares', 'readonly');
+                        var req = tx.objectStore('shares').get(token);
+                        var exists = false;
+                        req.onsuccess = function() { exists = Boolean(req.result); };
+                        tx.oncomplete = function() { resolve(exists); };
+                        tx.onerror = function() { reject(tx.error); };
+                        tx.onabort = function() { reject(tx.error || new Error('idb readonly abort')); };
+                      });
+                    } finally {
+                      db.close();
+                    }
                   };
                   try {
                     var metaRes = await fetch('/api/_native/share/' + token, { cache: 'no-store' });
@@ -408,17 +452,11 @@ class NativeShareStore(
                       await fail();
                       return;
                     }
-                    var db = await new Promise(function(resolve, reject) {
-                      var req = indexedDB.open('optimus-desk-share', 1);
-                      req.onupgradeneeded = function() {
-                        var d = req.result;
-                        if (!d.objectStoreNames.contains('shares')) {
-                          d.createObjectStore('shares', { keyPath: 'token' });
-                        }
-                      };
-                      req.onsuccess = function() { resolve(req.result); };
-                      req.onerror = function() { reject(req.error); };
-                    });
+                    if (!isShellLive()) {
+                      await postControl('defer');
+                      return;
+                    }
+                    var db = await openDb();
                     try {
                       await new Promise(function(resolve, reject) {
                         var tx = db.transaction('shares', 'readwrite');
@@ -436,14 +474,50 @@ class NativeShareStore(
                         });
                         tx.oncomplete = function() { resolve(); };
                         tx.onerror = function() { reject(tx.error); };
+                        tx.onabort = function() { reject(tx.error || new Error('idb write abort')); };
                       });
                     } finally {
                       db.close();
                     }
-                    await ack();
+                    var deletePendingRecord = async function() {
+                      try {
+                        var cleanupDb = await openDb();
+                        try {
+                          await new Promise(function(resolve) {
+                            var tx = cleanupDb.transaction('shares', 'readwrite');
+                            tx.objectStore('shares').delete(token);
+                            tx.oncomplete = function() { resolve(); };
+                            tx.onerror = function() { resolve(); };
+                            tx.onabort = function() { resolve(); };
+                          });
+                        } finally {
+                          cleanupDb.close();
+                        }
+                      } catch (_cleanupErr) {}
+                    };
                     window.location.hash = '#chat?share=' + encodeURIComponent(token);
+                    var deadline = Date.now() + 15000;
+                    while (Date.now() < deadline) {
+                      if (!isShellLive()) {
+                        await deletePendingRecord();
+                        await postControl('defer');
+                        return;
+                      }
+                      var stillThere = await isRecordStillPending();
+                      if (!stillThere) {
+                        await postControl('ack');
+                        return;
+                      }
+                      await new Promise(function(resolve) { setTimeout(resolve, 100); });
+                    }
+                    await deletePendingRecord();
+                    await postControl('defer');
                   } catch (_err) {
-                    await fail();
+                    if (!isShellLive()) {
+                      await postControl('defer');
+                    } else {
+                      await fail();
+                    }
                   }
                 })();
             """.trimIndent()

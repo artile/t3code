@@ -78,6 +78,16 @@ object ScreenshotSelector {
             .toList()
     }
 
+    fun mergeAndRankCandidates(vararg batches: List<ScreenshotCandidate>): List<ScreenshotCandidate> {
+        val byId = LinkedHashMap<Long, ScreenshotCandidate>()
+        for (batch in batches) {
+            for (candidate in batch) {
+                byId.putIfAbsent(candidate.id, candidate)
+            }
+        }
+        return rankCandidates(byId.values.toList())
+    }
+
     fun selectLatestScreenshot(candidates: List<ScreenshotCandidate>): ScreenshotCandidate? {
         return rankCandidates(candidates).firstOrNull()
     }

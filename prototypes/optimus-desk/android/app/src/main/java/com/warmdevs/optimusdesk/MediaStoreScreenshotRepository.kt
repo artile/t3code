@@ -24,8 +24,13 @@ class MediaStoreScreenshotRepository(
     private val contentResolver: ContentResolver,
 ) {
     fun loadLatestScreenshot(): LoadedScreenshot? {
-        val candidates = queryScreenshotCandidates()
-        val ranked = ScreenshotSelector.rankCandidates(candidates)
+        val byModified = queryScreenshotCandidates(
+            "${MediaStore.Images.Media.DATE_MODIFIED} DESC, ${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC",
+        )
+        val byAdded = queryScreenshotCandidates(
+            "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media.DATE_MODIFIED} DESC, ${MediaStore.Images.Media._ID} DESC",
+        )
+        val ranked = ScreenshotSelector.mergeAndRankCandidates(byModified, byAdded)
         for (candidate in ranked) {
             val loaded = readCandidate(candidate)
             if (loaded != null) return loaded
@@ -33,7 +38,7 @@ class MediaStoreScreenshotRepository(
         return null
     }
 
-    private fun queryScreenshotCandidates(): List<ScreenshotCandidate> {
+    private fun queryScreenshotCandidates(sortOrder: String): List<ScreenshotCandidate> {
         val uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val projection = buildList {
             add(MediaStore.Images.Media._ID)
@@ -75,8 +80,6 @@ class MediaStoreScreenshotRepository(
         }
 
         val selection = selectionParts.joinToString(" AND ")
-        val sortOrder =
-            "${MediaStore.Images.Media.DATE_MODIFIED} DESC, ${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
 
         val results = mutableListOf<ScreenshotCandidate>()
         contentResolver.query(uri, projection, selection, selectionArgs.toTypedArray(), sortOrder)?.use { cursor ->
@@ -131,7 +134,7 @@ class MediaStoreScreenshotRepository(
                 ) {
                     results += candidate
                     validMatched += 1
-                    if (scanned >= MIN_SCAN_FOR_ORDERING && validMatched >= MAX_VALID_CANDIDATES) {
+                    if (validMatched >= MAX_VALID_CANDIDATES) {
                         break
                     }
                 }
@@ -238,7 +241,6 @@ class MediaStoreScreenshotRepository(
 
     companion object {
         private const val MAX_SCAN_ROWS = 200
-        private const val MIN_SCAN_FOR_ORDERING = 50
         private const val MAX_VALID_CANDIDATES = 10
         private const val MAX_SOURCE_EDGE = 8192
         private const val MAX_SOURCE_PIXELS = 36_000_000L

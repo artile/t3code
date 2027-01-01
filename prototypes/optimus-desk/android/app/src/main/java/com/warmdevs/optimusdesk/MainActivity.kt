@@ -62,6 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val shareExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val pickerValidationExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val activePopupWebViews = Collections.synchronizedSet(mutableSetOf<WebView>())
 
     @Volatile
@@ -96,7 +97,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val data = result.data!!
-        val uris = LinkedHashSet<Uri>()
+        val rawUris = LinkedHashSet<Uri>()
         val clip = try {
             data.clipData
         } catch (_: Exception) {
@@ -109,17 +110,30 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                     null
                 }
-                if (uri != null && isReadableContentUri(uri)) {
-                    uris += uri
+                if (uri != null && uri.scheme.equals("content", ignoreCase = true)) {
+                    rawUris += uri
                 }
             }
         } else {
             val uri = data.data
-            if (uri != null && isReadableContentUri(uri)) {
-                uris += uri
+            if (uri != null && uri.scheme.equals("content", ignoreCase = true)) {
+                rawUris += uri
             }
         }
-        callback.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+        if (rawUris.isEmpty()) {
+            callback.onReceiveValue(null)
+            return@registerForActivityResult
+        }
+
+        val candidates = rawUris.toList()
+        pickerValidationExecutor.execute {
+            val valid = candidates.filter { isReadableContentUri(it) }
+            mainHandler.post {
+                if (!isDestroyed) {
+                    callback.onReceiveValue(if (valid.isEmpty()) null else valid.toTypedArray())
+                }
+            }
+        }
     }
 
     private val audioPermissionLauncher = registerForActivityResult(
@@ -196,6 +210,15 @@ class MainActivity : AppCompatActivity() {
         webView.saveState(outState)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!isAppShellReady && !mainFrameHttpError && OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)) {
+            verifyLiveAppShellAndNotify()
+        } else if (pendingShareQueue.isNotEmpty()) {
+            deliverNextPendingShare()
+        }
+    }
+
     override fun onPause() {
         CookieManager.getInstance().flush()
         super.onPause()
@@ -222,6 +245,7 @@ class MainActivity : AppCompatActivity() {
 
         CookieManager.getInstance().flush()
         shareExecutor.shutdownNow()
+        pickerValidationExecutor.shutdownNow()
         shareStore.clearAll()
 
         webView.stopLoading()
@@ -719,7 +743,20 @@ class MainActivity : AppCompatActivity() {
             is NativeShareRoute.Ack -> {
                 shareStore.release(route.token)
                 mainHandler.post {
-                    onShareDeliveryFinished(route.token)
+                    onShareDeliveryCompleted(route.token)
+                }
+                emptyResponse(204, "No Content")
+            }
+            is NativeShareRoute.Defer -> {
+                mainHandler.post {
+                    onShareDeliveryDeferred(route.token)
+                }
+                emptyResponse(204, "No Content")
+            }
+            is NativeShareRoute.Fail -> {
+                shareStore.release(route.token)
+                mainHandler.post {
+                    onShareDeliveryCompleted(route.token)
                 }
                 emptyResponse(204, "No Content")
             }
@@ -739,7 +776,11 @@ class MainActivity : AppCompatActivity() {
             pendingShareQueue.add(token)
             mainHandler.post {
                 if (!isFinishing && !isDestroyed) {
-                    deliverNextPendingShare()
+                    if (isAppShellReady) {
+                        deliverNextPendingShare()
+                    } else if (!mainFrameHttpError && OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)) {
+                        verifyLiveAppShellAndNotify()
+                    }
                 }
             }
         }
@@ -750,29 +791,49 @@ class MainActivity : AppCompatActivity() {
         if (pendingShareQueue.isEmpty()) return
         if (!shareDeliveryInFlight.compareAndSet(false, true)) return
 
-        val token = pendingShareQueue.pollFirst()
-        if (token == null) {
-            shareDeliveryInFlight.set(false)
-            return
-        }
-        val script = NativeShareStore.buildDeliveryScript(token)
-        if (script == null) {
-            shareStore.release(token)
-            shareDeliveryInFlight.set(false)
-            deliverNextPendingShare()
-            return
-        }
-
-        inFlightShareToken = token
-        val timeout = Runnable {
-            if (inFlightShareToken == token) {
-                shareStore.release(token)
-                onShareDeliveryFinished(token)
+        val checkScript =
+            "(function(){return window.location.origin==='${OriginPolicy.APP_ORIGIN}'&&document.getElementById('root')!==null&&document.documentElement.dataset.authDenied!=='1';})()"
+        webView.evaluateJavascript(checkScript) { raw ->
+            if (isFinishing || isDestroyed) {
+                shareDeliveryInFlight.set(false)
+                return@evaluateJavascript
             }
+            val live = raw?.trim() == "true" && OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)
+            if (!live) {
+                isAppShellReady = false
+                shareDeliveryInFlight.set(false)
+                return@evaluateJavascript
+            }
+
+            var token: String? = null
+            while (token == null) {
+                val next = pendingShareQueue.pollFirst() ?: break
+                if (shareStore.hasActive(next)) {
+                    token = next
+                }
+            }
+            if (token == null) {
+                shareDeliveryInFlight.set(false)
+                return@evaluateJavascript
+            }
+            val script = NativeShareStore.buildDeliveryScript(token)
+            if (script == null) {
+                shareStore.release(token)
+                shareDeliveryInFlight.set(false)
+                deliverNextPendingShare()
+                return@evaluateJavascript
+            }
+
+            inFlightShareToken = token
+            val timeout = Runnable {
+                if (inFlightShareToken == token) {
+                    onShareDeliveryDeferred(token)
+                }
+            }
+            shareDeliveryTimeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, SHARE_DELIVERY_TIMEOUT_MS)
+            webView.evaluateJavascript(script, null)
         }
-        shareDeliveryTimeoutRunnable = timeout
-        mainHandler.postDelayed(timeout, SHARE_DELIVERY_TIMEOUT_MS)
-        webView.evaluateJavascript(script, null)
     }
 
     private fun requeueInFlightShareOnNavigation() {
@@ -781,10 +842,24 @@ class MainActivity : AppCompatActivity() {
         shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         shareDeliveryTimeoutRunnable = null
         shareDeliveryInFlight.set(false)
-        pendingShareQueue.addFirst(token)
+        if (shareStore.hasActive(token)) {
+            pendingShareQueue.addFirst(token)
+        }
     }
 
-    private fun onShareDeliveryFinished(completedToken: String) {
+    private fun onShareDeliveryDeferred(deferredToken: String) {
+        if (inFlightShareToken != null && inFlightShareToken != deferredToken) return
+        inFlightShareToken = null
+        shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        shareDeliveryTimeoutRunnable = null
+        isAppShellReady = false
+        shareDeliveryInFlight.set(false)
+        if (shareStore.hasActive(deferredToken)) {
+            pendingShareQueue.addFirst(deferredToken)
+        }
+    }
+
+    private fun onShareDeliveryCompleted(completedToken: String) {
         if (inFlightShareToken != null && inFlightShareToken != completedToken) return
         inFlightShareToken = null
         shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
