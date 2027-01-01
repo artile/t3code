@@ -389,17 +389,25 @@ class NativeShareStore(
                       window.location.hash = '#chat?share_error=1';
                     }
                   };
-                  var withTimeout = function(promise, ms, fallbackValue) {
+                  var fetchWithTimeout = function(url, options, ms) {
+                    var opts = Object.assign({}, options || {});
+                    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
                     var timer;
-                    return Promise.race([
-                      promise,
-                      new Promise(function(resolve) {
-                        timer = setTimeout(function() { resolve(fallbackValue); }, ms);
-                      })
-                    ]).finally(function() { clearTimeout(timer); });
+                    if (ctrl) {
+                      opts.signal = ctrl.signal;
+                      timer = setTimeout(function() { ctrl.abort(); }, ms);
+                    }
+                    return fetch(url, opts).finally(function() { clearTimeout(timer); });
                   };
-                  var openDb = function() {
+                  var openDb = function(timeoutMs) {
                     return new Promise(function(resolve, reject) {
+                      var settled = false;
+                      var timer = setTimeout(function() {
+                        if (!settled) {
+                          settled = true;
+                          reject(new Error('idb open timeout'));
+                        }
+                      }, timeoutMs || 3000);
                       var req = indexedDB.open('optimus-desk-share', 1);
                       req.onupgradeneeded = function() {
                         var d = req.result;
@@ -407,22 +415,45 @@ class NativeShareStore(
                           d.createObjectStore('shares', { keyPath: 'token' });
                         }
                       };
-                      req.onsuccess = function() { resolve(req.result); };
-                      req.onerror = function() { reject(req.error); };
-                      req.onblocked = function() { reject(new Error('idb blocked')); };
+                      req.onsuccess = function() {
+                        clearTimeout(timer);
+                        if (settled) {
+                          try { req.result.close(); } catch (_c) {}
+                          return;
+                        }
+                        settled = true;
+                        resolve(req.result);
+                      };
+                      req.onerror = function() {
+                        clearTimeout(timer);
+                        if (!settled) {
+                          settled = true;
+                          reject(req.error || new Error('idb open error'));
+                        }
+                      };
+                      req.onblocked = function() {
+                        clearTimeout(timer);
+                        if (!settled) {
+                          settled = true;
+                          reject(new Error('idb blocked'));
+                        }
+                      };
                     });
                   };
                   var isRecordStillPending = async function() {
-                    var db = await openDb();
+                    var db = await openDb(2000);
                     try {
                       return await new Promise(function(resolve, reject) {
                         var tx = db.transaction('shares', 'readonly');
                         var req = tx.objectStore('shares').get(token);
                         var exists = false;
+                        var timer = setTimeout(function() {
+                          try { tx.abort(); } catch (_a) {}
+                        }, 2000);
                         req.onsuccess = function() { exists = Boolean(req.result); };
-                        tx.oncomplete = function() { resolve(exists); };
-                        tx.onerror = function() { reject(tx.error); };
-                        tx.onabort = function() { reject(tx.error || new Error('idb readonly abort')); };
+                        tx.oncomplete = function() { clearTimeout(timer); resolve(exists); };
+                        tx.onerror = function() { clearTimeout(timer); reject(tx.error || new Error('idb readonly error')); };
+                        tx.onabort = function() { clearTimeout(timer); reject(tx.error || new Error('idb readonly abort')); };
                       });
                     } finally {
                       db.close();
@@ -438,28 +469,26 @@ class NativeShareStore(
                   };
                   var tryReclaimUnconsumedRecord = async function() {
                     try {
-                      var cleanupDb = await withTimeout(openDb(), 2000, null);
-                      if (!cleanupDb) return 'unknown';
+                      var cleanupDb = await openDb(2000);
                       try {
-                        return await withTimeout(
-                          new Promise(function(resolve) {
-                            var tx = cleanupDb.transaction('shares', 'readwrite');
-                            var store = tx.objectStore('shares');
-                            var existed = false;
-                            var getReq = store.get(token);
-                            getReq.onsuccess = function() {
-                              if (getReq.result) {
-                                existed = true;
-                                store.delete(token);
-                              }
-                            };
-                            tx.oncomplete = function() { resolve(existed ? 'reclaimed' : 'consumed'); };
-                            tx.onerror = function() { resolve('unknown'); };
-                            tx.onabort = function() { resolve('unknown'); };
-                          }),
-                          2000,
-                          'unknown'
-                        );
+                        return await new Promise(function(resolve) {
+                          var tx = cleanupDb.transaction('shares', 'readwrite');
+                          var store = tx.objectStore('shares');
+                          var existed = false;
+                          var timer = setTimeout(function() {
+                            try { tx.abort(); } catch (_a) {}
+                          }, 2000);
+                          var getReq = store.get(token);
+                          getReq.onsuccess = function() {
+                            if (getReq.result) {
+                              existed = true;
+                              store.delete(token);
+                            }
+                          };
+                          tx.oncomplete = function() { clearTimeout(timer); resolve(existed ? 'reclaimed' : 'consumed'); };
+                          tx.onerror = function() { clearTimeout(timer); resolve('unknown'); };
+                          tx.onabort = function() { clearTimeout(timer); resolve('unknown'); };
+                        });
                       } finally {
                         cleanupDb.close();
                       }
@@ -484,7 +513,7 @@ class NativeShareStore(
                   };
                   var didPut = false;
                   try {
-                    var metaRes = await fetch('/api/_native/share/' + token, { cache: 'no-store' });
+                    var metaRes = await fetchWithTimeout('/api/_native/share/' + token, { cache: 'no-store' }, 3000);
                     if (!metaRes.ok) {
                       await fail();
                       return;
@@ -496,7 +525,7 @@ class NativeShareStore(
                     for (var i = 0; i < metaFiles.length; i++) {
                       var f = metaFiles[i];
                       try {
-                        var fileRes = await fetch('/api/_native/share/' + token + '/file/' + f.index, { cache: 'no-store' });
+                        var fileRes = await fetchWithTimeout('/api/_native/share/' + token + '/file/' + f.index, { cache: 'no-store' }, 3000);
                         if (!fileRes.ok) {
                           failedFiles += 1;
                           continue;
@@ -520,10 +549,13 @@ class NativeShareStore(
                       await postControl('defer');
                       return;
                     }
-                    var db = await openDb();
+                    var db = await openDb(2000);
                     try {
                       await new Promise(function(resolve, reject) {
                         var tx = db.transaction('shares', 'readwrite');
+                        var timer = setTimeout(function() {
+                          try { tx.abort(); } catch (_a) {}
+                        }, 4000);
                         tx.objectStore('shares').put({
                           token: meta.token,
                           createdAt: Date.now(),
@@ -536,9 +568,9 @@ class NativeShareStore(
                           droppedTooMany: meta.droppedTooMany || 0,
                           droppedEmpty: meta.droppedEmpty || 0
                         });
-                        tx.oncomplete = function() { resolve(); };
-                        tx.onerror = function() { reject(tx.error); };
-                        tx.onabort = function() { reject(tx.error || new Error('idb write abort')); };
+                        tx.oncomplete = function() { clearTimeout(timer); resolve(); };
+                        tx.onerror = function() { clearTimeout(timer); reject(tx.error || new Error('idb write error')); };
+                        tx.onabort = function() { clearTimeout(timer); reject(tx.error || new Error('idb write abort')); };
                       });
                     } finally {
                       db.close();
@@ -554,7 +586,7 @@ class NativeShareStore(
                         await finishOrDefer();
                         return;
                       }
-                      var stillThere = await withTimeout(isRecordStillPending(), 2000, true);
+                      var stillThere = await isRecordStillPending();
                       if (!stillThere) {
                         await postControl('ack');
                         return;

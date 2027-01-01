@@ -956,7 +956,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PHOTO_PROMPTED_ONCE = "photo_permission_prompted_once"
         private const val EXTRA_SHARE_HANDLED = "com.warmdevs.optimusdesk.EXTRA_SHARE_HANDLED"
         private const val POPUP_CLEANUP_DELAY_MS = 5_000L
-        private const val SHARE_DELIVERY_TIMEOUT_MS = 45_000L
+        private const val SHARE_DELIVERY_TIMEOUT_MS = 60_000L
         private const val SHARE_QUEUE_NEXT_DELAY_MS = 150L
     }
 }
