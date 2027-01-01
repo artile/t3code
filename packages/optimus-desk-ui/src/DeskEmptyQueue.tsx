@@ -195,7 +195,8 @@ function PausedCardRow(props: {
   readonly renderProjectIcon?: DeskRenderProjectIcon | undefined;
 }) {
   const { card, now, onOpen, renderProjectIcon } = props;
-  const title = (card.summary ?? card.title).trim() || card.threadTitle.trim() || card.label.trim();
+  const title =
+    card.summary?.trim() || card.title.trim() || card.threadTitle.trim() || card.label.trim();
   const subtitle = resolveEmptyQueueRowSubtitle(title, [card.threadTitle, card.label]);
   const wakeLabel = card.snoozedUntil ? formatDeskSnoozeShort(card.snoozedUntil, now) : null;
 
@@ -314,23 +315,25 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
       data-desk-empty-queue
       style={scrollFloorHeight === null ? undefined : { minHeight: scrollFloorHeight }}
       className={cn(
-        "desk-empty-queue mx-auto flex w-full max-w-[388px] shrink-0 flex-col items-center gap-5 px-3 pb-6",
+        "desk-empty-queue mx-auto flex w-full max-w-[388px] shrink-0 flex-col items-center gap-2.5 px-3 pb-6",
         props.className,
       )}
     >
       <div className="flex flex-col items-center">
         {props.head}
-        {offline ? (
-          <div className="mt-1 flex items-center gap-1.5 font-medium text-(--desk-ink-2) text-xs">
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-(--desk-warn)" />
-            <span>Частина машин офлайн</span>
-          </div>
-        ) : !hasAnyToggle ? (
-          <div className="mt-1 flex items-center gap-1.5 font-medium text-(--desk-ink-2) text-xs">
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-(--desk-ok)" />
-            <span>Усі автоботи вільні</span>
-          </div>
-        ) : null}
+        <div className="mt-1 flex h-5 items-center justify-center">
+          {offline ? (
+            <div className="flex items-center gap-1.5 font-medium text-(--desk-ink-2) text-xs">
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-(--desk-warn)" />
+              <span>Частина машин офлайн</span>
+            </div>
+          ) : !hasAnyToggle ? (
+            <div className="flex items-center gap-1.5 font-medium text-(--desk-ink-2) text-xs">
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-(--desk-ok)" />
+              <span>Усі автоботи вільні</span>
+            </div>
+          ) : null}
+        </div>
       </div>
 
       <div className="flex w-full flex-col gap-2.5">
