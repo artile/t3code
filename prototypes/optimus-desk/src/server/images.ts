@@ -50,7 +50,7 @@ const ALLOWED_MIME_TYPES = new Set<DeskImageMimeType>([
   "image/webp",
 ]);
 
-const EXT_BY_MIME: Readonly<Record<DeskImageMimeType, string>> = {
+export const IMAGE_EXT_BY_MIME: Readonly<Record<DeskImageMimeType, string>> = {
   "image/png": "png",
   "image/jpeg": "jpg",
   "image/gif": "gif",
@@ -72,7 +72,7 @@ export class ImageValidationError extends Error {
   }
 }
 
-function matchesMagicBytes(bytes: Buffer, mimeType: DeskImageMimeType): boolean {
+export function matchesMagicBytes(bytes: Buffer, mimeType: DeskImageMimeType): boolean {
   if (mimeType === "image/png") {
     return (
       bytes.length >= 8 &&
@@ -116,8 +116,15 @@ function matchesMagicBytes(bytes: Buffer, mimeType: DeskImageMimeType): boolean 
   return false;
 }
 
+export function detectImageMimeType(bytes: Buffer): DeskImageMimeType | null {
+  for (const mimeType of ALLOWED_MIME_TYPES) {
+    if (matchesMagicBytes(bytes, mimeType)) return mimeType;
+  }
+  return null;
+}
+
 function sanitizeImageName(raw: unknown, mimeType: DeskImageMimeType, index: number): string {
-  const fallback = `photo-${index + 1}.${EXT_BY_MIME[mimeType]}`;
+  const fallback = `photo-${index + 1}.${IMAGE_EXT_BY_MIME[mimeType]}`;
   return sanitizeFileName(raw, fallback, 120);
 }
 

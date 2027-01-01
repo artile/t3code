@@ -47,6 +47,7 @@ import {
   RecordIcon,
   RotateLeft01Icon,
   RotateRight01Icon,
+  ScanImageIcon as HugeScanImageIcon,
   SentIcon,
   ServerStack01Icon,
   ShieldEnergyIcon,
@@ -135,6 +136,7 @@ export const PlusIcon = createDeskIcon(PlusSignIcon, "PlusIcon");
 export const RotateCcwIcon = createDeskIcon(RotateLeft01Icon, "RotateCcwIcon");
 export const RotateCwIcon = createDeskIcon(RotateRight01Icon, "RotateCwIcon");
 export const ScaleIcon = createDeskIcon(JusticeScale01Icon, "ScaleIcon");
+export const ScreenshotIcon = createDeskIcon(HugeScanImageIcon, "ScreenshotIcon");
 export const SendIcon = createDeskIcon(SentIcon, "SendIcon");
 export const ServerIcon = createDeskIcon(ServerStack01Icon, "ServerIcon");
 export const ShieldAlertIcon = createDeskIcon(ShieldEnergyIcon, "ShieldAlertIcon");

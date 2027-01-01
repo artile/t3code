@@ -11,6 +11,7 @@ import {
   MusicIcon,
   PaperclipIcon,
   RotateCwIcon,
+  ScreenshotIcon,
   XIcon,
 } from "./hugeicons.tsx";
 import { useRef, useState } from "react";
@@ -68,6 +69,158 @@ export function hasDeskFileUploader(): boolean {
 
 export function useHasDeskFileUploader(): boolean {
   return useStore(fileUploaderStore) !== null;
+}
+
+export type DeskLatestScreenshotResult =
+  | {
+      readonly status: "ok";
+      readonly id: string;
+      readonly file: File;
+      readonly uploadedAt?: string | undefined;
+    }
+  | { readonly status: "empty" }
+  | { readonly status: "unauthorized" }
+  | { readonly status: "error"; readonly message: string };
+
+export type DeskLatestScreenshotLoader = (
+  signal?: AbortSignal,
+) => Promise<DeskLatestScreenshotResult>;
+
+const latestScreenshotLoaderStore = createStore<DeskLatestScreenshotLoader | null>(null);
+
+export function setDeskLatestScreenshotLoader(loader: DeskLatestScreenshotLoader | null): void {
+  latestScreenshotLoaderStore.set(() => loader);
+}
+
+export function useHasDeskLatestScreenshotLoader(): boolean {
+  return useStore(latestScreenshotLoaderStore) !== null;
+}
+
+export type LatestScreenshotAttachResult =
+  | { readonly status: "ok" }
+  | { readonly status: "duplicate" }
+  | { readonly status: "empty" }
+  | { readonly status: "unsupported" }
+  | { readonly status: "unauthorized" }
+  | { readonly status: "cancelled" }
+  | { readonly status: "error"; readonly message: string };
+
+const LATEST_SCREENSHOT_TIMEOUT_MS = 8_000;
+
+function decodeScreenshotName(header: string | null, mimeType: string): string {
+  if (header) {
+    try {
+      const decoded = decodeURIComponent(header).trim();
+      if (decoded !== "") return decoded;
+    } catch {
+      const trimmed = header.trim();
+      if (trimmed !== "") return trimmed;
+    }
+  }
+  const ext = CLIPBOARD_EXT_BY_MIME[mimeType] ?? "png";
+  return `screenshot.${ext}`;
+}
+
+/** Fetches the latest Pixel screenshot from the Desk API without blocking fallback on slow links. */
+export function httpDeskLatestScreenshotLoader(
+  endpoint: string,
+  onUnauthorized?: () => void,
+): DeskLatestScreenshotLoader {
+  return async (outerSignal) => {
+    if (outerSignal?.aborted) {
+      return { status: "error", message: "Запит скасовано." };
+    }
+    const timeoutSignal = AbortSignal.timeout(LATEST_SCREENSHOT_TIMEOUT_MS);
+    const signal =
+      outerSignal && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([outerSignal, timeoutSignal])
+        : (outerSignal ?? timeoutSignal);
+    try {
+      // oxlint-disable-next-line effecttsgo/global-fetch -- browser UI client helper without Effect runtime
+      const response = await fetch(endpoint, {
+        method: "GET",
+        cache: "no-store",
+        redirect: "manual",
+        signal,
+      });
+      if (response.type === "opaqueredirect" || response.status === 401) {
+        onUnauthorized?.();
+        return { status: "unauthorized" };
+      }
+      if (response.status === 204 || response.status === 404) {
+        return { status: "empty" };
+      }
+      if (!response.ok) {
+        const parsed = (await response.json().catch(() => null)) as { error?: string } | null;
+        return {
+          status: "error",
+          message: parsed?.error ?? `HTTP ${response.status}`,
+        };
+      }
+      const mimeType =
+        (response.headers.get("content-type") ?? "").split(";", 1)[0]?.trim().toLowerCase() ||
+        "image/png";
+      const blob = await response.blob();
+      if (blob.size <= 0) return { status: "empty" };
+      const id = response.headers.get("x-screenshot-id")?.trim() || crypto.randomUUID();
+      const name = decodeScreenshotName(response.headers.get("x-screenshot-name"), mimeType);
+      const uploadedAt = response.headers.get("x-screenshot-uploaded-at")?.trim() || undefined;
+      return {
+        status: "ok",
+        id,
+        file: new File([blob], name, { type: blob.type || mimeType }),
+        ...(uploadedAt ? { uploadedAt } : {}),
+      };
+    } catch (error) {
+      const message =
+        timeoutSignal.aborted && !outerSignal?.aborted
+          ? "Сервер не відповів вчасно."
+          : error instanceof Error && error.message
+            ? error.message
+            : "Немає зв'язку із сервером.";
+      return { status: "error", message };
+    }
+  };
+}
+
+/**
+ * Fetches the latest pushed screenshot and attaches it to the draft scope with epoch and
+ * duplicate protection so tapping Send or tapping twice never races or double-attaches.
+ */
+export async function attachLatestScreenshotToScope(
+  scope: string,
+  options?: {
+    readonly environmentId?: string | undefined;
+    readonly loader?: DeskLatestScreenshotLoader | undefined;
+    readonly signal?: AbortSignal | undefined;
+  },
+): Promise<LatestScreenshotAttachResult> {
+  const loader = options?.loader ?? latestScreenshotLoaderStore.get();
+  if (!loader) return { status: "unsupported" };
+  const epoch = scopeEpoch.get(scope) ?? 0;
+  bumpPreparing(scope, 1);
+  try {
+    const result = await loader(options?.signal);
+    if ((scopeEpoch.get(scope) ?? 0) !== epoch) {
+      return { status: "cancelled" };
+    }
+    if (result.status !== "ok") return result;
+    const sourceKey = `screenshot:${result.id}`;
+    const current = photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS;
+    if (current.some((item) => !isFilePhotoDraft(item) && item.sourceKey === sourceKey)) {
+      return { status: "duplicate" };
+    }
+    await addPhotosToScope(scope, [result.file], {
+      environmentId: options?.environmentId,
+      sourceKey,
+    });
+    if ((scopeEpoch.get(scope) ?? 0) !== epoch) {
+      return { status: "cancelled" };
+    }
+    return { status: "ok" };
+  } finally {
+    bumpPreparing(scope, -1);
+  }
 }
 
 export function deskFileMimeType(file: Pick<File, "name" | "type">): string {
@@ -311,6 +464,7 @@ export function httpDeskFileUploader(
 export interface ImagePhotoDraft extends DeskImageAttachment {
   readonly type?: "image" | undefined;
   readonly id: string;
+  readonly sourceKey?: string | undefined;
 }
 
 export interface FilePhotoDraft {
@@ -752,7 +906,10 @@ export function retryScopeFileUpload(scope: string, id: string): void {
 export async function addPhotosToScope(
   scope: string,
   files: FileList | readonly File[],
-  options?: { readonly environmentId?: string | undefined },
+  options?: {
+    readonly environmentId?: string | undefined;
+    readonly sourceKey?: string | undefined;
+  },
 ): Promise<void> {
   const list = Array.from(files);
   if (list.length === 0) return;
@@ -788,7 +945,9 @@ export async function addPhotosToScope(
               refused = "Загальний розмір фото перевищує 12 МБ.";
               return prev;
             }
-            return [...prev, photo];
+            const tagged: ImagePhotoDraft =
+              options?.sourceKey !== undefined ? { ...photo, sourceKey: options.sourceKey } : photo;
+            return [...prev, tagged];
           });
           if (refused !== null) {
             say(refused, { tone: "error" });
@@ -940,6 +1099,99 @@ export function PhotoPickButton(props: {
           <PaperclipIcon className="size-4" />
         ) : (
           <ImagePlusIcon className="size-4.5" />
+        )}
+      </DeskIconButton>
+    </>
+  );
+}
+
+export function LatestScreenshotButton(props: {
+  readonly scope: string;
+  readonly environmentId?: string | undefined;
+  readonly disabled?: boolean;
+  readonly className?: string;
+  readonly onAttached?: () => void;
+}) {
+  const fallbackInputRef = useRef<HTMLInputElement>(null);
+  const [loading, setLoading] = useState(false);
+  const { photos } = useScopePhotos(props.scope);
+  const full = photos.length >= MAX_PHOTOS;
+  const label = "Додати останній скріншот";
+
+  const openFallbackPicker = () => {
+    fallbackInputRef.current?.click();
+  };
+
+  const onClick = async () => {
+    if (loading || full) return;
+    setLoading(true);
+    try {
+      const result = await attachLatestScreenshotToScope(props.scope, {
+        environmentId: props.environmentId,
+      });
+      if (result.status === "ok") {
+        props.onAttached?.();
+      } else if (result.status === "duplicate") {
+        say("Останній скріншот уже додано.", {
+          action: { label: "Обрати фото", run: openFallbackPicker },
+        });
+      } else if (result.status === "empty") {
+        const activation =
+          typeof navigator !== "undefined"
+            ? (
+                navigator as Navigator & {
+                  readonly userActivation?: { readonly isActive: boolean };
+                }
+              ).userActivation
+            : undefined;
+        openFallbackPicker();
+        if (activation && !activation.isActive) {
+          say("Свіжих скріншотів немає.", {
+            action: { label: "Обрати фото", run: openFallbackPicker },
+          });
+        }
+      } else if (result.status === "error") {
+        say("Не вдалося отримати останній скріншот.", {
+          detail: result.message,
+          tone: "error",
+          action: { label: "Обрати фото", run: openFallbackPicker },
+        });
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <>
+      <input
+        ref={fallbackInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(event) => {
+          const files = event.target.files;
+          if (!files || files.length === 0) return;
+          const picked = Array.from(files);
+          event.target.value = "";
+          void addPhotosToScope(props.scope, picked, { environmentId: props.environmentId });
+        }}
+      />
+      <DeskIconButton
+        data-latest-screenshot-button={props.scope}
+        aria-label={label}
+        title="Останній скріншот (1 тап)"
+        aria-busy={loading || undefined}
+        disabled={props.disabled || full || loading}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={() => void onClick()}
+        className={props.className}
+      >
+        {loading ? (
+          <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" />
+        ) : (
+          <ScreenshotIcon className="size-4.5" />
         )}
       </DeskIconButton>
     </>

@@ -23,12 +23,14 @@ import {
   hasDeskFileUploader,
   hasFailedScopePhotos,
   isScopePreparingPhotos,
+  LatestScreenshotButton,
   PastePhotoButton,
   PhotoPickButton,
   PhotoStrip,
   readScopePhotos,
   removeScopePhotoById,
   useHasDeskFileUploader,
+  useHasDeskLatestScreenshotLoader,
   useScopePhotos,
 } from "./photos.tsx";
 import { DeskButton } from "./primitives.tsx";
@@ -408,6 +410,7 @@ function DeskComposer(props: {
   const onDesk = useStore(deskStore);
   const dictation = useStore(dictationStore);
   const supportsFiles = useHasDeskFileUploader();
+  const supportsLatestScreenshot = useHasDeskLatestScreenshotLoader();
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const pinnedBottomRef = useRef(true);
   const [cursor, setCursor] = useState(text.length);
@@ -619,22 +622,36 @@ function DeskComposer(props: {
         ) : (
           <>
             <div className="flex items-center gap-0.5">
+              {supportsLatestScreenshot ? (
+                <LatestScreenshotButton
+                  scope={photoScope}
+                  environmentId={environmentId}
+                  className="pointer-coarse:size-10"
+                  onAttached={() => {
+                    if (deskStore.get()) fieldRef.current?.focus({ preventScroll: true });
+                  }}
+                />
+              ) : null}
               <PhotoPickButton
                 scope={photoScope}
                 environmentId={environmentId}
                 mode="images"
                 icon="photo"
-                label="Додати фото або скріншот"
+                label={
+                  supportsLatestScreenshot ? "Додати фото з галереї" : "Додати фото або скріншот"
+                }
                 className="pointer-coarse:size-10"
               />
-              <PastePhotoButton
-                scope={photoScope}
-                environmentId={environmentId}
-                className="pointer-coarse:size-10"
-                onPasted={() => {
-                  if (deskStore.get()) fieldRef.current?.focus({ preventScroll: true });
-                }}
-              />
+              {!supportsLatestScreenshot ? (
+                <PastePhotoButton
+                  scope={photoScope}
+                  environmentId={environmentId}
+                  className="pointer-coarse:size-10"
+                  onPasted={() => {
+                    if (deskStore.get()) fieldRef.current?.focus({ preventScroll: true });
+                  }}
+                />
+              ) : null}
               {supportsFiles ? (
                 <PhotoPickButton
                   scope={photoScope}

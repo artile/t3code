@@ -5,6 +5,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type { BridgeConfig } from "../shared/protocol.ts";
+import {
+  DEFAULT_SCREENSHOT_TTL_MS,
+  MAX_SCREENSHOT_TTL_MS,
+  MIN_SCREENSHOT_TTL_MS,
+} from "./screenshots.ts";
 
 export interface CloudflareAccessConfig {
   /** Lowercase host(s) routed via cloudflared that require a valid CF Access JWT. */
@@ -21,9 +26,17 @@ export interface CloudflareAccessConfig {
   readonly issuer?: string;
 }
 
+export interface ScreenshotIngestConfig {
+  readonly host: "127.0.0.1";
+  readonly port: number;
+  readonly tokenFile: string;
+  readonly ttlMs: number;
+}
+
 export interface HeadlessBridgeConfig extends BridgeConfig {
   readonly listen: readonly (readonly [host: string, port: number])[];
   readonly fleetStatusPath?: string;
+  readonly screenshotIngest?: ScreenshotIngestConfig;
 }
 
 export interface DeskConfig extends HeadlessBridgeConfig {
@@ -123,9 +136,37 @@ function mayListen(host: string): boolean {
   return a === 127 || (a === 100 && b >= 64 && b < 128);
 }
 
-function validateFleetStatusPath(path: string | undefined) {
+function validateAbsolutePath(label: string, path: string | undefined) {
   if (path !== undefined && (!NodePath.isAbsolute(path) || path.split(/[\\/]/).includes("..")))
-    throw new Error("fleetStatusPath must be an absolute path without '..' segments");
+    throw new Error(`${label} must be an absolute path without '..' segments`);
+}
+
+function parseScreenshotIngestConfig(
+  env: NodeJS.ProcessEnv,
+  bridgePort: number,
+): ScreenshotIngestConfig | undefined {
+  const tokenFile = env.OPTIMUS_DESK_SCREENSHOT_TOKEN_FILE?.trim() || undefined;
+  if (!tokenFile) return undefined;
+  validateAbsolutePath("OPTIMUS_DESK_SCREENSHOT_TOKEN_FILE", tokenFile);
+
+  const rawPort = env.OPTIMUS_DESK_SCREENSHOT_INGEST_PORT?.trim();
+  const port = rawPort ? Number(rawPort) : 4471;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("OPTIMUS_DESK_SCREENSHOT_INGEST_PORT must be a valid TCP port (1..65535)");
+  }
+  if (port === bridgePort) {
+    throw new Error("OPTIMUS_DESK_SCREENSHOT_INGEST_PORT must differ from the bridge port");
+  }
+
+  const rawTtl = env.OPTIMUS_DESK_SCREENSHOT_TTL_MS?.trim();
+  const ttlMs = rawTtl ? Number(rawTtl) : DEFAULT_SCREENSHOT_TTL_MS;
+  if (!Number.isInteger(ttlMs) || ttlMs < MIN_SCREENSHOT_TTL_MS || ttlMs > MAX_SCREENSHOT_TTL_MS) {
+    throw new Error(
+      `OPTIMUS_DESK_SCREENSHOT_TTL_MS must be an integer between ${MIN_SCREENSHOT_TTL_MS} and ${MAX_SCREENSHOT_TTL_MS}`,
+    );
+  }
+
+  return { host: "127.0.0.1", port, tokenFile, ttlMs };
 }
 
 export function readConfig(state = STATE): DeskConfig {
@@ -144,7 +185,7 @@ export function readConfig(state = STATE): DeskConfig {
     };
   }
   const config = JSON.parse(NodeFS.readFileSync(file, "utf8")) as DeskConfig;
-  validateFleetStatusPath(config.fleetStatusPath);
+  validateAbsolutePath("fleetStatusPath", config.fleetStatusPath);
   const listen = config.listen.map(([host, own]) => [host, port ?? own] as const);
   const wrong = listen.find(([host]) => !mayListen(host));
   if (wrong) throw new Error(`config.json: the desk may not listen on ${wrong[0]}`);
@@ -247,9 +288,11 @@ export function headlessConfig(env: NodeJS.ProcessEnv = process.env): HeadlessBr
   const port = Number(env.OPTIMUS_DESK_BRIDGE_PORT) || 4470;
   const optional = parseOptionalEnvironments(env.DESK_OPTIONAL_ENVIRONMENTS, id);
   const fleetStatusPath = env.OPTIMUS_DESK_FLEET_STATUS_PATH?.trim() || undefined;
-  validateFleetStatusPath(fleetStatusPath);
+  validateAbsolutePath("fleetStatusPath", fleetStatusPath);
+  const screenshotIngest = parseScreenshotIngestConfig(env, port);
   return {
     ...(fleetStatusPath === undefined ? {} : { fleetStatusPath }),
+    ...(screenshotIngest === undefined ? {} : { screenshotIngest }),
     listen: [["127.0.0.1", port]],
     environments: [
       {

@@ -1,12 +1,15 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  attachLatestScreenshotToScope,
   clearScopePhotos,
   extractClipboardFiles,
+  httpDeskLatestScreenshotLoader,
   isScopePreparingPhotos,
   pasteClipboardImagesToScope,
   readClipboardImageFiles,
   readScopePhotos,
+  removeScopePhotoAt,
 } from "./photos.tsx";
 
 describe("clipboard attachment helpers", () => {
@@ -116,5 +119,117 @@ describe("clipboard attachment helpers", () => {
     expect(result).toEqual({ status: "cancelled" });
     expect(isScopePreparingPhotos(scope)).toBe(false);
     expect(readScopePhotos(scope)).toEqual([]);
+  });
+});
+
+describe("latest screenshot 1-tap helpers", () => {
+  it("prevents duplicate attachment of the same screenshot id until removed or cleared", async () => {
+    const scope = "test:latest-screenshot-dup";
+    clearScopePhotos(scope);
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const origFileReader = globalThis.FileReader;
+    class FakeFileReader {
+      result: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL() {
+        this.result = "data:image/png;base64,iVBORw0KGgo=";
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("FileReader", FakeFileReader);
+    try {
+      const loader = async () => ({
+        status: "ok" as const,
+        id: "shot-1",
+        file: new File([pngBytes], "Screenshot_1.png", { type: "image/png" }),
+      });
+
+      expect(await attachLatestScreenshotToScope(scope, { loader })).toEqual({ status: "ok" });
+      expect(readScopePhotos(scope)).toHaveLength(1);
+      expect(readScopePhotos(scope)[0]).not.toHaveProperty("sourceKey");
+
+      // Second tap for the same screenshot id does not duplicate it.
+      expect(await attachLatestScreenshotToScope(scope, { loader })).toEqual({
+        status: "duplicate",
+      });
+      expect(readScopePhotos(scope)).toHaveLength(1);
+
+      // Removing the thumbnail allows attaching the same screenshot again.
+      removeScopePhotoAt(scope, 0);
+      expect(await attachLatestScreenshotToScope(scope, { loader })).toEqual({ status: "ok" });
+      expect(readScopePhotos(scope)).toHaveLength(1);
+    } finally {
+      vi.stubGlobal("FileReader", origFileReader);
+      clearScopePhotos(scope);
+    }
+  });
+
+  it("marks scope preparing during fetch and cancels if draft is cleared in-flight", async () => {
+    const scope = "test:latest-screenshot-race";
+    clearScopePhotos(scope);
+
+    let resolveFetch!: (value: { status: "ok"; id: string; file: File }) => void;
+    const pending = new Promise<{ status: "ok"; id: string; file: File }>((resolve) => {
+      resolveFetch = resolve;
+    });
+    const attachPromise = attachLatestScreenshotToScope(scope, { loader: () => pending });
+
+    expect(isScopePreparingPhotos(scope)).toBe(true);
+    clearScopePhotos(scope);
+    resolveFetch({
+      status: "ok",
+      id: "shot-late",
+      file: new File([new Uint8Array([137, 80, 78, 71])], "late.png", { type: "image/png" }),
+    });
+
+    expect(await attachPromise).toEqual({ status: "cancelled" });
+    expect(isScopePreparingPhotos(scope)).toBe(false);
+    expect(readScopePhotos(scope)).toEqual([]);
+  });
+
+  it("parses 200 image headers, 204 empty, and 401 unauthorized in httpDeskLatestScreenshotLoader", async () => {
+    const origFetch = globalThis.fetch;
+    const onUnauthorized = vi.fn();
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(null, { status: 204 })),
+      );
+      const loader = httpDeskLatestScreenshotLoader("/api/screenshots/latest", onUnauthorized);
+      expect(await loader()).toEqual({ status: "empty" });
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(new Uint8Array([137, 80, 78, 71]), {
+              status: 200,
+              headers: {
+                "content-type": "image/png",
+                "x-screenshot-id": "abc-123",
+                "x-screenshot-name": encodeURIComponent("Скрін 1.png"),
+                "x-screenshot-uploaded-at": "2027-01-01T16:00:00.000Z",
+              },
+            }),
+        ),
+      );
+      const ok = await loader();
+      expect(ok.status).toBe("ok");
+      if (ok.status === "ok") {
+        expect(ok.id).toBe("abc-123");
+        expect(ok.file.name).toBe("Скрін 1.png");
+        expect(ok.file.type).toBe("image/png");
+      }
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(null, { status: 401 })),
+      );
+      expect(await loader()).toEqual({ status: "unauthorized" });
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.stubGlobal("fetch", origFetch);
+    }
   });
 });

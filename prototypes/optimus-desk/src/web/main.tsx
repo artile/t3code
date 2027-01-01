@@ -1,6 +1,11 @@
 import "./style.css";
 import { httpDeskTranscriber, setDeskTranscriber } from "@t3tools/optimus-desk-ui/dictation";
-import { httpDeskFileUploader, setDeskFileUploader } from "@t3tools/optimus-desk-ui/photos";
+import {
+  httpDeskFileUploader,
+  httpDeskLatestScreenshotLoader,
+  setDeskFileUploader,
+  setDeskLatestScreenshotLoader,
+} from "@t3tools/optimus-desk-ui/photos";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -10,6 +15,7 @@ import { armSplash } from "./splash.ts";
 
 setDeskTranscriber(httpDeskTranscriber("/api/transcribe", toLogin));
 setDeskFileUploader(httpDeskFileUploader("/api/attachments/upload", toLogin));
+setDeskLatestScreenshotLoader(httpDeskLatestScreenshotLoader("/api/screenshots/latest", toLogin));
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

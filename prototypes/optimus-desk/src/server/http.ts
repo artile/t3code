@@ -43,6 +43,7 @@ import {
   PAGE_HEADERS,
   refuse,
 } from "./replies.ts";
+import { type LatestScreenshotStore, serveLatestScreenshot } from "./screenshots.ts";
 import { SESSION_LIFE, type SignIn } from "./signIn.ts";
 import {
   acquireTranscribeSlot,
@@ -221,6 +222,7 @@ export interface DeskOptions {
   readonly cfAccess?: CfAccessVerifier;
   readonly now?: () => number;
   readonly push?: PushService;
+  readonly screenshots?: LatestScreenshotStore;
 }
 
 const BRIDGE_PREFIX = "/desk-bridge/";
@@ -444,7 +446,9 @@ async function serveFleet(res: NodeHttp.ServerResponse, path?: string) {
 export function openHeadlessBridge(
   bridge: Bridge,
   events: Events,
-  options: Pick<HeadlessBridgeConfig, "fleetStatusPath"> = {},
+  options: Pick<HeadlessBridgeConfig, "fleetStatusPath"> & {
+    readonly screenshots?: LatestScreenshotStore;
+  } = {},
 ) {
   const handle = withErrorHandling(async (req, res) => {
     if (!isLoopbackAddress(req.socket.remoteAddress) || !isLoopbackAddress(req.socket.localAddress))
@@ -475,6 +479,7 @@ export function openHeadlessBridge(
       return;
     }
     if (path === "/api/skills") return json(res, 200, bridge.skills());
+    if (path === "/api/screenshots/latest") return serveLatestScreenshot(res, options.screenshots);
     const icon = PROJECT_ICON_ROUTE.exec(path);
     if (icon) {
       await serveProjectIconResponse(res, bridge, icon);
@@ -750,6 +755,8 @@ export function openDesk(
         return json(res, 200, await (before ? bridge.chatBefore(before) : bridge.chat()));
       }
       if (path === "/api/skills") return json(res, 200, bridge.skills());
+      if (path === "/api/screenshots/latest")
+        return serveLatestScreenshot(res, options?.screenshots);
       const icon = PROJECT_ICON_ROUTE.exec(path);
       if (icon) return await serveProjectIconResponse(res, bridge, icon);
       if (path === "/api/push/config") {
