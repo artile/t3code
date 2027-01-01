@@ -1,4 +1,4 @@
-import { createStore } from "@t3tools/optimus-desk-ui";
+import { createStore } from "@t3tools/optimus-desk-ui/store";
 
 declare global {
   interface Window {

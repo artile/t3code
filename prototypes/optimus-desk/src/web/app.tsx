@@ -1,5 +1,8 @@
-import { DeskButton, OptimusDeskShell, say, useLate, useStore } from "@t3tools/optimus-desk-ui";
+import { OptimusDeskShell } from "@t3tools/optimus-desk-ui/DeskShell";
 import { BellIcon, BellOffIcon, BellRingIcon } from "@t3tools/optimus-desk-ui/hugeicons";
+import { DeskButton } from "@t3tools/optimus-desk-ui/primitives";
+import { useLate, useStore } from "@t3tools/optimus-desk-ui/store";
+import { say } from "@t3tools/optimus-desk-ui/toast";
 import {
   Component,
   lazy,
@@ -12,13 +15,13 @@ import {
 } from "react";
 
 import { isCardAside } from "../../../../packages/client-runtime/src/cardEdits.ts";
-import { CallBar } from "./call/bar.tsx";
 import { Cards } from "./cards.tsx";
-import { Chat } from "./chat.tsx";
 import { cn } from "./cn.ts";
 import { asideStore, chatStore, deskStateStore, goTo, onlineStore, viewStore } from "./desk.ts";
 import { syncFavicon } from "./favicon.ts";
-import { Help } from "./help.tsx";
+import { helpStore } from "./helpStore.ts";
+import { retryChunk } from "./lazyRetry.ts";
+import { authDeniedStore, toLogin } from "./net.ts";
 import { leftKeys, parcelsStore, slowStore } from "./outbox.ts";
 import {
   disablePush,
@@ -32,7 +35,12 @@ import {
 import { extractShareToken, hasShareError } from "./share.ts";
 import { dismissSplashNow, isSplashDone, signalSplashReady, subscribeSplash } from "./splash.ts";
 
-const CallView = lazy(() => import("./call/view.tsx"));
+const Chat = lazy(retryChunk(() => import("./chat.tsx").then((m) => ({ default: m.Chat }))));
+const CallView = lazy(retryChunk(() => import("./call/view.tsx")));
+const CallBar = lazy(
+  retryChunk(() => import("./call/bar.tsx").then((m) => ({ default: m.CallBar }))),
+);
+const Help = lazy(retryChunk(() => import("./help.tsx").then((m) => ({ default: m.Help }))));
 
 function useNews() {
   const online = useStore(onlineStore);
@@ -182,18 +190,34 @@ function PushButton() {
   );
 }
 
+function LazyHelp() {
+  const open = useStore(helpStore);
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  if (!mounted) return null;
+  return (
+    <Suspense fallback={null}>
+      <Help />
+    </Suspense>
+  );
+}
+
 export function App() {
   const view = useStore(viewStore);
+  const authDenied = useStore(authDeniedStore);
   const count = useCount();
   const deskReady = useStore(deskStateStore) !== null;
   const chatReady = useStore(chatStore) !== null;
   const running = useStore(chatStore)?.running === true;
   const news = useNews();
   const splashDone = useSyncExternalStore(subscribeSplash, isSplashDone, () => true);
-  const initialReady = view === "call" || (view === "chat" ? chatReady : deskReady);
+  const [callVisited, setCallVisited] = useState(view === "call");
+  if (view === "call" && !callVisited) setCallVisited(true);
+  const initialReady = authDenied || view === "call" || (view === "chat" ? chatReady : deskReady);
   useEffect(() => {
-    if (initialReady) signalSplashReady();
-  }, [initialReady]);
+    if (authDenied) dismissSplashNow();
+    else if (initialReady) signalSplashReady();
+  }, [authDenied, initialReady]);
   useEffect(() => {
     if (extractShareToken(window.location) || hasShareError(window.location)) goTo("chat");
   }, []);
@@ -204,6 +228,8 @@ export function App() {
       if (canceled) return;
       void ensureServiceWorker();
       void refreshPushState();
+      // Gently warm the Chat chunk after splash so tapping the Optimus tab feels instant.
+      void import("./chat.tsx").catch(() => {});
     };
     const ric = window.requestIdleCallback;
     if (typeof ric === "function") {
@@ -238,6 +264,23 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  if (authDenied) {
+    return (
+      <div
+        data-desk-surface=""
+        className="flex h-dvh flex-col items-center justify-center gap-4 bg-(--desk-canvas) p-6 text-center text-(--desk-ink) text-sm"
+      >
+        <p className="font-medium">Доступ заборонено або сесія завершилась.</p>
+        <p className="max-w-xs text-(--desk-ink-2) text-xs">
+          Кешовані дані очищено. Увійди знову, щоб продовжити роботу з Optimus.
+        </p>
+        <DeskButton className="h-11 px-5" onClick={toLogin}>
+          Увійти знову
+        </DeskButton>
+      </div>
+    );
+  }
+
   return (
     <OptimusDeskShell
       view={view}
@@ -247,11 +290,27 @@ export function App() {
       showCallTab
       headerTrailing={<PushButton />}
       news={news || undefined}
-      callBar={<CallBar />}
-      help={<Help />}
+      callBar={
+        callVisited ? (
+          <Suspense fallback={null}>
+            <CallBar />
+          </Suspense>
+        ) : null
+      }
+      help={<LazyHelp />}
       panels={{
         cards: <Cards visible={view === "cards"} />,
-        chat: <Chat visible={view === "chat"} />,
+        chat: (
+          <Suspense
+            fallback={
+              <p className="m-auto text-(--desk-ink-2) text-(length:--desk-text-ui)">
+                Відкриваю розмову…
+              </p>
+            }
+          >
+            <Chat visible={view === "chat"} />
+          </Suspense>
+        ),
         call: (
           <Suspense
             fallback={

@@ -1,5 +1,5 @@
 import { parseMarkdownFileLink, SCRIPT_PUNCTUATION } from "./markdownLinks.ts";
-import { trimMessageText } from "./model.ts";
+import { trimMessageText } from "./messageText.ts";
 
 export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
 export type ComposerSlashCommand = "model" | "plan" | "default";

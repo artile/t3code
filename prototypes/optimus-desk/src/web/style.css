@@ -1,25 +1,329 @@
-@import "../../../../apps/web/src/index.css";
-@import "../../../../packages/optimus-desk-ui/src/uiArc.css";
-/* Tailwind reads this folder alone; these are the parts of the app that the desk borrows. */
-@source "../../../../apps/web/src/components/ui/button.tsx";
-@source "../../../../apps/web/src/components/ui/kbd.tsx";
-@source "../../../../apps/web/src/components/ui/select.tsx";
-@source "../../../../apps/web/src/components/cosmos/CardMetadata.tsx";
-@source "../../../../packages/optimus-desk-ui/src";
+@layer theme, base, clerk, components, utilities;
+@import "../../../../apps/web/node_modules/tailwindcss";
 
-html,
-body {
-  height: 100%;
-  overflow: hidden;
-  overscroll-behavior: none;
+/* Tailwind scans this folder, shared desk UI, and borrowed CardMetadata alone. */
+@source ".";
+@source "../../../../packages/optimus-desk-ui/src";
+@source "../../../../apps/web/src/components/cosmos/CardMetadata.tsx";
+
+@custom-variant dark (&:is(.dark, .dark *));
+@custom-variant light (&:not(.dark, .dark *));
+@custom-variant any-hover {
+  @media (any-hover: hover) {
+    &:hover {
+      @slot;
+    }
+  }
 }
-#root {
-  height: 100%;
-  overflow-x: hidden;
+
+/* Inter Variable subsets for Ukrainian + English UI without pulling unused Greek/Vietnamese files. */
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("../../../../apps/web/node_modules/@fontsource-variable/inter/files/inter-cyrillic-ext-wght-normal.woff2")
+    format("woff2-variations");
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
 }
-button,
-a,
-label {
-  -webkit-tap-highlight-color: transparent;
-  touch-action: manipulation;
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("../../../../apps/web/node_modules/@fontsource-variable/inter/files/inter-cyrillic-wght-normal.woff2")
+    format("woff2-variations");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("../../../../apps/web/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2")
+    format("woff2-variations");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@theme {
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono:
+    ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+@theme inline {
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: calc(1 / 0.6875);
+  --text-3xs: 0.625rem;
+  --text-3xs--line-height: calc(0.875 / 0.625);
+  --color-background: var(--background);
+  --color-foreground: var(--contrast-foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--contrast-card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--contrast-popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--contrast-secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--contrast-muted-foreground);
+  --color-accent: var(--contrast-accent);
+  --color-accent-foreground: var(--contrast-accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--contrast-border);
+  --color-input: var(--contrast-input);
+  --color-ring: var(--contrast-ring);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+}
+
+:root {
+  --app-scrollbar-width: 6px;
+  --app-scrollbar-thumb: rgb(217 217 217);
+  --app-scrollbar-thumb-hover: rgb(191 191 191);
+  --chat-content-max-width: 46rem;
+  /* Defaults for standalone pages outside [data-desk-surface] (e.g. login.html). */
+  --background: oklch(99.2% 0 0);
+  --contrast-foreground: oklch(20.5% 0 0);
+  --card: oklch(100% 0 0);
+  --popover: oklch(100% 0 0);
+  --primary: oklch(54% 0.2 259);
+  --primary-foreground: oklch(100% 0 0);
+  --secondary: oklch(97.2% 0 0);
+  --muted: oklch(97.2% 0 0);
+  --contrast-muted-foreground: oklch(44% 0 0);
+  --contrast-border: oklch(94.4% 0 0);
+  --contrast-input: oklch(88.5% 0 0);
+  --destructive: oklch(54% 0.21 25);
+  --destructive-foreground: oklch(54% 0.21 25);
+
+  @variant dark {
+    --app-scrollbar-thumb: rgb(255 255 255 / 36%);
+    --app-scrollbar-thumb-hover: rgb(255 255 255 / 45%);
+    --background: oklch(16.5% 0.002 286);
+    --contrast-foreground: oklch(94% 0 0);
+    --card: oklch(19.5% 0.002 286);
+    --popover: oklch(21.5% 0.002 286);
+    --secondary: oklch(23.5% 0.002 286);
+    --muted: oklch(23.5% 0.002 286);
+    --contrast-muted-foreground: oklch(77% 0 0);
+    --contrast-border: oklch(26.5% 0.002 286);
+    --contrast-input: oklch(33% 0.002 286);
+    --destructive: oklch(72% 0.18 23);
+    --destructive-foreground: oklch(72% 0.18 23);
+  }
+}
+
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+@utility pl-safe {
+  padding-left: env(safe-area-inset-left);
+}
+@utility pr-safe {
+  padding-right: env(safe-area-inset-right);
+}
+@utility scrollbar-gutter-both {
+  scrollbar-gutter: stable both-edges;
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    font-family: var(--font-sans);
+  }
+  #root {
+    height: 100%;
+    overflow-x: hidden;
+  }
+  button,
+  a,
+  label {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+  [class*="line-clamp-"]:not([dir], code, pre, .font-mono) {
+    unicode-bidi: plaintext;
+  }
+}
+
+/* Chat markdown rendering (matches apps/web ChatMarkdown). */
+.chat-markdown > :first-child {
+  margin-top: 0;
+}
+.chat-markdown > :last-child {
+  margin-bottom: 0;
+}
+.chat-markdown p,
+.chat-markdown ul,
+.chat-markdown ol,
+.chat-markdown blockquote,
+.chat-markdown pre,
+.chat-markdown .chat-markdown-table-container {
+  margin: 0.65rem 0;
+}
+.chat-markdown h1,
+.chat-markdown h2,
+.chat-markdown h3,
+.chat-markdown h4,
+.chat-markdown h5,
+.chat-markdown h6 {
+  margin: 1.25rem 0 0.5rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--contrast-foreground);
+}
+.chat-markdown h1 {
+  font-size: 1.25rem;
+}
+.chat-markdown h2 {
+  font-size: 1.125rem;
+}
+.chat-markdown h3 {
+  font-size: 1rem;
+}
+.chat-markdown h4,
+.chat-markdown h5,
+.chat-markdown h6 {
+  font-size: 0.875rem;
+}
+.chat-markdown h6 {
+  color: var(--contrast-muted-foreground);
+}
+.chat-markdown ul {
+  --list-gutter: 1.25rem;
+  padding-inline-start: 1.25rem;
+  list-style-type: disc;
+}
+.chat-markdown ol {
+  --list-gutter: 1.25rem;
+  padding-inline-start: var(--list-gutter);
+  list-style-type: decimal;
+}
+.chat-markdown ol > li::marker {
+  font-variant-numeric: tabular-nums;
+}
+.chat-markdown ul ul {
+  list-style-type: circle;
+}
+.chat-markdown ul ul ul {
+  list-style-type: square;
+}
+.chat-markdown ol ol {
+  list-style-type: lower-alpha;
+}
+.chat-markdown ol ol ol {
+  list-style-type: lower-roman;
+}
+.chat-markdown.user-message-markdown ol {
+  list-style-type: decimal;
+}
+.chat-markdown li + li {
+  margin-top: 0.25rem;
+}
+.chat-markdown li.task-list-item {
+  list-style-type: none;
+}
+.chat-markdown li.task-list-item input[type="checkbox"] {
+  margin-block: 0 0.15em;
+  margin-inline: calc(-1 * var(--list-gutter, 1.25rem)) 0.35em;
+  vertical-align: middle;
+}
+.chat-markdown a {
+  text-decoration: none;
+  color: var(--info-foreground);
+}
+.chat-markdown a:hover,
+.chat-markdown a:focus-visible {
+  background-image: radial-gradient(circle, currentcolor 0.75px, transparent 1px);
+  background-position: left bottom;
+  background-repeat: repeat-x;
+  background-size: 4px 2px;
+}
+.chat-markdown blockquote {
+  border-inline-start: 2px solid color-mix(in srgb, currentcolor 35%, transparent);
+  padding-inline-start: 0.8rem;
+  color: inherit;
+}
+.chat-markdown hr {
+  border-color: var(--contrast-border);
+  margin: 0.75rem 0;
+}
+.chat-markdown strong {
+  font-weight: 700;
+}
+.chat-markdown :not(pre) > code {
+  border: 1px solid transparent;
+  border-radius: 0.25rem;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  background: color-mix(in srgb, var(--contrast-foreground) 10%, transparent);
+  padding: 0.1em 0.35em;
+  color: var(--contrast-foreground);
+  font-size: 0.85em;
+}
+.chat-markdown pre {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--contrast-border);
+  border-radius: 0.5rem;
+  background: var(--muted);
+  padding: 0.8rem 0.9rem;
+  scrollbar-width: thin;
+  scrollbar-color: var(--app-scrollbar-thumb) transparent;
+}
+.chat-markdown pre code {
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+.chat-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  overflow-wrap: normal;
+  word-break: normal;
+  font-size: 0.875rem;
+}
+.chat-markdown th,
+.chat-markdown td {
+  max-width: 24rem;
+  padding: 0.45rem 0.75rem;
+  overflow-wrap: break-word;
+  text-wrap: pretty;
+  text-align: start;
+  vertical-align: top;
+}
+.chat-markdown :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+.chat-markdown :is(th, td):last-child {
+  padding-inline-end: 0.4em;
+}
+.chat-markdown thead th,
+.chat-markdown tbody td {
+  border-bottom: 1px solid color-mix(in srgb, var(--contrast-border) 60%, transparent);
+}
+.chat-markdown thead th {
+  padding-block: 0.55rem;
+  font-weight: 600;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-markdown[data-streaming] > * {
+    transition: opacity 600ms ease-out;
+    @starting-style {
+      opacity: 0;
+    }
+  }
 }

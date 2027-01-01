@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/global-date -- localStorage draft timestamps without Effect runtime
 import { CheckIcon, SendIcon } from "./hugeicons.tsx";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
@@ -6,6 +5,17 @@ import { cn } from "./cn.ts";
 import { appendDictatedText, cancelDictation, dictationStore } from "./dictation.ts";
 import { Markdown } from "./markdown.tsx";
 import { DictationBar, MicButton } from "./mic.tsx";
+import {
+  defaultReadPlainDraft,
+  defaultWritePlainDraft,
+  EMPTY_PLAIN_PICK,
+  formatPlainAnswer,
+  hasPlainPicks,
+  isEmptyPlainPicks,
+  PLAIN_DRAFT_KEY,
+  plainScope,
+  readPlainPicks,
+} from "./plainState.ts";
 import { DeskButton, DeskKbd } from "./primitives.tsx";
 import { SlashCommandMenu, useSlashCommandMenu } from "./SlashCommandMenu.tsx";
 import { deskStore, useStore } from "./store.ts";
@@ -17,74 +27,10 @@ import type {
   DeskSlashCatalog,
 } from "./types.ts";
 
-const EMPTY = { options: [], text: "" } as const;
-const DRAFT_KEY = "picks";
-const DRAFT_PREFIX = "desk:draft:";
-const MAX_DRAFT_LENGTH = 16_384;
-
-export const plainScope = (key: string) => `plain:${key}`;
-
-function defaultReadDraft(scope: string, key: string): string | null {
-  try {
-    if (typeof localStorage === "undefined") return null;
-    const raw = localStorage.getItem(`${DRAFT_PREFIX}${scope}:${key}`);
-    return raw === null ? null : (JSON.parse(raw) as { value: string }).value;
-  } catch {
-    return null;
-  }
-}
-
-function defaultWriteDraft(scope: string, key: string, value: string | null): void {
-  try {
-    if (typeof localStorage === "undefined") return;
-    const storageKey = `${DRAFT_PREFIX}${scope}:${key}`;
-    if (value === null) localStorage.removeItem(storageKey);
-    else if (value.length <= MAX_DRAFT_LENGTH) {
-      localStorage.setItem(storageKey, JSON.stringify({ value, at: Date.now() }));
-    }
-  } catch {}
-}
-
-function readPicks(
-  key: string,
-  readDraft: (scope: string, draftKey: string) => string | null = defaultReadDraft,
-): DeskPlainPicks {
-  try {
-    return JSON.parse(readDraft(plainScope(key), DRAFT_KEY) ?? "{}") as DeskPlainPicks;
-  } catch {
-    return {};
-  }
-}
-
-const isEmptyPicks = (picks: DeskPlainPicks) =>
-  Object.values(picks).every((pick) => pick.options.length === 0 && pick.text.trim() === "");
-
-export function hasPlainPicks(
-  key: string,
-  readDraft: (scope: string, draftKey: string) => string | null = defaultReadDraft,
-): boolean {
-  return !isEmptyPicks(readPicks(key, readDraft));
-}
+export { formatPlainAnswer, hasPlainPicks, plainScope };
 
 const recommendedOf = (question: DeskPlainQuestion) =>
   question.options.find((option) => option.recommended);
-
-export function formatPlainAnswer(
-  questions: readonly DeskPlainQuestion[],
-  picks: DeskPlainPicks,
-): string {
-  const lines = questions.flatMap((question) => {
-    const { options, text } = picks[question.id] ?? EMPTY;
-    const chosen = question.options.filter((option) => options.includes(option.id));
-    const words = text.trim();
-    const answers = [
-      ...chosen.map((option) => `✓ ${option.label}`),
-      ...(words ? [chosen.length > 0 ? `Коментар: ${words}` : words] : []),
-    ];
-    return questions.length > 1 && answers.length > 0 ? [question.text, ...answers, ""] : answers;
-  });
-  return lines.join("\n").trim();
-}
 
 function OptionRow(props: {
   readonly option: DeskPlainOption;
@@ -236,10 +182,10 @@ export interface PlainCardProps {
 
 export function PlainCard(props: PlainCardProps) {
   const { card, front, closed } = props;
-  const readDraft = props.readDraft ?? defaultReadDraft;
-  const writeDraft = props.writeDraft ?? defaultWriteDraft;
+  const readDraft = props.readDraft ?? defaultReadPlainDraft;
+  const writeDraft = props.writeDraft ?? defaultWritePlainDraft;
   const { body, questions } = card.plain ?? { body: "", questions: [] };
-  const [picks, setPicks] = useState(() => readPicks(card.key, readDraft));
+  const [picks, setPicks] = useState(() => readPlainPicks(card.key, readDraft));
   const [cursor, setCursor] = useState(-1);
   const onDesk = useStore(deskStore);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -251,20 +197,20 @@ export function PlainCard(props: PlainCardProps) {
       | ((current: DeskPlainPicks[string]) => Partial<DeskPlainPicks[string]>),
   ) => {
     setPicks((prev) => {
-      const current = prev[question.id] ?? EMPTY;
+      const current = prev[question.id] ?? EMPTY_PLAIN_PICK;
       const patch = typeof update === "function" ? update(current) : update;
       const after: DeskPlainPicks = { ...prev, [question.id]: { ...current, ...patch } };
       writeDraft(
         plainScope(card.key),
-        DRAFT_KEY,
-        isEmptyPicks(after) ? null : JSON.stringify(after),
+        PLAIN_DRAFT_KEY,
+        isEmptyPlainPicks(after) ? null : JSON.stringify(after),
       );
       return after;
     });
   };
 
   const toggle = (question: DeskPlainQuestion, id: string) => {
-    const { options } = picks[question.id] ?? EMPTY;
+    const { options } = picks[question.id] ?? EMPTY_PLAIN_PICK;
     const has = options.includes(id);
     change(question, {
       options: question.multiple
@@ -281,10 +227,10 @@ export function PlainCard(props: PlainCardProps) {
     question.options.map((option) => ({ question, option })),
   );
   const answered = (question: DeskPlainQuestion) => {
-    const pick = picks[question.id] ?? EMPTY;
+    const pick = picks[question.id] ?? EMPTY_PLAIN_PICK;
     return pick.options.length > 0 || pick.text.trim() !== "";
   };
-  const touched = !isEmptyPicks(picks);
+  const touched = !isEmptyPlainPicks(picks);
   const advice =
     !touched && questions.length > 0 && questions.every((question) => recommendedOf(question));
   const ready = questions.length > 0 && (advice || questions.every(answered));
@@ -391,7 +337,7 @@ export function PlainCard(props: PlainCardProps) {
         ) : null}
       </div>
       {questions.map((question) => {
-        const { options, text } = picks[question.id] ?? EMPTY;
+        const { options, text } = picks[question.id] ?? EMPTY_PLAIN_PICK;
         return (
           <section key={question.id} className="border-(--desk-line-subtle) border-t pt-3">
             <h4 className="mb-1.5 px-0.5 font-medium text-(--desk-ink-2) text-xs uppercase tracking-wide">

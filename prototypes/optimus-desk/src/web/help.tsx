@@ -1,6 +1,10 @@
-import { createStore, DeskKbd, Sheet, useStore } from "@t3tools/optimus-desk-ui";
+import { DeskKbd } from "@t3tools/optimus-desk-ui/primitives";
+import { Sheet } from "@t3tools/optimus-desk-ui/sheet";
+import { useStore } from "@t3tools/optimus-desk-ui/store";
 
-export const helpStore = createStore(false);
+import { helpStore } from "./helpStore.ts";
+
+export { helpStore };
 
 const KEYS = [
   [["←", "→"], "попередня і наступна картка"],

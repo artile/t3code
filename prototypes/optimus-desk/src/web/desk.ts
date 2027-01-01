@@ -1,15 +1,15 @@
-// oxlint-disable effecttsgo/global-date -- plain browser stores outside an Effect runtime
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- plain browser stores outside an Effect runtime
+import { createCollapsedGroupsStore } from "@t3tools/optimus-desk-ui/groups";
+import { isIndefiniteSnooze } from "@t3tools/optimus-desk-ui/snooze";
 import {
   ageOf,
-  createCollapsedGroupsStore,
   createKeptStore,
   createStore,
-  type DeskSlashCatalog,
-  isIndefiniteSnooze,
   keep,
   readKept,
-  say,
-} from "@t3tools/optimus-desk-ui";
+} from "@t3tools/optimus-desk-ui/store";
+import { say } from "@t3tools/optimus-desk-ui/toast";
+import type { DeskSlashCatalog } from "@t3tools/optimus-desk-ui/types";
 import { cardBucketOf } from "@t3tools/shared/cardPriority";
 
 import {
@@ -33,7 +33,8 @@ import type {
   DeskState,
 } from "../shared/protocol.ts";
 import type { Drafts } from "./drafts.ts";
-import { call, listen } from "./net.ts";
+import { AUTH_DENIED_EVENT, authDeniedStore, call, listen, markAuthDenied } from "./net.ts";
+import { readBootstrapSnapshot, writeBootstrapSnapshot } from "./snapshot.ts";
 
 export { ageOf };
 
@@ -48,9 +49,12 @@ export const goTo = (view: View) => {
   if (viewStore.get() !== view) location.hash = view;
 };
 
-/** Null until the first event: the page must not say "no cards" before it knows. */
+const initialSnapshot = readBootstrapSnapshot();
+/** Null until cached snapshot or first live SSE event arrives. */
 export const deskStateStore = createStore<DeskState | null>(null);
-export const chatStore = createStore<ChatState | null>(null);
+export const chatStore = createStore<ChatState | null>(initialSnapshot?.chat ?? null);
+/** True once the first live SSE `state` event has reconciled over any cached bootstrap snapshot. */
+export const liveStateStore = createStore(false);
 export const skillsStore = createStore<DeskSlashCatalog | null>(null);
 export const collapsedGroupsStore = createCollapsedGroupsStore("desk:collapsed-groups");
 
@@ -58,9 +62,11 @@ export const collapsedGroupsStore = createCollapsedGroupsStore("desk:collapsed-g
 export interface Front {
   readonly key: string | null;
   readonly move: "open" | "next" | "previous" | "advance";
+  readonly fromCache?: boolean;
 }
 export const frontStore = createStore<Front>({ key: null, move: "open" });
-export const showCard = (key: string | null, move: Front["move"]) => frontStore.set({ key, move });
+export const showCard = (key: string | null, move: Front["move"], fromCache = false) =>
+  frontStore.set(fromCache ? { key, move, fromCache: true } : { key, move });
 
 export interface ClosedCard extends Partial<
   Pick<
@@ -177,6 +183,47 @@ function project(state: DeskState) {
       return next === card ? card : { ...next, bucket: cardBucketOf(next) };
     }),
   };
+}
+if (initialSnapshot?.state) {
+  deskStateStore.set(project(initialSnapshot.state));
+}
+
+let latestLiveState: DeskState | null = null;
+let latestLiveChat: ChatState | null = null;
+let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+let snapshotIdleHandle: number | null = null;
+
+function cancelPendingSnapshotSave() {
+  if (snapshotTimer !== null) {
+    clearTimeout(snapshotTimer);
+    snapshotTimer = null;
+  }
+  if (
+    snapshotIdleHandle !== null &&
+    typeof window !== "undefined" &&
+    typeof window.cancelIdleCallback === "function"
+  ) {
+    window.cancelIdleCallback(snapshotIdleHandle);
+    snapshotIdleHandle = null;
+  }
+}
+
+function scheduleSnapshotSave() {
+  if (authDeniedStore.get() || snapshotTimer !== null) return;
+  snapshotTimer = setTimeout(() => {
+    snapshotTimer = null;
+    if (authDeniedStore.get()) return;
+    const persist = () => {
+      snapshotIdleHandle = null;
+      if (authDeniedStore.get()) return;
+      writeBootstrapSnapshot({ state: latestLiveState, chat: latestLiveChat });
+    };
+    if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+      snapshotIdleHandle = window.requestIdleCallback(persist, { timeout: 1000 });
+    } else {
+      persist();
+    }
+  }, 350);
 }
 
 const write = orderedCardWrites();
@@ -343,68 +390,113 @@ export async function loadOlder() {
   }
 }
 
-const stream = listen("/api/events", (data) => {
-  const event = JSON.parse(data) as DeskEvent;
-  if (event.type === "state") {
-    const prev = deskStateStore.get();
-    if (
-      event.state.demoClosed &&
-      event.state.demoClosed.length > 0 &&
-      closedCardsStore.get().length === 0
-    ) {
-      closedCardsStore.set(event.state.demoClosed);
-    }
-    if (prev !== null) {
+let isCardInFlight: (key: string) => boolean = () => false;
+export function registerInFlightCardCheck(fn: (key: string) => boolean) {
+  isCardInFlight = fn;
+}
+
+const stream = listen(
+  "/api/events",
+  (data) => {
+    const event = JSON.parse(data) as DeskEvent;
+    if (event.type === "state") {
+      const hadLiveState = liveStateStore.get();
+      const prev = hadLiveState ? deskStateStore.get() : null;
+      if (
+        event.state.demoClosed &&
+        event.state.demoClosed.length > 0 &&
+        closedCardsStore.get().length === 0
+      ) {
+        closedCardsStore.set(event.state.demoClosed);
+      }
       const nextKeys = new Set(event.state.cards.map((card) => card.key));
-      const existingClosed = new Set(closedCardsStore.get().map((item) => item.key));
-      for (const card of prev.cards) {
+      if (prev !== null) {
+        const existingClosed = new Set(closedCardsStore.get().map((item) => item.key));
+        for (const card of prev.cards) {
+          if (
+            !nextKeys.has(card.key) &&
+            !existingClosed.has(card.key) &&
+            !isMachineOff(event.state, card)
+          ) {
+            recordClosedCard(card, "closed");
+          }
+        }
+        // Only drop closed entries that genuinely reopened on server and are not mid-send in outbox.
         if (
-          !nextKeys.has(card.key) &&
-          !existingClosed.has(card.key) &&
-          !isMachineOff(event.state, card)
+          closedCardsStore.get().some((item) => nextKeys.has(item.key) && !isCardInFlight(item.key))
         ) {
-          recordClosedCard(card, "closed");
+          closedCardsStore.set((items) =>
+            items.filter((item) => !nextKeys.has(item.key) || isCardInFlight(item.key)),
+          );
         }
       }
-      if (closedCardsStore.get().some((item) => nextKeys.has(item.key))) {
-        closedCardsStore.set((items) => items.filter((item) => !nextKeys.has(item.key)));
-      }
-    }
-    const synced = event.state.cards.filter((card) => card.cardId);
-    saveEdits(confirmCardEdits(edits, synced));
-    if (pendingSnooze.size > 0) {
-      const byKey = new Map(event.state.cards.map((card) => [card.key, card] as const));
-      for (const [key, target] of pendingSnooze) {
-        const live = byKey.get(key);
-        if (!live) {
-          pendingSnooze.delete(key);
-        } else if (target === null) {
-          if (!live.snoozedUntil && live.status !== "aside") pendingSnooze.delete(key);
-        } else if (
-          live.snoozedUntil === target ||
-          (live.status === "aside" && isIndefiniteSnooze(target))
-        ) {
-          pendingSnooze.delete(key);
+      const synced = event.state.cards.filter((card) => card.cardId);
+      saveEdits(confirmCardEdits(edits, synced));
+      if (pendingSnooze.size > 0) {
+        const byKey = new Map(event.state.cards.map((card) => [card.key, card] as const));
+        for (const [key, target] of pendingSnooze) {
+          const live = byKey.get(key);
+          if (!live) {
+            pendingSnooze.delete(key);
+          } else if (target === null) {
+            if (!live.snoozedUntil && live.status !== "aside") pendingSnooze.delete(key);
+          } else if (
+            live.snoozedUntil === target ||
+            (live.status === "aside" && isIndefiniteSnooze(target))
+          ) {
+            pendingSnooze.delete(key);
+          }
         }
       }
+      const known = new Set(
+        prev?.cards
+          .filter((card) => card.cardId && !isMachineOff(prev, card))
+          .map((card) => card.key),
+      );
+      const retry = synced.filter(
+        (card) =>
+          !isMachineOff(event.state, card) && (!known.has(card.key) || missed.has(card.key)),
+      );
+      for (const card of retry) missed.delete(card.key);
+      replayCardEdits(retry, edits, new Set(seenStore.get()), sendCardEdit);
+      latestLiveState = event.state;
+      liveStateStore.set(true);
+      deskStateStore.set(project(event.state));
+      scheduleSnapshotSave();
+    } else if (event.type === "chat") {
+      chatStore.set((before) => {
+        const merged = mergeChat(before, event.chat);
+        latestLiveChat = merged;
+        return merged;
+      });
+      scheduleSnapshotSave();
+    } else if (event.type === "skills") {
+      skillsStore.set(event.skills);
     }
-    const known = new Set(
-      prev?.cards
-        .filter((card) => card.cardId && !isMachineOff(prev, card))
-        .map((card) => card.key),
-    );
-    const retry = synced.filter(
-      (card) => !isMachineOff(event.state, card) && (!known.has(card.key) || missed.has(card.key)),
-    );
-    for (const card of retry) missed.delete(card.key);
-    replayCardEdits(retry, edits, new Set(seenStore.get()), sendCardEdit);
-    deskStateStore.set(project(event.state));
-  } else if (event.type === "chat") {
-    chatStore.set((before) => mergeChat(before, event.chat));
-  } else if (event.type === "skills") {
-    skillsStore.set(event.skills);
-  }
-  // `signed-out` also comes when the server stops. The next try tells: only a 401 leads to /login.
+    // `signed-out` also comes when the server stops. The next try tells: only a 401 leads to /login.
+  },
+  {
+    onAuthDenied: () => {
+      clearLiveStateOnAuthDenied();
+    },
+  },
+);
+
+function clearLiveStateOnAuthDenied() {
+  cancelPendingSnapshotSave();
+  latestLiveState = null;
+  latestLiveChat = null;
+  deskStateStore.set(null);
+  chatStore.set(null);
+  stream.stop();
+}
+
+authDeniedStore.subscribe(() => {
+  if (authDeniedStore.get()) clearLiveStateOnAuthDenied();
+});
+window.addEventListener(AUTH_DENIED_EVENT, () => {
+  if (!authDeniedStore.get()) markAuthDenied();
+  clearLiveStateOnAuthDenied();
 });
 export const onlineStore = stream.online;
 

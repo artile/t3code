@@ -127,13 +127,19 @@ export function PageFrame(props: {
   const [known, setKnown] = useState<number | null>(() => knownPageHeight(scope));
   const [state, setState] = useState<"loading" | "ready" | "stuck">("loading");
   // A page that starts before its frame has a place reads a width of 0 and takes itself for a desktop.
+  // When the container already has non-zero width at layout time, start loading immediately (saves 2 rAFs).
   const [placed, setPlaced] = useState(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (placed) return;
+    if ((boxRef.current?.clientWidth ?? 0) > 0) {
+      setPlaced(true);
+      return;
+    }
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => setPlaced(true));
     });
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [placed]);
   const online = useStore(onlineStore);
   // Each try is a new frame: one that opened without a connection holds the browser's error page.
   const [tries, setTries] = useState(0);
@@ -143,10 +149,20 @@ export function PageFrame(props: {
     props.onReady?.(false);
     props.onCanComment?.(false);
   };
+  // Track whether this frame actually experienced an offline failure/drop rather than the normal
+  // initial boot where a cached snapshot starts loading before SSE connects (`online: false -> true`).
+  const [needsOnlineRetry, setNeedsOnlineRetry] = useState(
+    () => typeof navigator !== "undefined" && navigator.onLine === false,
+  );
   const [lastOnline, setLastOnline] = useState(online);
   if (online !== lastOnline) {
     setLastOnline(online);
-    if (online && height === null) again();
+    if (!online) {
+      setNeedsOnlineRetry(true);
+    } else if (height === null && (needsOnlineRetry || state === "stuck")) {
+      setNeedsOnlineRetry(false);
+      again();
+    }
   }
   const [followHeight] = useState(htmlRenderHeightFollower);
   const frontSince = useRef(0);

@@ -1,11 +1,6 @@
-import "@fontsource-variable/inter";
 import "./style.css";
-import {
-  httpDeskFileUploader,
-  httpDeskTranscriber,
-  setDeskFileUploader,
-  setDeskTranscriber,
-} from "@t3tools/optimus-desk-ui";
+import { httpDeskTranscriber, setDeskTranscriber } from "@t3tools/optimus-desk-ui/dictation";
+import { httpDeskFileUploader, setDeskFileUploader } from "@t3tools/optimus-desk-ui/photos";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -15,7 +10,6 @@ import { armSplash } from "./splash.ts";
 
 setDeskTranscriber(httpDeskTranscriber("/api/transcribe", toLogin));
 setDeskFileUploader(httpDeskFileUploader("/api/attachments/upload", toLogin));
-armSplash();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
@@ -24,3 +18,7 @@ createRoot(document.getElementById("root")!).render(
     </Guard>
   </StrictMode>,
 );
+
+// Arm and pre-warm the Canvas 2D portal after React schedules initial mount so the App Shell
+// commits and starts front card fetch without waiting on backing-store allocation.
+requestAnimationFrame(() => armSplash());

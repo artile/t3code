@@ -1,59 +1,18 @@
 // oxlint-disable effecttsgo/global-timers -- plain browser page without Effect runtime
+import { t3ThreadHref } from "@t3tools/optimus-desk-ui/deeplink";
 import {
-  addPhotosToScope,
-  ageOf,
-  appendDictatedText,
-  cancelDictation,
-  CardVoiceBar,
-  clearScopePhotos,
   CollapsedQueueHint,
-  DESK_KIND,
-  DeskBadge,
-  DeskButton,
-  type DeskCard as UiDeskCard,
   DeskCardsSidebar,
-  type DeskClosedCard,
-  DeskEnvIcon,
-  type DeskGroupScope,
-  DeskKbd,
-  DeskModelIcon,
-  DeskProjectIcon,
   type DeskSidebarTab,
-  DeskSnoozeMenu,
+} from "@t3tools/optimus-desk-ui/DeskCardsSidebar";
+import {
   deskBucketGroupKey,
   deskGroupKey,
-  deskStore,
-  DictationBar,
-  dictationStore,
-  extractDroppedFiles,
+  type DeskGroupScope,
   findCollapsedDeskGroupIdFor,
-  formatDeskSnoozeDetail,
   groupDeskItems,
-  hasFailedScopePhotos,
-  hasPlainPicks,
-  isScopePreparingPhotos,
-  MicButton,
-  minuteStore,
-  NOT_SENT,
-  PhotoPickButton,
-  PhotoStrip,
-  PlainCard,
-  readScopePhotos,
-  removeScopePhotoAt,
-  removeScopePhotoById,
-  restoreScopePhotos,
-  say,
-  Sheet,
-  SlashCommandMenu,
-  t3ThreadHref,
-  useScopePhotos,
-  useSlashCommandMenu,
-  useStore,
   visibleDeskGroupItems,
-  visibleStore,
-  wideStore,
-} from "@t3tools/optimus-desk-ui";
-import { cardBucketOf, selectNextCard } from "@t3tools/shared/cardPriority";
+} from "@t3tools/optimus-desk-ui/groups";
 import {
   ArchiveRestoreIcon,
   CheckIcon,
@@ -62,8 +21,43 @@ import {
   CircleHelpIcon,
   ClockIcon,
   ListIcon,
-  RotateCcwIcon,
 } from "@t3tools/optimus-desk-ui/hugeicons";
+import {
+  DESK_KIND,
+  DeskBadge,
+  DeskEnvIcon,
+  DeskModelIcon,
+  DeskProjectIcon,
+  NOT_SENT,
+} from "@t3tools/optimus-desk-ui/icons";
+import { CardVoiceBar } from "@t3tools/optimus-desk-ui/mic";
+import {
+  addPhotosToScope,
+  clearScopePhotos,
+  extractDroppedFiles,
+  hasFailedScopePhotos,
+  isScopePreparingPhotos,
+  PhotoPickButton,
+  PhotoStrip,
+  readScopePhotos,
+  removeScopePhotoAt,
+  useScopePhotos,
+} from "@t3tools/optimus-desk-ui/photos";
+import { hasPlainPicks } from "@t3tools/optimus-desk-ui/plainState";
+import { DeskButton, DeskKbd } from "@t3tools/optimus-desk-ui/primitives";
+import { Sheet } from "@t3tools/optimus-desk-ui/sheet";
+import { formatDeskSnoozeDetail } from "@t3tools/optimus-desk-ui/snooze";
+import {
+  ageOf,
+  deskStore,
+  minuteStore,
+  useStore,
+  visibleStore,
+  wideStore,
+} from "@t3tools/optimus-desk-ui/store";
+import { say } from "@t3tools/optimus-desk-ui/toast";
+import type { DeskCard as UiDeskCard, DeskClosedCard } from "@t3tools/optimus-desk-ui/types";
+import { selectNextCard } from "@t3tools/shared/cardPriority";
 import {
   Fragment,
   lazy,
@@ -73,26 +67,26 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import { CardMetadata } from "~/components/cosmos/CardMetadata";
 import { splitCardQueue } from "../../../../packages/client-runtime/src/cardEdits.ts";
 import type { DeskAttachment, DeskCard, DeskState } from "../shared/protocol.ts";
-import { DeskBatchApproval } from "./batchApproval.tsx";
+import { batchApprovalsStore } from "./batchApprovalFlag.ts";
+import { CardFooterMeta, CardHeaderBar } from "./cardChrome.tsx";
 import { cn } from "./cn.ts";
 import { DECISION_HINT, DecisionButtons } from "./decisionButtons.tsx";
 import {
   asideStore,
-  type ClosedCard,
   closedCardsStore,
   closedOverflowStore,
-  closedPhotosOf,
   collapsedGroupsStore,
   deskStateStore,
-  effectivePageIdOf,
   frontStore,
   goTo,
   isMachineOff,
+  liveStateStore,
   markSeen,
   onlineStore,
   pickedStore,
@@ -105,8 +99,9 @@ import {
   unsnoozeCard,
 } from "./desk.ts";
 import { getDraft, putDrafts, setDraft } from "./drafts.ts";
-import { helpStore } from "./help.tsx";
+import { helpStore } from "./helpStore.ts";
 import { driveCards, isResting, noteAdvance, noteSwap, setFront } from "./keys.ts";
+import { retryChunk } from "./lazyRetry.ts";
 import { hasDecisionOptions, isOutboundDecisionCard } from "./outboundDecision.ts";
 import {
   answerCard,
@@ -115,373 +110,31 @@ import {
   markDone,
   outboundDecisionsStore,
   parcelsStore,
-  reopenCard,
-  replyClosedCard,
 } from "./outbox.ts";
 import { PageFrame } from "./page.tsx";
+import { isSplashDone, subscribeSplash } from "./splash.ts";
 
-const EmptyHead = lazy(() => import("./head.tsx"));
+const EmptyHead = lazy(retryChunk(() => import("./head.tsx")));
+const ClosedCardView = lazy(retryChunk(() => import("./closedCardView.tsx")));
+const PlainCard = lazy(
+  retryChunk(() =>
+    import("@t3tools/optimus-desk-ui/plain").then((m) => ({ default: m.PlainCard })),
+  ),
+);
+const DeskSnoozeMenu = lazy(
+  retryChunk(() =>
+    import("@t3tools/optimus-desk-ui/DeskSnoozeMenu").then((m) => ({ default: m.DeskSnoozeMenu })),
+  ),
+);
+const DeskBatchApproval = lazy(
+  retryChunk(() => import("./batchApproval.tsx").then((m) => ({ default: m.DeskBatchApproval }))),
+);
 
 function toUiCard(card: DeskCard): UiDeskCard {
   return {
     ...card,
     ...(card.cardId === undefined ? {} : { hubCardId: card.cardId }),
   };
-}
-
-const CLOSED_ACTION: Readonly<Record<ClosedCard["action"], string>> = {
-  answered: "Відповів",
-  done: "Виконано",
-  seen: "Переглянуто",
-  closed: "Закрито",
-};
-
-const stripPageFooter = (text: string) => text.replace(/\n+— зі сторінки \S+\s*$/, "").trim();
-
-function ClosedCardView(props: {
-  readonly card: ClosedCard;
-  readonly now: number;
-  readonly visible: boolean;
-  readonly onBack: () => void;
-  readonly onReopened: () => void;
-}) {
-  const { card } = props;
-  const skills = useStore(skillsStore);
-  const dictation = useStore(dictationStore);
-  const href = t3ThreadHref(card.environmentId, card.threadId);
-  const photoScope = `closed:${card.key}`;
-  const dictationOwner = `closed-reply:${card.key}`;
-  const { photos } = useScopePhotos(photoScope);
-  const commentRef = useRef<((spoken: string) => void) | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [, setCanComment] = useState(false);
-  const [text, setText] = useState("");
-  const [cursor, setCursor] = useState(0);
-  const [sending, setSending] = useState(false);
-  const [reopening, setReopening] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [draggingFiles, setDraggingFiles] = useState(false);
-
-  const recordingFallback = dictation.owner === dictationOwner && dictation.phase !== "idle";
-
-  const slashMenu = useSlashCommandMenu({
-    text,
-    cursor,
-    catalog: skills,
-    enabled: props.visible && !recordingFallback,
-    onApply: (next) => {
-      setText(next.text);
-      setCursor(next.cursor);
-      requestAnimationFrame(() => {
-        const field = textareaRef.current;
-        if (!field) return;
-        field.focus({ preventScroll: true });
-        field.setSelectionRange(next.cursor, next.cursor);
-      });
-    },
-  });
-
-  useEffect(() => {
-    const saved = closedPhotosOf(card.key);
-    if (saved.length > 0 && readScopePhotos(photoScope).length === 0) {
-      restoreScopePhotos(photoScope, saved);
-    }
-  }, [card.key, photoScope]);
-
-  useEffect(() => {
-    if (!props.visible) cancelDictation(dictationOwner);
-  }, [props.visible, dictationOwner]);
-  useEffect(() => () => cancelDictation(dictationOwner), [dictationOwner]);
-
-  const sendAgain = async (bodyText: string, attachments?: readonly DeskAttachment[]) => {
-    setSending(true);
-    setProblem(null);
-    try {
-      const result = await replyClosedCard(card, bodyText, attachments);
-      if (result.ok) return undefined;
-      setProblem(result.message);
-      return result.message;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : "Не вдалося надіслати.";
-      setProblem(msg);
-      return msg;
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const handleReopen = async () => {
-    if (reopening) return;
-    setReopening(true);
-    setProblem(null);
-    try {
-      const result = await reopenCard(card);
-      if (result.ok) {
-        props.onReopened();
-        return;
-      }
-      setProblem(result.message);
-    } finally {
-      setReopening(false);
-    }
-  };
-
-  const effectivePageId = effectivePageIdOf(card);
-  const canReopen =
-    effectivePageId !== null && card.action !== "answered" && card.canReopen !== false;
-  const deskCardShape: DeskCard = {
-    ...card,
-    bucket: card.bucket ?? cardBucketOf(card),
-    label: card.label ?? card.threadTitle,
-    createdAt: card.createdAt ?? card.closedAt,
-    pageId: effectivePageId,
-    plain: card.plain ?? null,
-  };
-
-  const recordedAnswer = card.sentText ? stripPageFooter(card.sentText) : "";
-  const canSendFollowUp =
-    !sending &&
-    !isScopePreparingPhotos(photoScope) &&
-    !hasFailedScopePhotos(photoScope) &&
-    (text.trim() !== "" || photos.length > 0);
-  const submitFollowUp = async () => {
-    if (!canSendFollowUp) return;
-    const attachments = readScopePhotos(photoScope);
-    const body =
-      text.trim() || (attachments.length > 0 ? `Додано вкладень: ${attachments.length}` : "");
-    const err = await sendAgain(body, attachments);
-    if (err === undefined) {
-      setText("");
-      setCursor(0);
-      clearScopePhotos(photoScope);
-    }
-  };
-
-  return (
-    <div className="my-auto mx-auto flex w-full max-w-240 flex-col gap-2.5">
-      <div className="flex items-center justify-between gap-2 px-0.5">
-        <DeskButton variant="ghost" size="xs" onClick={props.onBack}>
-          <ChevronLeftIcon className="size-3.5" />
-          До черги
-        </DeskButton>
-        <div className="flex items-center gap-2">
-          <span data-tone="result" className="desk-pill">
-            <CheckIcon className="size-3.5" strokeWidth={2.5} />
-            {CLOSED_ACTION[card.action]}
-          </span>
-          <span className="text-(--desk-ink-3) text-xs tabular-nums">
-            {ageOf(card.closedAt, props.now)}
-          </span>
-        </div>
-      </div>
-      {problem ? (
-        <p
-          role="alert"
-          data-tone="danger"
-          className="desk-notice px-4 py-2.5 text-(--desk-danger) text-(length:--desk-text-ui)"
-        >
-          {problem}
-        </p>
-      ) : null}
-      <div
-        onDragOver={(event) => {
-          if (!event.dataTransfer.types.includes("Files")) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "copy";
-          if (!draggingFiles) setDraggingFiles(true);
-        }}
-        onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-            setDraggingFiles(false);
-          }
-        }}
-        onDrop={(event) => {
-          setDraggingFiles(false);
-          const files = extractDroppedFiles(event.dataTransfer);
-          if (files.length === 0) return;
-          event.preventDefault();
-          void addPhotosToScope(photoScope, files, { environmentId: card.environmentId });
-        }}
-        className={cn(
-          "overflow-hidden rounded-(--desk-r-surface) border bg-(--desk-surface) transition-[border-color]",
-          draggingFiles
-            ? "border-(--desk-accent) ring-(--desk-focus) ring-2"
-            : "border-(--desk-line)",
-        )}
-      >
-        <CardHeaderBar card={deskCardShape} failed={false} />
-        {effectivePageId ? (
-          <PageFrame
-            key={`closed:${card.key}`}
-            environmentId={card.environmentId}
-            pageId={effectivePageId}
-            title={card.title}
-            front={props.visible}
-            keys={false}
-            imageIds={photos.map((photo) => photo.id)}
-            onAddImages={(files) =>
-              void addPhotosToScope(photoScope, files, { environmentId: card.environmentId })
-            }
-            onRemoveImage={(index) => removeScopePhotoAt(photoScope, index)}
-            onCanComment={setCanComment}
-            commentRef={commentRef}
-            onAnswer={(replyText) => {
-              if (sending) return "Надсилаю…";
-              if (isScopePreparingPhotos(photoScope))
-                return "Зачекай, вкладення ще завантажуються.";
-              if (hasFailedScopePhotos(photoScope))
-                return "Прибери або перезавантаж файл із помилкою.";
-              const attachments = readScopePhotos(photoScope);
-              void sendAgain(replyText, attachments);
-              return undefined;
-            }}
-          />
-        ) : card.plain ? (
-          <div className="p-4">
-            <PlainCard
-              card={toUiCard(deskCardShape)}
-              front={props.visible}
-              closed={false}
-              slashCatalog={skills}
-              readDraft={getDraft}
-              writeDraft={setDraft}
-              onSend={(replyText) => {
-                if (!sending) void sendAgain(replyText);
-              }}
-              onDone={props.onBack}
-            />
-          </div>
-        ) : (
-          <div className="p-4">
-            <h3 className="font-medium text-(--desk-ink) text-base leading-snug tracking-[-0.01em]">
-              {card.title}
-            </h3>
-          </div>
-        )}
-        <div className="flex min-h-12 items-center justify-end border-(--desk-line-subtle) border-t px-4 py-1">
-          <CardFooterMeta card={deskCardShape} now={props.now} />
-        </div>
-      </div>
-
-      {/* Extension below the closed card: shows what was decided + follow-up / file upload + reopen */}
-      <section
-        aria-label="Деталі рішення"
-        className="flex flex-col gap-2.5 rounded-(--desk-r-panel) border border-(--desk-line) bg-(--desk-surface) p-3.5"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-medium text-(--desk-ink-2) text-xs">
-            {recordedAnswer ? "Що ти вказав" : "Закрито без відповіді"}
-          </span>
-          <div className="flex items-center gap-1.5">
-            {canReopen ? (
-              <DeskButton
-                variant="outline"
-                size="xs"
-                disabled={reopening}
-                onClick={() => void handleReopen()}
-              >
-                <RotateCcwIcon className="size-3.5" />
-                {reopening ? "Повертаю…" : "Повернути"}
-              </DeskButton>
-            ) : null}
-            {href ? (
-              <a
-                href={href}
-                target="_top"
-                rel="noreferrer"
-                className="desk-pressable inline-flex h-7 items-center justify-center rounded-[10px] px-2 font-medium text-(--desk-ink-2) text-xs hover:bg-(--desk-fill-hover) hover:text-(--desk-ink)"
-              >
-                У T3
-              </a>
-            ) : null}
-          </div>
-        </div>
-        {recordedAnswer ? (
-          <p className="whitespace-pre-wrap rounded-[14px] border border-(--desk-line-subtle) bg-(--desk-subtle) px-3.5 py-2.5 text-(--desk-ink) text-(length:--desk-text-ui) leading-relaxed">
-            {recordedAnswer}
-          </p>
-        ) : null}
-        {photos.length > 0 ? (
-          <PhotoStrip
-            photos={photos}
-            scope={photoScope}
-            numbered
-            onRemove={(id) => removeScopePhotoById(photoScope, id)}
-          />
-        ) : null}
-        <div className="relative flex flex-col gap-2">
-          <SlashCommandMenu controller={slashMenu} />
-          <div className="flex items-end gap-1.5">
-            <PhotoPickButton
-              scope={photoScope}
-              environmentId={card.environmentId}
-              icon="attach"
-              className="size-9 shrink-0 rounded-[12px]"
-            />
-            <textarea
-              ref={textareaRef}
-              aria-label="Додати уточнення або файл"
-              aria-controls={slashMenu.open ? slashMenu.listboxId : undefined}
-              aria-expanded={slashMenu.open || undefined}
-              value={text}
-              onChange={(event) => {
-                setText(event.target.value);
-                setCursor(event.target.selectionStart ?? event.target.value.length);
-              }}
-              onClick={(event) => {
-                setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-              }}
-              onKeyUp={(event) => {
-                setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-              }}
-              onSelect={(event) => {
-                setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-              }}
-              onKeyDown={(event) => {
-                slashMenu.onKeyDown(event);
-                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault();
-                  void submitFollowUp();
-                }
-              }}
-              placeholder="Додати уточнення або файл…"
-              rows={2}
-              className="min-w-0 flex-1 resize-none rounded-(--desk-r-control) border border-(--desk-line-strong) bg-(--desk-subtle) px-3 py-2 text-(--desk-ink) text-base transition-colors placeholder:text-(--desk-ink-3) focus:border-(--desk-accent) focus:bg-(--desk-surface) focus:outline-none md:text-sm"
-            />
-            {recordingFallback ? null : (
-              <MicButton
-                owner={dictationOwner}
-                label="Надиктувати уточнення"
-                onText={(spoken) => {
-                  setText((prev) => {
-                    const next = appendDictatedText(prev, spoken);
-                    setCursor(next.length);
-                    return next;
-                  });
-                }}
-              />
-            )}
-          </div>
-          {recordingFallback ? (
-            <div className="flex items-center rounded-(--desk-r-control) border border-(--desk-line) bg-(--desk-subtle) p-1">
-              <DictationBar owner={dictationOwner} />
-            </div>
-          ) : null}
-          {canSendFollowUp || sending ? (
-            <div className="flex justify-end">
-              <DeskButton
-                size="xs"
-                disabled={!canSendFollowUp}
-                onClick={() => void submitFollowUp()}
-              >
-                {sending ? "Надсилаю…" : "Доповнити"}
-              </DeskButton>
-            </div>
-          ) : null}
-        </div>
-      </section>
-    </div>
-  );
 }
 
 const OffMachines = ({ state }: { readonly state: DeskState }) =>
@@ -527,72 +180,6 @@ const PAGE_KEYS = [
 
 const BAR_BUTTON =
   "desk-pressable -outline-offset-2 flex h-14 min-w-11 flex-1 cursor-pointer items-center justify-center rounded-(--desk-r-control) text-(--desk-ink-2) active:bg-(--desk-subtle) hover:text-(--desk-ink) disabled:opacity-40 [&_svg]:size-5";
-
-function CardHeaderBar(props: {
-  readonly card: DeskCard;
-  readonly failed: boolean;
-  readonly className?: string;
-}) {
-  const { card } = props;
-  const href = t3ThreadHref(card.environmentId, card.threadId);
-  const badge = props.failed ? NOT_SENT : DESK_KIND[card.kind];
-  return (
-    <div
-      className={cn(
-        "flex min-h-12 min-w-0 items-center gap-2 border-(--desk-line-subtle) border-b px-4 py-1 text-(--desk-ink-2) text-sm",
-        props.className,
-      )}
-    >
-      <DeskProjectIcon label={card.label} icon={card.projectIcon} className="size-5 shrink-0" />
-      <DeskModelIcon model={card.model} className="size-4 shrink-0" />
-      <DeskEnvIcon
-        label={card.environmentLabel}
-        className="size-3.5 shrink-0 text-(--desk-ink-3)"
-      />
-      {href ? (
-        <a
-          href={href}
-          target="_top"
-          rel="noreferrer"
-          aria-label={`Відкрити в T3: ${card.threadTitle}`}
-          className="min-w-0 flex-1 truncate font-medium text-(--desk-ink) underline-offset-2 hover:underline"
-        >
-          {card.threadTitle}
-        </a>
-      ) : (
-        <span className="min-w-0 flex-1 truncate font-medium text-(--desk-ink)">
-          {card.threadTitle}
-        </span>
-      )}
-      <DeskBadge {...badge} />
-    </div>
-  );
-}
-
-function CardFooterMeta(props: {
-  readonly card: DeskCard;
-  readonly now: number;
-  readonly className?: string;
-}) {
-  const { card } = props;
-  return (
-    <div
-      className={cn(
-        "flex shrink-0 items-center justify-end gap-1.5 text-(--desk-ink-3) text-2xs",
-        props.className,
-      )}
-    >
-      <CardMetadata
-        cardId={card.cardId}
-        ticketId={card.ticketId}
-        tier={card.tier}
-        tierOverride={card.tierOverride}
-        placement="top-end"
-      />
-      <span className="tabular-nums">{ageOf(card.createdAt, props.now)}</span>
-    </div>
-  );
-}
 
 const SWIPE_REVEAL = 40;
 const SWIPE_ARM = 92;
@@ -867,6 +454,8 @@ export function Cards(props: { readonly visible: boolean }) {
   }, []);
   const visible = props.visible && !fleetOpen && !isFleetPanelActive();
   const state = useStore(deskStateStore);
+  const liveState = useStore(liveStateStore);
+  const batchApprovalsEnabled = useStore(batchApprovalsStore);
   const skills = useStore(skillsStore);
   const parcels = useStore(parcelsStore);
   const asideKeys = useStore(asideStore);
@@ -880,6 +469,7 @@ export function Cards(props: { readonly visible: boolean }) {
   const online = useStore(onlineStore);
   const onDesk = useStore(deskStore);
   const wide = useStore(wideStore);
+  const splashDone = useSyncExternalStore(subscribeSplash, isSplashDone, () => true);
   const inSight = useStore(visibleStore) && visible;
   const [listOpen, setListOpen] = useState(false);
   const [snoozeOpenForKey, setSnoozeOpenForKey] = useState<string | null>(null);
@@ -969,13 +559,15 @@ export function Cards(props: { readonly visible: boolean }) {
     last.key === front.key &&
     !left.has(last.key) &&
     hasPicks(last);
-  const shown =
-    foundVisible ??
-    (closed
-      ? last
-      : last !== null && last.key === front.key
-        ? (selectNextCard(visibleWaiting, last) ?? null)
-        : (visibleWaiting[0] ?? null));
+  const ignoreCachedFront = liveState && front.fromCache === true;
+  const shown = ignoreCachedFront
+    ? (visibleWaiting[0] ?? null)
+    : (foundVisible ??
+      (closed
+        ? last
+        : last !== null && last.key === front.key
+          ? (selectNextCard(visibleWaiting, last) ?? null)
+          : (visibleWaiting[0] ?? null)));
   const shownIndex = visibleWaiting.findIndex((card) => card.key === shown?.key);
   const showDecisionButtons =
     decisionsEnabled &&
@@ -984,13 +576,21 @@ export function Cards(props: { readonly visible: boolean }) {
     !hasDecisionOptions(shown);
   const shownIsAside = shown !== null && !closed && shownIndex === -1;
   const isStacked = !closed && !shownIsAside && visibleWaiting.length > 1;
-  if (foundVisible !== null && last !== foundVisible) setLast(foundVisible);
+  if (ignoreCachedFront) {
+    if (last !== shown) setLast(shown);
+  } else if (foundVisible !== null && last !== foundVisible) {
+    setLast(foundVisible);
+  }
 
   useLayoutEffect(() => {
-    if (shown === null || shown.key === front.key) return;
-    if (front.key !== null) noteSwap();
-    showCard(shown.key, front.key === null ? "open" : "advance");
-  }, [shown, front.key]);
+    if (shown === null) {
+      if (ignoreCachedFront) showCard(null, "open");
+      return;
+    }
+    if (shown.key === front.key && !ignoreCachedFront) return;
+    if (front.key !== null && !ignoreCachedFront) noteSwap();
+    showCard(shown.key, front.key === null || ignoreCachedFront ? "open" : "advance", !liveState);
+  }, [shown, front.key, ignoreCachedFront, liveState]);
 
   const frontKey = viewingClosed === null ? (shown?.key ?? null) : null;
   const snoozeOpen = visible && frontKey !== null && snoozeOpenForKey === frontKey;
@@ -1011,10 +611,17 @@ export function Cards(props: { readonly visible: boolean }) {
     setFront(inFront ? (cardRef.current?.querySelector("iframe") ?? null) : null);
   }, [frontKey, visible]);
   useEffect(() => {
-    if (inSight && !isFleetPanelActive() && shown && !closed && viewingClosed === null) {
+    if (
+      liveState &&
+      inSight &&
+      !isFleetPanelActive() &&
+      shown &&
+      !closed &&
+      viewingClosed === null
+    ) {
       markSeen(shown);
     }
-  }, [inSight, shown, closed, viewingClosed]);
+  }, [liveState, inSight, shown, closed, viewingClosed]);
 
   const move = (card: DeskCard | null) => {
     noteAdvance();
@@ -1217,12 +824,11 @@ export function Cards(props: { readonly visible: boolean }) {
         upcoming,
       ) ?? null)
     : null;
-  // The next two pages load behind the shown one. Sorted by key, so no frame ever moves in the DOM
-  // and loads again.
+  // During cold start (before splashDone), mount only the front card so React commits ASAP;
+  // preload the next two cards behind the shown one once the splash finishes.
+  const preloadCandidates = splashDone ? [shown, upcoming, afterUpcoming] : [shown];
   const loaded = new Map(
-    [shown, upcoming, afterUpcoming].flatMap((card) =>
-      card?.pageId ? [[card.key, card] as const] : [],
-    ),
+    preloadCandidates.flatMap((card) => (card?.pageId ? [[card.key, card] as const] : [])),
   );
   const lent = visible ? [] : talkPages.split("\n");
   const pages = [...loaded.values()]
@@ -1299,11 +905,13 @@ export function Cards(props: { readonly visible: boolean }) {
 
   return (
     <div className="flex min-h-0 flex-1">
-      <DeskCardsSidebar
-        {...sidebarProps}
-        onOpenCard={(card) => openFromSidebar(card, () => {})}
-        onOpenClosedCard={(card) => openClosedFromSidebar(card, () => {})}
-      />
+      {wide ? (
+        <DeskCardsSidebar
+          {...sidebarProps}
+          onOpenCard={(card) => openFromSidebar(card, () => {})}
+          onOpenClosedCard={(card) => openClosedFromSidebar(card, () => {})}
+        />
+      ) : null}
       <div className="flex min-w-0 flex-1 flex-col">
         <div
           ref={scrollerRef}
@@ -1323,20 +931,28 @@ export function Cards(props: { readonly visible: boolean }) {
               onExpandAll={() => collapsedGroupsStore.expandScope("closed")}
             />
           ) : viewingClosed !== null ? (
-            <ClosedCardView
-              key={viewingClosed.key}
-              card={viewingClosed}
-              now={now}
-              visible={visible}
-              onBack={() => {
-                setSidebarTab("waiting");
-                setViewingClosedKey(null);
-              }}
-              onReopened={() => {
-                setSidebarTab("waiting");
-                setViewingClosedKey(null);
-              }}
-            />
+            <Suspense
+              fallback={
+                <p className="m-auto p-6 text-(--desk-ink-2) text-(length:--desk-text-ui)">
+                  Відкриваю картку…
+                </p>
+              }
+            >
+              <ClosedCardView
+                key={viewingClosed.key}
+                card={viewingClosed}
+                now={now}
+                visible={visible}
+                onBack={() => {
+                  setSidebarTab("waiting");
+                  setViewingClosedKey(null);
+                }}
+                onReopened={() => {
+                  setSidebarTab("waiting");
+                  setViewingClosedKey(null);
+                }}
+              />
+            </Suspense>
           ) : sidebarTab === "closed" ? (
             <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
               <p className="text-(--desk-ink-2) text-(length:--desk-text-ui)">
@@ -1357,68 +973,79 @@ export function Cards(props: { readonly visible: boolean }) {
             <Empty state={state} aside={aside} now={now} visible={visible} />
           ) : (
             <div className="my-auto w-full">
-              <header className="mx-auto mb-3 hidden w-full max-w-240 items-center gap-2 px-1 md:flex">
-                <h2 className="flex min-w-0 flex-1 items-center gap-2 text-(--desk-ink) text-sm">
-                  <DeskProjectIcon
-                    label={shown.label}
-                    icon={shown.projectIcon}
-                    className="size-5 shrink-0"
-                  />
-                  <DeskModelIcon model={shown.model} className="size-4 shrink-0" />
-                  <DeskEnvIcon
-                    label={shown.environmentLabel}
-                    className="size-3.5 shrink-0 text-(--desk-ink-3)"
-                  />
-                  {t3Href ? (
-                    <a
-                      href={t3Href}
-                      target="_top"
-                      rel="noreferrer"
-                      aria-label={`Відкрити в T3: ${shown.threadTitle}`}
-                      className="min-w-0 cursor-pointer truncate font-medium underline-offset-2 hover:underline"
-                    >
-                      {shown.threadTitle}
-                    </a>
-                  ) : (
-                    <span className="min-w-0 truncate font-medium">{shown.threadTitle}</span>
-                  )}
-                  <DeskBadge {...(failed ? NOT_SENT : DESK_KIND[shown.kind])} />
-                  <span className="flex shrink-0 items-center gap-1 text-(--desk-ink-3) text-xs tabular-nums">
-                    <CardMetadata
-                      cardId={shown.cardId}
-                      ticketId={shown.ticketId}
-                      tier={shown.tier}
-                      tierOverride={shown.tierOverride}
-                      placement="bottom-start"
+              {wide ? (
+                <header className="mx-auto mb-3 hidden w-full max-w-240 items-center gap-2 px-1 md:flex">
+                  <h2 className="flex min-w-0 flex-1 items-center gap-2 text-(--desk-ink) text-sm">
+                    <DeskProjectIcon
+                      label={shown.label}
+                      icon={shown.projectIcon}
+                      className="size-5 shrink-0"
                     />
-                    <span>{ageOf(shown.createdAt, now)}</span>
-                  </span>
-                </h2>
-                <div className="flex shrink-0 items-center gap-2">
-                  <span className="mr-1 text-(--desk-ink-3) text-(length:--desk-text-ui) tabular-nums">
-                    {place}
-                  </span>
-                  {closed ? null : (
-                    <span className="flex items-center gap-1">
-                      <DeskButton variant="outline" size="xs" onClick={finish}>
-                        <CheckIcon className="size-3.5" /> Виконано <DeskKbd>⇧⌘S</DeskKbd>
-                      </DeskButton>
-                      <DeskSnoozeMenu
-                        variant="desktop"
-                        open={snoozeOpen && wide}
-                        onOpenChange={setSnoozeOpen}
-                        isAside={shownIsAside}
-                        snoozedUntil={shown.snoozedUntil}
-                        canSnooze={shown.canSnooze}
-                        onSnooze={handleSnooze}
-                        onUnsnooze={handleUnsnooze}
+                    <DeskModelIcon model={shown.model} className="size-4 shrink-0" />
+                    <DeskEnvIcon
+                      label={shown.environmentLabel}
+                      className="size-3.5 shrink-0 text-(--desk-ink-3)"
+                    />
+                    {t3Href ? (
+                      <a
+                        href={t3Href}
+                        target="_top"
+                        rel="noreferrer"
+                        aria-label={`Відкрити в T3: ${shown.threadTitle}`}
+                        className="min-w-0 cursor-pointer truncate font-medium underline-offset-2 hover:underline"
+                      >
+                        {shown.threadTitle}
+                      </a>
+                    ) : (
+                      <span className="min-w-0 truncate font-medium">{shown.threadTitle}</span>
+                    )}
+                    <DeskBadge {...(failed ? NOT_SENT : DESK_KIND[shown.kind])} />
+                    <span className="flex shrink-0 items-center gap-1 text-(--desk-ink-3) text-xs tabular-nums">
+                      <CardMetadata
+                        cardId={shown.cardId}
+                        ticketId={shown.ticketId}
+                        tier={shown.tier}
+                        tierOverride={shown.tierOverride}
+                        placement="bottom-start"
                       />
+                      <span>{ageOf(shown.createdAt, now)}</span>
                     </span>
-                  )}
-                </div>
-              </header>
-              {closed || shownIsAside ? null : (
-                <DeskBatchApproval waiting={visibleWaiting} shown={shown} now={now} onMove={move} />
+                  </h2>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="mr-1 text-(--desk-ink-3) text-(length:--desk-text-ui) tabular-nums">
+                      {place}
+                    </span>
+                    {closed ? null : (
+                      <span className="flex items-center gap-1">
+                        <DeskButton variant="outline" size="xs" onClick={finish}>
+                          <CheckIcon className="size-3.5" /> Виконано <DeskKbd>⇧⌘S</DeskKbd>
+                        </DeskButton>
+                        <Suspense fallback={null}>
+                          <DeskSnoozeMenu
+                            variant="desktop"
+                            open={snoozeOpen}
+                            onOpenChange={setSnoozeOpen}
+                            isAside={shownIsAside}
+                            snoozedUntil={shown.snoozedUntil}
+                            canSnooze={shown.canSnooze}
+                            onSnooze={handleSnooze}
+                            onUnsnooze={handleUnsnooze}
+                          />
+                        </Suspense>
+                      </span>
+                    )}
+                  </div>
+                </header>
+              ) : null}
+              {closed || shownIsAside || !batchApprovalsEnabled ? null : (
+                <Suspense fallback={null}>
+                  <DeskBatchApproval
+                    waiting={visibleWaiting}
+                    shown={shown}
+                    now={now}
+                    onMove={move}
+                  />
+                </Suspense>
               )}
               {shownIsAside && !closed ? (
                 <div className="mx-auto w-full max-w-240 px-1.5">
@@ -1530,16 +1157,22 @@ export function Cards(props: { readonly visible: boolean }) {
                       className="md:hidden"
                     />
                     <div className="p-4">
-                      <PlainCard
-                        card={toUiCard(shown)}
-                        front={visible}
-                        closed={closed || showDecisionButtons}
-                        slashCatalog={skills}
-                        readDraft={getDraft}
-                        writeDraft={setDraft}
-                        onSend={(text, picks) => answer(shown, text, picks)}
-                        onDone={finish}
-                      />
+                      <Suspense
+                        fallback={
+                          <div className="min-h-36 animate-pulse rounded-xl bg-(--desk-subtle)" />
+                        }
+                      >
+                        <PlainCard
+                          card={toUiCard(shown)}
+                          front={visible}
+                          closed={closed || showDecisionButtons}
+                          slashCatalog={skills}
+                          readDraft={getDraft}
+                          writeDraft={setDraft}
+                          onSend={(text, picks) => answer(shown, text, picks)}
+                          onDone={finish}
+                        />
+                      </Suspense>
                     </div>
                     <div className="flex min-h-12 items-center justify-end border-(--desk-line-subtle) border-t px-4 py-1 md:hidden">
                       <CardFooterMeta card={shown} now={now} />
@@ -1660,17 +1293,19 @@ export function Cards(props: { readonly visible: boolean }) {
           onOpenClosedCard={(card) => openClosedFromSidebar(card, () => setListOpen(false))}
         />
       </Sheet>
-      {shown !== null && viewingClosed === null && !closed && !wide ? (
-        <DeskSnoozeMenu
-          variant="sheet"
-          open={snoozeOpen}
-          onOpenChange={setSnoozeOpen}
-          isAside={shownIsAside}
-          snoozedUntil={shown.snoozedUntil}
-          canSnooze={shown.canSnooze}
-          onSnooze={handleSnooze}
-          onUnsnooze={handleUnsnooze}
-        />
+      {shown !== null && viewingClosed === null && !closed && !wide && snoozeOpen ? (
+        <Suspense fallback={null}>
+          <DeskSnoozeMenu
+            variant="sheet"
+            open={snoozeOpen}
+            onOpenChange={setSnoozeOpen}
+            isAside={shownIsAside}
+            snoozedUntil={shown.snoozedUntil}
+            canSnooze={shown.canSnooze}
+            onSnooze={handleSnooze}
+            onUnsnooze={handleUnsnooze}
+          />
+        </Suspense>
       ) : null}
     </div>
   );

@@ -1,12 +1,9 @@
 // oxlint-disable effecttsgo/crypto-random-uuid, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- a plain page, with no Effect runtime
-import {
-  createStore,
-  deskBucketGroupKey,
-  plainScope,
-  restoreScopePhotos,
-  say,
-  showSent,
-} from "@t3tools/optimus-desk-ui";
+import { deskBucketGroupKey } from "@t3tools/optimus-desk-ui/groups";
+import { restoreScopePhotos } from "@t3tools/optimus-desk-ui/photos";
+import { plainScope } from "@t3tools/optimus-desk-ui/plainState";
+import { createStore } from "@t3tools/optimus-desk-ui/store";
+import { say, showSent } from "@t3tools/optimus-desk-ui/toast";
 import { cardBucketOf } from "@t3tools/shared/cardPriority";
 import type {
   ActionResult,
@@ -27,7 +24,9 @@ import {
   deskStateStore,
   effectivePageIdOf,
   goTo,
+  liveStateStore,
   recordClosedCard,
+  registerInFlightCardCheck,
   setAside,
   showCard,
 } from "./desk.ts";
@@ -243,6 +242,7 @@ function settle(parcel: Parcel, result: ActionResult) {
 
 /** Drops the parcels whose card has left the state, and those of a card that came back. */
 function prune() {
+  if (!liveStateStore.get()) return;
   const state = deskStateStore.get();
   if (state === null) return;
   const keys = new Set(state.cards.map((card) => card.key));
@@ -258,6 +258,7 @@ deskStateStore.subscribe(prune);
 /** Cards he is through with, though the server may still list them. */
 export const leftKeys = (parcels: readonly Parcel[]) =>
   new Set(parcels.filter((it) => it.kind !== "chat" && !it.failed).map((it) => it.key));
+registerInFlightCardCheck((key) => leftKeys(parcelsStore.get()).has(key));
 export const failedOf = (parcels: readonly Parcel[], key: string) =>
   parcels.find((it) => it.kind !== "chat" && it.key === key && it.failed !== undefined);
 

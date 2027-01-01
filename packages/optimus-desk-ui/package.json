@@ -2,6 +2,9 @@
   "name": "@t3tools/optimus-desk-ui",
   "private": true,
   "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./types": "./src/types.ts",
@@ -21,6 +24,7 @@
     "./sheet": "./src/sheet.tsx",
     "./lightbox": "./src/lightbox.tsx",
     "./plain": "./src/plain.tsx",
+    "./plainState": "./src/plainState.ts",
     "./DeskShell": "./src/DeskShell.tsx",
     "./DeskChatView": "./src/DeskChatView.tsx",
     "./DeskCardsSidebar": "./src/DeskCardsSidebar.tsx",

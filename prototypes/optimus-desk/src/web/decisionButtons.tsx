@@ -1,4 +1,5 @@
-import { DeskButton, say } from "@t3tools/optimus-desk-ui";
+import { DeskButton } from "@t3tools/optimus-desk-ui/primitives";
+import { say } from "@t3tools/optimus-desk-ui/toast";
 
 export const DECISION_HINT = "Скористайся кнопками «Схвалити» або «Відхилити» під карткою.";
 

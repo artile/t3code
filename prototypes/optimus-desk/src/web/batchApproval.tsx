@@ -1,11 +1,13 @@
 import {
   BatchApprovalCard,
   type BatchResolution,
+} from "@t3tools/optimus-desk-ui/BatchApprovalCard";
+import {
   buildApprovalBatches,
   formatBatchDecisionAnswer,
-  say,
-  useStore,
-} from "@t3tools/optimus-desk-ui";
+} from "@t3tools/optimus-desk-ui/batchApprovals";
+import { useStore } from "@t3tools/optimus-desk-ui/store";
+import { say } from "@t3tools/optimus-desk-ui/toast";
 import { selectNextCard } from "@t3tools/shared/cardPriority";
 
 import type { DeskCard } from "../shared/protocol.ts";

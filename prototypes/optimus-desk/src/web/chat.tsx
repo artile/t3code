@@ -1,19 +1,19 @@
 // oxlint-disable effecttsgo/global-timers -- a plain page, with no Effect runtime
+import { t3ThreadHref } from "@t3tools/optimus-desk-ui/deeplink";
+import { DeskChatView, deskChatTextStore } from "@t3tools/optimus-desk-ui/DeskChatView";
+import { cancelDictation } from "@t3tools/optimus-desk-ui/dictation";
+import { CheckIcon } from "@t3tools/optimus-desk-ui/hugeicons";
 import {
-  addPhotosToScope,
-  cancelDictation,
-  CardVoiceBar,
-  clearScopePhotos,
-  createStore,
   DESK_KIND,
   DeskBadge,
-  type DeskChatPage,
-  DeskChatView,
-  deskChatTextStore,
   DeskEnvIcon,
   DeskModelIcon,
-  type DeskOutgoingMessage,
   DeskProjectIcon,
+} from "@t3tools/optimus-desk-ui/icons";
+import { CardVoiceBar } from "@t3tools/optimus-desk-ui/mic";
+import {
+  addPhotosToScope,
+  clearScopePhotos,
   hasFailedScopePhotos,
   isScopePreparingPhotos,
   PhotoPickButton,
@@ -21,12 +21,11 @@ import {
   readScopePhotos,
   removeScopePhotoAt,
   restoreScopePhotos,
-  say,
-  t3ThreadHref,
   useScopePhotos,
-  useStore,
-} from "@t3tools/optimus-desk-ui";
-import { CheckIcon } from "@t3tools/optimus-desk-ui/hugeicons";
+} from "@t3tools/optimus-desk-ui/photos";
+import { createStore, useStore } from "@t3tools/optimus-desk-ui/store";
+import { say } from "@t3tools/optimus-desk-ui/toast";
+import type { DeskChatPage, DeskOutgoingMessage } from "@t3tools/optimus-desk-ui/types";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { cn } from "./cn.ts";
