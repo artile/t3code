@@ -20,8 +20,10 @@ import {
   DeskButton,
   DeskCardDeck,
   DeskCardsSidebar,
+  type DeskCard,
   type DeskChatPage,
   DeskChatView,
+  DeskEmptyQueue,
   DeskEnvIcon,
   DeskKbd,
   DeskModelIcon,
@@ -269,24 +271,40 @@ function playArrival(card: HTMLElement) {
 }
 
 function EmptyCardsView(props: {
-  readonly workingCount: number;
+  readonly working: readonly DeskWork[];
+  readonly aside: readonly DeskCard[];
+  readonly now: number;
+  readonly onOpenWork: (work: DeskWork) => void;
+  readonly onOpenAsideCard: (card: DeskCard) => void;
   readonly onOpenOptimus: () => void;
+  readonly renderProjectIcon: DeskRenderProjectIcon;
 }) {
   const emptyFieldRef = useRef<HTMLTextAreaElement>(null);
   return (
-    <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-4 px-6 text-center">
-      <OptimusHead
-        mood="listening"
-        text=""
-        waitingCount={0}
-        workingCount={props.workingCount}
-        fieldRef={emptyFieldRef}
-      />
-      <p className="text-(--desk-ink-2) text-(length:--desk-text-ui)">Карток, що чекають, немає.</p>
-      <DeskButton variant="outline" size="sm" onClick={props.onOpenOptimus}>
-        Написати Optimus <DeskKbd className="hidden md:inline-flex">⌘~</DeskKbd>
-      </DeskButton>
-    </div>
+    <DeskEmptyQueue
+      head={
+        <OptimusHead
+          mood="listening"
+          text=""
+          waitingCount={0}
+          workingCount={props.working.length}
+          fieldRef={emptyFieldRef}
+          className="w-48"
+        />
+      }
+      working={props.working}
+      aside={props.aside}
+      now={props.now}
+      onOpenWork={props.onOpenWork}
+      onOpenAsideCard={props.onOpenAsideCard}
+      onOpenOptimus={props.onOpenOptimus}
+      optimusShortcut={
+        <DeskKbd className="hidden border-white/25 bg-white/15 text-(--desk-on-accent) md:inline-flex">
+          ⌘~
+        </DeskKbd>
+      }
+      renderProjectIcon={props.renderProjectIcon}
+    />
   );
 }
 
@@ -1679,8 +1697,20 @@ export function CardStackOverlay() {
                       />
                     ) : (
                       <EmptyCardsView
-                        workingCount={listed.working.length}
+                        working={deskWorking}
+                        aside={deskAside}
+                        now={nowMs}
+                        onOpenWork={(work) =>
+                          goToThread(
+                            scopeThreadRef(
+                              work.environmentId as EnvironmentId,
+                              work.threadId as ThreadId,
+                            ),
+                          )
+                        }
+                        onOpenAsideCard={(card) => showStackKey(card.key, "open")}
                         onOpenOptimus={() => appAtomRegistry.set(composingAtom, true)}
+                        renderProjectIcon={renderProjectIcon}
                       />
                     )
                   ) : null}

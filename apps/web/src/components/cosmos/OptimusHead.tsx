@@ -19,6 +19,7 @@ export function OptimusHead(props: {
   readonly waitingCount: number;
   readonly workingCount: number;
   readonly fieldRef: RefObject<HTMLTextAreaElement | null>;
+  readonly className?: string | undefined;
 }) {
   const { mood, text, waitingCount, fieldRef } = props;
   const [ready, setReady] = useState(false);
@@ -89,7 +90,7 @@ export function OptimusHead(props: {
   }, []);
 
   return (
-    <div className="relative w-[min(27rem,80%,52vh)]">
+    <div className={cn("relative w-[min(27rem,80%,52vh)]", props.className)}>
       <canvas
         ref={canvasRef}
         aria-hidden

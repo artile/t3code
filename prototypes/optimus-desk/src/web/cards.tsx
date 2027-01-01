@@ -5,6 +5,7 @@ import {
   DeskCardsSidebar,
   type DeskSidebarTab,
 } from "@t3tools/optimus-desk-ui/DeskCardsSidebar";
+import { DeskEmptyQueue } from "@t3tools/optimus-desk-ui/DeskEmptyQueue";
 import {
   deskBucketGroupKey,
   deskGroupKey,
@@ -59,7 +60,6 @@ import { say } from "@t3tools/optimus-desk-ui/toast";
 import type { DeskCard as UiDeskCard, DeskClosedCard } from "@t3tools/optimus-desk-ui/types";
 import { selectNextCard } from "@t3tools/shared/cardPriority";
 import {
-  Fragment,
   lazy,
   Suspense,
   useEffect,
@@ -970,7 +970,7 @@ export function Cards(props: { readonly visible: boolean }) {
               onExpandAll={() => collapsedGroupsStore.expandScope("waiting")}
             />
           ) : shown === null ? (
-            <Empty state={state} aside={aside} now={now} visible={visible} />
+            <Empty state={state} aside={uiAside} working={working} now={now} visible={visible} />
           ) : (
             <div className="my-auto w-full">
               {wide ? (
@@ -1313,41 +1313,30 @@ export function Cards(props: { readonly visible: boolean }) {
 
 function Empty(props: {
   readonly state: DeskState;
-  readonly aside: readonly DeskCard[];
+  readonly aside: readonly UiDeskCard[];
+  readonly working: readonly DeskState["work"][number][];
   readonly now: number;
   readonly visible: boolean;
 }) {
-  const { state, aside } = props;
-  const working = state.work.filter((work) => work.state !== "later").length;
+  const { state, aside, working, now, visible } = props;
   const off = state.environments.some((machine) => !machine.online);
   return (
-    <Fragment>
-      <div className="mx-auto flex w-full max-w-md flex-col items-center gap-3 px-4 pt-[6vh] text-center">
-        <div className="h-44 w-56">
-          {props.visible ? (
+    <DeskEmptyQueue
+      head={
+        <div className="h-38 w-48">
+          {visible ? (
             <Suspense>
               <EmptyHead />
             </Suspense>
           ) : null}
         </div>
-        <h2 className="font-medium text-(--desk-ink) text-xl leading-[26px] tracking-[-0.02em]">
-          {off ? "На зв'язку карток немає" : "Жодна картка не чекає"}
-        </h2>
-        <p className="text-(--desk-ink-2) text-sm leading-relaxed">
-          {working > 0
-            ? `Агенти працюють: ${working}. Нова картка з'явиться тут сама.`
-            : "Агенти теж мовчать."}
-          {aside.length > 0 ? ` Відкладених: ${aside.length}.` : null}
-        </p>
-        <div className="mt-1 flex flex-wrap justify-center gap-2">
-          {aside.length > 0 ? (
-            <DeskButton variant="outline" onClick={() => showCard(aside[0]!.key, "open")}>
-              Показати відкладені
-            </DeskButton>
-          ) : null}
-          <DeskButton onClick={() => goTo("chat")}>Написати Optimus</DeskButton>
-        </div>
-      </div>
-    </Fragment>
+      }
+      working={working}
+      aside={aside}
+      now={now}
+      offline={off}
+      onOpenAsideCard={(card) => showCard(card.key, "open")}
+      onOpenOptimus={() => goTo("chat")}
+    />
   );
 }

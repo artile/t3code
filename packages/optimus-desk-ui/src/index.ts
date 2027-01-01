@@ -4,6 +4,7 @@ export * from "./cn.ts";
 export * from "./deeplink.ts";
 export * from "./DeskCardsSidebar.tsx";
 export * from "./DeskChatView.tsx";
+export * from "./DeskEmptyQueue.tsx";
 export * from "./DeskShell.tsx";
 export * from "./DeskSnoozeMenu.tsx";
 export * from "./dictation.ts";
