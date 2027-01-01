@@ -1,15 +1,18 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  addPhotosToScope,
   attachLatestScreenshotToScope,
   clearScopePhotos,
   extractClipboardFiles,
   httpDeskLatestScreenshotLoader,
   isScopePreparingPhotos,
+  MAX_PHOTOS,
   pasteClipboardImagesToScope,
   readClipboardImageFiles,
   readScopePhotos,
   removeScopePhotoAt,
+  setDeskFileUploader,
 } from "./photos.tsx";
 
 describe("clipboard attachment helpers", () => {
@@ -228,8 +231,124 @@ describe("latest screenshot 1-tap helpers", () => {
       );
       expect(await loader()).toEqual({ status: "unauthorized" });
       expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+      const onForbidden = vi.fn();
+      const loaderWith403 = httpDeskLatestScreenshotLoader(
+        "/api/screenshots/latest",
+        onUnauthorized,
+        onForbidden,
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(null, { status: 403 })),
+      );
+      expect(await loaderWith403()).toEqual({ status: "forbidden" });
+      expect(onForbidden).toHaveBeenCalledTimes(1);
+
+      // HTTP 200 with HTML or missing X-Screenshot-Id must be rejected, never attached as a file.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response("<html>login</html>", {
+              status: 200,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            }),
+        ),
+      );
+      expect((await loaderWith403()).status).toBe("error");
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(new Uint8Array([137, 80, 78, 71]), {
+              status: 200,
+              headers: { "content-type": "image/png" },
+            }),
+        ),
+      );
+      expect((await loaderWith403()).status).toBe("error");
+
+      // Timeout/abort error maps cleanly to error status.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          throw err;
+        }),
+      );
+      expect((await loaderWith403()).status).toBe("error");
     } finally {
       vi.stubGlobal("fetch", origFetch);
+    }
+  });
+
+  it("deduplicates concurrent taps for the same id, reports full drafts as rejected, and never falls back to file upload", async () => {
+    const scope = "test:latest-screenshot-concurrent";
+    clearScopePhotos(scope);
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const origFileReader = globalThis.FileReader;
+    const uploaderSpy = vi.fn();
+    class FakeFileReader {
+      result: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL() {
+        this.result = "data:image/png;base64,iVBORw0KGgo=";
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("FileReader", FakeFileReader);
+    setDeskFileUploader(uploaderSpy);
+    try {
+      const sameLoader = async () => ({
+        status: "ok" as const,
+        id: "concurrent-shot",
+        file: new File([pngBytes], "shot.png", { type: "image/png" }),
+      });
+
+      const [first, second] = await Promise.all([
+        attachLatestScreenshotToScope(scope, { loader: sameLoader }),
+        attachLatestScreenshotToScope(scope, { loader: sameLoader }),
+      ]);
+      expect([first.status, second.status].sort()).toEqual(["duplicate", "ok"]);
+      expect(readScopePhotos(scope)).toHaveLength(1);
+
+      // Non-image payload returned by a broken loader never triggers file upload.
+      const htmlAttach = await attachLatestScreenshotToScope(scope, {
+        loader: async () => ({
+          status: "ok",
+          id: "bad-html",
+          file: new File(["<html>nope</html>"], "page.html", { type: "text/html" }),
+        }),
+      });
+      expect(htmlAttach.status).toBe("error");
+      expect(uploaderSpy).not.toHaveBeenCalled();
+
+      // Filling the draft to MAX_PHOTOS causes attachLatestScreenshotToScope to return rejected (not ok).
+      clearScopePhotos(scope);
+      const filler = Array.from(
+        { length: MAX_PHOTOS },
+        (_, i) => new File([pngBytes], `f-${i}.png`, { type: "image/png" }),
+      );
+      await addPhotosToScope(scope, filler);
+      expect(readScopePhotos(scope)).toHaveLength(MAX_PHOTOS);
+
+      const fullRes = await attachLatestScreenshotToScope(scope, {
+        loader: async () => ({
+          status: "ok",
+          id: "over-limit",
+          file: new File([pngBytes], "over.png", { type: "image/png" }),
+        }),
+      });
+      expect(fullRes.status).toBe("rejected");
+      expect(readScopePhotos(scope)).toHaveLength(MAX_PHOTOS);
+    } finally {
+      setDeskFileUploader(null);
+      vi.stubGlobal("FileReader", origFileReader);
+      clearScopePhotos(scope);
     }
   });
 });

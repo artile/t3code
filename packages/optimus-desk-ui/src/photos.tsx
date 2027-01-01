@@ -80,6 +80,7 @@ export type DeskLatestScreenshotResult =
     }
   | { readonly status: "empty" }
   | { readonly status: "unauthorized" }
+  | { readonly status: "forbidden" }
   | { readonly status: "error"; readonly message: string };
 
 export type DeskLatestScreenshotLoader = (
@@ -102,7 +103,9 @@ export type LatestScreenshotAttachResult =
   | { readonly status: "empty" }
   | { readonly status: "unsupported" }
   | { readonly status: "unauthorized" }
+  | { readonly status: "forbidden" }
   | { readonly status: "cancelled" }
+  | { readonly status: "rejected"; readonly message?: string | undefined }
   | { readonly status: "error"; readonly message: string };
 
 const LATEST_SCREENSHOT_TIMEOUT_MS = 8_000;
@@ -125,6 +128,7 @@ function decodeScreenshotName(header: string | null, mimeType: string): string {
 export function httpDeskLatestScreenshotLoader(
   endpoint: string,
   onUnauthorized?: () => void,
+  onForbidden?: () => void,
 ): DeskLatestScreenshotLoader {
   return async (outerSignal) => {
     if (outerSignal?.aborted) {
@@ -147,6 +151,10 @@ export function httpDeskLatestScreenshotLoader(
         onUnauthorized?.();
         return { status: "unauthorized" };
       }
+      if (response.status === 403) {
+        onForbidden?.();
+        return { status: "forbidden" };
+      }
       if (response.status === 204 || response.status === 404) {
         return { status: "empty" };
       }
@@ -158,17 +166,19 @@ export function httpDeskLatestScreenshotLoader(
         };
       }
       const mimeType =
-        (response.headers.get("content-type") ?? "").split(";", 1)[0]?.trim().toLowerCase() ||
-        "image/png";
+        (response.headers.get("content-type") ?? "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
+      const id = response.headers.get("x-screenshot-id")?.trim() ?? "";
+      if (!DIRECT_MIMES.has(mimeType as DeskImageMimeType) || id === "") {
+        return { status: "error", message: "Сервер повернув некоректне зображення." };
+      }
       const blob = await response.blob();
       if (blob.size <= 0) return { status: "empty" };
-      const id = response.headers.get("x-screenshot-id")?.trim() || crypto.randomUUID();
       const name = decodeScreenshotName(response.headers.get("x-screenshot-name"), mimeType);
       const uploadedAt = response.headers.get("x-screenshot-uploaded-at")?.trim() || undefined;
       return {
         status: "ok",
         id,
-        file: new File([blob], name, { type: blob.type || mimeType }),
+        file: new File([blob], name, { type: mimeType }),
         ...(uploadedAt ? { uploadedAt } : {}),
       };
     } catch (error) {
@@ -184,8 +194,8 @@ export function httpDeskLatestScreenshotLoader(
 }
 
 /**
- * Fetches the latest pushed screenshot and attaches it to the draft scope with epoch and
- * duplicate protection so tapping Send or tapping twice never races or double-attaches.
+ * Fetches the latest pushed screenshot and attaches it to the draft scope with epoch,
+ * atomic duplicate, and limit protection so concurrent taps or full drafts never lie.
  */
 export async function attachLatestScreenshotToScope(
   scope: string,
@@ -210,12 +220,24 @@ export async function attachLatestScreenshotToScope(
     if (current.some((item) => !isFilePhotoDraft(item) && item.sourceKey === sourceKey)) {
       return { status: "duplicate" };
     }
-    await addPhotosToScope(scope, [result.file], {
+    const outcome = await addPhotosToScopeInternal(scope, [result.file], {
       environmentId: options?.environmentId,
       sourceKey,
+      allowFileFallback: false,
+      silentDecodeError: true,
     });
     if ((scopeEpoch.get(scope) ?? 0) !== epoch) {
       return { status: "cancelled" };
+    }
+    if (outcome.duplicate) return { status: "duplicate" };
+    if (outcome.decodeFailed) {
+      return { status: "error", message: "Не вдалося прочитати скріншот." };
+    }
+    if (outcome.added === 0) {
+      return {
+        status: "rejected",
+        ...(outcome.refused ? { message: outcome.refused } : {}),
+      };
     }
     return { status: "ok" };
   } finally {
@@ -728,15 +750,18 @@ function isRasterImageFile(file: File): boolean {
 
 async function normalizeImage(
   file: File,
-  options?: { readonly fallbackToFileOnDecodeFailure?: boolean },
+  options?: {
+    readonly fallbackToFileOnDecodeFailure?: boolean;
+    readonly silentError?: boolean;
+  },
 ): Promise<ImagePhotoDraft | "fallback-file" | null> {
   const rawType = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (file.size === 0) {
-    say("Порожній файл зображення.", { tone: "error" });
+    if (!options?.silentError) say("Порожній файл зображення.", { tone: "error" });
     return null;
   }
   if (file.size > MAX_SOURCE_BYTES) {
-    say("Фото завелике для обробки.", { tone: "error" });
+    if (!options?.silentError) say("Фото завелике для обробки.", { tone: "error" });
     return null;
   }
 
@@ -779,7 +804,9 @@ async function normalizeImage(
     if (options?.fallbackToFileOnDecodeFailure) {
       return "fallback-file";
     }
-    say("Не вдалося прочитати фото. Спробуй PNG, JPEG або WebP.", { tone: "error" });
+    if (!options?.silentError) {
+      say("Не вдалося прочитати фото. Спробуй PNG, JPEG або WebP.", { tone: "error" });
+    }
     return null;
   }
 
@@ -903,36 +930,70 @@ export function retryScopeFileUpload(scope: string, id: string): void {
   startFileDraftUpload(scope, id, draft.sourceFile, uploader, draft.environmentId);
 }
 
-export async function addPhotosToScope(
+interface AddPhotosOutcome {
+  readonly added: number;
+  readonly duplicate: boolean;
+  readonly decodeFailed: boolean;
+  readonly refused: string | null;
+}
+
+async function addPhotosToScopeInternal(
   scope: string,
   files: FileList | readonly File[],
   options?: {
     readonly environmentId?: string | undefined;
     readonly sourceKey?: string | undefined;
+    readonly allowFileFallback?: boolean | undefined;
+    readonly silentDecodeError?: boolean | undefined;
   },
-): Promise<void> {
+): Promise<AddPhotosOutcome> {
   const list = Array.from(files);
-  if (list.length === 0) return;
+  if (list.length === 0) {
+    return { added: 0, duplicate: false, decodeFailed: false, refused: null };
+  }
   const epoch = scopeEpoch.get(scope) ?? 0;
   const uploader = fileUploaderStore.get();
+  const allowFileFallback = options?.allowFileFallback ?? true;
+  let added = 0;
+  let duplicate = false;
+  let decodeFailed = false;
+  let lastRefused: string | null = null;
   bumpPreparing(scope, 1);
   try {
     for (const file of list) {
-      if ((scopeEpoch.get(scope) ?? 0) !== epoch) return;
+      if ((scopeEpoch.get(scope) ?? 0) !== epoch) {
+        return { added, duplicate, decodeFailed, refused: lastRefused };
+      }
       if ((photosByScopeStore.get()[scope] ?? EMPTY_PHOTOS).length >= MAX_PHOTOS) {
-        say(`Можна додати не більше ${MAX_PHOTOS} вкладень за раз.`);
+        lastRefused = `Можна додати не більше ${MAX_PHOTOS} вкладень за раз.`;
+        say(lastRefused);
         break;
       }
 
       if (isRasterImageFile(file)) {
         const photo = await normalizeImage(file, {
-          fallbackToFileOnDecodeFailure: uploader !== null,
+          fallbackToFileOnDecodeFailure: allowFileFallback && uploader !== null,
+          silentError: options?.silentDecodeError === true,
         });
-        if ((scopeEpoch.get(scope) ?? 0) !== epoch) return;
-        if (photo === null) continue;
+        if ((scopeEpoch.get(scope) ?? 0) !== epoch) {
+          return { added, duplicate, decodeFailed, refused: lastRefused };
+        }
+        if (photo === null) {
+          decodeFailed = true;
+          continue;
+        }
         if (photo !== "fallback-file") {
           let refused: string | null = null;
+          let wasDuplicate = false;
+          let committed = false;
           setScopePhotos(scope, (prev) => {
+            if (
+              options?.sourceKey !== undefined &&
+              prev.some((item) => !isFilePhotoDraft(item) && item.sourceKey === options.sourceKey)
+            ) {
+              wasDuplicate = true;
+              return prev;
+            }
             if (prev.length >= MAX_PHOTOS) {
               refused = `Можна додати не більше ${MAX_PHOTOS} вкладень за раз.`;
               return prev;
@@ -947,16 +1008,27 @@ export async function addPhotosToScope(
             }
             const tagged: ImagePhotoDraft =
               options?.sourceKey !== undefined ? { ...photo, sourceKey: options.sourceKey } : photo;
+            committed = true;
             return [...prev, tagged];
           });
+          if (wasDuplicate) {
+            duplicate = true;
+            continue;
+          }
           if (refused !== null) {
+            lastRefused = refused;
             say(refused, { tone: "error" });
             break;
           }
+          if (committed) added += 1;
           continue;
         }
       }
 
+      if (!allowFileFallback) {
+        decodeFailed = true;
+        continue;
+      }
       if (uploader === null) {
         say("Додавати можна лише зображення (PNG, JPEG, GIF, WebP).", { tone: "error" });
         continue;
@@ -973,6 +1045,7 @@ export async function addPhotosToScope(
       const draftId = crypto.randomUUID();
       const mimeType = deskFileMimeType(file);
       let refused: string | null = null;
+      let committed = false;
       setScopePhotos(scope, (prev) => {
         if (prev.length >= MAX_PHOTOS) {
           refused = `Можна додати не більше ${MAX_PHOTOS} вкладень за раз.`;
@@ -986,6 +1059,7 @@ export async function addPhotosToScope(
           refused = "Загальний розмір файлів перевищує 100 МБ.";
           return prev;
         }
+        committed = true;
         return [
           ...prev,
           {
@@ -1002,14 +1076,30 @@ export async function addPhotosToScope(
         ];
       });
       if (refused !== null) {
+        lastRefused = refused;
         say(refused, { tone: "error" });
         break;
       }
-      startFileDraftUpload(scope, draftId, file, uploader, options?.environmentId);
+      if (committed) {
+        added += 1;
+        startFileDraftUpload(scope, draftId, file, uploader, options?.environmentId);
+      }
     }
+    return { added, duplicate, decodeFailed, refused: lastRefused };
   } finally {
     bumpPreparing(scope, -1);
   }
+}
+
+export async function addPhotosToScope(
+  scope: string,
+  files: FileList | readonly File[],
+  options?: {
+    readonly environmentId?: string | undefined;
+    readonly sourceKey?: string | undefined;
+  },
+): Promise<void> {
+  await addPhotosToScopeInternal(scope, files, options);
 }
 
 export function AttachmentKindIcon(props: {

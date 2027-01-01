@@ -10,12 +10,14 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App, Guard } from "./app.tsx";
-import { toLogin } from "./net.ts";
+import { markAuthDenied, toLogin } from "./net.ts";
 import { armSplash } from "./splash.ts";
 
 setDeskTranscriber(httpDeskTranscriber("/api/transcribe", toLogin));
 setDeskFileUploader(httpDeskFileUploader("/api/attachments/upload", toLogin));
-setDeskLatestScreenshotLoader(httpDeskLatestScreenshotLoader("/api/screenshots/latest", toLogin));
+setDeskLatestScreenshotLoader(
+  httpDeskLatestScreenshotLoader("/api/screenshots/latest", toLogin, markAuthDenied),
+);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

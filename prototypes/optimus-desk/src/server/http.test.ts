@@ -9,7 +9,11 @@ import type { Bridge } from "../shared/protocol.ts";
 import { headlessConfig } from "./config.ts";
 import type { Events } from "./events.ts";
 import { openHeadlessBridge } from "./http.ts";
-import { createLatestScreenshotStore, openScreenshotIngest } from "./screenshots.ts";
+import {
+  createLatestScreenshotStore,
+  openScreenshotIngest,
+  startScreenshotIngestServer,
+} from "./screenshots.ts";
 
 const env = { OPTIMUS_ENVIRONMENT_ID: "box", OPTIMUS_THREAD_ID: "t", T3_AUTH_TOKEN_FILE: "/token" };
 
@@ -254,6 +258,221 @@ describe("latest screenshot ingest & headless bridge read", () => {
       await Promise.all([ingestServer[Symbol.asyncDispose](), bridgeServer[Symbol.asyncDispose]()]);
       ingest.close();
       desk.close();
+    }
+  });
+
+  it("keeps the newer frame when an earlier upload finishes last, and respects capturedAt", async () => {
+    const store = createLatestScreenshotStore({ ttlMs: 60_000 });
+    const ingest = openScreenshotIngest(store, { token: VALID_TOKEN });
+    const desk = openHeadlessBridge({} as Bridge, {} as Events, { screenshots: store });
+    const ingestServer = NodeHttp.createServer(ingest.handle);
+    const bridgeServer = NodeHttp.createServer(desk.handle);
+    try {
+      await Promise.all([
+        new Promise<void>((resolve, reject) => {
+          ingestServer.once("error", reject);
+          ingestServer.listen(0, "127.0.0.1", resolve);
+        }),
+        new Promise<void>((resolve, reject) => {
+          bridgeServer.once("error", reject);
+          bridgeServer.listen(0, "127.0.0.1", resolve);
+        }),
+      ]);
+      const ingestPort = (ingestServer.address() as { port: number }).port;
+      const bridgePort = (bridgeServer.address() as { port: number }).port;
+      const bridgeUrl = `http://127.0.0.1:${bridgePort}/desk-bridge/api/screenshots/latest`;
+
+      // Request #1 opens first and streams slowly; Request #2 arrives second and finishes first.
+      const firstRequestArrived = new Promise<void>((resolve) => {
+        ingestServer.once("request", () => resolve());
+      });
+      const req1 = NodeHttp.request({
+        host: "127.0.0.1",
+        port: ingestPort,
+        path: "/screenshot?name=old-frame.png",
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${VALID_TOKEN}`,
+          "content-type": "image/png",
+          "content-length": String(TINY_PNG.length),
+        },
+      });
+      const req1Response = new Promise<{ status: number; body: Record<string, unknown> }>(
+        (resolve, reject) => {
+          req1.on("error", reject);
+          req1.on("response", async (res) => {
+            const chunks: Buffer[] = [];
+            for await (const c of res) chunks.push(c as Buffer);
+            resolve({
+              status: res.statusCode ?? 0,
+              body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
+            });
+          });
+        },
+      );
+      req1.write(TINY_PNG.subarray(0, 8));
+      await firstRequestArrived;
+
+      const req2 = await fetch(`http://127.0.0.1:${ingestPort}/screenshot?name=new-frame.jpg`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${VALID_TOKEN}`,
+          "content-type": "image/jpeg",
+        },
+        body: TINY_JPEG,
+      });
+      expect(req2.status).toBe(200);
+
+      // Now let slow request #1 finish after request #2.
+      req1.end(TINY_PNG.subarray(8));
+      const res1 = await req1Response;
+      expect(res1.status).toBe(200);
+      expect(res1.body.stale).toBe(true);
+
+      // Bridge must still serve request #2 (the newer frame).
+      const latest = await fetch(bridgeUrl);
+      expect(latest.status).toBe(200);
+      expect(latest.headers.get("x-screenshot-name")).toBe("new-frame.jpg");
+      expect(Buffer.from(await latest.arrayBuffer()).equals(TINY_JPEG)).toBe(true);
+
+      // Explicit capturedAt timestamp also rejects an older capture arriving later.
+      const newer = await fetch(
+        `http://127.0.0.1:${ingestPort}/screenshot?name=t2.png&capturedAt=1700000002000`,
+        {
+          method: "POST",
+          headers: { authorization: `Bearer ${VALID_TOKEN}`, "content-type": "image/png" },
+          body: TINY_PNG,
+        },
+      );
+      expect(newer.status).toBe(200);
+      const older = await fetch(
+        `http://127.0.0.1:${ingestPort}/screenshot?name=t1.jpg&capturedAt=1700000001000`,
+        {
+          method: "POST",
+          headers: { authorization: `Bearer ${VALID_TOKEN}`, "content-type": "image/jpeg" },
+          body: TINY_JPEG,
+        },
+      );
+      expect(older.status).toBe(200);
+      expect(((await older.json()) as { stale?: boolean }).stale).toBe(true);
+      expect((await fetch(bridgeUrl)).headers.get("x-screenshot-name")).toBe("t2.png");
+    } finally {
+      await Promise.all([ingestServer[Symbol.asyncDispose](), bridgeServer[Symbol.asyncDispose]()]);
+      ingest.close();
+      desk.close();
+    }
+  });
+
+  it("preserves multipart binary bytes containing boundary-like data and handles emoji-truncated filenames", async () => {
+    const store = createLatestScreenshotStore({ ttlMs: 60_000 });
+    const ingest = openScreenshotIngest(store, { token: VALID_TOKEN });
+    const desk = openHeadlessBridge({} as Bridge, {} as Events, { screenshots: store });
+    const ingestServer = NodeHttp.createServer(ingest.handle);
+    const bridgeServer = NodeHttp.createServer(desk.handle);
+    try {
+      await Promise.all([
+        new Promise<void>((resolve, reject) => {
+          ingestServer.once("error", reject);
+          ingestServer.listen(0, "127.0.0.1", resolve);
+        }),
+        new Promise<void>((resolve, reject) => {
+          bridgeServer.once("error", reject);
+          bridgeServer.listen(0, "127.0.0.1", resolve);
+        }),
+      ]);
+      const ingestPort = (ingestServer.address() as { port: number }).port;
+      const bridgePort = (bridgeServer.address() as { port: number }).port;
+      const bridgeUrl = `http://127.0.0.1:${bridgePort}/desk-bridge/api/screenshots/latest`;
+
+      // Binary PNG payload containing a substring matching the multipart boundary mid-line.
+      const boundary = "----deskBoundaryInner";
+      const pngWithMarker = Buffer.concat([TINY_PNG, Buffer.from(`inner--${boundary}tail`)]);
+      const emojiName = `${"a".repeat(119)}📸extra.png`;
+      const multipartBody = Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename*=UTF-8''${encodeURIComponent(emojiName)}\r\nContent-Type: image/png\r\n\r\n`,
+        ),
+        pngWithMarker,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]);
+
+      const uploaded = await fetch(`http://127.0.0.1:${ingestPort}/screenshot`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${VALID_TOKEN}`,
+          "content-type": `multipart/form-data; boundary=${boundary}`,
+        },
+        body: multipartBody,
+      });
+      expect(uploaded.status).toBe(200);
+
+      const latest = await fetch(bridgeUrl);
+      expect(latest.status).toBe(200);
+      expect(Buffer.from(await latest.arrayBuffer()).equals(pngWithMarker)).toBe(true);
+      const decodedName = decodeURIComponent(latest.headers.get("x-screenshot-name") ?? "");
+      expect(decodedName).toBe(`${"a".repeat(119)}📸`);
+    } finally {
+      await Promise.all([ingestServer[Symbol.asyncDispose](), bridgeServer[Symbol.asyncDispose]()]);
+      ingest.close();
+      desk.close();
+    }
+  });
+
+  it("disables only screenshot ingest on unreadable token or occupied port while bridge keeps serving", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "desk-shot-resilience-"));
+    const tokenFile = NodePath.join(dir, "screenshot.token");
+    await NodeFSP.writeFile(tokenFile, VALID_TOKEN, { mode: 0o600 });
+
+    const store = createLatestScreenshotStore({ ttlMs: 60_000 });
+    const desk = openHeadlessBridge({} as Bridge, {} as Events, { screenshots: store });
+    const bridgeServer = NodeHttp.createServer(desk.handle);
+    const blockerServer = NodeHttp.createServer((_req, res) => res.end());
+    const quietLog = { log() {}, error() {} };
+    try {
+      await Promise.all([
+        new Promise<void>((resolve, reject) => {
+          bridgeServer.once("error", reject);
+          bridgeServer.listen(0, "127.0.0.1", resolve);
+        }),
+        new Promise<void>((resolve, reject) => {
+          blockerServer.once("error", reject);
+          blockerServer.listen(0, "127.0.0.1", resolve);
+        }),
+      ]);
+      const bridgePort = (bridgeServer.address() as { port: number }).port;
+      const occupiedPort = (blockerServer.address() as { port: number }).port;
+
+      // Unreadable token path (directory instead of file) does not throw.
+      expect(
+        await startScreenshotIngestServer(
+          store,
+          { host: "127.0.0.1", port: occupiedPort, tokenFile: dir },
+          quietLog,
+        ),
+      ).toBeNull();
+
+      // Occupied ingest port returns null instead of crashing the bridge.
+      expect(
+        await startScreenshotIngestServer(
+          store,
+          { host: "127.0.0.1", port: occupiedPort, tokenFile },
+          quietLog,
+        ),
+      ).toBeNull();
+
+      // Bridge stays healthy and serves 204 for latest screenshot.
+      expect((await fetch(`http://127.0.0.1:${bridgePort}/desk-bridge/health`)).status).toBe(200);
+      expect(
+        (await fetch(`http://127.0.0.1:${bridgePort}/desk-bridge/api/screenshots/latest`)).status,
+      ).toBe(204);
+    } finally {
+      await Promise.all([
+        bridgeServer[Symbol.asyncDispose](),
+        blockerServer[Symbol.asyncDispose](),
+      ]);
+      desk.close();
+      store.clear();
+      await NodeFSP.rm(dir, { recursive: true, force: true });
     }
   });
 });

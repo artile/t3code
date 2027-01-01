@@ -10,8 +10,8 @@ import { openDesk, openHeadlessBridge } from "./http.ts";
 import { openPush } from "./push.ts";
 import {
   createLatestScreenshotStore,
-  MIN_SCREENSHOT_TOKEN_LEN,
-  openScreenshotIngest,
+  startScreenshotIngestServer,
+  type StartedScreenshotIngest,
 } from "./screenshots.ts";
 import { openSignIn } from "./signIn.ts";
 import { keepVoice } from "./voice.ts";
@@ -70,46 +70,7 @@ const events = openEvents(bridge);
 const screenshotStore = createLatestScreenshotStore({
   ttlMs: config.screenshotIngest?.ttlMs,
 });
-let screenshotIngestServer: NodeHttp.Server | null = null;
-let screenshotIngest: ReturnType<typeof openScreenshotIngest> | null = null;
-
-function openScreenshotIngestListener() {
-  const ingestConfig = config.screenshotIngest;
-  if (!headless || !ingestConfig) return;
-  let token: string;
-  try {
-    token = NodeFS.readFileSync(ingestConfig.tokenFile, "utf8").trim();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      console.log(`screenshot ingest disabled: token file missing (${ingestConfig.tokenFile})`);
-      return;
-    }
-    throw error;
-  }
-  if (token.length < MIN_SCREENSHOT_TOKEN_LEN) {
-    console.error(
-      `screenshot ingest disabled: token in ${ingestConfig.tokenFile} is shorter than ${MIN_SCREENSHOT_TOKEN_LEN} chars`,
-    );
-    return;
-  }
-  const ingest = openScreenshotIngest(screenshotStore, { token });
-  const server = NodeHttp.createServer((req, res) => ingest.handle(req, res));
-  server.headersTimeout = 10_000;
-  server.maxConnections = 20;
-  server.requestTimeout = 30_000;
-  server.keepAliveTimeout = 15_000;
-  server.on("error", (error: NodeJS.ErrnoException) => {
-    console.error(
-      `screenshot ingest cannot listen on ${ingestConfig.host}:${ingestConfig.port}: ${error.code ?? error.message}`,
-    );
-    process.exit(1);
-  });
-  server.listen(ingestConfig.port, ingestConfig.host, () => {
-    console.log(`screenshot ingest listens on ${ingestConfig.host}:${ingestConfig.port}`);
-  });
-  screenshotIngest = ingest;
-  screenshotIngestServer = server;
-}
+let screenshotIngest: StartedScreenshotIngest | null = null;
 
 function openFullDesk(full: DeskConfig) {
   const signIn = openSignIn(STATE);
@@ -132,7 +93,9 @@ const desk = headless
   ? openHeadlessBridge(bridge, events, { ...config, screenshots: screenshotStore })
   : openFullDesk(config as DeskConfig);
 answer = desk.handle;
-openScreenshotIngestListener();
+if (headless && config.screenshotIngest) {
+  screenshotIngest = await startScreenshotIngestServer(screenshotStore, config.screenshotIngest);
+}
 console.log(
   `the desk is ready${headless ? " (headless bridge)" : FAKE ? ` with fake data${OPEN ? ", no sign-in" : ""}` : ""}`,
 );
@@ -146,8 +109,6 @@ const stop = () => {
   screenshotIngest?.close();
   screenshotStore.clear();
   events.close();
-  screenshotIngestServer?.close();
-  screenshotIngestServer?.closeAllConnections();
   servers.forEach((server) => {
     server.close();
     server.closeAllConnections();

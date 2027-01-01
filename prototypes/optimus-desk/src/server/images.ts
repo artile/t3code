@@ -131,13 +131,14 @@ function sanitizeImageName(raw: unknown, mimeType: DeskImageMimeType, index: num
 export function sanitizeFileName(raw: unknown, fallback = "file.bin", maxLength = 255): string {
   if (typeof raw !== "string") return fallback;
   const base = raw
+    .toWellFormed()
     .replaceAll("\\", "/")
     .split("/")
     .at(-1)
     ?.replace(/[\p{Cc}<>:"|?*]/gu, "")
     .trim();
   if (!base || base === "." || base === "..") return fallback;
-  return base.slice(0, maxLength);
+  return Array.from(base).slice(0, maxLength).join("");
 }
 
 export function normalizeUploadMimeType(raw: unknown): string {
