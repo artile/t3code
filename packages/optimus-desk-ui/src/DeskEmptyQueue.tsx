@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import { cn } from "./cn.ts";
 import { workThreadHref } from "./deeplink.ts";
@@ -95,7 +95,7 @@ function AutobotMissionRow(props: {
   );
 
   const rowClassName =
-    "desk-pressable flex min-h-14 w-full cursor-pointer items-center gap-3 border-(--desk-line-subtle) border-t px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle)";
+    "flex min-h-14 w-full cursor-pointer items-center gap-3 border-(--desk-line-subtle) border-t px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)";
 
   const content = (
     <>
@@ -175,7 +175,7 @@ function PausedCardRow(props: {
     <button
       type="button"
       onClick={() => onOpen(card)}
-      className="desk-pressable flex min-h-14 w-full cursor-pointer items-center gap-3 border-(--desk-line-subtle) border-t px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle)"
+      className="flex min-h-14 w-full cursor-pointer items-center gap-3 border-(--desk-line-subtle) border-t px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)"
     >
       {renderPlainProjectIcon(
         {
@@ -206,10 +206,36 @@ function PausedCardRow(props: {
   );
 }
 
+function CollapsiblePanel(props: {
+  readonly open: boolean;
+  readonly id: string;
+  readonly labelledBy: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div
+      id={props.id}
+      role="region"
+      aria-labelledby={props.labelledBy}
+      aria-hidden={!props.open}
+      inert={!props.open}
+      data-open={props.open ? "true" : "false"}
+      className="desk-collapse"
+    >
+      <div>{props.children}</div>
+    </div>
+  );
+}
+
 export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
   const { aside, now, offline = false, onOpenAsideCard, onOpenOptimus } = props;
   const [workOpen, setWorkOpen] = useState(false);
   const [asideOpen, setAsideOpen] = useState(false);
+  const baseId = useId();
+  const workTriggerId = `${baseId}-work-trigger`;
+  const workPanelId = `${baseId}-work-panel`;
+  const asideTriggerId = `${baseId}-aside-trigger`;
+  const asidePanelId = `${baseId}-aside-panel`;
 
   const orderedWork = orderEmptyQueueWork(props.working);
   const hasAsideToggle = aside.length > 0 && onOpenAsideCard !== undefined;
@@ -217,8 +243,9 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
 
   return (
     <div
+      data-desk-empty-queue
       className={cn(
-        "my-auto mx-auto flex w-full max-w-[388px] flex-col items-center gap-5 px-3 py-5",
+        "desk-empty-queue mx-auto flex w-full max-w-[388px] shrink-0 flex-col items-center gap-5 px-3 pb-6",
         props.className,
       )}
     >
@@ -241,10 +268,12 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
         {orderedWork.length > 0 ? (
           <div className="w-full overflow-hidden rounded-[18px] border border-(--desk-line) bg-(--desk-surface)">
             <button
+              id={workTriggerId}
               type="button"
               aria-expanded={workOpen}
+              aria-controls={workPanelId}
               onClick={() => setWorkOpen((was) => !was)}
-              className="desk-pressable flex min-h-13 w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle)"
+              className="flex min-h-13 w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)"
             >
               <DeskWorkingIcon className="size-4 shrink-0 text-(--desk-info)" />
               <span className="shrink-0 whitespace-nowrap font-medium text-(--desk-ink) text-[14px]">
@@ -254,52 +283,58 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
                 {orderedWork.length}
               </span>
               <span className="flex-1" />
-              {!workOpen ? (
-                <span className="flex shrink-0 items-center gap-1.5">
-                  {orderedWork.slice(0, MAX_PREVIEW_ICONS).map((work) => (
-                    <span key={work.key} className="inline-flex shrink-0 items-center">
-                      {renderPlainProjectIcon(
-                        {
-                          environmentId: work.environmentId,
-                          projectId: work.projectId,
-                          label: work.label,
-                          projectIcon: work.projectIcon,
-                        },
-                        "size-4 shrink-0",
-                        props.renderProjectIcon,
-                      )}
-                    </span>
-                  ))}
-                </span>
-              ) : null}
+              <span
+                aria-hidden={workOpen}
+                className={cn(
+                  "flex shrink-0 items-center gap-1.5 transition-opacity duration-(--desk-t-fast) ease-(--desk-ease) motion-reduce:transition-none",
+                  workOpen ? "pointer-events-none opacity-0" : "opacity-100",
+                )}
+              >
+                {orderedWork.slice(0, MAX_PREVIEW_ICONS).map((work) => (
+                  <span key={work.key} className="inline-flex shrink-0 items-center">
+                    {renderPlainProjectIcon(
+                      {
+                        environmentId: work.environmentId,
+                        projectId: work.projectId,
+                        label: work.label,
+                        projectIcon: work.projectIcon,
+                      },
+                      "size-4 shrink-0",
+                      props.renderProjectIcon,
+                    )}
+                  </span>
+                ))}
+              </span>
               <ChevronDownIcon
                 className={cn(
-                  "size-4 shrink-0 text-(--desk-ink-3) transition-transform",
+                  "size-4 shrink-0 text-(--desk-ink-3) transition-transform duration-(--desk-t-spring) ease-(--desk-ease) motion-reduce:transition-none",
                   workOpen && "rotate-180",
                 )}
               />
             </button>
-            {workOpen
-              ? orderedWork.map((work) => (
-                  <AutobotMissionRow
-                    key={work.key}
-                    work={work}
-                    now={now}
-                    onOpen={props.onOpenWork}
-                    renderProjectIcon={props.renderProjectIcon}
-                  />
-                ))
-              : null}
+            <CollapsiblePanel open={workOpen} id={workPanelId} labelledBy={workTriggerId}>
+              {orderedWork.map((work) => (
+                <AutobotMissionRow
+                  key={work.key}
+                  work={work}
+                  now={now}
+                  onOpen={props.onOpenWork}
+                  renderProjectIcon={props.renderProjectIcon}
+                />
+              ))}
+            </CollapsiblePanel>
           </div>
         ) : null}
 
         {hasAsideToggle ? (
           <div className="w-full overflow-hidden rounded-[18px] border border-(--desk-line) bg-(--desk-surface)">
             <button
+              id={asideTriggerId}
               type="button"
               aria-expanded={asideOpen}
+              aria-controls={asidePanelId}
               onClick={() => setAsideOpen((was) => !was)}
-              className="desk-pressable flex min-h-13 w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle)"
+              className="flex min-h-13 w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-(--desk-subtle) active:bg-(--desk-fill-hover)"
             >
               <ClockIcon className="size-4 shrink-0 text-(--desk-ink-3)" />
               <span className="shrink-0 whitespace-nowrap font-medium text-(--desk-ink) text-[14px]">
@@ -309,42 +344,46 @@ export function DeskEmptyQueue(props: DeskEmptyQueueProps) {
                 {aside.length}
               </span>
               <span className="flex-1" />
-              {!asideOpen ? (
-                <span className="flex shrink-0 items-center gap-1.5">
-                  {aside.slice(0, MAX_PREVIEW_ICONS).map((card) => (
-                    <span key={card.key} className="inline-flex shrink-0 items-center">
-                      {renderPlainProjectIcon(
-                        {
-                          environmentId: card.environmentId,
-                          projectId: card.projectId,
-                          label: card.label,
-                          projectIcon: card.projectIcon,
-                        },
-                        "size-4 shrink-0",
-                        props.renderProjectIcon,
-                      )}
-                    </span>
-                  ))}
-                </span>
-              ) : null}
+              <span
+                aria-hidden={asideOpen}
+                className={cn(
+                  "flex shrink-0 items-center gap-1.5 transition-opacity duration-(--desk-t-fast) ease-(--desk-ease) motion-reduce:transition-none",
+                  asideOpen ? "pointer-events-none opacity-0" : "opacity-100",
+                )}
+              >
+                {aside.slice(0, MAX_PREVIEW_ICONS).map((card) => (
+                  <span key={card.key} className="inline-flex shrink-0 items-center">
+                    {renderPlainProjectIcon(
+                      {
+                        environmentId: card.environmentId,
+                        projectId: card.projectId,
+                        label: card.label,
+                        projectIcon: card.projectIcon,
+                      },
+                      "size-4 shrink-0",
+                      props.renderProjectIcon,
+                    )}
+                  </span>
+                ))}
+              </span>
               <ChevronDownIcon
                 className={cn(
-                  "size-4 shrink-0 text-(--desk-ink-3) transition-transform",
+                  "size-4 shrink-0 text-(--desk-ink-3) transition-transform duration-(--desk-t-spring) ease-(--desk-ease) motion-reduce:transition-none",
                   asideOpen && "rotate-180",
                 )}
               />
             </button>
-            {asideOpen
-              ? aside.map((card) => (
-                  <PausedCardRow
-                    key={card.key}
-                    card={card}
-                    now={now}
-                    onOpen={onOpenAsideCard}
-                    renderProjectIcon={props.renderProjectIcon}
-                  />
-                ))
-              : null}
+            <CollapsiblePanel open={asideOpen} id={asidePanelId} labelledBy={asideTriggerId}>
+              {aside.map((card) => (
+                <PausedCardRow
+                  key={card.key}
+                  card={card}
+                  now={now}
+                  onOpen={onOpenAsideCard}
+                  renderProjectIcon={props.renderProjectIcon}
+                />
+              ))}
+            </CollapsiblePanel>
           </div>
         ) : null}
 

@@ -223,6 +223,36 @@
     isolation: isolate;
   }
 
+  /* Viewport-anchored top offset keeps empty-queue headers stationary while toggles expand below. */
+  .desk-empty-queue {
+    padding-top: clamp(1.25rem, calc(46svh - 16rem), 8rem);
+  }
+
+  .desk-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    overflow-anchor: none;
+    transition:
+      grid-template-rows var(--desk-t-spring, 240ms)
+        var(--desk-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+      opacity var(--desk-t-std, 180ms) var(--desk-ease, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+  .desk-collapse[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  .desk-collapse > div {
+    min-height: 0;
+    overflow: hidden;
+    contain: paint;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .desk-collapse {
+      transition: none;
+    }
+  }
+
   .desk-pop {
     transform-origin: top right;
     transition:
