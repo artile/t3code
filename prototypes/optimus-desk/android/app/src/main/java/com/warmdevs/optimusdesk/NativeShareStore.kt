@@ -389,6 +389,15 @@ class NativeShareStore(
                       window.location.hash = '#chat?share_error=1';
                     }
                   };
+                  var withTimeout = function(promise, ms, fallbackValue) {
+                    var timer;
+                    return Promise.race([
+                      promise,
+                      new Promise(function(resolve) {
+                        timer = setTimeout(function() { resolve(fallbackValue); }, ms);
+                      })
+                    ]).finally(function() { clearTimeout(timer); });
+                  };
                   var openDb = function() {
                     return new Promise(function(resolve, reject) {
                       var req = indexedDB.open('optimus-desk-share', 1);
@@ -419,6 +428,61 @@ class NativeShareStore(
                       db.close();
                     }
                   };
+                  var targetHash = '#chat?share=' + encodeURIComponent(token);
+                  var clearStaleTokenHash = function() {
+                    try {
+                      if (window.location.hash === targetHash) {
+                        window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + '#chat');
+                      }
+                    } catch (_histErr) {}
+                  };
+                  var tryReclaimUnconsumedRecord = async function() {
+                    try {
+                      var cleanupDb = await withTimeout(openDb(), 2000, null);
+                      if (!cleanupDb) return 'unknown';
+                      try {
+                        return await withTimeout(
+                          new Promise(function(resolve) {
+                            var tx = cleanupDb.transaction('shares', 'readwrite');
+                            var store = tx.objectStore('shares');
+                            var existed = false;
+                            var getReq = store.get(token);
+                            getReq.onsuccess = function() {
+                              if (getReq.result) {
+                                existed = true;
+                                store.delete(token);
+                              }
+                            };
+                            tx.oncomplete = function() { resolve(existed ? 'reclaimed' : 'consumed'); };
+                            tx.onerror = function() { resolve('unknown'); };
+                            tx.onabort = function() { resolve('unknown'); };
+                          }),
+                          2000,
+                          'unknown'
+                        );
+                      } finally {
+                        cleanupDb.close();
+                      }
+                    } catch (_cleanupErr) {
+                      return 'unknown';
+                    }
+                  };
+                  var finishOrDefer = async function() {
+                    var outcome = 'unknown';
+                    for (var attempt = 0; attempt < 4; attempt++) {
+                      outcome = await tryReclaimUnconsumedRecord();
+                      if (outcome !== 'unknown') break;
+                      await new Promise(function(resolve) { setTimeout(resolve, 150); });
+                    }
+                    if (outcome === 'reclaimed') {
+                      clearStaleTokenHash();
+                      await postControl('defer');
+                    } else {
+                      // Either confirmed 'consumed' or 'unknown' after retries: never re-queue a duplicate put.
+                      await postControl('ack');
+                    }
+                  };
+                  var didPut = false;
                   try {
                     var metaRes = await fetch('/api/_native/share/' + token, { cache: 'no-store' });
                     if (!metaRes.ok) {
@@ -479,55 +543,7 @@ class NativeShareStore(
                     } finally {
                       db.close();
                     }
-                    var tryReclaimUnconsumedRecord = async function() {
-                      try {
-                        var cleanupDb = await openDb();
-                        try {
-                          return await new Promise(function(resolve) {
-                            var tx = cleanupDb.transaction('shares', 'readwrite');
-                            var store = tx.objectStore('shares');
-                            var existed = false;
-                            var getReq = store.get(token);
-                            getReq.onsuccess = function() {
-                              if (getReq.result) {
-                                existed = true;
-                                store.delete(token);
-                              }
-                            };
-                            tx.oncomplete = function() { resolve(existed ? 'reclaimed' : 'consumed'); };
-                            tx.onerror = function() { resolve('unknown'); };
-                            tx.onabort = function() { resolve('unknown'); };
-                          });
-                        } finally {
-                          cleanupDb.close();
-                        }
-                      } catch (_cleanupErr) {
-                        return 'unknown';
-                      }
-                    };
-                    var targetHash = '#chat?share=' + encodeURIComponent(token);
-                    var clearStaleTokenHash = function() {
-                      try {
-                        if (window.location.hash === targetHash) {
-                          window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + '#chat');
-                        }
-                      } catch (_histErr) {}
-                    };
-                    var finishOrDefer = async function() {
-                      var outcome = 'unknown';
-                      for (var attempt = 0; attempt < 4; attempt++) {
-                        outcome = await tryReclaimUnconsumedRecord();
-                        if (outcome !== 'unknown') break;
-                        await new Promise(function(resolve) { setTimeout(resolve, 150); });
-                      }
-                      if (outcome === 'reclaimed') {
-                        clearStaleTokenHash();
-                        await postControl('defer');
-                      } else {
-                        // Either confirmed 'consumed' or 'unknown' after retries: never re-queue a duplicate put.
-                        await postControl('ack');
-                      }
-                    };
+                    didPut = true;
                     if (window.location.hash === targetHash) {
                       clearStaleTokenHash();
                     }
@@ -538,7 +554,7 @@ class NativeShareStore(
                         await finishOrDefer();
                         return;
                       }
-                      var stillThere = await isRecordStillPending();
+                      var stillThere = await withTimeout(isRecordStillPending(), 2000, true);
                       if (!stillThere) {
                         await postControl('ack');
                         return;
@@ -547,7 +563,9 @@ class NativeShareStore(
                     }
                     await finishOrDefer();
                   } catch (_err) {
-                    if (!isShellLive()) {
+                    if (didPut) {
+                      await finishOrDefer();
+                    } else if (!isShellLive()) {
                       await postControl('defer');
                     } else {
                       await fail();

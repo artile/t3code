@@ -72,7 +72,7 @@ object ScreenshotSelector {
             }
             .sortedWith(
                 compareByDescending<ScreenshotCandidate> { effectiveSortTimestampMs(it) }
-                    .thenByDescending { it.dateTakenMs ?: 0L }
+                    .thenByDescending { it.dateTakenMs }
                     .thenByDescending { it.id },
             )
             .toList()

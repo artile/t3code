@@ -137,6 +137,10 @@ class ScreenshotSelectorTest {
             dateTakenMs = 1_700_000_400_800,
         )
         assertEquals(21L, ScreenshotSelector.selectLatestScreenshot(listOf(olderSameSec, newerSameSec))?.id)
+
+        val zeroTaken = olderSameSec.copy(id = 10, dateTakenMs = 0L)
+        val nullTakenHigherId = olderSameSec.copy(id = 11, dateTakenMs = null)
+        assertEquals(10L, ScreenshotSelector.selectLatestScreenshot(listOf(nullTakenHigherId, zeroTaken))?.id)
     }
 
     @Test
