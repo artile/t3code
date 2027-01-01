@@ -25,10 +25,10 @@ class MediaStoreScreenshotRepository(
 ) {
     fun loadLatestScreenshot(): LoadedScreenshot? {
         val byModified = queryScreenshotCandidates(
-            "${MediaStore.Images.Media.DATE_MODIFIED} DESC, ${MediaStore.Images.Media.DATE_TAKEN} DESC, ${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC",
+            "${MediaStore.Images.Media.DATE_MODIFIED} DESC, ${MediaStore.Images.Media.DATE_TAKEN} DESC, ${MediaStore.Images.Media._ID} DESC",
         )
         val byAdded = queryScreenshotCandidates(
-            "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media.DATE_TAKEN} DESC, ${MediaStore.Images.Media.DATE_MODIFIED} DESC, ${MediaStore.Images.Media._ID} DESC",
+            "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media.DATE_TAKEN} DESC, ${MediaStore.Images.Media._ID} DESC",
         )
         val ranked = ScreenshotSelector.mergeAndRankCandidates(byModified, byAdded)
         for (candidate in ranked) {

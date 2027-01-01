@@ -494,15 +494,15 @@ class NativeShareStore(
                                 store.delete(token);
                               }
                             };
-                            tx.oncomplete = function() { resolve(existed); };
-                            tx.onerror = function() { resolve(true); };
-                            tx.onabort = function() { resolve(true); };
+                            tx.oncomplete = function() { resolve(existed ? 'reclaimed' : 'consumed'); };
+                            tx.onerror = function() { resolve('unknown'); };
+                            tx.onabort = function() { resolve('unknown'); };
                           });
                         } finally {
                           cleanupDb.close();
                         }
                       } catch (_cleanupErr) {
-                        return true;
+                        return 'unknown';
                       }
                     };
                     var targetHash = '#chat?share=' + encodeURIComponent(token);
@@ -514,12 +514,18 @@ class NativeShareStore(
                       } catch (_histErr) {}
                     };
                     var finishOrDefer = async function() {
-                      var reclaimed = await tryReclaimUnconsumedRecord();
-                      if (!reclaimed) {
-                        await postControl('ack');
-                      } else {
+                      var outcome = 'unknown';
+                      for (var attempt = 0; attempt < 4; attempt++) {
+                        outcome = await tryReclaimUnconsumedRecord();
+                        if (outcome !== 'unknown') break;
+                        await new Promise(function(resolve) { setTimeout(resolve, 150); });
+                      }
+                      if (outcome === 'reclaimed') {
                         clearStaleTokenHash();
                         await postControl('defer');
+                      } else {
+                        // Either confirmed 'consumed' or 'unknown' after retries: never re-queue a duplicate put.
+                        await postControl('ack');
                       }
                     };
                     if (window.location.hash === targetHash) {
