@@ -353,10 +353,18 @@ function DeskComposer(props: {
   const dictation = useStore(dictationStore);
   const supportsFiles = useHasDeskFileUploader();
   const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const pinnedBottomRef = useRef(true);
   const [cursor, setCursor] = useState(text.length);
   const { photos, preparing, hasFailed } = useScopePhotos(photoScope);
-  const canSend = !preparing && !hasFailed && (text.trim() !== "" || photos.length > 0);
   const dictating = dictation.owner === photoScope && dictation.phase !== "idle";
+  const canSend =
+    !dictating && !preparing && !hasFailed && (text.trim() !== "" || photos.length > 0);
+
+  const syncPinnedBottom = (field: HTMLTextAreaElement) => {
+    const atVisualBottom = field.scrollHeight - field.scrollTop - field.clientHeight <= 8;
+    const caretAtEnd = (field.selectionStart ?? field.value.length) >= field.value.length;
+    pinnedBottomRef.current = atVisualBottom || caretAtEnd;
+  };
 
   const slashMenu = useSlashCommandMenu({
     text,
@@ -413,12 +421,39 @@ function DeskComposer(props: {
     };
   }, [visible, pendingShareFocus, dictating, onShareFocusHandled]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the bottom/caret visible when keyboard resize or attachment strip shrinks the textarea
+  useEffect(() => {
+    const field = fieldRef.current;
+    if (!field || typeof ResizeObserver === "undefined") return;
+    let lastHeight = field.clientHeight;
+    const watch = new ResizeObserver(() => {
+      const nextHeight = field.clientHeight;
+      if (nextHeight === lastHeight) return;
+      lastHeight = nextHeight;
+      const caretAtEnd =
+        document.activeElement === field &&
+        (field.selectionStart ?? field.value.length) >= field.value.length;
+      if (pinnedBottomRef.current || caretAtEnd) {
+        field.scrollTop = field.scrollHeight;
+      }
+    });
+    watch.observe(field);
+    return () => watch.disconnect();
+  }, []);
+
   const submit = () => {
-    if (!canSend || isScopePreparingPhotos(photoScope) || hasFailedScopePhotos(photoScope)) return;
+    if (
+      dictating ||
+      !canSend ||
+      isScopePreparingPhotos(photoScope) ||
+      hasFailedScopePhotos(photoScope)
+    )
+      return;
     const attached = readScopePhotos(photoScope);
     props.onSend(text.trim(), attached);
     onTextChange("");
     setCursor(0);
+    pinnedBottomRef.current = true;
     clearScopePhotos(photoScope);
     props.onAfterSend();
     if (onDesk) fieldRef.current?.focus({ preventScroll: true });
@@ -435,9 +470,10 @@ function DeskComposer(props: {
       <SlashCommandMenu controller={slashMenu} />
       <PhotoStrip
         photos={photos}
+        singleRow
         scope={photoScope}
         onRemove={(id) => removeScopePhotoById(photoScope, id)}
-        className="px-1 pt-0.5 pb-2"
+        className="px-1 pb-1.5"
       />
       <textarea
         ref={fieldRef}
@@ -447,20 +483,31 @@ function DeskComposer(props: {
         aria-expanded={slashMenu.open || undefined}
         placeholder={props.placeholder ?? "Напиши Optimus"}
         rows={1}
+        readOnly={dictating}
         enterKeyHint={onDesk ? "send" : "enter"}
         value={text}
         onBlur={props.onFocusLeave}
+        onScroll={(event) => {
+          const field = event.currentTarget;
+          pinnedBottomRef.current = field.scrollHeight - field.scrollTop - field.clientHeight <= 8;
+        }}
         onPaste={(event) => {
+          if (dictating) {
+            event.preventDefault();
+            return;
+          }
           const files = extractClipboardFiles(event.clipboardData, hasDeskFileUploader());
           if (files.length === 0) return;
           event.preventDefault();
           void addPhotosToScope(photoScope, files, { environmentId });
         }}
         onChange={(event) => {
+          if (dictating) return;
           const field = event.currentTarget;
           const caret = field.selectionStart ?? field.value.length;
           onTextChange(field.value);
           setCursor(caret);
+          syncPinnedBottom(field);
           if (caret >= field.value.length) {
             requestAnimationFrame(() => {
               if (fieldRef.current === field && field.scrollHeight > field.clientHeight) {
@@ -471,14 +518,21 @@ function DeskComposer(props: {
         }}
         onClick={(event) => {
           setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+          syncPinnedBottom(event.currentTarget);
         }}
         onKeyUp={(event) => {
           setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+          syncPinnedBottom(event.currentTarget);
         }}
         onSelect={(event) => {
           setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+          syncPinnedBottom(event.currentTarget);
         }}
         onKeyDown={(event) => {
+          if (dictating) {
+            if (event.key === "Enter") event.preventDefault();
+            return;
+          }
           if (slashMenu.onKeyDown(event)) return;
           if (event.nativeEvent.isComposing || !onDesk) return;
           if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
@@ -487,9 +541,10 @@ function DeskComposer(props: {
         }}
         className={cn(
           "field-sizing-content block min-h-10 w-full min-w-0 resize-none overflow-y-auto overscroll-contain touch-pan-y bg-transparent px-1.5 py-1 text-(--desk-ink) text-base leading-6 placeholder:text-(--desk-ink-3) focus:outline-none md:text-[0.9375rem]",
+          dictating && "opacity-75",
           photos.length > 0
-            ? "max-h-[min(14rem,32dvh,calc(var(--desk-vvh,100dvh)*0.32))]"
-            : "max-h-[min(17rem,42dvh,calc(var(--desk-vvh,100dvh)*0.42))]",
+            ? "max-h-[clamp(3rem,min(14rem,calc(var(--desk-chat-avail,55dvh)-14.5rem)),14rem)]"
+            : "max-h-[clamp(3rem,min(17rem,calc(var(--desk-chat-avail,55dvh)-10rem)),17rem)]",
         )}
       />
       <div className="mt-0.5 flex items-center justify-between gap-1">
@@ -531,9 +586,11 @@ function DeskComposer(props: {
                 label="Голосове повідомлення"
                 className="pointer-coarse:size-10"
                 onText={(spoken) => {
-                  const next = appendDictatedText(text, spoken);
+                  const base = fieldRef.current?.value ?? text;
+                  const next = appendDictatedText(base, spoken);
                   onTextChange(next);
                   setCursor(next.length);
+                  pinnedBottomRef.current = true;
                   requestAnimationFrame(() => {
                     const field = fieldRef.current;
                     if (!field) return;
@@ -606,6 +663,7 @@ export function DeskChatView(props: DeskChatViewProps) {
   const photoScope = props.photoScope ?? "chat:composer";
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const trayWrapRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
@@ -700,18 +758,30 @@ export function DeskChatView(props: DeskChatViewProps) {
     return () => watch.disconnect();
   }, [hasChat]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors visualViewport height into a CSS variable so composer max-height shrinks cleanly when soft keyboards overlay instead of resizing dvh
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks available height below WorkTray across ResizeObserver and visualViewport so composer and Send never clip off-screen
   useEffect(() => {
+    const root = rootRef.current;
+    if (!hasChat || !root) return;
     const vv = window.visualViewport;
-    if (!hasChat || !vv) return;
     const sync = () => {
-      const node = rootRef.current;
-      if (!node || vv.height <= 0) return;
-      node.style.setProperty("--desk-vvh", `${Math.round(vv.height)}px`);
+      const rect = root.getBoundingClientRect();
+      const vvBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+      const visibleHeight = Math.max(0, Math.min(rect.height, vvBottom - rect.top));
+      const trayHeight = trayWrapRef.current?.offsetHeight ?? 0;
+      const avail = Math.max(0, Math.round(visibleHeight - trayHeight));
+      if (avail > 0) root.style.setProperty("--desk-chat-avail", `${avail}px`);
     };
     sync();
-    vv.addEventListener("resize", sync);
-    return () => vv.removeEventListener("resize", sync);
+    const watch = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
+    watch?.observe(root);
+    if (trayWrapRef.current) watch?.observe(trayWrapRef.current);
+    vv?.addEventListener("resize", sync);
+    window.addEventListener("resize", sync);
+    return () => {
+      watch?.disconnect();
+      vv?.removeEventListener("resize", sync);
+      window.removeEventListener("resize", sync);
+    };
   }, [hasChat]);
 
   if (chat === null) {
@@ -767,7 +837,9 @@ export function DeskChatView(props: DeskChatViewProps) {
           </span>
         </div>
       ) : null}
-      <DeskWorkTray work={props.work ?? []} onOpenWork={props.onOpenWork} />
+      <div ref={trayWrapRef} className="shrink-0">
+        <DeskWorkTray work={props.work ?? []} onOpenWork={props.onOpenWork} />
+      </div>
       <div
         ref={scrollerRef}
         data-chat-scroller

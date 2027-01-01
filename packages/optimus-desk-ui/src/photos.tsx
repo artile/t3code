@@ -134,6 +134,13 @@ export type ClipboardImageReadResult =
   | { readonly status: "unsupported" }
   | { readonly status: "denied" };
 
+export type ClipboardImagePasteResult =
+  | { readonly status: "ok" }
+  | { readonly status: "empty" }
+  | { readonly status: "unsupported" }
+  | { readonly status: "denied" }
+  | { readonly status: "cancelled" };
+
 export function supportsClipboardImageRead(): boolean {
   return (
     typeof navigator !== "undefined" &&
@@ -178,6 +185,35 @@ export async function readClipboardImageFiles(
   }
   if (files.length === 0) return { status: "empty" };
   return { status: "ok", files };
+}
+
+/**
+ * Marks the attachment scope preparing before `clipboard.read()` awaits so Send cannot race
+ * ahead without the pasted image, and drops late reads if the draft was cleared/sent in between.
+ */
+export async function pasteClipboardImagesToScope(
+  scope: string,
+  options?: {
+    readonly environmentId?: string | undefined;
+    readonly clipboard?: Pick<Clipboard, "read"> | undefined;
+  },
+): Promise<ClipboardImagePasteResult> {
+  const epoch = scopeEpoch.get(scope) ?? 0;
+  bumpPreparing(scope, 1);
+  try {
+    const result = await readClipboardImageFiles(options?.clipboard);
+    if ((scopeEpoch.get(scope) ?? 0) !== epoch) {
+      return { status: "cancelled" };
+    }
+    if (result.status !== "ok") return result;
+    await addPhotosToScope(scope, result.files, { environmentId: options?.environmentId });
+    if ((scopeEpoch.get(scope) ?? 0) !== epoch) {
+      return { status: "cancelled" };
+    }
+    return { status: "ok" };
+  } finally {
+    bumpPreparing(scope, -1);
+  }
 }
 
 export function extractDroppedFiles(dataTransfer: DataTransfer | null): File[] {
@@ -928,9 +964,10 @@ export function PastePhotoButton(props: {
     if (reading || full) return;
     setReading(true);
     try {
-      const result = await readClipboardImageFiles();
+      const result = await pasteClipboardImagesToScope(props.scope, {
+        environmentId: props.environmentId,
+      });
       if (result.status === "ok") {
-        await addPhotosToScope(props.scope, result.files, { environmentId: props.environmentId });
         props.onPasted?.();
       } else if (result.status === "denied") {
         say("Немає доступу до буфера обміну.", {
@@ -970,6 +1007,7 @@ export function PastePhotoButton(props: {
 export function PhotoStrip(props: {
   readonly photos: readonly PhotoDraft[];
   readonly numbered?: boolean;
+  readonly singleRow?: boolean;
   readonly scope?: string | undefined;
   readonly onRemove: (id: string, index: number) => void;
   readonly className?: string;
@@ -978,7 +1016,14 @@ export function PhotoStrip(props: {
   return (
     <div
       data-photo-strip={props.photos.length}
-      className={cn("flex flex-wrap gap-2", props.className)}
+      data-desk-scroller={props.singleRow ? "" : undefined}
+      className={cn(
+        "flex gap-2",
+        props.singleRow
+          ? "flex-nowrap overflow-x-auto overscroll-x-contain pt-2 pr-2"
+          : "flex-wrap",
+        props.className,
+      )}
     >
       {props.photos.map((item, index) =>
         isFilePhotoDraft(item) ? (

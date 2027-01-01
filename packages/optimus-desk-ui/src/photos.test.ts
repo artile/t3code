@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { extractClipboardFiles, readClipboardImageFiles } from "./photos.tsx";
+import {
+  clearScopePhotos,
+  extractClipboardFiles,
+  isScopePreparingPhotos,
+  pasteClipboardImagesToScope,
+  readClipboardImageFiles,
+  readScopePhotos,
+} from "./photos.tsx";
 
 describe("clipboard attachment helpers", () => {
   it("extracts unnamed Gboard image blobs from clipboardData.items and assigns clean names", () => {
@@ -77,5 +84,37 @@ describe("clipboard attachment helpers", () => {
       },
     });
     expect(denied).toEqual({ status: "denied" });
+  });
+
+  it("marks scope preparing during async clipboard.read() and drops late results after clearScopePhotos", async () => {
+    const scope = "test:clipboard-race";
+    clearScopePhotos(scope);
+
+    let resolveRead!: (items: ClipboardItems) => void;
+    const pendingRead = new Promise<ClipboardItems>((resolve) => {
+      resolveRead = resolve;
+    });
+
+    const pastePromise = pasteClipboardImagesToScope(scope, {
+      clipboard: { read: () => pendingRead },
+    });
+
+    // Scope must be marked preparing immediately before clipboard.read() resolves.
+    expect(isScopePreparingPhotos(scope)).toBe(true);
+
+    // Clearing the scope (e.g. draft sent or reset) invalidates the in-flight paste.
+    clearScopePhotos(scope);
+    const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
+    resolveRead([
+      {
+        types: ["image/png"],
+        getType: async () => pngBlob,
+      } as unknown as ClipboardItem,
+    ]);
+
+    const result = await pastePromise;
+    expect(result).toEqual({ status: "cancelled" });
+    expect(isScopePreparingPhotos(scope)).toBe(false);
+    expect(readScopePhotos(scope)).toEqual([]);
   });
 });
