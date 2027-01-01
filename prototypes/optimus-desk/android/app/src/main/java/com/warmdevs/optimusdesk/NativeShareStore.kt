@@ -355,10 +355,12 @@ class NativeShareStore(
         /**
          * Builds a static, injection-safe JS script that delivers a staged share into Optimus Desk's
          * IndexedDB `optimus-desk-share` with strict single-writer / single-consumer invariants:
-         * - Only Chat (`consumeSharedPayload`) ever deletes records from `shares`; this script NEVER
-         *   deletes from `shares`, so record absence after `written` proves Chat consumption.
-         * - `#chat?share=<token>` is navigated ONLY after `POST .../written?attempt=<id>` succeeds,
-         *   so Android always knows `verifyOnly=true` before Chat can ever consume the token.
+         * - This script NEVER deletes records from `shares`; in the native APK (where Web Share Target
+         *   `POST /share` is unused), Chat (`consumeSharedPayload`) is the sole remover of active tokens,
+         *   so record absence after confirmed `written` proves Chat consumption.
+         * - `#chat?share=<token>` is navigated ONLY after `POST .../written?attempt=<id>` returns HTTP 204
+         *   (atomically verified & persisted before response), so Android always knows `verifyOnly=true`
+         *   before Chat can ever consume the token.
          * - Every fetch, body read, IDB open/tx, wait poll, and final control POST fits strictly
          *   within a single 25 s global deadline (well below Android's 40 s watchdog), and every
          *   IDB Promise settles immediately on timeout even if `tx.abort()` throws `InvalidStateError`.

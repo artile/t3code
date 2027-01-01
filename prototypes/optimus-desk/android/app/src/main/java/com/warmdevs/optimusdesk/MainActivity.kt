@@ -43,11 +43,9 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.URLEncoder
 import java.util.Collections
-import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 
@@ -76,14 +74,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var mainFrameHttpError: Boolean = false
 
-    private val pendingShareQueue = ConcurrentLinkedDeque<String>()
-    private val verifyOnlyShareTokens = Collections.synchronizedSet(mutableSetOf<String>())
-    private val shareDeliveryInFlight = AtomicBoolean(false)
-    private val shareAttemptSeq = AtomicLong(0L)
-    @Volatile
-    private var inFlightShareToken: String? = null
-    @Volatile
-    private var inFlightShareAttemptId: Long = 0L
+    private val shareCoordinator = ShareDeliveryCoordinator()
+    private val shareCheckInFlight = AtomicBoolean(false)
     private var shareDeliveryTimeoutRunnable: Runnable? = null
 
     private val activeFilePathCallback = AtomicReference<ValueCallback<Array<Uri>>?>(null)
@@ -222,7 +214,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         if (!isAppShellReady && !mainFrameHttpError && OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)) {
             verifyLiveAppShellAndNotify()
-        } else if (pendingShareQueue.isNotEmpty()) {
+        } else if (shareCoordinator.hasPending()) {
             deliverNextPendingShare()
         }
     }
@@ -749,34 +741,60 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             is NativeShareRoute.Written -> {
-                mainHandler.post {
-                    onShareDeliveryWritten(route.token, route.attemptId)
+                val accepted = shareCoordinator.markWritten(route.token, route.attemptId)
+                if (accepted) {
+                    emptyResponse(204, "No Content")
+                } else {
+                    emptyResponse(409, "Conflict")
                 }
-                emptyResponse(204, "No Content")
             }
             is NativeShareRoute.Ack -> {
-                mainHandler.post {
-                    onShareDeliveryCompleted(route.token, route.attemptId)
+                val accepted = shareCoordinator.complete(route.token, route.attemptId)
+                if (!accepted) {
+                    emptyResponse(409, "Conflict")
+                } else {
+                    shareStore.release(route.token)
+                    mainHandler.post { onShareDeliveryCompletedUi() }
+                    emptyResponse(204, "No Content")
                 }
-                emptyResponse(204, "No Content")
             }
             is NativeShareRoute.Defer -> {
-                mainHandler.post {
-                    onShareDeliveryDeferred(route.token, route.attemptId, markVerifyOnly = false)
+                val accepted = shareCoordinator.defer(
+                    token = route.token,
+                    attemptId = route.attemptId,
+                    markVerifyOnly = false,
+                    isActive = { shareStore.hasActive(it) },
+                )
+                if (!accepted) {
+                    emptyResponse(409, "Conflict")
+                } else {
+                    mainHandler.post { onShareDeliveryDeferredUi() }
+                    emptyResponse(204, "No Content")
                 }
-                emptyResponse(204, "No Content")
             }
             is NativeShareRoute.Recheck -> {
-                mainHandler.post {
-                    onShareDeliveryDeferred(route.token, route.attemptId, markVerifyOnly = true)
+                val accepted = shareCoordinator.defer(
+                    token = route.token,
+                    attemptId = route.attemptId,
+                    markVerifyOnly = true,
+                    isActive = { shareStore.hasActive(it) },
+                )
+                if (!accepted) {
+                    emptyResponse(409, "Conflict")
+                } else {
+                    mainHandler.post { onShareDeliveryDeferredUi() }
+                    emptyResponse(204, "No Content")
                 }
-                emptyResponse(204, "No Content")
             }
             is NativeShareRoute.Fail -> {
-                mainHandler.post {
-                    onShareDeliveryCompleted(route.token, route.attemptId)
+                val accepted = shareCoordinator.complete(route.token, route.attemptId)
+                if (!accepted) {
+                    emptyResponse(409, "Conflict")
+                } else {
+                    shareStore.release(route.token)
+                    mainHandler.post { onShareDeliveryCompletedUi() }
+                    emptyResponse(204, "No Content")
                 }
-                emptyResponse(204, "No Content")
             }
         }
     }
@@ -791,7 +809,7 @@ class MainActivity : AppCompatActivity() {
         val copy = Intent(intent)
         shareExecutor.execute {
             val token = shareStore.stageFromIntent(copy, contentResolver) ?: return@execute
-            pendingShareQueue.add(token)
+            shareCoordinator.enqueue(token)
             mainHandler.post {
                 if (!isFinishing && !isDestroyed) {
                     if (isAppShellReady) {
@@ -806,54 +824,41 @@ class MainActivity : AppCompatActivity() {
 
     private fun deliverNextPendingShare() {
         if (!isAppShellReady || !OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)) return
-        if (pendingShareQueue.isEmpty()) return
-        if (!shareDeliveryInFlight.compareAndSet(false, true)) return
+        if (!shareCoordinator.hasPending() || shareCoordinator.isInFlight()) return
+        if (!shareCheckInFlight.compareAndSet(false, true)) return
 
         val checkScript =
             "(function(){return window.location.origin==='${OriginPolicy.APP_ORIGIN}'&&document.getElementById('root')!==null&&document.documentElement.dataset.authDenied!=='1';})()"
         webView.evaluateJavascript(checkScript) { raw ->
-            if (isFinishing || isDestroyed) {
-                shareDeliveryInFlight.set(false)
-                return@evaluateJavascript
-            }
+            shareCheckInFlight.set(false)
+            if (isFinishing || isDestroyed) return@evaluateJavascript
             val live = raw?.trim() == "true" && OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)
             if (!live) {
                 isAppShellReady = false
-                shareDeliveryInFlight.set(false)
                 return@evaluateJavascript
             }
 
-            var token: String? = null
-            while (token == null) {
-                val next = pendingShareQueue.pollFirst() ?: break
-                if (shareStore.hasActive(next)) {
-                    token = next
-                }
-            }
-            if (token == null) {
-                shareDeliveryInFlight.set(false)
-                return@evaluateJavascript
-            }
-            val attemptId = shareAttemptSeq.incrementAndGet()
-            val verifyOnly = verifyOnlyShareTokens.contains(token)
-            val script = NativeShareStore.buildDeliveryScript(token, attemptId, verifyOnly)
+            val attempt = shareCoordinator.beginNextAttempt { shareStore.hasActive(it) } ?: return@evaluateJavascript
+            val script = NativeShareStore.buildDeliveryScript(
+                token = attempt.token,
+                attemptId = attempt.attemptId,
+                verifyOnly = attempt.verifyOnly,
+            )
             if (script == null) {
-                verifyOnlyShareTokens -= token
-                shareStore.release(token)
-                shareDeliveryInFlight.set(false)
+                shareCoordinator.abortInvalidAttempt(attempt.token, attempt.attemptId)
+                shareStore.release(attempt.token)
                 deliverNextPendingShare()
                 return@evaluateJavascript
             }
 
-            inFlightShareToken = token
-            inFlightShareAttemptId = attemptId
             val timeout = Runnable {
-                if (inFlightShareToken == token && inFlightShareAttemptId == attemptId) {
-                    onShareDeliveryDeferred(
-                        deferredToken = token,
-                        attemptId = attemptId,
-                        markVerifyOnly = verifyOnlyShareTokens.contains(token),
-                    )
+                val timedOut = shareCoordinator.deferOnTimeout(
+                    token = attempt.token,
+                    attemptId = attempt.attemptId,
+                    isActive = { shareStore.hasActive(it) },
+                )
+                if (timedOut) {
+                    onShareDeliveryDeferredUi()
                 }
             }
             shareDeliveryTimeoutRunnable = timeout
@@ -862,44 +867,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun enqueueShareAtFront(token: String) {
-        if (!shareStore.hasActive(token)) {
-            verifyOnlyShareTokens -= token
-            return
-        }
-        if (!pendingShareQueue.contains(token)) {
-            pendingShareQueue.addFirst(token)
-        }
-    }
-
     private fun requeueInFlightShareOnNavigation() {
-        val token = inFlightShareToken ?: return
-        inFlightShareToken = null
-        inFlightShareAttemptId = 0L
-        shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-        shareDeliveryTimeoutRunnable = null
-        shareDeliveryInFlight.set(false)
-        enqueueShareAtFront(token)
-    }
-
-    private fun onShareDeliveryWritten(writtenToken: String, attemptId: Long?) {
-        if (inFlightShareToken != writtenToken || attemptId == null || inFlightShareAttemptId != attemptId) return
-        verifyOnlyShareTokens += writtenToken
-    }
-
-    private fun onShareDeliveryDeferred(deferredToken: String, attemptId: Long?, markVerifyOnly: Boolean) {
-        if (inFlightShareToken != deferredToken || attemptId == null || inFlightShareAttemptId != attemptId) return
-        inFlightShareToken = null
-        inFlightShareAttemptId = 0L
-        shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-        shareDeliveryTimeoutRunnable = null
-        shareDeliveryInFlight.set(false)
-        if (markVerifyOnly) {
-            verifyOnlyShareTokens += deferredToken
-        } else {
-            verifyOnlyShareTokens -= deferredToken
+        val requeued = shareCoordinator.requeueOnNavigation { shareStore.hasActive(it) } ?: return
+        if (requeued.attemptId > 0L) {
+            shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            shareDeliveryTimeoutRunnable = null
         }
-        enqueueShareAtFront(deferredToken)
+    }
+
+    private fun onShareDeliveryDeferredUi() {
+        shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        shareDeliveryTimeoutRunnable = null
         if (!isFinishing && !isDestroyed && OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)) {
             // Re-verify live shell state without stranding MediaStore screenshot reads if the page is healthy.
             verifyLiveAppShellAndNotify(deliverShares = false)
@@ -908,16 +886,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun onShareDeliveryCompleted(completedToken: String, attemptId: Long?) {
-        if (inFlightShareToken != completedToken || attemptId == null || inFlightShareAttemptId != attemptId) return
-        inFlightShareToken = null
-        inFlightShareAttemptId = 0L
+    private fun onShareDeliveryCompletedUi() {
         shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         shareDeliveryTimeoutRunnable = null
-        shareDeliveryInFlight.set(false)
-        verifyOnlyShareTokens -= completedToken
-        shareStore.release(completedToken)
-        if (!isFinishing && !isDestroyed && pendingShareQueue.isNotEmpty()) {
+        if (!isFinishing && !isDestroyed && shareCoordinator.hasPending()) {
             mainHandler.postDelayed({ deliverNextPendingShare() }, SHARE_QUEUE_NEXT_DELAY_MS)
         }
     }
