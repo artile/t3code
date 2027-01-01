@@ -10,7 +10,7 @@ import {
 } from "@t3tools/optimus-desk-ui/store";
 import { say } from "@t3tools/optimus-desk-ui/toast";
 import type { DeskSlashCatalog } from "@t3tools/optimus-desk-ui/types";
-import { cardBucketOf } from "@t3tools/shared/cardPriority";
+import { cardBucketOf, sortClosedCardsDesc } from "@t3tools/shared/cardPriority";
 
 import {
   type CardEdit,
@@ -124,7 +124,7 @@ export function recordClosedCard(
     closedPhotos.set(card.key, extra.attachments);
   }
   closedCardsStore.set((items) => {
-    const deduped = [
+    const deduped = sortClosedCardsDesc([
       {
         key: card.key,
         environmentId: card.environmentId,
@@ -150,7 +150,7 @@ export function recordClosedCard(
         action,
       },
       ...items.filter((other) => other.key !== card.key),
-    ];
+    ]);
     const evicted = Math.max(0, deduped.length - KEPT_CLOSED);
     if (evicted > 0) {
       closedOverflowStore.set((count) => Math.max(0, count) + evicted);
@@ -407,7 +407,7 @@ const stream = listen(
         event.state.demoClosed.length > 0 &&
         closedCardsStore.get().length === 0
       ) {
-        closedCardsStore.set(event.state.demoClosed);
+        closedCardsStore.set(sortClosedCardsDesc(event.state.demoClosed));
       }
       const nextKeys = new Set(event.state.cards.map((card) => card.key));
       if (prev !== null) {

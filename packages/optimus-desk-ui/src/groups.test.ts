@@ -55,18 +55,18 @@ describe("groups", () => {
     expect(findCollapsedDeskGroupIdFor(groups, "waiting", "env1:t2", collapsed)).toBeNull();
   });
 
-  it("scopes collapse state independently across waiting, aside, and closed", () => {
+  it("scopes collapse state independently across waiting and aside", () => {
     const store = createCollapsedGroupsStore("test:desk:groups");
     store.toggle("waiting", "env1:t1");
-    store.toggle("closed", "env1:t1");
+    store.toggle("aside", "env1:t1");
     expect(store.store.get().has("waiting:env1:t1")).toBe(true);
-    expect(store.store.get().has("closed:env1:t1")).toBe(true);
+    expect(store.store.get().has("aside:env1:t1")).toBe(true);
 
     store.expandScope("waiting");
     expect(store.store.get().has("waiting:env1:t1")).toBe(false);
-    expect(store.store.get().has("closed:env1:t1")).toBe(true);
+    expect(store.store.get().has("aside:env1:t1")).toBe(true);
 
-    store.expandById("closed:env1:t1");
+    store.expandById("aside:env1:t1");
     expect(store.store.get().size).toBe(0);
   });
 });

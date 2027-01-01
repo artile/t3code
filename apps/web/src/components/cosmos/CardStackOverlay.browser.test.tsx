@@ -550,7 +550,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     );
   });
 
-  it("collapses and persists multi-card groups in Черга and Закриті, aligns Cmd+1..9 and arrows with visible cards, and hides the queue scrollbar", async () => {
+  it("collapses and persists multi-card groups in Черга, shows Закриті as a flat newest-first list, aligns Cmd+1..9 and arrows with visible cards, and hides the queue scrollbar", async () => {
     resetCardState();
     const malThread: FakeThread = {
       ...threadWithHistory("thread-mal", 1),
@@ -595,7 +595,7 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
         environmentId: ENVIRONMENT_ID,
         threadId: malThread.id,
         label: "coop MAL",
-        summary: "Closed MAL one",
+        summary: "Closed MAL old",
         kind: "decision",
         createdAt: "2026-12-28T20:00:00.000Z",
         closedAt: "2026-12-28T20:05:00.000Z",
@@ -603,12 +603,25 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
         answerText: "✓ Так",
       },
       {
+        key: `${ENVIRONMENT_ID}:${optimusThread.id}:opt-closed-1-html`,
+        cardId: "opt-closed-1-html",
+        environmentId: ENVIRONMENT_ID,
+        threadId: optimusThread.id,
+        label: "Optimus",
+        summary: "Closed Optimus middle",
+        kind: "decision",
+        createdAt: "2026-12-28T20:30:00.000Z",
+        closedAt: "2026-12-28T20:45:00.000Z",
+        reason: "answered",
+        answerText: "✓ Добре",
+      },
+      {
         key: `${ENVIRONMENT_ID}:${malThread.id}:mal-closed-2-html`,
         cardId: "mal-closed-2-html",
         environmentId: ENVIRONMENT_ID,
         threadId: malThread.id,
         label: "coop MAL",
-        summary: "Closed MAL two",
+        summary: "Closed MAL newest",
         kind: "result",
         createdAt: "2026-12-28T21:00:00.000Z",
         closedAt: "2026-12-28T21:05:00.000Z",
@@ -704,16 +717,27 @@ describe("CardStackOverlay Cmd+1..9, card retention, closed tab, and decision re
     expect(malToggle.element().getAttribute("aria-expanded")).toBe("true");
     expect(optimusToggle.element().getAttribute("aria-expanded")).toBe("true");
 
-    // Закриті groups are collapsible independently from Черга
-    await userEvent.click(nav.getByRole("tab", { name: /Закриті 2/ }));
-    const closedMalToggle = nav.getByRole("button", { name: /coop MAL/ });
-    await expect.element(closedMalToggle).toBeVisible();
-    expect(closedMalToggle.element().getAttribute("aria-expanded")).toBe("true");
-    await userEvent.click(closedMalToggle);
-    expect(closedMalToggle.element().getAttribute("aria-expanded")).toBe("false");
-    await expect.element(page.getByText("Усі групи в «Закриті» згорнуто")).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Розгорнути всі" }));
-    await expect.element(nav.getByText("Closed MAL two")).toBeVisible();
+    // Закриті is always a flat ungrouped list sorted strictly newest-first across threads
+    await userEvent.click(nav.getByRole("tab", { name: /Закриті 3/ }));
+    expect(nav.element().querySelectorAll("[data-stack-group]")).toHaveLength(0);
+    const closedRows = Array.from(nav.element().querySelectorAll("button[aria-current]"));
+    expect(closedRows).toHaveLength(3);
+    expect(closedRows[0]!.textContent).toContain("coop MAL");
+    expect(closedRows[0]!.textContent).toContain("Closed MAL newest");
+    expect(closedRows[1]!.textContent).toContain("Optimus");
+    expect(closedRows[1]!.textContent).toContain("Closed Optimus middle");
+    expect(closedRows[2]!.textContent).toContain("coop MAL");
+    expect(closedRows[2]!.textContent).toContain("Closed MAL old");
+    expect(closedRows[0]!.getAttribute("aria-current")).toBe("true");
+    await userEvent.click(footer.getByRole("button", { name: "→" }));
+    await vi.waitFor(() =>
+      expect(
+        nav
+          .getByRole("button", { name: /Closed Optimus middle/ })
+          .element()
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
   });
 
   it("middle-click closes the clicked card in Черга and Відкладені, preserves active card for inactive clicks, advances on active click, and ignores group headers and Закриті", async () => {

@@ -1096,11 +1096,11 @@ describe("collapsible stack groups", () => {
 
     const malWaitingId = collapsedGroupId("waiting", "3:local:mal");
     const soloWaitingId = collapsedGroupId("waiting", "3:local:solo");
-    const malClosedId = collapsedGroupId("closed", "3:local:mal");
+    const malAsideId = collapsedGroupId("aside", "3:local:mal");
 
     toggleCollapsedStackGroup(malWaitingId);
     toggleCollapsedStackGroup(soloWaitingId);
-    toggleCollapsedStackGroup(malClosedId);
+    toggleCollapsedStackGroup(malAsideId);
 
     const collapsed = appAtomRegistry.get(collapsedStackGroupsAtom);
     expect(isStackGroupCollapsed("waiting", groups[0]!, collapsed)).toBe(true);
@@ -1112,10 +1112,10 @@ describe("collapsible stack groups", () => {
 
     expandCollapsedStackScope("waiting");
     expect(appAtomRegistry.get(collapsedStackGroupsAtom).has(malWaitingId)).toBe(false);
-    expect(appAtomRegistry.get(collapsedStackGroupsAtom).has(malClosedId)).toBe(true);
+    expect(appAtomRegistry.get(collapsedStackGroupsAtom).has(malAsideId)).toBe(true);
 
-    expandCollapsedStackGroup(malClosedId);
-    expect(appAtomRegistry.get(collapsedStackGroupsAtom).has(malClosedId)).toBe(false);
+    expandCollapsedStackGroup(malAsideId);
+    expect(appAtomRegistry.get(collapsedStackGroupsAtom).has(malAsideId)).toBe(false);
   });
 });
 

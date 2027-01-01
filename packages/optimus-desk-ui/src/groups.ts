@@ -3,7 +3,7 @@ import { cardBucketOf } from "@t3tools/shared/cardPriority";
 import { createStore, keep, readKept, type Store } from "./store.ts";
 import type { DeskCardKind, DeskTier } from "./types.ts";
 
-export type DeskGroupScope = "waiting" | "aside" | "closed";
+export type DeskGroupScope = "waiting" | "aside";
 
 export interface DeskGroup<T> {
   readonly groupKey: string;

@@ -640,8 +640,6 @@ export function CardStackOverlay() {
   });
   const waitingGroups = groupStackItems(waiting, stackGroupKey);
   const visibleWaiting = visibleGroupItems(waitingGroups, "waiting", collapsedGroups);
-  const closedGroups = groupStackItems(closedItems, (entry) => threadGroupKey(entry.item));
-  const visibleClosed = visibleGroupItems(closedGroups, "closed", collapsedGroups);
   const visibleWaitingKeys = new Set(visibleWaiting.map((item) => item.key));
   const closedByKey = new Map(closedItems.map((entry) => [entry.item.key, entry] as const));
   const foundActive = [...waiting, ...aside].find((item) => item.key === shownKey) ?? null;
@@ -656,7 +654,7 @@ export function CardStackOverlay() {
   const shown = composing
     ? null
     : stackTab === "closed" && closedItems.length > 0 && !foundIsClosed && found === null
-      ? (visibleClosed[0]?.item ?? null)
+      ? (closedItems[0]?.item ?? null)
       : (found ??
         (shownKey === null
           ? ((routeItem && visibleWaitingKeys.has(routeItem.key) ? routeItem : null) ??
@@ -667,7 +665,7 @@ export function CardStackOverlay() {
   const newer =
     shown !== null && shown.key === heldKey ? newerVersionOf(shown, inStack.waiting) : null;
   const visibleShownIndex = visibleWaiting.findIndex((item) => item.key === shown?.key);
-  const visibleClosedIndex = visibleClosed.findIndex((entry) => entry.item.key === shown?.key);
+  const closedIndex = closedItems.findIndex((entry) => entry.item.key === shown?.key);
   const shownIsAside = shown !== null && aside.some((item) => item.key === shown.key);
   const shownClosed = shown !== null ? (closedByKey.get(shown.key) ?? null) : null;
   const shownIsClosed = shownClosed !== null;
@@ -675,12 +673,8 @@ export function CardStackOverlay() {
   const envLabelFor = (environmentId: StackItem["environmentId"]) =>
     showEnvBadge ? (environmentLabelById.get(environmentId) ?? null) : null;
   const collapsedActiveGroupId =
-    open && !composing && found !== null
-      ? shownIsClosed
-        ? findCollapsedGroupIdFor(closedGroups, "closed", threadGroupKey(found), collapsedGroups)
-        : !shownIsAside
-          ? findCollapsedGroupIdFor(waitingGroups, "waiting", stackGroupKey(found), collapsedGroups)
-          : null
+    open && !composing && found !== null && !shownIsClosed && !shownIsAside
+      ? findCollapsedGroupIdFor(waitingGroups, "waiting", stackGroupKey(found), collapsedGroups)
       : null;
 
   const optimus = findOptimusThread(threads, projects);
@@ -1072,26 +1066,12 @@ export function CardStackOverlay() {
         const first = waitingGroups.find((group) => group.groupKey === groupKey)?.items[0];
         if (first) showStackKey(first.key, "open");
       }
-      return;
-    }
-    if (scope === "closed") {
-      if (nowCollapsed && shownClosed !== null && threadGroupKey(shownClosed.item) === groupKey) {
-        const nextVisible = visibleGroupItems(closedGroups, "closed", nextCollapsed);
-        showStackKey(nextVisible[0]?.item.key ?? null, "advance");
-      } else if (!nowCollapsed && shown === null && !composing && stackTab === "closed") {
-        const first = closedGroups.find((group) => group.groupKey === groupKey)?.items[0];
-        if (first) showStackKey(first.item.key, "open");
-      }
     }
   };
 
-  const handleExpandAll = (scope: "waiting" | "closed") => {
-    expandCollapsedStackScope(scope);
-    if (scope === "waiting") {
-      if (waiting[0]) showStackKey(waiting[0].key, "open");
-    } else if (closedItems[0]) {
-      showStackKey(closedItems[0].item.key, "open");
-    }
+  const handleExpandAll = () => {
+    expandCollapsedStackScope("waiting");
+    if (waiting[0]) showStackKey(waiting[0].key, "open");
   };
 
   const sendOptimusChatMessage = (text: string, attachments: readonly DeskAttachment[]) => {
@@ -1122,9 +1102,9 @@ export function CardStackOverlay() {
     goToThread(threadRef);
   };
   const step = (by: -1 | 1) => {
-    if (shownIsClosed && visibleClosed.length > 0) {
-      const from = visibleClosedIndex === -1 ? (by === 1 ? -1 : 0) : visibleClosedIndex;
-      const next = visibleClosed[(from + by + visibleClosed.length) % visibleClosed.length]!;
+    if (shownIsClosed && closedItems.length > 0) {
+      const from = closedIndex === -1 ? (by === 1 ? -1 : 0) : closedIndex;
+      const next = closedItems[(from + by + closedItems.length) % closedItems.length]!;
       showStackKey(next.item.key, by === 1 ? "next" : "previous");
       return;
     }
@@ -1454,8 +1434,6 @@ export function CardStackOverlay() {
     stackTab === "work" ? "work" : shownIsClosed ? "closed" : stackTab;
   const allWaitingCollapsed =
     !composing && activeTab === "waiting" && waiting.length > 0 && visibleWaiting.length === 0;
-  const allClosedCollapsed =
-    !composing && activeTab === "closed" && closedItems.length > 0 && visibleClosed.length === 0;
   const failedAnswer = shown === null ? undefined : failedAnswers.get(shown.key);
   const failedAnswerKeys = new Set(failedAnswers.keys());
   const seenKeys = new Set([
@@ -1509,7 +1487,7 @@ export function CardStackOverlay() {
     }
     if (!shownIsClosed && closedItems.length > 0) {
       appAtomRegistry.set(composingAtom, false);
-      showStackKey(visibleClosed[0]?.item.key ?? null, "open");
+      showStackKey(closedItems[0]?.item.key ?? null, "open");
     }
   };
 
@@ -1564,7 +1542,7 @@ export function CardStackOverlay() {
     shown === null
       ? ""
       : shownIsClosed
-        ? `${visibleClosedIndex === -1 ? "–" : visibleClosedIndex + 1} з ${visibleClosed.length}`
+        ? `${closedIndex === -1 ? "–" : closedIndex + 1} з ${closedItems.length}`
         : shownIsAside || visibleShownIndex === -1
           ? "Відкладена"
           : `${visibleShownIndex + 1} з ${visibleWaiting.length}`;
@@ -1686,14 +1664,7 @@ export function CardStackOverlay() {
                         scope="waiting"
                         cardCount={waiting.length}
                         groupCount={waitingGroups.length}
-                        onExpandAll={() => handleExpandAll("waiting")}
-                      />
-                    ) : allClosedCollapsed ? (
-                      <CollapsedQueueHint
-                        scope="closed"
-                        cardCount={closedItems.length}
-                        groupCount={closedGroups.length}
-                        onExpandAll={() => handleExpandAll("closed")}
+                        onExpandAll={handleExpandAll}
                       />
                     ) : (
                       <EmptyCardsView
@@ -2060,14 +2031,14 @@ export function CardStackOverlay() {
 
       {composing ? null : wide ? (
         <footer className="flex h-10 shrink-0 items-center gap-4 overflow-hidden border-(--desk-line-subtle) border-t bg-(--desk-canvas) px-4 text-(--desk-ink-3) text-xs pointer-coarse:h-12">
-          {(shownIsClosed ? visibleClosed.length : visibleWaiting.length) > 1 && shown !== null ? (
+          {(shownIsClosed ? closedItems.length : visibleWaiting.length) > 1 && shown !== null ? (
             <span className="flex shrink-0 items-center gap-1">
               <DeskButton variant="ghost" size="xs" onClick={() => step(-1)}>
                 <DeskKbd>←</DeskKbd>
               </DeskButton>
               <span className="min-w-10 text-center tabular-nums">
                 {shownIsClosed
-                  ? `${visibleClosedIndex + 1} / ${visibleClosed.length}`
+                  ? `${closedIndex + 1} / ${closedItems.length}`
                   : `${shownIsAside || visibleShownIndex === -1 ? "–" : visibleShownIndex + 1} / ${visibleWaiting.length}`}
               </span>
               <DeskButton variant="ghost" size="xs" onClick={() => step(1)}>
@@ -2097,8 +2068,7 @@ export function CardStackOverlay() {
             className={BAR_BUTTON}
             aria-label="Попередня картка"
             disabled={
-              shown === null ||
-              (shownIsClosed ? visibleClosed.length < 2 : visibleWaiting.length < 2)
+              shown === null || (shownIsClosed ? closedItems.length < 2 : visibleWaiting.length < 2)
             }
             onClick={() => step(-1)}
           >
@@ -2143,8 +2113,7 @@ export function CardStackOverlay() {
             className={BAR_BUTTON}
             aria-label="Наступна картка"
             disabled={
-              shown === null ||
-              (shownIsClosed ? visibleClosed.length < 2 : visibleWaiting.length < 2)
+              shown === null || (shownIsClosed ? closedItems.length < 2 : visibleWaiting.length < 2)
             }
             onClick={() => step(1)}
           >

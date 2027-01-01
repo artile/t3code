@@ -72,5 +72,24 @@ export function selectNextCard<T extends QueueCard>(
   return rest.find((item) => group(item) === siblings) ?? rest[0];
 }
 
+export function compareClosedAtDesc(
+  a: { readonly closedAt: string },
+  b: { readonly closedAt: string },
+): number {
+  const aMs = Date.parse(a.closedAt);
+  const bMs = Date.parse(b.closedAt);
+  const aValid = Number.isFinite(aMs);
+  const bValid = Number.isFinite(bMs);
+  if (aValid && bValid) return bMs - aMs;
+  if (aValid !== bValid) return aValid ? -1 : 1;
+  return b.closedAt.localeCompare(a.closedAt);
+}
+
+export function sortClosedCardsDesc<T extends { readonly closedAt: string }>(
+  items: readonly T[],
+): T[] {
+  return [...items].sort(compareClosedAtDesc);
+}
+
 export const extractTicketId = (text: string) =>
   /\b(?:MR|COSM|VHR|MAL|FP|INT|TODO|OPTI|LAND|MK|CTT)-\d+\b/.exec(text)?.[0];

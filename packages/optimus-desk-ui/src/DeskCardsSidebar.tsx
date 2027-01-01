@@ -1,3 +1,4 @@
+import { sortClosedCardsDesc } from "@t3tools/shared/cardPriority";
 import { ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, ClockIcon } from "./hugeicons.tsx";
 import { Fragment, type ReactNode, type TouchEvent, useRef, useState } from "react";
 
@@ -7,7 +8,6 @@ import {
   deskBucketGroupKey,
   deskCollapsedGroupId,
   type DeskGroup,
-  deskGroupKey,
   type DeskGroupScope,
   groupDeskItems,
   isDeskGroupCollapsed,
@@ -436,7 +436,6 @@ export function DeskClosedRow(props: {
   readonly card: DeskClosedCard;
   readonly shown: boolean;
   readonly now: number;
-  readonly grouped: boolean;
   readonly onOpen: () => void;
   readonly renderProjectIcon?: DeskRenderProjectIcon | undefined;
 }) {
@@ -468,45 +467,38 @@ export function DeskClosedRow(props: {
       )}
     >
       <span className="flex w-full items-center gap-2">
-        {props.grouped ? (
-          reasonPill
+        {props.renderProjectIcon ? (
+          props.renderProjectIcon(
+            {
+              environmentId: card.environmentId,
+              projectId: card.projectId,
+              label: card.label ?? card.threadTitle,
+              projectIcon: card.projectIcon,
+            },
+            "size-5 shrink-0",
+          )
         ) : (
-          <>
-            {props.renderProjectIcon ? (
-              props.renderProjectIcon(
-                {
-                  environmentId: card.environmentId,
-                  projectId: card.projectId,
-                  label: card.label ?? card.threadTitle,
-                  projectIcon: card.projectIcon,
-                },
-                "size-5 shrink-0",
-              )
-            ) : (
-              <DeskProjectIcon
-                label={card.label ?? card.threadTitle}
-                icon={card.projectIcon}
-                className="size-5 shrink-0"
-              />
-            )}
-            <DeskModelIcon model={card.model} className="size-4 shrink-0" />
-            {card.environmentLabel ? (
-              <DeskEnvIcon
-                label={card.environmentLabel}
-                className="size-3.5 shrink-0 text-(--desk-ink-3)"
-              />
-            ) : null}
-            <span
-              className={cn(
-                "min-w-0 flex-1 truncate font-medium text-[15px] leading-5 tracking-[-0.01em] md:text-sm",
-                props.shown ? "text-(--desk-info)" : "text-(--desk-ink)",
-              )}
-            >
-              {card.threadTitle || card.label}
-            </span>
-          </>
+          <DeskProjectIcon
+            label={card.label ?? card.threadTitle}
+            icon={card.projectIcon}
+            className="size-5 shrink-0"
+          />
         )}
-        {props.grouped ? <span className="flex-1" /> : null}
+        <DeskModelIcon model={card.model} className="size-4 shrink-0" />
+        {card.environmentLabel ? (
+          <DeskEnvIcon
+            label={card.environmentLabel}
+            className="size-3.5 shrink-0 text-(--desk-ink-3)"
+          />
+        ) : null}
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate font-medium text-[15px] leading-5 tracking-[-0.01em] md:text-sm",
+            props.shown ? "text-(--desk-info)" : "text-(--desk-ink)",
+          )}
+        >
+          {card.threadTitle || card.label}
+        </span>
         <span className="shrink-0 text-(--desk-ink-3) text-xs tabular-nums">
           {clock ? `${clock} · ${age}` : age}
         </span>
@@ -517,74 +509,14 @@ export function DeskClosedRow(props: {
           <span className="text-(--desk-ink)">{card.summary ?? card.title}</span>
           {answerPreview ? <span> · {answerPreview}</span> : null}
         </span>
-        {props.grouped ? null : reasonPill}
+        {reasonPill}
       </span>
     </button>
   );
 }
 
-function ClosedGroups(props: {
-  readonly groups: readonly DeskGroup<DeskClosedCard>[];
-  readonly collapsedGroups: ReadonlySet<string>;
-  readonly onToggleGroup: (groupKey: string) => void;
-  readonly onOpenClosedCard: (card: DeskClosedCard) => void;
-  readonly shownKey: string | null | undefined;
-  readonly now: number;
-  readonly renderProjectIcon?: DeskRenderProjectIcon | undefined;
-}) {
-  return props.groups.map((group) => {
-    const grouped = group.items.length > 1;
-    const collapsed = isDeskGroupCollapsed("closed", group, props.collapsedGroups);
-    const first = group.items[0]!;
-    const Chevron = collapsed ? ChevronRightIcon : ChevronDownIcon;
-
-    return (
-      <Fragment key={group.groupKey}>
-        {grouped ? (
-          <button
-            type="button"
-            aria-expanded={!collapsed}
-            data-stack-group={deskCollapsedGroupId("closed", group.groupKey)}
-            onClick={() => props.onToggleGroup(group.groupKey)}
-            className={cn(
-              "mt-2 flex min-h-8 w-full cursor-pointer items-center gap-1.5 rounded-[12px] px-2.5 py-1 text-left font-medium text-(--desk-ink-2) text-xs transition-colors hover:bg-(--desk-fill-hover) pointer-coarse:min-h-11",
-              collapsed && "bg-(--desk-subtle)",
-            )}
-          >
-            <Chevron className="size-3.5 shrink-0 text-(--desk-ink-3)" />
-            <span className="min-w-0 flex-1 truncate text-(--desk-ink)">
-              {first.threadTitle || first.label}
-            </span>
-            {first.environmentLabel ? (
-              <span className="shrink-0 text-(--desk-ink-3) text-2xs">
-                {first.environmentLabel}
-              </span>
-            ) : null}
-            <span className="shrink-0 text-(--desk-ink-3) text-2xs tabular-nums">
-              {group.items.length}
-            </span>
-          </button>
-        ) : null}
-        {collapsed
-          ? null
-          : group.items.map((card) => (
-              <DeskClosedRow
-                key={card.key}
-                card={card}
-                shown={card.key === props.shownKey}
-                now={props.now}
-                grouped={grouped}
-                onOpen={() => props.onOpenClosedCard(card)}
-                renderProjectIcon={props.renderProjectIcon}
-              />
-            ))}
-      </Fragment>
-    );
-  });
-}
-
 export function CollapsedQueueHint(props: {
-  readonly scope: "waiting" | "closed";
+  readonly scope: "waiting";
   readonly cardCount: number;
   readonly groupCount: number;
   readonly onExpandAll: () => void;
@@ -592,9 +524,7 @@ export function CollapsedQueueHint(props: {
   return (
     <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
       <p className="font-medium text-(--desk-ink) text-[0.9375rem] tracking-[-0.01em]">
-        {props.scope === "waiting"
-          ? "Усі групи в черзі згорнуто"
-          : "Усі групи в «Закриті» згорнуто"}
+        Усі групи в черзі згорнуто
       </p>
       <p className="text-(--desk-ink-2) text-(length:--desk-text-ui) leading-5">
         Згорнуто карток: <span className="tabular-nums">{props.cardCount}</span> (груп:{" "}
@@ -701,8 +631,8 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
 
   const waitingGroups = groupDeskItems(props.waiting, deskBucketGroupKey);
   const asideGroups = groupDeskItems(aside, deskBucketGroupKey);
-  const closedGroups = groupDeskItems(props.closed, deskGroupKey);
-  const closedCount = props.closedCount ?? props.closed.length;
+  const closedCards = sortClosedCardsDesc(props.closed);
+  const closedCount = props.closedCount ?? closedCards.length;
 
   const content = (
     <>
@@ -808,16 +738,17 @@ export function DeskCardsSidebar(props: DeskCardsSidebarProps) {
             </p>
           )
         ) : props.activeTab === "closed" ? (
-          props.closed.length > 0 ? (
-            <ClosedGroups
-              groups={closedGroups}
-              collapsedGroups={props.collapsedGroups}
-              onToggleGroup={(groupKey) => props.onToggleGroup("closed", groupKey)}
-              onOpenClosedCard={props.onOpenClosedCard}
-              shownKey={props.shownKey}
-              now={now}
-              renderProjectIcon={props.renderProjectIcon}
-            />
+          closedCards.length > 0 ? (
+            closedCards.map((card) => (
+              <DeskClosedRow
+                key={card.key}
+                card={card}
+                shown={card.key === props.shownKey}
+                now={now}
+                onOpen={() => props.onOpenClosedCard(card)}
+                renderProjectIcon={props.renderProjectIcon}
+              />
+            ))
           ) : (
             <p className="px-2.5 py-6 text-center text-(--desk-ink-3) text-(length:--desk-text-ui)">
               Поки немає закритих або вирішених карток.

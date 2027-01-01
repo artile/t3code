@@ -3,7 +3,9 @@ import {
   type CardPriorityKind,
   type CardTier,
   cardBucketOf,
+  compareClosedAtDesc,
   sortCardsCanonical,
+  sortClosedCardsDesc,
   selectNextCard,
   extractTicketId,
 } from "./cardPriority.ts";
@@ -67,4 +69,27 @@ it("returns to the first unresolved card even if seen, after the last sibling in
 it("reads the first whole ticket id from a title or summary", () => {
   expect(extractTicketId("XMR-1 MR-3b [CTT-42] COSM-906")).toBe("CTT-42");
   expect(extractTicketId("OTHER-1")).toBeUndefined();
+});
+
+it("sorts closed cards strictly descending by closedAt across threads and timezone offsets", () => {
+  const items = [
+    { key: "mr-old", threadId: "mr", closedAt: "2027-01-01T15:42:00.000Z" },
+    { key: "mal-mid", threadId: "mal", closedAt: "2027-01-01T22:40:00.000Z" },
+    { key: "mr-new", threadId: "mr", closedAt: "2027-01-02T00:43:00+02:00" },
+    { key: "opt-recent", threadId: "opt", closedAt: "2027-01-01T22:41:00.000Z" },
+    { key: "invalid", threadId: "x", closedAt: "not-a-date" },
+  ];
+  expect(sortClosedCardsDesc(items).map((item) => item.key)).toEqual([
+    "mr-new",
+    "opt-recent",
+    "mal-mid",
+    "mr-old",
+    "invalid",
+  ]);
+  expect(
+    compareClosedAtDesc(
+      { closedAt: "2027-01-01T22:41:00.000Z" },
+      { closedAt: "2027-01-02T00:41:00+02:00" },
+    ),
+  ).toBe(0);
 });

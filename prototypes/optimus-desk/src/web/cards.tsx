@@ -8,7 +8,6 @@ import {
 import { DeskEmptyQueue } from "@t3tools/optimus-desk-ui/DeskEmptyQueue";
 import {
   deskBucketGroupKey,
-  deskGroupKey,
   type DeskGroupScope,
   findCollapsedDeskGroupIdFor,
   groupDeskItems,
@@ -58,7 +57,7 @@ import {
 } from "@t3tools/optimus-desk-ui/store";
 import { say } from "@t3tools/optimus-desk-ui/toast";
 import type { DeskCard as UiDeskCard, DeskClosedCard } from "@t3tools/optimus-desk-ui/types";
-import { selectNextCard } from "@t3tools/shared/cardPriority";
+import { selectNextCard, sortClosedCardsDesc } from "@t3tools/shared/cardPriority";
 import {
   lazy,
   Suspense,
@@ -506,7 +505,7 @@ export function Cards(props: { readonly visible: boolean }) {
   const allWaitingCollapsed = waiting.length > 0 && visibleWaiting.length === 0;
 
   const activeKeys = new Set(listed.map((card) => card.key));
-  const closedList = closedCards.filter((card) => !activeKeys.has(card.key));
+  const closedList = sortClosedCardsDesc(closedCards.filter((card) => !activeKeys.has(card.key)));
   const optimisticClosedPages = (state?.cards ?? []).filter(
     (card) => card.pageId !== null && left.has(card.key),
   ).length;
@@ -518,13 +517,10 @@ export function Cards(props: { readonly visible: boolean }) {
           state.closedCardCount + optimisticClosedPages + activePlainClosed,
         )
       : closedList.length + Math.max(0, closedOverflow);
-  const closedGroups = groupDeskItems(closedList, deskGroupKey);
-  const visibleClosed = visibleDeskGroupItems(closedGroups, "closed", collapsedGroups);
-  const allClosedCollapsed = closedList.length > 0 && visibleClosed.length === 0;
 
   const viewingClosed =
     sidebarTab === "closed"
-      ? (visibleClosed.find((card) => card.key === viewingClosedKey) ?? visibleClosed[0] ?? null)
+      ? (closedList.find((card) => card.key === viewingClosedKey) ?? closedList[0] ?? null)
       : viewingClosedKey === null
         ? null
         : (closedList.find((card) => card.key === viewingClosedKey) ?? null);
@@ -699,13 +695,6 @@ export function Cards(props: { readonly visible: boolean }) {
       const nextVisible = visibleDeskGroupItems(waitingGroups, "waiting", updated);
       const nextCard = selectNextCard(nextVisible, shown) ?? null;
       showCard(nextCard?.key ?? null, "advance");
-    } else if (
-      scope === "closed" &&
-      viewingClosed !== null &&
-      deskGroupKey(viewingClosed) === groupKey
-    ) {
-      const nextVisible = visibleDeskGroupItems(closedGroups, "closed", updated);
-      setViewingClosedKey(nextVisible[0]?.key ?? null);
     }
   };
 
@@ -856,7 +845,6 @@ export function Cards(props: { readonly visible: boolean }) {
     const found = closedList.find((item) => item.key === closedItem.key);
     if (!found) return;
     if (found.drafts) putDrafts(found.drafts);
-    collapsedGroupsStore.expand("closed", deskGroupKey(found));
     setSidebarTab("closed");
     setViewingClosedKey(found.key);
     after();
@@ -868,7 +856,7 @@ export function Cards(props: { readonly visible: boolean }) {
       setViewingClosedKey(null);
     } else if (tab === "closed") {
       const target =
-        visibleClosed.find((item) => item.key === viewingClosedKey) ?? visibleClosed[0] ?? null;
+        closedList.find((item) => item.key === viewingClosedKey) ?? closedList[0] ?? null;
       if (target?.drafts) putDrafts(target.drafts);
       setViewingClosedKey(target?.key ?? null);
     }
@@ -923,14 +911,7 @@ export function Cards(props: { readonly visible: boolean }) {
               <OffMachines state={state} />
             </div>
           ) : null}
-          {sidebarTab === "closed" && allClosedCollapsed ? (
-            <CollapsedQueueHint
-              scope="closed"
-              cardCount={closedList.length}
-              groupCount={closedGroups.length}
-              onExpandAll={() => collapsedGroupsStore.expandScope("closed")}
-            />
-          ) : viewingClosed !== null ? (
+          {viewingClosed !== null ? (
             <Suspense
               fallback={
                 <p className="m-auto p-6 text-(--desk-ink-2) text-(length:--desk-text-ui)">

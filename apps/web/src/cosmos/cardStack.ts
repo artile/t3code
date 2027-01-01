@@ -30,7 +30,9 @@ import {
   CARD_KIND_RANK,
   CARD_TIER_RANK,
   cardBucketOf,
+  compareClosedAtDesc,
   sortCardsCanonical,
+  sortClosedCardsDesc,
   type CardTier,
   type CardPriorityKind,
 } from "@t3tools/shared/cardPriority";
@@ -135,7 +137,7 @@ export const sameThread = (
   b: Pick<StackItem, "environmentId" | "threadId">,
 ) => a.threadId === b.threadId && a.environmentId === b.environmentId;
 
-export type StackGroupScope = "waiting" | "aside" | "closed";
+export type StackGroupScope = "waiting" | "aside";
 
 export const threadGroupKey = (item: Pick<StackItem, "environmentId" | "threadId">) =>
   `${item.environmentId}:${item.threadId}`;
@@ -1069,9 +1071,12 @@ function parseCardRecords(raw: string | null): ClosedCardRecord[] {
 function readInitialClosedRecords(): readonly ClosedCardRecord[] {
   const current = parseCardRecords(readStored(CLOSED_KEY));
   const legacy = parseCardRecords(readStored(LEGACY_DISMISSED_KEY));
-  if (legacy.length === 0) return current;
+  if (legacy.length === 0) return sortClosedCardsDesc(current).slice(0, CLOSED_LIMIT);
   const seenKeys = new Set(current.map((entry) => entry.key));
-  return [...current, ...legacy.filter((entry) => !seenKeys.has(entry.key))].slice(0, CLOSED_LIMIT);
+  return sortClosedCardsDesc([
+    ...current,
+    ...legacy.filter((entry) => !seenKeys.has(entry.key)),
+  ]).slice(0, CLOSED_LIMIT);
 }
 
 function storeCardRecords(storageKey: string, records: readonly ClosedCardRecord[]) {
@@ -1197,7 +1202,7 @@ export function buildClosedStackItems(
       if (existingHasAnswer && !recordHasAnswer && existing.reason === record.reason) continue;
       if (
         !(recordHasAnswer && !existingHasAnswer && record.reason === existing.reason) &&
-        existing.closedAt >= record.closedAt
+        compareClosedAtDesc(existing, record) <= 0
       )
         continue;
     }
@@ -1214,7 +1219,7 @@ export function buildClosedStackItems(
   for (const plain of plainItems) {
     if (activeKeys.has(plain.item.key)) continue;
     const existing = byKey.get(plain.item.key);
-    if (existing !== undefined && existing.closedAt >= plain.closedAt) continue;
+    if (existing !== undefined && compareClosedAtDesc(existing, plain) <= 0) continue;
     const thread = threads.find(
       (candidate) =>
         candidate.id === plain.item.threadId &&
@@ -1224,7 +1229,7 @@ export function buildClosedStackItems(
     if (thread === undefined) continue;
     byKey.set(plain.item.key, { ...plain, item: { ...plain.item, thread } });
   }
-  return [...byKey.values()].toSorted((a, b) => b.closedAt.localeCompare(a.closedAt));
+  return sortClosedCardsDesc([...byKey.values()]);
 }
 
 /**
@@ -1336,7 +1341,10 @@ export function recordClosedCard(
   });
   if (record !== null) {
     appAtomRegistry.update(recentClosedRecordsAtom, (current) => {
-      const deduped = [record, ...current.filter((entry) => entry.key !== record.key)];
+      const deduped = sortClosedCardsDesc([
+        record,
+        ...current.filter((entry) => entry.key !== record.key),
+      ]);
       const evicted = Math.max(0, deduped.length - CLOSED_LIMIT);
       if (evicted > 0) addClosedOverflow(evicted);
       const next = deduped.slice(0, CLOSED_LIMIT);
@@ -1361,7 +1369,10 @@ export function recordClosedCard(
         : {}),
   };
   appAtomRegistry.update(sessionClosedPlainAtom, (current) =>
-    [plainEntry, ...current.filter((entry) => entry.item.key !== item.key)].slice(0, CLOSED_LIMIT),
+    sortClosedCardsDesc([
+      plainEntry,
+      ...current.filter((entry) => entry.item.key !== item.key),
+    ]).slice(0, CLOSED_LIMIT),
   );
 }
 
@@ -1399,7 +1410,10 @@ export function recordInlineAnsweredCard(
   };
   forgetReopenedCard(input.key);
   appAtomRegistry.update(recentClosedRecordsAtom, (current) => {
-    const deduped = [record, ...current.filter((entry) => entry.key !== record.key)];
+    const deduped = sortClosedCardsDesc([
+      record,
+      ...current.filter((entry) => entry.key !== record.key),
+    ]);
     const evicted = Math.max(0, deduped.length - CLOSED_LIMIT);
     if (evicted > 0) addClosedOverflow(evicted);
     const next = deduped.slice(0, CLOSED_LIMIT);
