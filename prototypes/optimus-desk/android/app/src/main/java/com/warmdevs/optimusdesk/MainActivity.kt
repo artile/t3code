@@ -47,6 +47,7 @@ import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 
 class MainActivity : AppCompatActivity() {
@@ -80,19 +81,19 @@ class MainActivity : AppCompatActivity() {
     private var inFlightShareToken: String? = null
     private var shareDeliveryTimeoutRunnable: Runnable? = null
 
-    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private val activeFilePathCallback = AtomicReference<ValueCallback<Array<Uri>>?>(null)
     private var pendingWebAudioRequest: PermissionRequest? = null
     private val photoPermissionPromptInFlight = AtomicBoolean(false)
 
     private val filePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        val callback = filePathCallback
-        filePathCallback = null
-        if (callback == null) return@registerForActivityResult
+        val callback = activeFilePathCallback.get() ?: return@registerForActivityResult
 
         if (result.resultCode != RESULT_OK || result.data == null) {
-            callback.onReceiveValue(null)
+            if (activeFilePathCallback.compareAndSet(callback, null)) {
+                callback.onReceiveValue(null)
+            }
             return@registerForActivityResult
         }
 
@@ -121,7 +122,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (rawUris.isEmpty()) {
-            callback.onReceiveValue(null)
+            if (activeFilePathCallback.compareAndSet(callback, null)) {
+                callback.onReceiveValue(null)
+            }
             return@registerForActivityResult
         }
 
@@ -129,7 +132,7 @@ class MainActivity : AppCompatActivity() {
         pickerValidationExecutor.execute {
             val valid = candidates.filter { isReadableContentUri(it) }
             mainHandler.post {
-                if (!isDestroyed) {
+                if (activeFilePathCallback.compareAndSet(callback, null)) {
                     callback.onReceiveValue(if (valid.isEmpty()) null else valid.toTypedArray())
                 }
             }
@@ -238,8 +241,7 @@ class MainActivity : AppCompatActivity() {
             popup.destroy()
         }
 
-        filePathCallback?.onReceiveValue(null)
-        filePathCallback = null
+        activeFilePathCallback.getAndSet(null)?.onReceiveValue(null)
         pendingWebAudioRequest?.deny()
         pendingWebAudioRequest = null
 
@@ -438,8 +440,7 @@ class MainActivity : AppCompatActivity() {
                 filePathCallback: ValueCallback<Array<Uri>>,
                 fileChooserParams: FileChooserParams,
             ): Boolean {
-                this@MainActivity.filePathCallback?.onReceiveValue(null)
-                this@MainActivity.filePathCallback = filePathCallback
+                activeFilePathCallback.getAndSet(filePathCallback)?.onReceiveValue(null)
 
                 val allowMultiple = fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE
                 val acceptTypes = fileChooserParams.acceptTypes
@@ -465,7 +466,7 @@ class MainActivity : AppCompatActivity() {
                     filePickerLauncher.launch(intent)
                     true
                 } catch (_: ActivityNotFoundException) {
-                    this@MainActivity.filePathCallback = null
+                    activeFilePathCallback.compareAndSet(filePathCallback, null)
                     Toast.makeText(this@MainActivity, R.string.file_picker_error, Toast.LENGTH_SHORT).show()
                     false
                 }
@@ -554,7 +555,7 @@ class MainActivity : AppCompatActivity() {
      * Confirms the loaded document is the real authenticated Optimus Desk shell (not a cached SW
      * offline 503 page or an auth-denied lockout screen) before prompting permissions or delivering shares.
      */
-    private fun verifyLiveAppShellAndNotify() {
+    private fun verifyLiveAppShellAndNotify(deliverShares: Boolean = true) {
         val checkScript =
             "(function(){return window.location.origin==='${OriginPolicy.APP_ORIGIN}'&&document.getElementById('root')!==null&&document.documentElement.dataset.authDenied!=='1';})()"
         webView.evaluateJavascript(checkScript) { raw ->
@@ -563,7 +564,9 @@ class MainActivity : AppCompatActivity() {
             isAppShellReady = ready
             if (ready) {
                 maybePromptPhotoPermissionOnce()
-                deliverNextPendingShare()
+                if (deliverShares) {
+                    deliverNextPendingShare()
+                }
             }
         }
     }
@@ -852,10 +855,15 @@ class MainActivity : AppCompatActivity() {
         inFlightShareToken = null
         shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         shareDeliveryTimeoutRunnable = null
-        isAppShellReady = false
         shareDeliveryInFlight.set(false)
         if (shareStore.hasActive(deferredToken)) {
             pendingShareQueue.addFirst(deferredToken)
+        }
+        if (!isFinishing && !isDestroyed && OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)) {
+            // Re-verify live shell state without stranding MediaStore screenshot reads if the page is healthy.
+            verifyLiveAppShellAndNotify(deliverShares = false)
+        } else {
+            isAppShellReady = false
         }
     }
 

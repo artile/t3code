@@ -479,28 +479,57 @@ class NativeShareStore(
                     } finally {
                       db.close();
                     }
-                    var deletePendingRecord = async function() {
+                    var tryReclaimUnconsumedRecord = async function() {
                       try {
                         var cleanupDb = await openDb();
                         try {
-                          await new Promise(function(resolve) {
+                          return await new Promise(function(resolve) {
                             var tx = cleanupDb.transaction('shares', 'readwrite');
-                            tx.objectStore('shares').delete(token);
-                            tx.oncomplete = function() { resolve(); };
-                            tx.onerror = function() { resolve(); };
-                            tx.onabort = function() { resolve(); };
+                            var store = tx.objectStore('shares');
+                            var existed = false;
+                            var getReq = store.get(token);
+                            getReq.onsuccess = function() {
+                              if (getReq.result) {
+                                existed = true;
+                                store.delete(token);
+                              }
+                            };
+                            tx.oncomplete = function() { resolve(existed); };
+                            tx.onerror = function() { resolve(true); };
+                            tx.onabort = function() { resolve(true); };
                           });
                         } finally {
                           cleanupDb.close();
                         }
-                      } catch (_cleanupErr) {}
+                      } catch (_cleanupErr) {
+                        return true;
+                      }
                     };
-                    window.location.hash = '#chat?share=' + encodeURIComponent(token);
+                    var targetHash = '#chat?share=' + encodeURIComponent(token);
+                    var clearStaleTokenHash = function() {
+                      try {
+                        if (window.location.hash === targetHash) {
+                          window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + '#chat');
+                        }
+                      } catch (_histErr) {}
+                    };
+                    var finishOrDefer = async function() {
+                      var reclaimed = await tryReclaimUnconsumedRecord();
+                      if (!reclaimed) {
+                        await postControl('ack');
+                      } else {
+                        clearStaleTokenHash();
+                        await postControl('defer');
+                      }
+                    };
+                    if (window.location.hash === targetHash) {
+                      clearStaleTokenHash();
+                    }
+                    window.location.hash = targetHash;
                     var deadline = Date.now() + 15000;
                     while (Date.now() < deadline) {
                       if (!isShellLive()) {
-                        await deletePendingRecord();
-                        await postControl('defer');
+                        await finishOrDefer();
                         return;
                       }
                       var stillThere = await isRecordStillPending();
@@ -510,8 +539,7 @@ class NativeShareStore(
                       }
                       await new Promise(function(resolve) { setTimeout(resolve, 100); });
                     }
-                    await deletePendingRecord();
-                    await postControl('defer');
+                    await finishOrDefer();
                   } catch (_err) {
                     if (!isShellLive()) {
                       await postControl('defer');
