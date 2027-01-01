@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/crypto-random-uuid -- browser UI attachment draft IDs without Effect runtime
 import { inferAttachmentFileMimeType } from "@t3tools/shared/mediaPreview";
 import {
+  ClipboardPasteIcon,
   FileArchiveIcon,
   FileIcon,
   FileTextIcon,
@@ -12,7 +13,7 @@ import {
   RotateCwIcon,
   XIcon,
 } from "./hugeicons.tsx";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 
 import { cn } from "./cn.ts";
 import { DeskIconButton } from "./primitives.tsx";
@@ -65,9 +66,118 @@ export function hasDeskFileUploader(): boolean {
   return fileUploaderStore.get() !== null;
 }
 
+export function useHasDeskFileUploader(): boolean {
+  return useStore(fileUploaderStore) !== null;
+}
+
 export function deskFileMimeType(file: Pick<File, "name" | "type">): string {
   const inferred = inferAttachmentFileMimeType({ name: file.name, mimeType: file.type });
   return inferred.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream";
+}
+
+const CLIPBOARD_IMAGE_MIME_PRIORITY = [
+  "image/png",
+  "image/webp",
+  "image/jpeg",
+  "image/gif",
+] as const;
+
+const CLIPBOARD_EXT_BY_MIME: Readonly<Record<string, string>> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/avif": "avif",
+  "image/heic": "heic",
+  "image/heif": "heif",
+};
+
+function clipboardImageFilename(mimeType: string, index: number): string {
+  const normalized = mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  const ext = CLIPBOARD_EXT_BY_MIME[normalized] ?? "png";
+  return `clipboard-${index + 1}.${ext}`;
+}
+
+function normalizeClipboardFile(file: File, index: number): File {
+  const hasName = file.name.trim() !== "";
+  if (hasName) return file;
+  const mime = file.type || "image/png";
+  return new File([file], clipboardImageFilename(mime, index), { type: mime });
+}
+
+/** Extracts pasted files from both `clipboardData.items` (Gboard/Chrome mobile) and `clipboardData.files`. */
+export function extractClipboardFiles(
+  clipboardData: Pick<DataTransfer, "files" | "items"> | null | undefined,
+  includeNonImageFiles: boolean,
+): File[] {
+  if (!clipboardData) return [];
+  const raw: File[] = [];
+  if (clipboardData.items && clipboardData.items.length > 0) {
+    for (const item of Array.from(clipboardData.items)) {
+      if (item.kind !== "file") continue;
+      const file = item.getAsFile();
+      if (file) raw.push(file);
+    }
+  }
+  if (raw.length === 0 && clipboardData.files && clipboardData.files.length > 0) {
+    raw.push(...Array.from(clipboardData.files));
+  }
+  const filtered = includeNonImageFiles
+    ? raw
+    : raw.filter((file) => isRasterImageFile(file) || file.type.startsWith("image/"));
+  return filtered.map((file, index) => normalizeClipboardFile(file, index));
+}
+
+export type ClipboardImageReadResult =
+  | { readonly status: "ok"; readonly files: readonly File[] }
+  | { readonly status: "empty" }
+  | { readonly status: "unsupported" }
+  | { readonly status: "denied" };
+
+export function supportsClipboardImageRead(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    typeof navigator.clipboard !== "undefined" &&
+    typeof navigator.clipboard.read === "function"
+  );
+}
+
+/** Reads image blobs from the Async Clipboard API (`navigator.clipboard.read`) for 1-tap screenshot attach. */
+export async function readClipboardImageFiles(
+  clipboard: Pick<Clipboard, "read"> | undefined = typeof navigator !== "undefined"
+    ? navigator.clipboard
+    : undefined,
+): Promise<ClipboardImageReadResult> {
+  if (!clipboard || typeof clipboard.read !== "function") {
+    return { status: "unsupported" };
+  }
+  let items: ClipboardItems;
+  try {
+    items = await clipboard.read();
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "";
+    if (name === "NotAllowedError" || name === "SecurityError") {
+      return { status: "denied" };
+    }
+    return { status: "empty" };
+  }
+  const files: File[] = [];
+  for (const item of items) {
+    const preferred =
+      CLIPBOARD_IMAGE_MIME_PRIORITY.find((mime) => item.types.includes(mime)) ??
+      item.types.find((type) => type.startsWith("image/"));
+    if (!preferred) continue;
+    try {
+      const blob = await item.getType(preferred);
+      if (!blob || blob.size <= 0) continue;
+      const mime = blob.type || preferred;
+      files.push(new File([blob], clipboardImageFilename(mime, files.length), { type: mime }));
+    } catch {
+      // Skip unreadable clipboard representation.
+    }
+  }
+  if (files.length === 0) return { status: "empty" };
+  return { status: "ok", files };
 }
 
 export function extractDroppedFiles(dataTransfer: DataTransfer | null): File[] {
@@ -746,19 +856,28 @@ export function PhotoPickButton(props: {
   readonly className?: string;
   readonly label?: string;
   readonly icon?: "photo" | "attach";
+  readonly mode?: "auto" | "images" | "files";
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const { photos, preparing } = useScopePhotos(props.scope);
   const supportsFiles = useStore(fileUploaderStore) !== null;
   const full = photos.length >= MAX_PHOTOS;
-  const icon = props.icon ?? (supportsFiles ? "attach" : "photo");
-  const label = props.label ?? (supportsFiles ? "Додати файл або фото" : "Додати фото");
+  const mode = props.mode ?? "auto";
+  const imagesOnly = mode === "images" || (mode === "auto" && !supportsFiles);
+  const icon = props.icon ?? (imagesOnly ? "photo" : "attach");
+  const label =
+    props.label ??
+    (imagesOnly
+      ? "Додати фото або скріншот"
+      : mode === "files"
+        ? "Додати файл"
+        : "Додати файл або фото");
   return (
     <>
       <input
         ref={inputRef}
         type="file"
-        accept={supportsFiles ? undefined : "image/*"}
+        accept={imagesOnly ? "image/*" : undefined}
         multiple
         className="hidden"
         onChange={(event) => {
@@ -771,7 +890,9 @@ export function PhotoPickButton(props: {
       />
       <DeskIconButton
         data-photo-button={props.scope}
+        data-photo-mode={imagesOnly ? "images" : "files"}
         aria-label={label}
+        title={label}
         aria-busy={preparing || undefined}
         disabled={props.disabled || full}
         onPointerDown={(event) => event.preventDefault()}
@@ -787,6 +908,62 @@ export function PhotoPickButton(props: {
         )}
       </DeskIconButton>
     </>
+  );
+}
+
+export function PastePhotoButton(props: {
+  readonly scope: string;
+  readonly environmentId?: string | undefined;
+  readonly disabled?: boolean;
+  readonly className?: string;
+  readonly onPasted?: () => void;
+}) {
+  const [reading, setReading] = useState(false);
+  const { photos } = useScopePhotos(props.scope);
+  if (!supportsClipboardImageRead()) return null;
+  const full = photos.length >= MAX_PHOTOS;
+  const label = "Вставити скріншот із буфера";
+
+  const onClick = async () => {
+    if (reading || full) return;
+    setReading(true);
+    try {
+      const result = await readClipboardImageFiles();
+      if (result.status === "ok") {
+        await addPhotosToScope(props.scope, result.files, { environmentId: props.environmentId });
+        props.onPasted?.();
+      } else if (result.status === "denied") {
+        say("Немає доступу до буфера обміну.", {
+          detail: "Дозволь читання буфера для сайту або встав скріншот прямо в поле вводу.",
+          tone: "error",
+        });
+      } else if (result.status === "empty") {
+        say("У буфері немає зображення.", {
+          detail: "Натисни «Copy» на банері скріншота або скопіюй фото й спробуй ще раз.",
+        });
+      }
+    } finally {
+      setReading(false);
+    }
+  };
+
+  return (
+    <DeskIconButton
+      data-paste-photo-button={props.scope}
+      aria-label={label}
+      title={label}
+      aria-busy={reading || undefined}
+      disabled={props.disabled || full || reading}
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={() => void onClick()}
+      className={props.className}
+    >
+      {reading ? (
+        <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" />
+      ) : (
+        <ClipboardPasteIcon className="size-4.5" />
+      )}
+    </DeskIconButton>
   );
 }
 

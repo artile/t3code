@@ -17,15 +17,18 @@ import {
   addPhotosToScope,
   AttachmentKindIcon,
   clearScopePhotos,
+  extractClipboardFiles,
   extractDroppedFiles,
   formatFileSize,
   hasDeskFileUploader,
   hasFailedScopePhotos,
   isScopePreparingPhotos,
+  PastePhotoButton,
   PhotoPickButton,
   PhotoStrip,
   readScopePhotos,
   removeScopePhotoById,
+  useHasDeskFileUploader,
   useScopePhotos,
 } from "./photos.tsx";
 import { DeskButton } from "./primitives.tsx";
@@ -348,6 +351,7 @@ function DeskComposer(props: {
   } = props;
   const onDesk = useStore(deskStore);
   const dictation = useStore(dictationStore);
+  const supportsFiles = useHasDeskFileUploader();
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const [cursor, setCursor] = useState(text.length);
   const { photos, preparing, hasFailed } = useScopePhotos(photoScope);
@@ -367,6 +371,7 @@ function DeskComposer(props: {
         if (!field) return;
         field.focus({ preventScroll: true });
         field.setSelectionRange(next.cursor, next.cursor);
+        if (next.cursor >= next.text.length) field.scrollTop = field.scrollHeight;
       });
     },
   });
@@ -421,8 +426,9 @@ function DeskComposer(props: {
 
   return (
     <div
+      data-desk-composer=""
       className={cn(
-        "relative flex flex-col rounded-(--desk-r-composer) border bg-(--desk-raised) p-2 shadow-(--desk-shadow-raised) transition-[border-color] focus-within:border-(--desk-accent)",
+        "relative flex flex-col rounded-(--desk-r-composer) border bg-(--desk-raised) px-2.5 pt-2.5 pb-1.5 shadow-(--desk-shadow-raised) transition-[border-color] focus-within:border-(--desk-accent)",
         props.dragging ? "border-(--desk-accent)" : "border-(--desk-line)",
       )}
     >
@@ -431,82 +437,127 @@ function DeskComposer(props: {
         photos={photos}
         scope={photoScope}
         onRemove={(id) => removeScopePhotoById(photoScope, id)}
-        className="px-1.5 pt-1.5 pb-2.5"
+        className="px-1 pt-0.5 pb-2"
       />
-      <div className="flex items-end gap-1">
+      <textarea
+        ref={fieldRef}
+        data-optimus-input
+        aria-label="Повідомлення для Optimus"
+        aria-controls={slashMenu.open ? slashMenu.listboxId : undefined}
+        aria-expanded={slashMenu.open || undefined}
+        placeholder={props.placeholder ?? "Напиши Optimus"}
+        rows={1}
+        enterKeyHint={onDesk ? "send" : "enter"}
+        value={text}
+        onBlur={props.onFocusLeave}
+        onPaste={(event) => {
+          const files = extractClipboardFiles(event.clipboardData, hasDeskFileUploader());
+          if (files.length === 0) return;
+          event.preventDefault();
+          void addPhotosToScope(photoScope, files, { environmentId });
+        }}
+        onChange={(event) => {
+          const field = event.currentTarget;
+          const caret = field.selectionStart ?? field.value.length;
+          onTextChange(field.value);
+          setCursor(caret);
+          if (caret >= field.value.length) {
+            requestAnimationFrame(() => {
+              if (fieldRef.current === field && field.scrollHeight > field.clientHeight) {
+                field.scrollTop = field.scrollHeight;
+              }
+            });
+          }
+        }}
+        onClick={(event) => {
+          setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+        }}
+        onKeyUp={(event) => {
+          setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+        }}
+        onSelect={(event) => {
+          setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+        }}
+        onKeyDown={(event) => {
+          if (slashMenu.onKeyDown(event)) return;
+          if (event.nativeEvent.isComposing || !onDesk) return;
+          if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          submit();
+        }}
+        className={cn(
+          "field-sizing-content block min-h-10 w-full min-w-0 resize-none overflow-y-auto overscroll-contain touch-pan-y bg-transparent px-1.5 py-1 text-(--desk-ink) text-base leading-6 placeholder:text-(--desk-ink-3) focus:outline-none md:text-[0.9375rem]",
+          photos.length > 0
+            ? "max-h-[min(14rem,32dvh,calc(var(--desk-vvh,100dvh)*0.32))]"
+            : "max-h-[min(17rem,42dvh,calc(var(--desk-vvh,100dvh)*0.42))]",
+        )}
+      />
+      <div className="mt-0.5 flex items-center justify-between gap-1">
         {dictating ? (
-          <DictationBar owner={photoScope} className="min-h-10 pointer-coarse:min-h-11" />
+          <DictationBar owner={photoScope} className="min-h-9 pointer-coarse:min-h-10" />
         ) : (
           <>
-            <PhotoPickButton scope={photoScope} environmentId={environmentId} />
-            <textarea
-              ref={fieldRef}
-              data-optimus-input
-              aria-label="Повідомлення для Optimus"
-              aria-controls={slashMenu.open ? slashMenu.listboxId : undefined}
-              aria-expanded={slashMenu.open || undefined}
-              placeholder={props.placeholder ?? "Напиши Optimus"}
-              rows={1}
-              enterKeyHint={onDesk ? "send" : "enter"}
-              value={text}
-              onBlur={props.onFocusLeave}
-              onPaste={(event) => {
-                const files = hasDeskFileUploader()
-                  ? Array.from(event.clipboardData.files)
-                  : Array.from(event.clipboardData.files).filter((file) =>
-                      file.type.startsWith("image/"),
-                    );
-                if (files.length === 0) return;
-                event.preventDefault();
-                void addPhotosToScope(photoScope, files, { environmentId });
-              }}
-              onChange={(event) => {
-                onTextChange(event.target.value);
-                setCursor(event.target.selectionStart ?? event.target.value.length);
-              }}
-              onClick={(event) => {
-                setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-              }}
-              onKeyUp={(event) => {
-                setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-              }}
-              onSelect={(event) => {
-                setCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-              }}
-              onKeyDown={(event) => {
-                if (slashMenu.onKeyDown(event)) return;
-                if (event.nativeEvent.isComposing || !onDesk) return;
-                if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
-                event.preventDefault();
-                submit();
-              }}
-              className="field-sizing-content block max-h-[min(15rem,40dvh)] min-w-0 flex-1 resize-none self-center bg-transparent px-1.5 py-1.5 text-(--desk-ink) text-base leading-6 placeholder:text-(--desk-ink-3) focus:outline-none md:text-[0.9375rem]"
-            />
-            <MicButton
-              owner={photoScope}
-              label="Голосове повідомлення"
-              onText={(spoken) => {
-                const next = appendDictatedText(text, spoken);
-                onTextChange(next);
-                setCursor(next.length);
-                if (deskStore.get()) fieldRef.current?.focus({ preventScroll: true });
-              }}
-            />
-            <button
-              type="button"
-              aria-label="Надіслати"
-              disabled={!canSend}
-              onPointerDown={(event) => event.preventDefault()}
-              onClick={submit}
-              className={cn(
-                "desk-pressable flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full disabled:cursor-default pointer-coarse:size-11",
-                canSend
-                  ? "bg-(--desk-accent) text-(--desk-on-accent) hover:bg-(--desk-accent-hover)"
-                  : "bg-(--desk-subtle) text-(--desk-ink-3)",
-              )}
-            >
-              <ArrowUpIcon className="size-4.5" strokeWidth={2.25} />
-            </button>
+            <div className="flex items-center gap-0.5">
+              <PhotoPickButton
+                scope={photoScope}
+                environmentId={environmentId}
+                mode="images"
+                icon="photo"
+                label="Додати фото або скріншот"
+                className="pointer-coarse:size-10"
+              />
+              <PastePhotoButton
+                scope={photoScope}
+                environmentId={environmentId}
+                className="pointer-coarse:size-10"
+                onPasted={() => {
+                  if (deskStore.get()) fieldRef.current?.focus({ preventScroll: true });
+                }}
+              />
+              {supportsFiles ? (
+                <PhotoPickButton
+                  scope={photoScope}
+                  environmentId={environmentId}
+                  mode="files"
+                  icon="attach"
+                  label="Додати файл"
+                  className="pointer-coarse:size-10"
+                />
+              ) : null}
+            </div>
+            <div className="flex items-center gap-1">
+              <MicButton
+                owner={photoScope}
+                label="Голосове повідомлення"
+                className="pointer-coarse:size-10"
+                onText={(spoken) => {
+                  const next = appendDictatedText(text, spoken);
+                  onTextChange(next);
+                  setCursor(next.length);
+                  requestAnimationFrame(() => {
+                    const field = fieldRef.current;
+                    if (!field) return;
+                    if (deskStore.get()) field.focus({ preventScroll: true });
+                    field.scrollTop = field.scrollHeight;
+                  });
+                }}
+              />
+              <button
+                type="button"
+                aria-label="Надіслати"
+                disabled={!canSend}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={submit}
+                className={cn(
+                  "desk-pressable flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full disabled:cursor-default pointer-coarse:size-10",
+                  canSend
+                    ? "bg-(--desk-accent) text-(--desk-on-accent) hover:bg-(--desk-accent-hover)"
+                    : "bg-(--desk-subtle) text-(--desk-ink-3)",
+                )}
+              >
+                <ArrowUpIcon className="size-4.5" strokeWidth={2.25} />
+              </button>
+            </div>
           </>
         )}
       </div>
@@ -554,6 +605,7 @@ export function DeskChatView(props: DeskChatViewProps) {
   const setText = props.onDraftChange ?? ((next: string) => deskChatTextStore.set(next));
   const photoScope = props.photoScope ?? "chat:composer";
 
+  const rootRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
@@ -648,6 +700,20 @@ export function DeskChatView(props: DeskChatViewProps) {
     return () => watch.disconnect();
   }, [hasChat]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors visualViewport height into a CSS variable so composer max-height shrinks cleanly when soft keyboards overlay instead of resizing dvh
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!hasChat || !vv) return;
+    const sync = () => {
+      const node = rootRef.current;
+      if (!node || vv.height <= 0) return;
+      node.style.setProperty("--desk-vvh", `${Math.round(vv.height)}px`);
+    };
+    sync();
+    vv.addEventListener("resize", sync);
+    return () => vv.removeEventListener("resize", sync);
+  }, [hasChat]);
+
   if (chat === null) {
     if (props.emptyState) return <>{props.emptyState}</>;
     return (
@@ -659,6 +725,7 @@ export function DeskChatView(props: DeskChatViewProps) {
 
   return (
     <div
+      ref={rootRef}
       data-desk-chat-drop-target="true"
       onDragEnter={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;

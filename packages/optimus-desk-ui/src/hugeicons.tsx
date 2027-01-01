@@ -19,6 +19,7 @@ import {
   CheckmarkCircle02Icon,
   CircleArrowRight01Icon,
   CircleIcon as HugeCircleIcon,
+  ClipboardPasteIcon as HugeClipboardPasteIcon,
   Clock01Icon,
   ComputerIcon,
   Copy01Icon,
@@ -107,6 +108,7 @@ export const CircleCheckIcon = createDeskIcon(CheckmarkCircle02Icon, "CircleChec
 export const CircleDotIcon = createDeskIcon(RecordIcon, "CircleDotIcon");
 export const CircleHelpIcon = createDeskIcon(HelpCircleIcon, "CircleHelpIcon");
 export const CircleIcon = createDeskIcon(HugeCircleIcon, "CircleIcon");
+export const ClipboardPasteIcon = createDeskIcon(HugeClipboardPasteIcon, "ClipboardPasteIcon");
 export const ClockIcon = createDeskIcon(Clock01Icon, "ClockIcon");
 export const CopyIcon = createDeskIcon(Copy01Icon, "CopyIcon");
 export const ExternalLinkIcon = createDeskIcon(LinkSquare02Icon, "ExternalLinkIcon");

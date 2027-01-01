@@ -290,3 +290,21 @@
   :is([data-card-scroller], [data-chat-scroller], [data-desk-scroller])::-webkit-scrollbar {
   display: none;
 }
+
+[data-desk-surface] [data-optimus-input] {
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--desk-ink-3) 36%, transparent) transparent;
+}
+[data-desk-surface] [data-optimus-input]::-webkit-scrollbar {
+  width: 4px;
+}
+[data-desk-surface] [data-optimus-input]::-webkit-scrollbar-track {
+  background: transparent;
+}
+[data-desk-surface] [data-optimus-input]::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--desk-ink-3) 36%, transparent);
+}

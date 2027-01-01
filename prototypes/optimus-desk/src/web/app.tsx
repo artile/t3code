@@ -219,7 +219,16 @@ export function App() {
     else if (initialReady) signalSplashReady();
   }, [authDenied, initialReady]);
   useEffect(() => {
-    if (extractShareToken(window.location) || hasShareError(window.location)) goTo("chat");
+    if (!extractShareToken(window.location) && !hasShareError(window.location)) return;
+    const hashQueryIndex = window.location.hash.indexOf("?");
+    if (hashQueryIndex >= 0) {
+      const suffix = window.location.hash.slice(hashQueryIndex);
+      if (window.location.hash !== `#chat${suffix}`) {
+        window.location.hash = `chat${suffix}`;
+      }
+      return;
+    }
+    goTo("chat");
   }, []);
   useEffect(() => {
     if (!splashDone) return;

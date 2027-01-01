@@ -26,7 +26,7 @@ import {
 import { createStore, useStore } from "@t3tools/optimus-desk-ui/store";
 import { say } from "@t3tools/optimus-desk-ui/toast";
 import type { DeskChatPage, DeskOutgoingMessage } from "@t3tools/optimus-desk-ui/types";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { cn } from "./cn.ts";
 import { DECISION_HINT, DecisionButtons } from "./decisionButtons.tsx";
@@ -63,6 +63,7 @@ import {
   hasShareError,
   mergeSharedDraft,
 } from "./share.ts";
+import { isSplashDone, subscribeSplash } from "./splash.ts";
 
 /** Pages that took the caret out of the message field, where the browser cannot forbid that. */
 const thievesStore = createStore<readonly string[]>([]);
@@ -347,7 +348,9 @@ export function Chat({ visible }: { readonly visible: boolean }) {
         deskChatTextStore.set((prev) => mergeSharedDraft(prev, payload.draftText));
       }
       if (payload.files.length > 0) {
-        void addPhotosToScope(CHAT_MIC_OWNER, payload.files);
+        void addPhotosToScope(CHAT_MIC_OWNER, payload.files, {
+          environmentId: chatStore.get()?.environmentId,
+        });
       }
       if (payload.draftText || payload.files.length > 0) {
         cancelDictation(CHAT_MIC_OWNER);
@@ -377,9 +380,13 @@ export function Chat({ visible }: { readonly visible: boolean }) {
     void consume();
     const onCheck = () => void consume();
     window.addEventListener("hashchange", onCheck);
+    window.addEventListener("popstate", onCheck);
+    window.addEventListener("pageshow", onCheck);
     document.addEventListener("visibilitychange", onCheck);
     return () => {
       window.removeEventListener("hashchange", onCheck);
+      window.removeEventListener("popstate", onCheck);
+      window.removeEventListener("pageshow", onCheck);
       document.removeEventListener("visibilitychange", onCheck);
     };
   }, []);
@@ -391,6 +398,7 @@ export function Chat({ visible }: { readonly visible: boolean }) {
   const online = useStore(onlineStore);
   const olderProblem = useStore(olderProblemStore);
   const pendingShareFocus = useStore(shareFocusPendingStore);
+  const splashDone = useSyncExternalStore(subscribeSplash, isSplashDone, () => true);
 
   const entries = chat?.entries ?? [];
   const outgoing: DeskOutgoingMessage[] = unshownMessages(parcels, entries).map((parcel) => ({
@@ -452,7 +460,7 @@ export function Chat({ visible }: { readonly visible: boolean }) {
       renderInlinePage={(page, ctx) => (
         <InlinePage page={page} environmentId={ctx.environmentId} visible={ctx.visible} />
       )}
-      pendingShareFocus={pendingShareFocus}
+      pendingShareFocus={pendingShareFocus && splashDone}
       onShareFocusHandled={() => shareFocusPendingStore.set(false)}
       onFocusLeave={onFocusLeave}
     />
