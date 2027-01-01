@@ -334,7 +334,10 @@ function focusTextareaAtEnd(field: HTMLTextAreaElement) {
 
 /** Scrolls a focused textarea just enough to keep the caret line visible after a height shrink. */
 function keepTextareaCaretInView(field: HTMLTextAreaElement) {
-  const caret = field.selectionEnd ?? field.selectionStart ?? field.value.length;
+  const caret =
+    (field.selectionDirection === "backward" ? field.selectionStart : field.selectionEnd) ??
+    field.selectionStart ??
+    field.value.length;
   if (caret >= field.value.length) {
     field.scrollTop = field.scrollHeight;
     return;
