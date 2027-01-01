@@ -354,12 +354,14 @@ class NativeShareStore(
 
         /**
          * Builds a static, injection-safe JS script that delivers a staged share into Optimus Desk's
-         * IndexedDB `optimus-desk-share`, opens `#chat?share=<token>`, waits until Chat consumes the
-         * record, and reports an attempt-fenced control action (`ack`, `defer`, `recheck`, or `fail`).
-         *
-         * All stages share a single global deadline (25 s, well below Android's 40 s native watchdog),
-         * fetch timers stay active through body reads, and `verifyOnly=true` rechecks/re-notifies an
-         * already-written IndexedDB record without issuing a duplicate `put`.
+         * IndexedDB `optimus-desk-share` with strict single-writer / single-consumer invariants:
+         * - Only Chat (`consumeSharedPayload`) ever deletes records from `shares`; this script NEVER
+         *   deletes from `shares`, so record absence after `written` proves Chat consumption.
+         * - `#chat?share=<token>` is navigated ONLY after `POST .../written?attempt=<id>` succeeds,
+         *   so Android always knows `verifyOnly=true` before Chat can ever consume the token.
+         * - Every fetch, body read, IDB open/tx, wait poll, and final control POST fits strictly
+         *   within a single 25 s global deadline (well below Android's 40 s watchdog), and every
+         *   IDB Promise settles immediately on timeout even if `tx.abort()` throws `InvalidStateError`.
          */
         fun buildDeliveryScript(
             token: String,
@@ -374,11 +376,15 @@ class NativeShareStore(
                   var attemptId = $attemptId;
                   var verifyOnly = $verifyFlag;
                   var globalDeadline = Date.now() + 25000;
-                  var remainingMs = function(capMs) {
+                  var workDeadline = globalDeadline - 2000;
+                  var workRemainingMs = function(capMs) {
+                    return Math.max(0, Math.min(capMs, workDeadline - Date.now()));
+                  };
+                  var totalRemainingMs = function(capMs) {
                     return Math.max(0, Math.min(capMs, globalDeadline - Date.now()));
                   };
                   var fetchBodyWithTimeout = async function(url, options, kind, capMs) {
-                    var budget = remainingMs(capMs);
+                    var budget = workRemainingMs(capMs);
                     if (budget < 50) throw new Error('budget exhausted');
                     var opts = Object.assign({}, options || {});
                     var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
@@ -397,17 +403,24 @@ class NativeShareStore(
                       clearTimeout(timer);
                     }
                   };
-                  var postControl = function(action) {
+                  var postControl = async function(action) {
+                    var budget = totalRemainingMs(2000);
+                    if (budget < 50) return false;
                     var opts = { method: 'POST', cache: 'no-store' };
                     var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
                     var timer;
                     if (ctrl) {
                       opts.signal = ctrl.signal;
-                      timer = setTimeout(function() { ctrl.abort(); }, 2000);
+                      timer = setTimeout(function() { ctrl.abort(); }, budget);
                     }
-                    return fetch('/api/_native/share/' + token + '/' + action + '?attempt=' + attemptId, opts)
-                      .catch(function() {})
-                      .finally(function() { clearTimeout(timer); });
+                    try {
+                      var res = await fetch('/api/_native/share/' + token + '/' + action + '?attempt=' + attemptId, opts);
+                      return Boolean(res && res.ok);
+                    } catch (_postErr) {
+                      return false;
+                    } finally {
+                      clearTimeout(timer);
+                    }
                   };
                   var isShellLive = function() {
                     return (
@@ -427,7 +440,7 @@ class NativeShareStore(
                     }
                   };
                   var openDb = function(capMs) {
-                    var budget = remainingMs(capMs);
+                    var budget = workRemainingMs(capMs);
                     if (budget < 50) return Promise.reject(new Error('idb open budget exhausted'));
                     return new Promise(function(resolve, reject) {
                       var settled = false;
@@ -469,25 +482,37 @@ class NativeShareStore(
                       };
                     });
                   };
-                  var isRecordStillPending = async function() {
-                    var db = await openDb(1500);
+                  var checkRecordPendingState = async function() {
                     try {
-                      var budget = remainingMs(1500);
-                      if (budget < 50) throw new Error('idb read budget exhausted');
-                      return await new Promise(function(resolve, reject) {
-                        var tx = db.transaction('shares', 'readonly');
-                        var req = tx.objectStore('shares').get(token);
-                        var exists = false;
-                        var timer = setTimeout(function() {
-                          try { tx.abort(); } catch (_a) {}
-                        }, budget);
-                        req.onsuccess = function() { exists = Boolean(req.result); };
-                        tx.oncomplete = function() { clearTimeout(timer); resolve(exists); };
-                        tx.onerror = function() { clearTimeout(timer); reject(tx.error || new Error('idb readonly error')); };
-                        tx.onabort = function() { clearTimeout(timer); reject(tx.error || new Error('idb readonly abort')); };
-                      });
-                    } finally {
-                      db.close();
+                      var db = await openDb(1500);
+                      try {
+                        var budget = workRemainingMs(1500);
+                        if (budget < 50) return 'unknown';
+                        return await new Promise(function(resolve) {
+                          var settled = false;
+                          var finish = function(state) {
+                            if (settled) return;
+                            settled = true;
+                            clearTimeout(timer);
+                            resolve(state);
+                          };
+                          var tx = db.transaction('shares', 'readonly');
+                          var req = tx.objectStore('shares').get(token);
+                          var exists = false;
+                          var timer = setTimeout(function() {
+                            try { tx.abort(); } catch (_a) {}
+                            finish('unknown');
+                          }, budget);
+                          req.onsuccess = function() { exists = Boolean(req.result); };
+                          tx.oncomplete = function() { finish(exists ? 'pending' : 'consumed'); };
+                          tx.onerror = function() { finish('unknown'); };
+                          tx.onabort = function() { finish('unknown'); };
+                        });
+                      } finally {
+                        db.close();
+                      }
+                    } catch (_readErr) {
+                      return 'unknown';
                     }
                   };
                   var targetHash = '#chat?share=' + encodeURIComponent(token);
@@ -498,69 +523,26 @@ class NativeShareStore(
                       }
                     } catch (_histErr) {}
                   };
-                  var tryReclaimUnconsumedRecord = async function() {
-                    try {
-                      var openBudget = remainingMs(1500);
-                      if (openBudget < 50) return 'unknown';
-                      var cleanupDb = await openDb(openBudget);
-                      try {
-                        var txBudget = remainingMs(1500);
-                        if (txBudget < 50) return 'unknown';
-                        return await new Promise(function(resolve) {
-                          var tx = cleanupDb.transaction('shares', 'readwrite');
-                          var store = tx.objectStore('shares');
-                          var existed = false;
-                          var timer = setTimeout(function() {
-                            try { tx.abort(); } catch (_a) {}
-                          }, txBudget);
-                          var getReq = store.get(token);
-                          getReq.onsuccess = function() {
-                            if (getReq.result) {
-                              existed = true;
-                              store.delete(token);
-                            }
-                          };
-                          tx.oncomplete = function() { clearTimeout(timer); resolve(existed ? 'reclaimed' : 'consumed'); };
-                          tx.onerror = function() { clearTimeout(timer); resolve('unknown'); };
-                          tx.onabort = function() { clearTimeout(timer); resolve('unknown'); };
-                        });
-                      } finally {
-                        cleanupDb.close();
-                      }
-                    } catch (_cleanupErr) {
-                      return 'unknown';
-                    }
-                  };
-                  var finishOrDefer = async function() {
-                    var outcome = 'unknown';
-                    for (var attempt = 0; attempt < 4; attempt++) {
-                      if (remainingMs(100) < 50) break;
-                      outcome = await tryReclaimUnconsumedRecord();
-                      if (outcome !== 'unknown') break;
-                      var pause = remainingMs(150);
-                      if (pause < 50) break;
-                      await new Promise(function(resolve) { setTimeout(resolve, pause); });
-                    }
-                    if (outcome === 'consumed') {
+                  var finishAfterWritten = async function() {
+                    var state = await checkRecordPendingState();
+                    if (state === 'consumed') {
                       await postControl('ack');
-                    } else if (outcome === 'reclaimed') {
-                      clearStaleTokenHash();
-                      await postControl('defer');
                     } else {
-                      // Preserve native copy and re-verify IndexedDB on next retry without a duplicate put.
+                      clearStaleTokenHash();
                       await postControl('recheck');
                     }
                   };
-                  var didPut = verifyOnly;
+                  var writtenConfirmed = verifyOnly;
                   try {
                     if (verifyOnly) {
-                      if (!isShellLive()) {
-                        await finishOrDefer();
+                      var initialState = await checkRecordPendingState();
+                      if (initialState === 'consumed') {
+                        await postControl('ack');
                         return;
                       }
-                      var existsBeforeNotify = await isRecordStillPending();
-                      if (!existsBeforeNotify) {
-                        await postControl('ack');
+                      if (!isShellLive() || initialState === 'unknown') {
+                        clearStaleTokenHash();
+                        await postControl('recheck');
                         return;
                       }
                     } else {
@@ -597,12 +579,20 @@ class NativeShareStore(
                       }
                       var db = await openDb(2000);
                       try {
-                        var putBudget = remainingMs(3000);
+                        var putBudget = workRemainingMs(3000);
                         if (putBudget < 50) throw new Error('idb put budget exhausted');
                         await new Promise(function(resolve, reject) {
+                          var settled = false;
+                          var finish = function(fn, val) {
+                            if (settled) return;
+                            settled = true;
+                            clearTimeout(timer);
+                            fn(val);
+                          };
                           var tx = db.transaction('shares', 'readwrite');
                           var timer = setTimeout(function() {
                             try { tx.abort(); } catch (_a) {}
+                            finish(reject, new Error('idb write timeout'));
                           }, putBudget);
                           tx.objectStore('shares').put({
                             token: meta.token,
@@ -616,38 +606,51 @@ class NativeShareStore(
                             droppedTooMany: meta.droppedTooMany || 0,
                             droppedEmpty: meta.droppedEmpty || 0
                           });
-                          tx.oncomplete = function() { clearTimeout(timer); resolve(); };
-                          tx.onerror = function() { clearTimeout(timer); reject(tx.error || new Error('idb write error')); };
-                          tx.onabort = function() { clearTimeout(timer); reject(tx.error || new Error('idb write abort')); };
+                          tx.oncomplete = function() { finish(resolve); };
+                          tx.onerror = function() { finish(reject, tx.error || new Error('idb write error')); };
+                          tx.onabort = function() { finish(reject, tx.error || new Error('idb write abort')); };
                         });
                       } finally {
                         db.close();
                       }
-                      didPut = true;
-                      await postControl('written');
+                      // Require Android confirmation of written state BEFORE navigating hash so Chat
+                      // can never consume a token while Android still thinks verifyOnly=false.
+                      writtenConfirmed = await postControl('written');
+                      if (!writtenConfirmed) {
+                        await postControl('defer');
+                        return;
+                      }
+                    }
+                    if (!isShellLive()) {
+                      await finishAfterWritten();
+                      return;
                     }
                     if (window.location.hash === targetHash) {
                       clearStaleTokenHash();
                     }
                     window.location.hash = targetHash;
-                    var waitDeadline = Math.min(Date.now() + 12000, globalDeadline - 4500);
+                    var waitDeadline = Math.min(Date.now() + 12000, workDeadline - 1800);
                     while (Date.now() < waitDeadline) {
                       if (!isShellLive()) {
-                        await finishOrDefer();
+                        await finishAfterWritten();
                         return;
                       }
-                      var stillThere = await isRecordStillPending();
-                      if (!stillThere) {
+                      var state = await checkRecordPendingState();
+                      if (state === 'consumed') {
                         await postControl('ack');
+                        return;
+                      }
+                      if (state === 'unknown') {
+                        await finishAfterWritten();
                         return;
                       }
                       var step = Math.min(100, Math.max(10, waitDeadline - Date.now()));
                       await new Promise(function(resolve) { setTimeout(resolve, step); });
                     }
-                    await finishOrDefer();
+                    await finishAfterWritten();
                   } catch (_err) {
-                    if (didPut) {
-                      await finishOrDefer();
+                    if (writtenConfirmed) {
+                      await finishAfterWritten();
                     } else if (!isShellLive()) {
                       await postControl('defer');
                     } else {
