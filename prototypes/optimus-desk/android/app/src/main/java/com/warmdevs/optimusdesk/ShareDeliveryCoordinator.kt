@@ -1,10 +1,34 @@
 package com.warmdevs.optimusdesk
 
+import java.util.concurrent.ConcurrentHashMap
+
 data class ShareDeliveryAttempt(
     val token: String,
     val attemptId: Long,
     val verifyOnly: Boolean,
 )
+
+/**
+ * Tracks one watchdog handle per `attemptId` so delayed UI cleanup for a finished/deferred
+ * attempt A can never cancel the watchdog of a newer attempt B.
+ */
+class AttemptTimerRegistry<T : Any> {
+    private val byAttempt = ConcurrentHashMap<Long, T>()
+
+    fun register(attemptId: Long, handle: T) {
+        byAttempt[attemptId] = handle
+    }
+
+    fun take(attemptId: Long): T? = byAttempt.remove(attemptId)
+
+    fun has(attemptId: Long): Boolean = byAttempt.containsKey(attemptId)
+
+    fun clear(): List<T> {
+        val values = byAttempt.values.toList()
+        byAttempt.clear()
+        return values
+    }
+}
 
 /**
  * Thread-safe state machine coordinating native Android share delivery attempts between

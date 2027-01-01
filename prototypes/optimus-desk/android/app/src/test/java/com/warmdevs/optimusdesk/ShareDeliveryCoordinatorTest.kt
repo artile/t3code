@@ -95,4 +95,35 @@ class ShareDeliveryCoordinatorTest {
         assertTrue(coordinator.complete(active, next.attemptId))
         assertFalse(coordinator.hasPending())
     }
+
+    @Test
+    fun `delayed cleanup for completed attempt A never cancels watchdog timer of newer attempt B`() {
+        val coordinator = ShareDeliveryCoordinator()
+        val timers = AttemptTimerRegistry<String>()
+        val tokenA = "123e4567-e89b-12d3-a456-426614174021"
+        val tokenB = "123e4567-e89b-12d3-a456-426614174022"
+        coordinator.enqueue(tokenA)
+
+        val attemptA = coordinator.beginNextAttempt { true }!!
+        timers.register(attemptA.attemptId, "timer-A")
+
+        // WebView IO thread completes A before main thread runs A's UI cleanup.
+        assertTrue(coordinator.complete(tokenA, attemptA.attemptId))
+
+        // Main thread receives B and starts attempt B with its own timer before A's cleanup runs.
+        coordinator.enqueue(tokenB)
+        val attemptB = coordinator.beginNextAttempt { true }!!
+        timers.register(attemptB.attemptId, "timer-B")
+
+        // Delayed UI cleanup for A cancels ONLY A's timer and leaves B's timer intact.
+        assertEquals("timer-A", timers.take(attemptA.attemptId))
+        assertTrue(timers.has(attemptB.attemptId))
+        assertTrue(coordinator.isInFlight())
+
+        // If B stalls, B's watchdog fires and defers B so the queue is never deadlocked.
+        assertEquals("timer-B", timers.take(attemptB.attemptId))
+        assertTrue(coordinator.deferOnTimeout(tokenB, attemptB.attemptId) { true })
+        assertFalse(coordinator.isInFlight())
+        assertTrue(coordinator.hasPending())
+    }
 }

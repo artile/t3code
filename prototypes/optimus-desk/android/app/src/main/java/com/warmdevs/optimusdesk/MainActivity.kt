@@ -76,7 +76,7 @@ class MainActivity : AppCompatActivity() {
 
     private val shareCoordinator = ShareDeliveryCoordinator()
     private val shareCheckInFlight = AtomicBoolean(false)
-    private var shareDeliveryTimeoutRunnable: Runnable? = null
+    private val shareTimers = AttemptTimerRegistry<Runnable>()
 
     private val activeFilePathCallback = AtomicReference<ValueCallback<Array<Uri>>?>(null)
     private var pendingWebAudioRequest: PermissionRequest? = null
@@ -226,7 +226,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        shareDeliveryTimeoutRunnable = null
+        shareTimers.clear()
 
         val popups = synchronized(activePopupWebViews) {
             val copy = activePopupWebViews.toList()
@@ -753,8 +753,9 @@ class MainActivity : AppCompatActivity() {
                 if (!accepted) {
                     emptyResponse(409, "Conflict")
                 } else {
+                    val finishedAttemptId = route.attemptId!!
                     shareStore.release(route.token)
-                    mainHandler.post { onShareDeliveryCompletedUi() }
+                    mainHandler.post { onShareDeliveryCompletedUi(finishedAttemptId) }
                     emptyResponse(204, "No Content")
                 }
             }
@@ -768,7 +769,8 @@ class MainActivity : AppCompatActivity() {
                 if (!accepted) {
                     emptyResponse(409, "Conflict")
                 } else {
-                    mainHandler.post { onShareDeliveryDeferredUi() }
+                    val deferredAttemptId = route.attemptId!!
+                    mainHandler.post { onShareDeliveryDeferredUi(deferredAttemptId) }
                     emptyResponse(204, "No Content")
                 }
             }
@@ -782,7 +784,8 @@ class MainActivity : AppCompatActivity() {
                 if (!accepted) {
                     emptyResponse(409, "Conflict")
                 } else {
-                    mainHandler.post { onShareDeliveryDeferredUi() }
+                    val deferredAttemptId = route.attemptId!!
+                    mainHandler.post { onShareDeliveryDeferredUi(deferredAttemptId) }
                     emptyResponse(204, "No Content")
                 }
             }
@@ -791,8 +794,9 @@ class MainActivity : AppCompatActivity() {
                 if (!accepted) {
                     emptyResponse(409, "Conflict")
                 } else {
+                    val finishedAttemptId = route.attemptId!!
                     shareStore.release(route.token)
-                    mainHandler.post { onShareDeliveryCompletedUi() }
+                    mainHandler.post { onShareDeliveryCompletedUi(finishedAttemptId) }
                     emptyResponse(204, "No Content")
                 }
             }
@@ -852,32 +856,35 @@ class MainActivity : AppCompatActivity() {
             }
 
             val timeout = Runnable {
+                shareTimers.take(attempt.attemptId)
                 val timedOut = shareCoordinator.deferOnTimeout(
                     token = attempt.token,
                     attemptId = attempt.attemptId,
                     isActive = { shareStore.hasActive(it) },
                 )
                 if (timedOut) {
-                    onShareDeliveryDeferredUi()
+                    onShareDeliveryDeferredUi(attempt.attemptId)
                 }
             }
-            shareDeliveryTimeoutRunnable = timeout
+            shareTimers.register(attempt.attemptId, timeout)
             mainHandler.postDelayed(timeout, SHARE_DELIVERY_TIMEOUT_MS)
             webView.evaluateJavascript(script, null)
         }
     }
 
+    private fun cancelShareTimeout(attemptId: Long) {
+        shareTimers.take(attemptId)?.let { mainHandler.removeCallbacks(it) }
+    }
+
     private fun requeueInFlightShareOnNavigation() {
         val requeued = shareCoordinator.requeueOnNavigation { shareStore.hasActive(it) } ?: return
         if (requeued.attemptId > 0L) {
-            shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-            shareDeliveryTimeoutRunnable = null
+            cancelShareTimeout(requeued.attemptId)
         }
     }
 
-    private fun onShareDeliveryDeferredUi() {
-        shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-        shareDeliveryTimeoutRunnable = null
+    private fun onShareDeliveryDeferredUi(attemptId: Long) {
+        cancelShareTimeout(attemptId)
         if (!isFinishing && !isDestroyed && OriginPolicy.isAuthenticatedAppPage(currentTopLevelUrl)) {
             // Re-verify live shell state without stranding MediaStore screenshot reads if the page is healthy.
             verifyLiveAppShellAndNotify(deliverShares = false)
@@ -886,9 +893,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun onShareDeliveryCompletedUi() {
-        shareDeliveryTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-        shareDeliveryTimeoutRunnable = null
+    private fun onShareDeliveryCompletedUi(attemptId: Long) {
+        cancelShareTimeout(attemptId)
         if (!isFinishing && !isDestroyed && shareCoordinator.hasPending()) {
             mainHandler.postDelayed({ deliverNextPendingShare() }, SHARE_QUEUE_NEXT_DELAY_MS)
         }

@@ -417,7 +417,7 @@ class NativeShareStore(
                     }
                     try {
                       var res = await fetch('/api/_native/share/' + token + '/' + action + '?attempt=' + attemptId, opts);
-                      return Boolean(res && res.ok);
+                      return Boolean(res && res.status === 204);
                     } catch (_postErr) {
                       return false;
                     } finally {
