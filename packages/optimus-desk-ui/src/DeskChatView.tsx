@@ -332,6 +332,51 @@ function focusTextareaAtEnd(field: HTMLTextAreaElement) {
   field.scrollTop = field.scrollHeight;
 }
 
+/** Scrolls a focused textarea just enough to keep the caret line visible after a height shrink. */
+function keepTextareaCaretInView(field: HTMLTextAreaElement) {
+  const caret = field.selectionEnd ?? field.selectionStart ?? field.value.length;
+  if (caret >= field.value.length) {
+    field.scrollTop = field.scrollHeight;
+    return;
+  }
+  const style = getComputedStyle(field);
+  const mirror = document.createElement("div");
+  mirror.style.position = "fixed";
+  mirror.style.visibility = "hidden";
+  mirror.style.pointerEvents = "none";
+  mirror.style.top = "-9999px";
+  mirror.style.left = "-9999px";
+  mirror.style.whiteSpace = "pre-wrap";
+  mirror.style.overflowWrap = "break-word";
+  mirror.style.wordBreak = style.wordBreak;
+  mirror.style.boxSizing = "border-box";
+  mirror.style.width = `${field.clientWidth}px`;
+  mirror.style.font = style.font;
+  mirror.style.letterSpacing = style.letterSpacing;
+  mirror.style.lineHeight = style.lineHeight;
+  mirror.style.padding = style.padding;
+  mirror.style.border = "0";
+  mirror.textContent = field.value.slice(0, caret);
+  const marker = document.createElement("span");
+  marker.textContent = "\u200b";
+  mirror.appendChild(marker);
+  document.body.appendChild(mirror);
+  try {
+    const lineHeight = Number.parseFloat(style.lineHeight) || 24;
+    const padTop = Number.parseFloat(style.paddingTop) || 0;
+    const padBottom = Number.parseFloat(style.paddingBottom) || 0;
+    const caretTop = marker.offsetTop;
+    const caretBottom = caretTop + Math.max(marker.offsetHeight, lineHeight);
+    if (caretTop < field.scrollTop + padTop) {
+      field.scrollTop = Math.max(0, caretTop - padTop);
+    } else if (caretBottom > field.scrollTop + field.clientHeight - padBottom) {
+      field.scrollTop = Math.max(0, caretBottom - field.clientHeight + padBottom);
+    }
+  } finally {
+    mirror.remove();
+  }
+}
+
 function DeskComposer(props: {
   readonly visible: boolean;
   readonly photoScope: string;
@@ -442,9 +487,9 @@ function DeskComposer(props: {
       const nextHeight = field.clientHeight;
       if (nextHeight === lastHeight) return;
       lastHeight = nextHeight;
-      const focused = document.activeElement === field;
-      const caretAtEnd = (field.selectionStart ?? field.value.length) >= field.value.length;
-      if (focused ? caretAtEnd : pinnedBottomRef.current) {
+      if (document.activeElement === field) {
+        keepTextareaCaretInView(field);
+      } else if (pinnedBottomRef.current) {
         field.scrollTop = field.scrollHeight;
       }
     });
