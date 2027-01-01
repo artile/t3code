@@ -1638,9 +1638,14 @@ describe("CardStackOverlay drag-and-drop file uploads", () => {
       return el!;
     });
 
-    const fileInput = dropTarget.querySelector<HTMLInputElement>('input[type="file"]');
+    const imageInput = dropTarget.querySelector<HTMLInputElement>(
+      'input[type="file"][accept="image/*"]',
+    );
+    expect(imageInput).not.toBeNull();
+    const fileInput = dropTarget.querySelector<HTMLInputElement>(
+      'input[type="file"]:not([accept])',
+    );
     expect(fileInput).not.toBeNull();
-    expect(fileInput!.getAttribute("accept")).toBeNull();
 
     const files = [
       new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], "clip.mp4", {

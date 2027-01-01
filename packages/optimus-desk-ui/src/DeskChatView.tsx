@@ -245,9 +245,16 @@ function OutgoingRow(props: {
 
 export function DeskWorkTray(props: {
   readonly work: readonly DeskWork[];
+  readonly open?: boolean | undefined;
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
   readonly onOpenWork?: ((work: DeskWork) => void) | undefined;
 }) {
-  const [open, setOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const open = props.open ?? localOpen;
+  const setOpen = (next: boolean) => {
+    if (props.onOpenChange) props.onOpenChange(next);
+    else setLocalOpen(next);
+  };
   const now = useStore(minuteStore);
   const { work } = props;
   if (work.length === 0) return null;
@@ -262,7 +269,7 @@ export function DeskWorkTray(props: {
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen((was) => !was)}
+          onClick={() => setOpen(!open)}
           className="-outline-offset-2 flex h-10 w-full cursor-pointer items-center gap-3 px-3 text-left text-(--desk-ink-2) text-xs transition-colors hover:text-(--desk-ink) md:px-6 pointer-coarse:h-11"
         >
           {working.length > 0 ? (
@@ -288,7 +295,7 @@ export function DeskWorkTray(props: {
           <Chevron className="size-3.5 shrink-0" />
         </button>
         {open ? (
-          <div className="max-h-[40dvh] overflow-y-auto border-(--desk-line-subtle) border-t px-2 pt-1.5 pb-2.5 md:px-4">
+          <div className="max-h-[min(40dvh,max(4.5rem,calc(var(--desk-chat-root-h,100dvh)-18.5rem)))] overflow-y-auto border-(--desk-line-subtle) border-t px-2 pt-1.5 pb-2.5 md:px-4">
             {working.length > 0 ? (
               <div className="flex flex-col gap-0.5">
                 {later.length > 0 ? (
@@ -335,6 +342,7 @@ function DeskComposer(props: {
   readonly slashCatalog?: DeskSlashCatalog | null | undefined;
   readonly pendingShareFocus?: boolean | undefined;
   readonly onShareFocusHandled?: (() => void) | undefined;
+  readonly onFocusEnter?: (() => void) | undefined;
   readonly onFocusLeave?: (() => void) | undefined;
   readonly placeholder?: string | undefined;
   readonly onSend: (text: string, attachments: readonly DeskAttachment[]) => void;
@@ -361,9 +369,13 @@ function DeskComposer(props: {
     !dictating && !preparing && !hasFailed && (text.trim() !== "" || photos.length > 0);
 
   const syncPinnedBottom = (field: HTMLTextAreaElement) => {
-    const atVisualBottom = field.scrollHeight - field.scrollTop - field.clientHeight <= 8;
     const caretAtEnd = (field.selectionStart ?? field.value.length) >= field.value.length;
-    pinnedBottomRef.current = atVisualBottom || caretAtEnd;
+    if (document.activeElement === field) {
+      pinnedBottomRef.current = caretAtEnd;
+      return;
+    }
+    const atVisualBottom = field.scrollHeight - field.scrollTop - field.clientHeight <= 8;
+    pinnedBottomRef.current = atVisualBottom;
   };
 
   const slashMenu = useSlashCommandMenu({
@@ -430,10 +442,9 @@ function DeskComposer(props: {
       const nextHeight = field.clientHeight;
       if (nextHeight === lastHeight) return;
       lastHeight = nextHeight;
-      const caretAtEnd =
-        document.activeElement === field &&
-        (field.selectionStart ?? field.value.length) >= field.value.length;
-      if (pinnedBottomRef.current || caretAtEnd) {
+      const focused = document.activeElement === field;
+      const caretAtEnd = (field.selectionStart ?? field.value.length) >= field.value.length;
+      if (focused ? caretAtEnd : pinnedBottomRef.current) {
         field.scrollTop = field.scrollHeight;
       }
     });
@@ -486,9 +497,16 @@ function DeskComposer(props: {
         readOnly={dictating}
         enterKeyHint={onDesk ? "send" : "enter"}
         value={text}
+        onFocus={props.onFocusEnter}
         onBlur={props.onFocusLeave}
         onScroll={(event) => {
           const field = event.currentTarget;
+          if (document.activeElement === field) {
+            pinnedBottomRef.current =
+              (field.selectionStart ?? field.value.length) >= field.value.length &&
+              field.scrollHeight - field.scrollTop - field.clientHeight <= 8;
+            return;
+          }
           pinnedBottomRef.current = field.scrollHeight - field.scrollTop - field.clientHeight <= 8;
         }}
         onPaste={(event) => {
@@ -650,6 +668,7 @@ export interface DeskChatViewProps {
   readonly onOpenWork?: ((work: DeskWork) => void) | undefined;
   readonly pendingShareFocus?: boolean | undefined;
   readonly onShareFocusHandled?: (() => void) | undefined;
+  readonly onFocusEnter?: (() => void) | undefined;
   readonly onFocusLeave?: (() => void) | undefined;
   readonly placeholder?: string | undefined;
   readonly emptyState?: ReactNode | undefined;
@@ -670,6 +689,7 @@ export function DeskChatView(props: DeskChatViewProps) {
   const size = useRef("");
   const [away, setAway] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [workTrayOpen, setWorkTrayOpen] = useState(false);
   const anchor = useRef<{ id: string; top: number } | null>(null);
 
   const entries = chat?.entries ?? [];
@@ -767,6 +787,15 @@ export function DeskChatView(props: DeskChatViewProps) {
       const rect = root.getBoundingClientRect();
       const vvBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
       const visibleHeight = Math.max(0, Math.min(rect.height, vvBottom - rect.top));
+      const roundedRoot = Math.max(0, Math.round(visibleHeight));
+      if (roundedRoot > 0) root.style.setProperty("--desk-chat-root-h", `${roundedRoot}px`);
+      if (
+        roundedRoot > 0 &&
+        roundedRoot < 460 &&
+        document.activeElement?.hasAttribute("data-optimus-input")
+      ) {
+        setWorkTrayOpen(false);
+      }
       const trayHeight = trayWrapRef.current?.offsetHeight ?? 0;
       const avail = Math.max(0, Math.round(visibleHeight - trayHeight));
       if (avail > 0) root.style.setProperty("--desk-chat-avail", `${avail}px`);
@@ -838,7 +867,12 @@ export function DeskChatView(props: DeskChatViewProps) {
         </div>
       ) : null}
       <div ref={trayWrapRef} className="shrink-0">
-        <DeskWorkTray work={props.work ?? []} onOpenWork={props.onOpenWork} />
+        <DeskWorkTray
+          work={props.work ?? []}
+          open={workTrayOpen}
+          onOpenChange={setWorkTrayOpen}
+          onOpenWork={props.onOpenWork}
+        />
       </div>
       <div
         ref={scrollerRef}
@@ -919,6 +953,11 @@ export function DeskChatView(props: DeskChatViewProps) {
             slashCatalog={props.slashCatalog}
             pendingShareFocus={props.pendingShareFocus}
             onShareFocusHandled={props.onShareFocusHandled}
+            onFocusEnter={() => {
+              const rootHeight =
+                rootRef.current?.getBoundingClientRect().height ?? window.innerHeight;
+              if (rootHeight < 520) setWorkTrayOpen(false);
+            }}
             onFocusLeave={props.onFocusLeave}
             placeholder={props.placeholder}
             onSend={props.onSend}

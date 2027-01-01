@@ -771,10 +771,9 @@ export async function addPhotosToScope(
         const photo = await normalizeImage(file, {
           fallbackToFileOnDecodeFailure: uploader !== null,
         });
+        if ((scopeEpoch.get(scope) ?? 0) !== epoch) return;
         if (photo === null) continue;
         if (photo !== "fallback-file") {
-          if ((scopeEpoch.get(scope) ?? 0) !== epoch) return;
-
           let refused: string | null = null;
           setScopePhotos(scope, (prev) => {
             if (prev.length >= MAX_PHOTOS) {
